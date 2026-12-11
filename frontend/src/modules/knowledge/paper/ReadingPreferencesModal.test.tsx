@@ -1,9 +1,10 @@
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { ConfigProvider } from 'antd';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import ReadingPreferencesModal from './ReadingPreferencesModal';
 import { presetModes } from '../api/readingPreparation';
-const api = vi.hoisted(() => ({ get: vi.fn(), save: vi.fn() }));
+const api = vi.hoisted(() => ({ get: vi.fn(), save: vi.fn(), catalog: vi.fn() }));
+vi.mock('@/modules/chat/components/ChatModelSelector/api', () => ({ fetchChatModelCatalog: api.catalog }));
 vi.mock('../api/readingPreparation', async importOriginal => ({ ...await importOriginal<typeof import('../api/readingPreparation')>(), getReadingPreferences: api.get, saveReadingPreferences: api.save }));
 vi.mock('@/components/request', () => ({ BASE_URL: '', axiosInstance: {}, getLocalizedErrorMessage: (e: Error) => e.message }));
 afterEach(cleanup);
@@ -11,7 +12,7 @@ async function chooseMode(category: string, mode: string) {
   fireEvent.mouseDown(screen.getByRole('combobox', { name: category }));
   fireEvent.click(await screen.findByText(mode, { selector: '.ant-select-item-option-content' }));
 }
-beforeEach(() => { api.get.mockReset().mockResolvedValue({ preset: 'demand', modes: presetModes('demand'), limits: { daily_pdf_documents: 100, daily_study_documents: 50, automatic_concurrency: 1 }, capabilities: [{ id: 'pdf_parse', available: false, unavailable_reason: '请配置可用的 MinerU 解析服务' }], usage: { pdf_parse: { used: 9, limit: 100 }, ai_study: { used: 50, limit: 50 } } }); api.save.mockReset(); });
+beforeEach(() => { api.catalog.mockReset().mockResolvedValue({ providers: [] }); api.get.mockReset().mockResolvedValue({ preset: 'demand', modes: presetModes('demand'), limits: { daily_pdf_documents: 100, daily_study_documents: 50, automatic_concurrency: 1 }, capabilities: [{ id: 'pdf_parse', available: false, unavailable_reason: '请配置可用的 MinerU 解析服务' }], usage: { pdf_parse: { used: 9, limit: 100 }, ai_study: { used: 50, limit: 50 } } }); api.save.mockReset(); });
 it('loads personal defaults, explains missing configuration, and preserves edits after failed save', async () => {
   const close = vi.fn(); api.save.mockRejectedValueOnce(new Error('保存失败，请重试'));
   render(<ReadingPreferencesModal open onClose={close} />);
@@ -67,17 +68,46 @@ it('shows both saved modes without shortcut presets or a disclosure step', async
   })));
 });
 
-it('shows independent daily usage, quota wait, and only two category controls', async () => {
+it('shows independent reading limits, usage and next-day wait', async () => {
   render(<ConfigProvider theme={{ token: { motion: false } }}><ReadingPreferencesModal open onClose={() => {}} /></ConfigProvider>);
-  expect(await screen.findByText(/9 \/ 100 篇/)).toBeInTheDocument();
+  expect(await screen.findByText('研读上限设置')).toBeInTheDocument();
+  expect(screen.getByText(/9 \/ 100 篇/)).toBeInTheDocument();
   expect(screen.getByText(/50 \/ 50 篇/)).toBeInTheDocument();
-  expect(screen.getByText(/AI 论文精读额度已用尽/)).toBeInTheDocument();
+  expect(screen.getByText(/AI 论文精读已达今日上限/)).toBeInTheDocument();
+  expect(screen.queryByText(/额度/)).not.toBeInTheDocument();
   expect(screen.queryByRole('combobox', { name: /公式研读|图片研读|表格研读|文档对话准备/ })).not.toBeInTheDocument();
-  fireEvent.click(screen.getByRole('button', { name: /每日自动额度/ }));
-  fireEvent.change(screen.getByRole('spinbutton', { name: 'PDF 解析每日额度' }), { target: { value: '120' } });
+  fireEvent.click(screen.getByRole('button', { name: /调整每日上限/ }));
+  fireEvent.change(screen.getByRole('spinbutton', { name: 'PDF 解析每日上限' }), { target: { value: '120' } });
   fireEvent.click(screen.getByRole('button', { name: '保存设置' }));
   await waitFor(() => expect(api.save).toHaveBeenCalledWith(expect.objectContaining({ limits: { daily_pdf_documents: 120, daily_study_documents: 50, automatic_concurrency: 1 } })));
 });
+it('groups searchable reading models by provider and saves the reading reference only on confirmation', async () => {
+  api.get.mockResolvedValueOnce({
+    modes: presetModes('demand'), limits: { daily_pdf_documents: 100, daily_study_documents: 50, automatic_concurrency: 1 },
+    capabilities: [], provider_selections: { study: { options: [{ id: 'own:llm-id', label: 'DeepSeek / Personal / deepseek-chat' }, { id: 'own:qwen-id', label: 'Qwen / Work / qwen3' }] } },
+  });
+  api.catalog.mockResolvedValueOnce({ providers: [
+    { id: 'deepseek', name: 'DeepSeek', source: 'own', models: [{ id: 'llm-id', name: 'deepseek-chat', source: 'own', group_name: 'Personal' }] },
+    { id: 'qwen', name: 'Qwen', source: 'own', models: [{ id: 'qwen-id', name: 'qwen3', source: 'own', group_name: 'Work' }] },
+    { id: 'excluded', name: 'Unavailable', source: 'own', models: [{ id: 'excluded', name: 'hidden-model', source: 'own' }] },
+  ] });
+  render(<ConfigProvider theme={{ token: { motion: false } }}><ReadingPreferencesModal open onClose={() => {}} /></ConfigProvider>);
+  const select = await screen.findByRole('combobox', { name: '研读模型' });
+  fireEvent.mouseDown(select);
+  const popup = await screen.findByRole('listbox');
+  expect(popup.closest('.model-defaults-select-dropdown')).toBeInTheDocument();
+  const choice = await within(popup).findByRole('option', { name: 'deepseek-chat' });
+  expect(screen.getByText('Personal')).toBeInTheDocument();
+  expect(screen.queryByText('hidden-model')).not.toBeInTheDocument();
+  expect(within(popup).getByRole('option', { name: 'qwen3' })).toBeInTheDocument();
+  fireEvent.change(select, { target: { value: 'Personal' } });
+  expect(within(popup).queryByRole('option', { name: 'qwen3' })).not.toBeInTheDocument();
+  fireEvent.click(choice);
+  expect(api.save).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole('button', { name: '保存设置' }));
+  await waitFor(() => expect(api.save).toHaveBeenCalledWith(expect.objectContaining({ study_model_ref: 'own:llm-id' })));
+});
+
 it('only offers on-demand or disabled guide generation even in the full preset', async () => {
  api.get.mockResolvedValueOnce({ preset: 'full', modes: presetModes('full'), limits: { daily_pdf_documents: 100, daily_study_documents: 50, automatic_concurrency: 1 }, capabilities: [] });
  render(<ReadingPreferencesModal open onClose={() => {}} />);

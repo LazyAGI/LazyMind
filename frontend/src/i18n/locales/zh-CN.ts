@@ -2026,7 +2026,7 @@ const zhCN = {
       savePolicy: "保存策略",
       parsingCategoryTitle: "文档解析",
       activeParser: "当前生效的解析服务",
-      activeParserHint: "同时只能选择一个默认解析服务。保存配置不会切换当前选择；请先验证凭据，再选择服务。",
+      activeParserHint: "首次配置的唯一可用解析服务会自动设为默认。添加其他服务后，可在这里切换。",
       parserSetupRequired: "请先配置并验证 MinerU 或 PaddleOCR。",
       parsingCategoryDesc: "集中管理 MinerU、PaddleOCR 等文档解析服务，用于把文件转换为可索引文本。",
       dependencyCategoryTitle: "依赖安装",

@@ -37,6 +37,8 @@ import {
 } from "../hooks/useDefaultModelConfig";
 import { formatContextWindow } from "../maxInputTokens";
 import { ModelProbeButton } from "./ModelProbeButton";
+import ProviderLogo from "./ProviderLogo";
+import "./DefaultModelSelect.scss";
 import "./DefaultModelConfigPanel.scss";
 
 export type {
@@ -173,35 +175,6 @@ function getCloudServiceReadyTooltip(
   return t("modelProvider.cloudServiceReadyTip");
 }
 
-function ProviderLogo({
-  provider,
-  logoUrl,
-  compact = false,
-}: {
-  provider: ProviderOption;
-  logoUrl?: string;
-  compact?: boolean;
-}) {
-  return (
-    <span
-      aria-hidden="true"
-      className={`model-provider-logo is-${provider.isCustom ? "custom" : normalizeProviderKey(provider.source || provider.name)}${compact ? " is-compact" : ""}`}
-    >
-      <span className="model-provider-logo-fallback">{provider.brand}</span>
-      {logoUrl || provider.logoUrl ? (
-        <img
-          alt=""
-          loading="lazy"
-          src={logoUrl || provider.logoUrl}
-          onLoad={(event) => { event.currentTarget.style.display = ""; }}
-          onError={(event) => {
-            event.currentTarget.style.display = "none";
-          }}
-        />
-      ) : null}
-    </span>
-  );
-}
 
 export default function DefaultModelConfigPanel({
   onConfigureToolService,
@@ -467,7 +440,7 @@ export default function DefaultModelConfigPanel({
         ) : null}
         {(persisted || (modelProviderSetupState === "ready" && (hasRuntimeFallback || hasAvailableOptions))) && <Select
           allowClear={!module.required}
-          className={`model-provider-model-select${configured && contextWindow ? " has-context-window" : ""}`}
+          className={`model-provider-model-select model-defaults-select${configured && contextWindow ? " has-context-window" : ""}`}
           disabled={modelProviderSetupState !== "ready" || (module.restricted && !isAdmin) || saving}
           filterOption={false}
           id={`model-provider-${module.key.toLowerCase()}`}
@@ -723,7 +696,7 @@ export default function DefaultModelConfigPanel({
         {setupState === "ready" && (configured || options.length > 0) && <Select
           allowClear
           disabled={saving}
-          className="model-provider-model-select"
+          className="model-provider-model-select model-defaults-select"
           filterOption={false}
           id={`model-provider-cloud-${service.key}`}
           optionLabelProp="label"

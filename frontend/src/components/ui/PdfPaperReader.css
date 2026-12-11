@@ -110,7 +110,7 @@
 .pdf-reader-hand-active,.pdf-reader-hand-active *{cursor:grab!important;user-select:none!important;touch-action:none}
 .pdf-reader-hand-active.is-dragging,.pdf-reader-hand-active.is-dragging *{cursor:grabbing!important}
 .pdf-reader-hand-active .react-pdf__Document{pointer-events:none}
-.pdf-reader-workspace{container-type:inline-size;container-name:pdf-reader}
+.pdf-reader-workspace{container-type:inline-size;container-name:pdf-reader;--pdf-selection-background:rgba(0,100,255,.25)}
 @container pdf-reader (max-width:850px){.pdf-reader-header-end .pdf-study-ai-button span{display:none}.pdf-reader-header-end .pdf-study-ai-button{padding-inline:8px}}
 
 .pdf-reader-workspace .pdf-reader-header--compact { display: flex; padding: 4px 8px; min-height: 36px; overflow-x: auto; flex-wrap: nowrap; }
@@ -123,7 +123,17 @@
    the page text with the text layer's approximate font metrics. */
 .pdf-reader-workspace .textLayer ::selection {
   color: transparent;
-  background: rgba(0, 100, 255, .25);
+  background: var(--pdf-selection-background);
   text-shadow: none;
 }
 .pdf-reader-workspace .textLayer br::selection { background: transparent; }
+.pdf-reader-workspace [data-pdf-selection-committed] .textLayer ::selection { background: transparent; }
+.pdf-selection-highlight {
+  position: absolute;
+  inset: 0;
+  z-index: 20;
+  width: 100%;
+  height: 100%;
+  fill: var(--pdf-selection-background);
+  pointer-events: none;
+}

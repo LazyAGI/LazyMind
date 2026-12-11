@@ -1,6 +1,6 @@
-import { useEffect, useRef, useState } from "react";
+import { type ChangeEvent, useCallback, useEffect, useRef, useState } from "react";
 import { CheckOutlined, DeleteOutlined, HistoryOutlined, LoadingOutlined } from "@ant-design/icons";
-import { Button, Modal, Popover } from "antd";
+import { Button, Input, Modal, Popover } from "antd";
 import { getDocumentConversationsPage, type DocumentConversation } from "./history";
 
 interface Props {
@@ -14,6 +14,7 @@ interface Props {
 
 export default function HistoryMenu({ dataset, document, active, zh, onSelect, onDelete }: Props) {
   const [open, setOpen] = useState(false);
+  const [query, setQuery] = useState("");
   const [attempt, setAttempt] = useState(0);
   const [rows, setRows] = useState<DocumentConversation[]>([]);
   const [state, setState] = useState<"loading" | "ready" | "failed">("loading");
@@ -45,15 +46,21 @@ export default function HistoryMenu({ dataset, document, active, zh, onSelect, o
     return () => { ++scope.current; controller.abort(); };
   }, [dataset, document, attempt, active]);
 
+  const keyword = query.trim().toLowerCase();
+  const matchingRows = keyword ? rows.filter(row =>
+    row.display_name.toLowerCase().includes(keyword) || row.summary.toLowerCase().includes(keyword),
+  ) : rows;
+  const searchLabel = zh ? "搜索历史对话" : "Search chat history";
   const label = zh ? "历史对话" : "Chat history";
   const changeOpen = (value: boolean) => {
     if (!value && deleteTarget) return;
     setOpen(value);
     if (value) {
+      setQuery("");
       setOpenFailed(false);
     }
   };
-  const loadMore = async () => {
+  const loadMore = useCallback(async () => {
     if (!nextPageToken || loadingMore) return;
     const controller = new AbortController();
     const version = scope.current;
@@ -72,7 +79,10 @@ export default function HistoryMenu({ dataset, document, active, zh, onSelect, o
     } finally {
       if (version === scope.current) setLoadingMore(false);
     }
-  };
+  }, [dataset, document, nextPageToken, loadingMore]);
+  useEffect(() => {
+    if (open && keyword && state === "ready" && nextPageToken && !moreFailed) void loadMore();
+  }, [open, keyword, state, nextPageToken, moreFailed, loadMore]);
   const select = async (row: DocumentConversation) => {
     const version = ++selection.current;
     setOpening(row.conversation_id);
@@ -103,13 +113,15 @@ export default function HistoryMenu({ dataset, document, active, zh, onSelect, o
 
   return <><Popover trigger="click" placement="bottomRight" open={open} onOpenChange={changeOpen} content={
     <section className="document-chat-history" aria-label={label}>
+      <Input type="search" aria-label={searchLabel} placeholder={zh ? "搜索标题或摘要" : "Search titles or summaries"}
+        allowClear value={query} onChange={(event: ChangeEvent<HTMLInputElement>) => setQuery(event.target.value)} />
       {state === "loading" && <p role="status"><LoadingOutlined aria-hidden spin /> {zh ? "正在加载历史对话…" : "Loading history…"}</p>}
       {state === "failed" && <p role="alert">{zh ? "历史对话加载失败" : "Could not load history"} <Button size="small" aria-label={zh ? "重试" : "Retry"} onClick={() => {
         setState("loading"); setAttempt(value => value + 1);
       }}>{zh ? "重试" : "Retry"}</Button></p>}
       {openFailed && <p role="alert">{zh ? "打开失败，请重试" : "Could not open this chat. Please try again."}</p>}
       {moreFailed && <p role="alert">{zh ? "加载较早对话失败，请重试" : "Could not load older chats. Please try again."}</p>}
-      {state === "ready" && (rows.length ? <div className="document-chat-history__list">{rows.map(row =>
+      {state === "ready" && <div className="document-chat-history__list">{matchingRows.map(row =>
         <div className="document-chat-history__row" key={row.conversation_id}>
           <button className="document-chat-history__open" type="button" aria-current={row.conversation_id === active || undefined}
             onClick={() => void select(row)} disabled={opening === row.conversation_id}>
@@ -126,9 +138,13 @@ export default function HistoryMenu({ dataset, document, active, zh, onSelect, o
               setDeleteTarget(row);
             }} />}
         </div>)}
-        {nextPageToken && <Button className="document-chat-history__more" type="text" size="small" loading={loadingMore} onClick={() => void loadMore()}>
+        {keyword && nextPageToken && !moreFailed && <p role="status">{zh ? "正在搜索较早的对话…" : "Searching older chats…"}</p>}
+        {!matchingRows.length && !nextPageToken && <p role="status">{keyword
+          ? (zh ? "未找到相关对话" : "No matching conversations")
+          : (zh ? "暂无历史对话" : "No conversations yet")}</p>}
+        {nextPageToken && (!keyword || moreFailed) && <Button className="document-chat-history__more" type="text" size="small" loading={loadingMore} onClick={() => void loadMore()}>
           {zh ? "加载更早的对话" : "Load older chats"}
-        </Button>}</div> : <p>{zh ? "暂无历史对话" : "No conversations yet"}</p>)}
+        </Button>}</div>}
     </section>
   }><Button type="text" size="small" icon={<HistoryOutlined aria-hidden />} aria-label={label} aria-expanded={open}>{label}</Button></Popover>
     <Modal open={Boolean(deleteTarget)} title={zh ? "删除对话" : "Delete chat"}

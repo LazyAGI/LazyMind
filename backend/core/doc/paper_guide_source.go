@@ -114,11 +114,14 @@ func (paperGuideSource) Load(ctx context.Context, scope paperguide.Scope, prepar
 		return out, paperguide.ErrPreparation
 	}
 	cfg, e := loadReadingParser(ctx, scope.OwnerID)
+	if errors.Is(e, modelconfig.ErrReadingParserUnavailable) {
+		return out, paperguide.ErrMinerUConfig
+	}
 	if e != nil {
 		return out, paperguide.ErrPreparation
 	}
 	if _, e = pdfir.FromConfig(cfg); e != nil {
-		return out, paperguide.ErrPreparation
+		return out, paperguide.ErrMinerUConfig
 	}
 	resource := pdfIRResource(row.DatasetID, row.ID)
 	job, e := enqueuePDFIR(ctx, store.DB(), row, asyncjob.EnqueueRequest{JobType: pdfIRJobType, ResourceType: "document_pdf_ir", ResourceID: resource, IdempotencyKey: pdfir.Digest(resource + hash + pdfir.Revision), Payload: pdfIRPayload{DatasetID: row.DatasetID, DocumentID: row.ID, SourceSHA256: hash, Revision: pdfir.Revision}, MaxAttempts: 2, SkipSucceeded: true, CreateUserID: scope.OwnerID}, false)

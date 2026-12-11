@@ -38,7 +38,10 @@ describe('original table page clicks',()=>{
  });
  it('ignores links, modifiers, native selection, and drag gestures without preventing them',()=>{
   const {select,page,click}=setup();click(screen.getByRole('link'));click(page,{ctrlKey:true});click(page,{shiftKey:true});
-  const selection=vi.spyOn(window,'getSelection').mockReturnValue({toString:()=> 'selected source text'} as Selection);click(page);selection.mockRestore();
+  const selection=window.getSelection()!;
+  const range=document.createRange();range.selectNodeContents(screen.getByTestId('text'));
+  selection.removeAllRanges();selection.addRange(range);
+  try{click(page);}finally{selection.removeAllRanges();}
   fireEvent.pointerDown(page,{clientX:60,clientY:140,button:0});fireEvent.pointerMove(page,{clientX:100,clientY:160,buttons:1});fireEvent.pointerUp(page,{clientX:60,clientY:140,button:0});fireEvent.click(page,{clientX:60,clientY:140,button:0});
   expect(select).not.toHaveBeenCalled();
  });

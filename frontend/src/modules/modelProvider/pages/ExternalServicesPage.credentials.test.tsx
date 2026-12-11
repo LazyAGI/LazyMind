@@ -144,3 +144,18 @@ describe("personal external service credentials without Cloud login", () => {
     expect(mocks.patch).not.toHaveBeenCalled();
   });
 });
+
+it("opens the named MinerU settings link using the provider ID from the catalog", async () => {
+  const originalId = provider.id;
+  provider.id = "catalog-ocr-17";
+  try {
+    const router = createMemoryRouter([{ path: "/settings", element: <SettingsNavigationGuard>
+      <ExternalServicesPage includeMcp={false} includeDependencies={false} includeBuiltinTools={false} />
+    </SettingsNavigationGuard> }], { initialEntries: ["/settings?section=model_defaults&service=parsing&editor=service&item=mineru"] });
+    render(<RouterProvider router={router} />);
+    await screen.findByText(keys[0].masked);
+    expect(mocks.groups).toHaveBeenCalledWith({ modelProviderId: provider.id });
+  } finally {
+    provider.id = originalId;
+  }
+});

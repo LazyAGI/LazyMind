@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { flushSync } from "react-dom";
 import { createHash } from "node:crypto";
+import { MemoryRouter } from "react-router-dom";
 import { jsPDF } from "jspdf";
 import { ConfigProvider } from "antd";
 import {
@@ -1254,4 +1255,36 @@ it("submits a generation key on HTTP origins without crypto.randomUUID", async (
   } finally {
     vi.unstubAllGlobals();
   }
+});
+
+it("opens MinerU configuration directly from a visible guide submission error", async () => {
+  state.value = { ...state.value, revision: undefined, status: { ...status(), published_revision: null, candidate_revision: null } };
+  api.generate.mockRejectedValueOnce(Object.assign(new Error("Configure MinerU to parse this PDF."), {
+    response: { status: 409, data: { code: 2004418, data: { error_code: "paper_guide_mineru_configuration_required" } } },
+  }));
+  render(<MemoryRouter><Harness /></MemoryRouter>);
+  openGuide("Guide");
+  fireEvent.click(screen.getByRole("button", { name: "Prepare paper and generate guide" }));
+  const message = await screen.findByRole("alert");
+  expect(message.closest(".paper-reading-panes")).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "Generation status and actions" }));
+  expect(screen.getAllByText("Configure MinerU to parse this PDF.", { exact: false })).toHaveLength(1);
+  expect(message).toHaveTextContent("Configure MinerU to parse this PDF.");
+  expect(within(message).getByRole("link", { name: "Configure MinerU" })).toHaveAttribute("href", "/settings?section=model_defaults&service=parsing&editor=service&item=mineru");
+});
+
+it("drops a previous run's MinerU action when the next resume fails for a different reason", async () => {
+  showPaused("paper_guide_mineru_configuration_required");
+  api.resume.mockRejectedValueOnce(Object.assign(new Error("model unavailable"), {
+    response: { status: 422, data: { code: 2004403 } },
+  }));
+  render(<MemoryRouter><Harness /></MemoryRouter>);
+  await act(async () => openGuide("Guide"));
+  expect(screen.getByRole("link", { name: "Configure MinerU" })).toBeVisible();
+  expect(screen.getAllByText("errors.2004418", { exact: false })).toHaveLength(1);
+  fireEvent.click(screen.getByRole("button", { name: "Resume" }));
+  await screen.findByText("model unavailable");
+  expect(screen.getByRole("button", { name: "Generation status and actions" })).toHaveTextContent("Generation issue");
+  expect(screen.queryByRole("link", { name: "Configure MinerU" })).toBeNull();
+  expect(screen.queryByText("errors.2004418", { exact: false })).toBeNull();
 });
