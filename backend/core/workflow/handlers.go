@@ -930,12 +930,25 @@ func CreateSlotItem(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var body struct {
+		PPTPage      *pptPageInsert  `json:"ppt_page,omitempty"`
 		Value        json.RawMessage `json:"value"`
 		Caption      *string         `json:"caption,omitempty"`
 		InsertBefore *int            `json:"insert_before,omitempty"`
 		ContentType  string          `json:"content_type,omitempty"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&body); err != nil || len(body.Value) == 0 {
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		common.ReplyErr(w, "invalid body: value required", http.StatusBadRequest)
+		return
+	}
+	if body.PPTPage != nil {
+		if slotID != "preview_html" || len(body.Value) != 0 {
+			common.ReplyErr(w, "invalid PPT page insert", http.StatusBadRequest)
+			return
+		}
+		handlePPTPageInsert(w, r, sessionID, *body.PPTPage)
+		return
+	}
+	if len(body.Value) == 0 {
 		common.ReplyErr(w, "invalid body: value required", http.StatusBadRequest)
 		return
 	}

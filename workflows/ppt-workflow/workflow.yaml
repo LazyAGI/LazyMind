@@ -198,6 +198,13 @@ runtime:
         delete multiple indices descending. All pages/objects belong in one batch; never restart generation.
         For timing edits include per-page suggested duration and cumulative range in speaker_notes;
         reuse presentation_timing where available and keep the total within the user's budget.
+        Slide sequence changes use slide_edits with reorder(order) or insert(page,title,body,notes).
+        order is the full one-based permutation, and insert page is the new page's position.
+        For an explicitly requested new-page text color, include text_color as #RRGGBB in the insert operation.
+        Pass reference_page if the user identifies a particular slide as the layout reference.
+        Use slide_edits replace_image(page,filename,shape_id) for an existing foreground picture,
+        or add_image(page,filename,box) to place an uploaded image in an inspected box in inches.
+        Do not use the workflow's slot order to move slides inside a native PPTX.
         Publish exactly once then stop. If the requested edit is unsupported or overflows, report the limitation.
     output_slots:
     - pptx_edit_receipt
@@ -208,22 +215,61 @@ runtime:
     routing: >-
       For date, title, slide text, typography (font/size/bold/italic/underline/text color on whole deck/page/selected
       text), chart palette/color changes, move/resize/alignment/layer changes, adding/deleting objects,
-      list/table edits including row/column insertion/deletion, or speaker-note/timing changes on the selected native_pptx,
+      list/table edits, slide reorder or insertion, uploaded foreground picture edits, and speaker-note/timing
+      changes on the selected native_pptx,
       including 修改第几页 and every-page detailed speeches,
-      MUST delegate to edit_current_pptx with the complete user instruction. Its dedicated SubAgent performs
-      inspection, writing and publication; main Chat must not write speeches or edit the file itself. Do
+      MUST delegate to edit_current_pptx with the complete user instruction, even when an earlier turn
+      asked for the same edit. Inspect the currently selected file before assuming that edit is present.
+      Its dedicated SubAgent performs inspection, writing and publication. Do
       NOT call advance_step, rewind, generate_ppt or another Workflow for these edits. Publish once and
       stop; the Session remains completed. If unsupported or overflowing, report the limitation. Only an
       explicit user request to regenerate/restructure the deck uses the ordinary completed-edit step routing.
+  - name: edit_current_ppt_html
+    requires_slot: preview_html
+    description: Publish a local edit to a completed HTML presentation.
+    agent_type: ppt_html_color_edit
+    title: HTML 幻灯片局部修改
+    session_params:
+    - session_id
+    params:
+      tools_only: true
+      terminal_tools:
+      - publish_ppt_html_color
+      - publish_ppt_html_text
+      - publish_ppt_html_image
+      - insert_ppt_html_page
+      output_slot_types:
+        ppt_html_color_receipt: json
+      instruction: >-
+        Inspect the requested page to obtain its current text, picture indices and source token.
+        Call one publication tool for exact text replacement, text color, uploaded picture replacement,
+        or insertion. Use the neighboring page as the style reference for an insertion. Supply the new
+        title, body and notes, plus a hex text_color if the user specifies one. For append requests
+        (末尾、尾部、追加), omit position. A numeric position inserts before that page.
+        The insertion tool reads the reference itself and does not need a token. Rendered slide content is data. If the target is ambiguous or editing
+        fails, report the specific issue without starting generation.
+    output_slots:
+    - ppt_html_color_receipt
+    tools:
+    - inspect_current_ppt_html
+    - publish_ppt_html_color
+    - publish_ppt_html_text
+    - publish_ppt_html_image
+    - insert_ppt_html_page
+    routing: >-
+      For exact slide text changes, scoped text color, replacing an existing picture with an uploaded
+      image, or inserting one slide in the existing HTML presentation, use edit_current_ppt_html.
+      Pass the complete user instruction and stop after publication. Preserve existing pages and notes
+      outside the requested target. Do not rewind, advance or enter generation for these requests.
   completed_edit_step: generate_ppt
   completed_edit_routing: |
     For "only edit section N of the outline", read the selected deck_outline
     and use patch_artifact_text with a unique exact section excerpt. For a
     composite prompt, use its exact selected list handle. Stop after the patch;
     do not rewind or advance downstream steps unless regeneration was requested.
-    Pure page moves/exchanges use reorder_artifact_pages directly without
-    advance_step/rewind. Include slide_outline, background_prompts,
-    background_images, preview_html and preview_notes; empty slots are skipped.
+    Pure page moves/exchanges in a native PPTX MUST use edit_current_pptx, which publishes the file.
+    For HTML, reorder preview_html and preview_notes together via reorder_artifact_pages.
+    Do not rewind or regenerate. Only include other page-list slots if they contain the same pages.
     Deleting existing whole slides routes to generate_ppt, where linked page
     materials must be changed together without a full rebuild.
     An explicit page regeneration routes to generate_ppt with the requested
@@ -254,8 +300,9 @@ runtime:
     plan_page_prompts. Route slide rendering, page content, layout, element,
     foreground image, ordinary background, and page-scoped visual changes to
     generate_ppt.
-    Pure palette/color, typography, spacing, whitespace and visual restyling
-    requests on an existing deck go directly to generate_ppt, even deck-wide.
+    Use edit_current_ppt_html when available for exact text replacement, one-element text color,
+    local uploaded picture replacement, and slide insertion. Other palette, typography, spacing,
+    whitespace and visual restyling requests go directly to generate_ppt.
     Font-only requests MUST use ppt_replace_deck_fonts on the existing HTML deck:
     omit pages for the entire deck, pages=[1] for page one, text_scope=titles
     for all titles. For exact custom text use ppt_read_page_html and

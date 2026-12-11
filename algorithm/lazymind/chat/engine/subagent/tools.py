@@ -1619,6 +1619,31 @@ def _resolve_attachment(
     )
 
 
+def _read_ppt_image(filename: str) -> tuple[str, bytes]:
+    """Read a named upload for byte-for-byte picture replacement."""
+    from io import BytesIO
+    from PIL import Image
+    from lazymind.chat.engine.tools.file_resources.resolver import resolve_attachment_path
+
+    path, error = resolve_attachment_path(filename, prefer_newest=True)
+    if error:
+        raise ToolExecutionError(error)
+    try:
+        with open(_materialize_local_path(path), 'rb') as stream:
+            content = stream.read(10 * 1024 * 1024 + 1)
+        if len(content) > 10 * 1024 * 1024:
+            raise ValueError('Image exceeds the 10 MiB attachment limit')
+        with Image.open(BytesIO(content)) as image:
+            mime = {'PNG': 'image/png', 'JPEG': 'image/jpeg', 'GIF': 'image/gif',
+                    'WEBP': 'image/webp'}.get(image.format)
+            if not mime:
+                raise ValueError('Use a PNG, JPEG, GIF or WebP attachment')
+            image.verify()
+    except (OSError, ValueError) as exc:
+        raise ToolExecutionError(f'Could not read the attached image: {exc}') from exc
+    return mime, content
+
+
 @fc_register(host_file='NONE')
 def read_user_attachment(filename: str, turn: Optional[int] = None) -> Dict[str, Any]:
     """Compatibility reader for one user-uploaded attachment.
@@ -1908,6 +1933,7 @@ def edit_presentation(
     template_turn: Optional[int] = None,
     layout_edits: Optional[List[Dict[str, Any]]] = None,
     structure_edits: Optional[List[Dict[str, Any]]] = None,
+    slide_edits: Optional[List[Dict[str, Any]]] = None,
 ) -> Dict[str, Any]:
     """Inspect or directly edit an uploaded PPTX without starting a Workflow.
 
@@ -1988,7 +2014,13 @@ def edit_presentation(
         if len(selected) != 1:
             raise ToolExecutionError('Expected exactly one selected native_pptx revision')
         native_artifact = selected[0]
-        matched = (native_artifact.get('value') or {}).get('path', '')
+        locator = native_artifact.get('value') or {}
+        matched = _materialize_local_path(locator.get('path', ''))
+        if not os.path.isfile(matched):
+            # A revision published by the editor exposes a managed URL instead of a path.
+            url = str(locator.get('url') or '')
+            if url.startswith(('/static-files/', '/api/core/static-files/')):
+                matched = local_path_from_static_file_url(url.removeprefix('/api/core'))
         if action not in ('inspect_content', 'edit_content', 'replace_fonts', 'inspect', 'format_text'):
             raise ToolExecutionError('For the selected native_pptx use content or font editing')
     else:
@@ -2066,9 +2098,9 @@ def edit_presentation(
                                         pages, slot_ids, text_scope, allow_font_download))
                 os.replace(font_output, candidate)
             if not candidate.exists():
-                if not style_edits and not layout_edits and not structure_edits:
+                if not (style_edits or layout_edits or structure_edits or slide_edits):
                     raise ToolExecutionError(
-                        'Provide text_edits, speaker_notes, target_font, style_edits, layout_edits or structure_edits')
+                        'Provide a supported edit before publishing')
             if style_edits is not None:
                 from lazymind.chat.engine.tools.file_resources.pptx_font_edit import edit_style_batch
                 if text_edits and any(isinstance(e, Mapping) and e.get('slot_ids') for e in style_edits):
@@ -2098,6 +2130,14 @@ def edit_presentation(
                 structure_output = Path(temporary) / 'structure.pptx'
                 stats.update(edit_structure(structure_source, structure_output, structure_hash, structure_edits))
                 os.replace(structure_output, candidate)
+            if slide_edits:
+                from lazymind.chat.engine.tools.file_resources.pptx_slide_edit import edit_slides
+                slide_source = candidate if candidate.exists() else Path(effective)
+                slide_hash = (hashlib.sha256(slide_source.read_bytes()).hexdigest()
+                              if candidate.exists() else source_sha256)
+                slide_output = Path(temporary) / 'slides.pptx'
+                stats.update(edit_slides(slide_source, slide_output, slide_hash, slide_edits, _read_ppt_image))
+                os.replace(slide_output, candidate)
             if native_artifact is not None:
                 import base64
                 raw = candidate.read_bytes()
