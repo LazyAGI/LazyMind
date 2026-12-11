@@ -229,7 +229,7 @@ function createDesktopUpdater({ currentVersion, invokeHelper, readLocalState, re
     subscribe(listener) { listeners.add(listener); return () => listeners.delete(listener); },
     consumeStoppedWindowsUpdate(stop, sourceReleaseId) {
       const saved = interrupted;
-      if (!saved?.transactionId || stop?.reason !== "windows_delta_unowned_content" || stop.transactionId !== saved.transactionId
+      if (!saved?.transactionId || !["windows_delta_unowned_content", "windows_update_preflight_failed"].includes(stop?.reason) || stop.transactionId !== saved.transactionId
         || stop.sourceReleaseId !== sourceReleaseId || stop.sourceVersion !== currentVersion
         || stop.targetReleaseId !== saved.releaseId || stop.targetVersion !== saved.nextVersion) return false;
       try { clearDownloadIntent(); } catch { recordFailure = "update_record_write"; }

@@ -4,6 +4,7 @@ import { useTranslation } from 'react-i18next';
 import ReactMarkdown from 'react-markdown';
 import { ChatServiceApi, WorkflowSessionApi } from '@/modules/chat/utils/request';
 import type { ConversationHistoryItem } from '@/api/generated/core-client';
+import { formatAgentQuestionReply } from "../../utils/agentQuestionReply";
 import WorkflowRunPage from '../workflowRun';
 import NewChatPage from '../newChat';
 
@@ -102,7 +103,7 @@ export default function DshConversationHistory({ conversationId, title, resumabl
     {state === 'ready' && nextToken && <Button onClick={() => setRequest({ pageToken: nextToken, pages: 1 })}>{t('chat.fork.older')}</Button>}
     {state === 'ready' && !history.length && <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description={t('chat.dshHistoryEmpty')} />}
     {history.map(turn => <article key={turn.id || turn.seq}>
-      {turn.query && <p className='dsh-conversation-query'>{turn.query}</p>}
+      {turn.query && <p className='dsh-conversation-query'>{formatAgentQuestionReply(turn.query) ?? turn.query}</p>}
       {turn.result && <div className='dsh-conversation-answer'><ReactMarkdown>{turn.result}</ReactMarkdown></div>}
     </article>)}
   </section>;

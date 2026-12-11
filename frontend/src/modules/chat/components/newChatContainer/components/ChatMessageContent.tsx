@@ -12,6 +12,7 @@ import { ChatConversationsResponseFinishReasonEnum } from "@/api/generated/chatb
 import MarkdownViewer from "@/modules/chat/components/MarkdownViewer";
 import { runStatusTitleKey } from "@/modules/chat/components/RunStatusCard";
 import { getCitationSources } from "@/modules/chat/utils/sourceAdapter";
+import { formatAgentQuestionReply } from "@/modules/chat/utils/agentQuestionReply";
 import { stripAskUserReceipt } from "@/modules/chat/utils/message";
 import { getTopicExplainerAnswer } from "@/modules/chat/utils/topicExplainerAnswer";
 import { RoleTypes } from "@/modules/chat/constants/common";
@@ -120,6 +121,7 @@ export default function ChatMessageContent({
   const answer = isExplainerReply ? explainerAnswer : item.display_delta || (paperOutput && !item.model_output && hasThinkingPreviewTags(item.raw_delta)
     ? stripAskUserReceipt(paperOutput.content, Boolean(item.ask_pending))
     : item.delta);
+  const questionReply = item.role === RoleTypes.USER ? formatAgentQuestionReply(answer) : undefined;
   const thinkingKey = uniqueKey || item.history_id || item.id || "default";
   const citeMessageList =
     item.role === RoleTypes.USER ? getCiteMessages(item) : [];
@@ -273,7 +275,7 @@ export default function ChatMessageContent({
         </>
       )}
       <div className="chat-text">
-        {renderMarkdown(answer)}
+        {questionReply ?? renderMarkdown(answer)}
       </div>
       {item.role !== RoleTypes.USER && !isStreaming && !item.fork_read_only && conversationId && (item.history_id || item.id) &&
         <MessageArtifactLinks conversationId={conversationId} historyId={item.history_id || item.id}

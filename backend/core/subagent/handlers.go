@@ -404,6 +404,7 @@ type taskProgressDTO struct {
 }
 
 type stepDTO struct {
+	CreatedAt   *time.Time      `json:"created_at,omitempty"`
 	ExecutionID string          `json:"execution_id,omitempty"`
 	Seq         int             `json:"seq"`
 	Role        string          `json:"role"`
@@ -463,6 +464,9 @@ func toArtifactDTO(a *orm.SubAgentArtifact, workspacePath string) artifactDTO {
 
 func toStepDTO(s *orm.SubAgentStep) stepDTO {
 	dto := toPrivateStepDTO(s)
+	if !s.CreatedAt.IsZero() {
+		dto.CreatedAt = &s.CreatedAt
+	}
 	var content map[string]json.RawMessage
 	if json.Unmarshal(dto.Content, &content) == nil {
 		delete(content, "assistant_message")

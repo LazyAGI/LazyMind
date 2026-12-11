@@ -73,6 +73,7 @@ import ArtifactPanel from "@/modules/chat/components/ArtifactPanel";
 import { collectMessageDeliveries } from "@/modules/chat/components/ArtifactPreview/messageDeliveries";
 import type { ChatMessage } from "@/modules/chat/components/newChatContainer/types";
 import TaskCenter from "@/modules/chat/components/TaskCenter";
+import { useTaskRunScope } from "@/modules/chat/components/TaskCenter/useTaskRunScope";
 import { taskCenterDisplayCount } from "@/modules/chat/components/TaskCenter/taskTimeline";
 import { useTaskCenterStore } from "@/modules/chat/store/taskCenter";
 import type { SubAgentTask } from "@/modules/chat/store/taskCenter";
@@ -424,7 +425,10 @@ const ChatLayout: FC<IChatLayoutProps> = (props) => {
       workflowUI.tab_visibility_ready_material,
       { steps: workflowSession?.steps, projection: workflowSession?.projection },
       workflowUI.hide_skipped_steps,
-    ).length;
+    ).filter(tab => {
+      const stepIds = tab.status_step_ids?.length ? tab.status_step_ids : [tab.step_id ?? tab.id];
+      return stepIds.some(id => !workflowUI.task_presentation?.hidden_steps?.includes(id));
+    }).length;
     return count > 0 ? count : undefined;
   }, [workflowSession?.slots, workflowSession?.steps, workflowSession?.status, workflowSession?.projection, workflowUI]);
   const hasWorkflowSession = workflowSession !== null;
@@ -460,18 +464,10 @@ const ChatLayout: FC<IChatLayoutProps> = (props) => {
   // suitable for the ordinary conversation file list.
   const hasConversationWorkflow = hasWorkflowSession || hasDismissedWorkflow ||
     tasks.some((task) => task.agent_type === "workflow_step");
+  const { runTasks, runSteps } = useTaskRunScope(sessionId, tasks, workflowSession, workflowSession?.steps);
   const taskDisplayCount = useMemo(
-    () => {
-      const count = taskCenterDisplayCount(tasks, workflowSession?.steps, developerModeActive, workflowMilestoneCount);
-      return !developerModeActive && workflowUI?.task_presentation?.grouped ? Math.min(count, 1) : count;
-    },
-    [
-      developerModeActive,
-      tasks,
-      workflowMilestoneCount,
-      workflowSession?.steps,
-      workflowUI?.task_presentation?.grouped,
-    ],
+    () => taskCenterDisplayCount(developerModeActive ? tasks : runTasks, runSteps, developerModeActive, workflowMilestoneCount, workflowUI?.task_presentation?.hidden_steps),
+    [developerModeActive, tasks, runTasks, runSteps, workflowMilestoneCount, workflowUI?.task_presentation?.hidden_steps],
   );
   const hasActiveSideChat = Boolean(sessionId && sideChats[sessionId]);
   const overviewIsTask = isTaskConversation || hasConversationWorkflow;

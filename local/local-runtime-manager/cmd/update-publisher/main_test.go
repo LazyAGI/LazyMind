@@ -116,6 +116,178 @@ func TestV2SignsInitialBaselineAndBlocksAnEdgeWithoutNativeEvidence(t *testing.T
 	}
 }
 
+func TestSignWindowsTrialEdgeFromReleaseMetadata(t *testing.T) {
+	const trialURL = "https://modelscope.cn/datasets/sunjh2222/lazymind-updates/resolve/master/updates/windows-test/trial-1/in-place/branch/policy.json"
+	for _, tc := range []struct {
+		name, url, wantError string
+	}{
+		{name: "verified history"},
+		{name: "historical source can only bridge", wantError: "no direct route"},
+		{name: "missing history", wantError: "requires the signed publication history"},
+		{name: "invalid history signature", wantError: "policy_signature"},
+		{name: "signing key changed", wantError: "signing key changed"},
+		{name: "target catalog changed", wantError: "target component"},
+		{name: "other Windows channel", url: "https://modelscope.cn/datasets/sunjh2222/lazymind-updates/resolve/master/updates/policy.json", wantError: "format evidence"},
+		{name: "ordinary plan", wantError: "format evidence"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			records, p, key := publisherFixture(t)
+			url := trialURL
+			if tc.url != "" {
+				url = tc.url
+			}
+			oldKey, oldKeyID := key, "fixture"
+			var oldPublic ed25519.PublicKey
+			if tc.name == "signing key changed" {
+				var err error
+				oldPublic, oldKey, err = ed25519.GenerateKey(rand.Reader)
+				if err != nil {
+					t.Fatal(err)
+				}
+				oldKeyID = "previous-key"
+			}
+			hash := strings.Repeat("a", 64)
+			profile := "format-v2-" + hash
+			class := update.ComponentSourceClass{Tag: hash, PythonABI: "cp311", BaseFingerprint: hash,
+				Packages: map[string]string{"milvus-lite": "3.0"}}
+			for id, r := range records {
+				r.Config.Platform, r.Config.Arch, r.Config.Mode, r.Config.UpdaterProtocol = "windows", "amd64", "windows-policy", 2
+				r.Config.PolicyURL, r.Config.AllowedOrigins = url, []string{"https://modelscope.cn"}
+				if oldPublic != nil {
+					r.Config.PublicKeys[oldKeyID] = base64.StdEncoding.EncodeToString(oldPublic)
+				}
+				r.Release.Platform, r.Release.Arch, r.Release.UpdaterProtocol, r.Release.MinUpdaterProtocol = "windows", "amd64", 2, 2
+				r.Release.MinimumSystemVersion = "10.0.19045"
+				r.FormatProfile = profile
+				r.ComponentDescriptor = &update.ComponentDescriptor{ID: "rag", Tag: class.Tag, PythonABI: class.PythonABI,
+					BaseFingerprint: class.BaseFingerprint, Packages: class.Packages}
+				r.Release.Package = update.Artifact{URL: "releases/" + id + "/package.exe", SHA256: hash, Size: 10, UnpackedBytes: 100}
+				r.Release.Feed = update.Artifact{URL: "releases/" + id + "/feed.json", SHA256: hash, Size: 10}
+				r.Release.Components = update.Artifact{URL: "releases/" + id + "/components.json", SHA256: hash, Size: 10}
+				if id == "r2" {
+					r.Release.Components.SHA256 = strings.Repeat("d", 64)
+				}
+				r.Release.InstalledManifest = &update.Artifact{URL: "releases/" + id + "/installed-manifest.json", SHA256: hash, Size: 10}
+				records[id] = r
+			}
+			if tc.name != "ordinary plan" {
+				p.WindowsTrialMinimumSourceVersion = "0.0.61"
+			}
+			p.ReleaseIDs = []string{"r2", "r1"}
+			p.Edges[0].DataProfile = profile
+			p.Edges[0].ComponentTransitions = map[string]update.ComponentTransition{"rag": {
+				SourceClasses: []update.ComponentSourceClass{class}, TargetComponentsSHA256: records["r2"].Release.Components.SHA256,
+			}}
+			if tc.name == "target catalog changed" {
+				transition := p.Edges[0].ComponentTransitions["rag"]
+				transition.TargetComponentsSHA256 = strings.Repeat("b", 64)
+				p.Edges[0].ComponentTransitions["rag"] = transition
+			}
+			source := records["r1"]
+			target := records["r2"]
+			target.ComponentDescriptor.Tag = strings.Repeat("c", 64)
+			older := source.Release
+			older.ID, older.Version = "r0", "0.9.0"
+			manifest := *older.InstalledManifest
+			older.InstalledManifest = &manifest
+			for _, artifact := range []*update.Artifact{&older.Package, &older.Feed, &older.Components, older.InstalledManifest} {
+				artifact.URL = strings.Replace(artifact.URL, "/r1/", "/r0/", 1)
+			}
+			olderRecord := source
+			olderRecord.Release = older
+			olderRecord.Config.ReleaseID, olderRecord.Config.Version = older.ID, older.Version
+			if tc.name != "historical source can only bridge" {
+				direct := p.Edges[0]
+				direct.Source = older.ID
+				p.ReleaseIDs = append(p.ReleaseIDs, older.ID)
+				p.Edges = append(p.Edges, direct)
+			}
+			priorEdge := update.Edge{SourceID: older.ID, TargetID: source.Release.ID, MigrationProfile: "format-v2",
+				SourceDataProfiles: []string{profile}, TargetDataProfile: profile,
+				ComponentTransitions: map[string]update.ComponentTransition{"rag": {
+					SourceClasses: []update.ComponentSourceClass{class}, TargetComponentsSHA256: source.Release.Components.SHA256,
+				}}}
+			past := time.Now().UTC().Add(-2 * time.Minute)
+			previous := update.Policy{SchemaVersion: 2, MinUpdaterProtocol: 2, Sequence: 1,
+				TrustDomain: source.Config.TrustDomain, Audience: source.Config.Audience, Channel: source.Config.Channel,
+				IssuedAt: past.Format(time.RFC3339), ExpiresAt: past.Add(time.Hour).Format(time.RFC3339),
+				Releases: []update.Release{older, source.Release}, Edges: []update.Edge{priorEdge}}
+			history, err := update.SignPublication(previous, source.Config, oldKeyID, oldKey, past)
+			if err != nil {
+				t.Fatalf("sign historical fixture: %v", err)
+			}
+			root := t.TempDir()
+			write := func(name string, data []byte) string {
+				t.Helper()
+				file := filepath.Join(root, name)
+				if err := os.MkdirAll(filepath.Dir(file), 0700); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(file, data, 0600); err != nil {
+					t.Fatal(err)
+				}
+				return file
+			}
+			encode := func(value any) []byte {
+				t.Helper()
+				data, err := json.Marshal(value)
+				if err != nil {
+					t.Fatal(err)
+				}
+				return data
+			}
+			if tc.name == "invalid history signature" {
+				var envelope map[string]string
+				if err := json.Unmarshal(history, &envelope); err != nil {
+					t.Fatal(err)
+				}
+				envelope["signature"] = base64.StdEncoding.EncodeToString(make([]byte, ed25519.SignatureSize))
+				history = encode(envelope)
+			}
+			write("records/r1/release.json", encode(source))
+			write("records/r2/release.json", encode(target))
+			if tc.name != "historical source can only bridge" {
+				write("records/r0/release.json", encode(olderRecord))
+			}
+			keyDER, err := x509.MarshalPKCS8PrivateKey(key)
+			if err != nil {
+				t.Fatal(err)
+			}
+			p.Sequence = previous.Sequence + 1
+			output := filepath.Join(root, "policy.json")
+			args := []string{"sign", "--records", filepath.Join(root, "records"), "--plan", write("plan.json", encode(p)),
+				"--key-id", "fixture", "--key-file", write("key.pem", pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: keyDER})),
+				"--output", output, "--config-output", filepath.Join(root, "config.json")}
+			if tc.name != "missing history" {
+				args = append(args, "--previous-envelope", write("previous.json", history))
+			}
+			err = run(args)
+			if tc.wantError != "" {
+				if err == nil || !strings.Contains(err.Error(), tc.wantError) {
+					t.Fatalf("expected rejection containing %q, got %v", tc.wantError, err)
+				}
+				if _, err := os.Stat(output); !os.IsNotExist(err) {
+					t.Fatalf("rejected plan wrote a policy: %v", err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("sign Windows trial policy from verified release metadata: %v", err)
+			}
+			raw, err := os.ReadFile(output)
+			if err != nil {
+				t.Fatal(err)
+			}
+			policy, err := update.ValidatePublication(raw, source.Config, time.Now().UTC())
+			if err != nil || policy.Sequence != previous.Sequence+1 || len(policy.Releases) != 3 || len(policy.Edges) != 3 ||
+				!reflect.DeepEqual(policy.Edges[0], priorEdge) || policy.Edges[1].SourceID != "r1" || policy.Edges[1].TargetID != "r2" ||
+				policy.Edges[2].SourceID != "r0" || policy.Edges[2].TargetID != "r2" {
+				t.Fatalf("signed policy did not preserve history and add the new edge: %+v, %v", policy, err)
+			}
+		})
+	}
+}
+
 func TestSignCommandExtendsVerifiedV2Publication(t *testing.T) {
 	records, next, key := publisherFixture(t)
 	hash := strings.Repeat("a", 64)

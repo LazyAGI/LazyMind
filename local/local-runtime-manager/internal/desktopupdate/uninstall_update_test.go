@@ -71,7 +71,7 @@ func TestWindowsUninstallPurgeArchivesStoppedActivatedTransaction(t *testing.T) 
 	err = withWindowsUninstallPurge(t.Context(), f.root, f.installation, f.runtimeRoot, func(context.Context) (string, error) {
 		t.Error("verified installation must not require a reboot")
 		return "", errors.New("unexpected boot lookup")
-	}, func() error {
+	}, false, func() error {
 		purged = true
 		assertUninstallRecordBytes(t, f.filename, want)
 		if _, err := os.Stat(uninstallArchivePath(f)); !os.IsNotExist(err) {
@@ -166,7 +166,7 @@ func TestWindowsUninstallPurgePreservesUnconfirmedTransactions(t *testing.T) {
 				}
 			}
 			purged := false
-			err := withWindowsUninstallPurge(t.Context(), f.root, installation, data, func(context.Context) (string, error) { return boot, nil }, func() error {
+			err := withWindowsUninstallPurge(t.Context(), f.root, installation, data, func(context.Context) (string, error) { return boot, nil }, false, func() error {
 				purged = true
 				return purgeErr
 			})
@@ -193,7 +193,7 @@ func TestWindowsUninstallPurgePreservesUnconfirmedTransactions(t *testing.T) {
 func TestWindowsUninstallPurgeDoesNotNeedUpdaterStateOnACleanMachine(t *testing.T) {
 	f, _ := newWindowsUninstallFixture(t)
 	called := false
-	if err := withWindowsUninstallPurge(t.Context(), f.root, f.installation, f.runtimeRoot, nil, func() error {
+	if err := withWindowsUninstallPurge(t.Context(), f.root, f.installation, f.runtimeRoot, nil, false, func() error {
 		called = true
 		return nil
 	}); err != nil || !called {
@@ -201,6 +201,53 @@ func TestWindowsUninstallPurgeDoesNotNeedUpdaterStateOnACleanMachine(t *testing.
 	}
 	if _, err := os.Stat(f.filename); !os.IsNotExist(err) {
 		t.Fatalf("cleanup created an active transaction: %v", err)
+	}
+}
+
+func TestWindowsStandaloneUninstallGuardsSameBootRepairBeforeRemoval(t *testing.T) {
+	for _, witness := range []string{"prepared", "switching", "foreign"} {
+		t.Run(witness, func(t *testing.T) {
+			f, record := newWindowsUninstallFixture(t)
+			record.Phase, record.WindowsInstallVerified = "repair", false
+			record.PackagePath = filepath.Join(f.root, record.PackageSHA256+".guarded.exe")
+			live, err := CurrentProcessIdentity()
+			if err != nil {
+				t.Fatal(err)
+			}
+			record.HandoffActor = &ProcessIdentity{PID: live.PID, StartID: live.StartID + 1}
+			writeWindowsUninstallFixture(t, f, record)
+			marker := record.TransactionID + " " + witness
+			if witness == "foreign" {
+				marker = strings.Repeat("f", 32) + " prepared"
+			}
+			if err := atomicWrite(windowsDeltaSwitchPath(f.root), []byte(marker)); err != nil {
+				t.Fatal(err)
+			}
+			removed := false
+			err = withWindowsUninstallPurge(t.Context(), f.root, f.installation, f.runtimeRoot, func(context.Context) (string, error) {
+				return record.BootID, nil
+			}, true, func() error {
+				removed = true
+				ctx, cancel := context.WithTimeout(t.Context(), 100*time.Millisecond)
+				defer cancel()
+				lock, err := nativeStateLock(ctx, f.root)
+				if err == nil {
+					releaseLock(lock)
+					t.Fatal("recovery acquired the state lock during removal")
+				}
+				return nil
+			})
+			if witness == "prepared" {
+				if err != nil || !removed {
+					t.Fatalf("verified pre-dispatch failure should permit uninstall: %v", err)
+				}
+				if active, err := ReadNativeRecord(f.root); err != nil || active != nil {
+					t.Fatalf("a waiting recovery worker could still claim the old record: %+v, %v", active, err)
+				}
+			} else if ErrorCode(err) != "handoff_restart_required" || removed {
+				t.Fatalf("ambiguous installer state must be blocked before removal: %v", err)
+			}
+		})
 	}
 }
 
@@ -214,7 +261,7 @@ func TestWindowsUninstallPurgeKeepsRecordWhenAnotherWriterHoldsStateLock(t *test
 	defer releaseLock(lock)
 	ctx, cancel := context.WithTimeout(t.Context(), 100*time.Millisecond)
 	defer cancel()
-	if err := withWindowsUninstallPurge(ctx, f.root, f.installation, f.runtimeRoot, nil, func() error {
+	if err := withWindowsUninstallPurge(ctx, f.root, f.installation, f.runtimeRoot, nil, false, func() error {
 		t.Error("cleanup ran with a concurrent state writer")
 		return nil
 	}); err == nil {
@@ -252,7 +299,7 @@ func TestWindowsUninstallPurgeReadsTheRecordAfterTakingStateLock(t *testing.T) {
 	purged := make(chan struct{}, 1)
 	done := make(chan error, 1)
 	go func() {
-		done <- withWindowsUninstallPurge(observed, f.root, f.installation, f.runtimeRoot, nil, func() error {
+		done <- withWindowsUninstallPurge(observed, f.root, f.installation, f.runtimeRoot, nil, false, func() error {
 			purged <- struct{}{}
 			return nil
 		})
@@ -297,7 +344,7 @@ func TestWindowsUninstallPurgeRefusesAliasedTransactionDirectory(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = os.Remove(alias) })
-	if err := withWindowsUninstallPurge(t.Context(), updater, f.installation, f.runtimeRoot, nil, func() error {
+	if err := withWindowsUninstallPurge(t.Context(), updater, f.installation, f.runtimeRoot, nil, false, func() error {
 		t.Error("cleanup followed an aliased state directory")
 		return nil
 	}); err == nil {
@@ -329,7 +376,7 @@ func TestWindowsUninstallPurgeRefusesWriterWithoutActiveRecord(t *testing.T) {
 				raw = writeWindowsUninstallFixture(t, f, r)
 			}
 			purged := false
-			if err := withWindowsUninstallPurge(t.Context(), f.root, installation, data, nil, func() error {
+			if err := withWindowsUninstallPurge(t.Context(), f.root, installation, data, nil, false, func() error {
 				purged = true
 				return nil
 			}); err == nil || purged {
@@ -347,7 +394,7 @@ func TestWindowsUninstallPurgeRefusesWriterWithoutActiveRecord(t *testing.T) {
 func TestWindowsUninstallPurgeKeepsFenceAfterCleanupProcessExits(t *testing.T) {
 	if os.Getenv("LAZYMIND_UNINSTALL_FIXTURE_EXIT") == "1" {
 		_ = withWindowsUninstallPurge(t.Context(), os.Getenv("LAZYMIND_UNINSTALL_FIXTURE_UPDATER"),
-			os.Getenv("LAZYMIND_UNINSTALL_FIXTURE_INSTALL"), os.Getenv("LAZYMIND_UNINSTALL_FIXTURE_DATA"), nil, func() error {
+			os.Getenv("LAZYMIND_UNINSTALL_FIXTURE_INSTALL"), os.Getenv("LAZYMIND_UNINSTALL_FIXTURE_DATA"), nil, false, func() error {
 				os.Exit(73)
 				return nil
 			})
@@ -367,7 +414,7 @@ func TestWindowsUninstallPurgeKeepsFenceAfterCleanupProcessExits(t *testing.T) {
 	if _, err := os.Stat(uninstallArchivePath(f)); !os.IsNotExist(err) {
 		t.Fatalf("the interrupted cleanup left a completed archive: %v", err)
 	}
-	if err := withWindowsUninstallPurge(t.Context(), f.root, f.installation, f.runtimeRoot, nil, func() error { return nil }); err != nil {
+	if err := withWindowsUninstallPurge(t.Context(), f.root, f.installation, f.runtimeRoot, nil, false, func() error { return nil }); err != nil {
 		t.Fatalf("retry cleanup after process exit: %v", err)
 	}
 	assertUninstallRecordBytes(t, uninstallArchivePath(f), want)

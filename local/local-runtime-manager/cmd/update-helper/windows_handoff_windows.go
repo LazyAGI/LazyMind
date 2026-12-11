@@ -57,6 +57,13 @@ func windowsHandoffError(code string, err error) error {
 }
 
 func checkWindowsInstallDestination(root, installation string) error {
+	app, installedStorage, err := desktopupdate.WindowsUpdateApp(root, installation)
+	if err != nil {
+		return err
+	}
+	if installedStorage {
+		return nil
+	}
 	location, err := readWindowsPolicyInstallLocation()
 	if err != nil {
 		return windowsHandoffError("native_install_location_mismatch", err)
@@ -69,11 +76,8 @@ func checkWindowsInstallDestination(root, installation string) error {
 		}
 		location = filepath.Join(programs, "LazyMind")
 	}
-	// The existing NSIS maintenance helper only permits the per-user LazyMind
-	// program directory. Check it as well as NSIS's actual selected directory.
-	app := filepath.Join(defaultPrograms, "LazyMind")
-	if !filepath.IsAbs(location) || !strings.EqualFold(filepath.Clean(location), app) ||
-		!strings.EqualFold(installation, filepath.Join(app, "resources", "runtime")) {
+	// The legacy layout still has to match NSIS's selected directory.
+	if !filepath.IsAbs(location) || !strings.EqualFold(filepath.Clean(location), app) {
 		return windowsHandoffError("native_install_location_mismatch", nil)
 	}
 	return nil
@@ -403,11 +407,12 @@ func launchWindowsHandoffTarget(executable string) error {
 	return nil
 }
 
-func installWindowsDelta(ctx context.Context, root string, c desktopupdate.Config, record *desktopupdate.NativeRecord, actor desktopupdate.ProcessIdentity, resume bool) error {
+func installWindowsDelta(ctx context.Context, root string, c desktopupdate.Config, record *desktopupdate.NativeRecord, actor desktopupdate.ProcessIdentity, resume bool) (result error) {
+	defer func() { desktopupdate.RecordWindowsInstallDiagnostic(root, record, resume, result) }()
 	if err := checkWindowsInstallDestination(root, record.InstallationRoot); err != nil {
 		return err
 	}
-	var register, startInstaller func() error
+	var startInstaller func() error
 	var command *exec.Cmd
 	if strings.HasSuffix(record.PackagePath, ".guarded.exe") {
 		command = exec.Command(record.PackagePath, "--updated", "/S", "--simple-install", "/currentuser")
@@ -419,14 +424,6 @@ func installWindowsDelta(ctx context.Context, root string, c desktopupdate.Confi
 			}
 			return command.Start()
 		}
-	} else {
-		app := filepath.Dir(filepath.Dir(record.InstallationRoot))
-		writeVersion, closeKey, err := desktopupdate.WindowsDeltaRegistration(app, record.SourceVersion, record.TargetVersion)
-		if err != nil {
-			return windowsHandoffError("native_install_registration", err)
-		}
-		defer closeKey()
-		register = writeVersion
 	}
 	measureSource := func() (desktopupdate.LocalState, error) {
 		var state desktopupdate.LocalState
@@ -435,19 +432,32 @@ func installWindowsDelta(ctx context.Context, root string, c desktopupdate.Confi
 		command.Dir = filepath.Dir(exe)
 		command.SysProcAttr = &syscall.SysProcAttr{HideWindow: true}
 		raw, err := command.Output()
-		if err != nil || len(raw) > desktopupdate.MaxEnvelopeBytes {
-			return state, windowsHandoffError("update_storage_mismatch", err)
+		if err != nil {
+			return state, windowsHandoffError("update_storage_mismatch", windowsSourceStateFailure(err))
 		}
-		if err := json.Unmarshal(raw, &state); err != nil {
-			return state, windowsHandoffError("update_storage_mismatch", err)
+		if len(raw) > desktopupdate.MaxEnvelopeBytes || json.Unmarshal(raw, &state) != nil {
+			return state, windowsHandoffError("update_storage_mismatch", windowsHandoffError("source_state_invalid_output", nil))
 		}
 		return state, nil
 	}
-	if err := desktopupdate.ApplyWindowsDelta(ctx, root, c, record, actor, resume, register, measureSource, launchWindowsHandoffTarget, startInstaller); err != nil {
+	if err := desktopupdate.ApplyWindowsDelta(ctx, root, c, record, actor, resume, measureSource, launchWindowsHandoffTarget, startInstaller); err != nil {
 		return err
 	}
 	if command != nil {
 		return waitForWindowsHandoffCommand(ctx, root, record, actor, command)
 	}
 	return nil
+}
+
+func windowsSourceStateFailure(err error) error {
+	var exit *exec.ExitError
+	if !errors.As(err, &exit) {
+		return windowsHandoffError("source_state_start", err)
+	}
+	switch code := strings.TrimSpace(string(exit.Stderr)); code {
+	case "runtime_owner_mismatch", "update_storage_mismatch", "update_transaction_conflict", "unsupported_storage", "data_unknown", "component_state_unknown":
+		return windowsHandoffError(code, err)
+	default:
+		return windowsHandoffError("source_state_exit", err)
+	}
 }

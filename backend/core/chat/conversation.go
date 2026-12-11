@@ -2712,9 +2712,10 @@ func ListConversations(w http.ResponseWriter, r *http.Request) {
 		// This path is hit when the frontend selects both "普通对话" and "Task 对话".
 	}
 	if r.URL.Query().Get("selection_snapshot") == "true" {
-		listConversationSelection(w, r, q, userID)
+		listConversationSelection(w, r, db, q, userID)
 		return
 	}
+	q = preferCodexWorkflowHistory(db, q, userID)
 	var total int64
 	q.Count(&total)
 	var list []orm.Conversation
