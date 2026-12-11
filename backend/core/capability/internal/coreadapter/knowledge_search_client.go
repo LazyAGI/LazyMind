@@ -97,7 +97,11 @@ func (c *HTTPKnowledgeSearchBackendClient) Search(ctx context.Context, input Kno
 				Code string `json:"code"`
 			} `json:"detail"`
 		}
-		if json.Unmarshal(body, &dependency) == nil && dependency.Detail.Code == "CAPABILITY_REQUIRED" {
+		// Only known codes cross the boundary; backend messages can contain secrets.
+		if json.Unmarshal(body, &dependency) == nil && dependency.Detail.Code == embeddingNotReadyReason {
+			return KnowledgeSearchBackendResponse{}, embeddingNotReadyError("knowledge.search.client", "algorithm_runtime_unavailable")
+		}
+		if dependency.Detail.Code == "CAPABILITY_REQUIRED" {
 			return KnowledgeSearchBackendResponse{}, &capability.Error{
 				Code: capability.Unavailable, Operation: "knowledge.search.client",
 				Message: "知识库检索需要可用的文本向量模型，请在设置中的默认模型配置补全服务来源后重试。",

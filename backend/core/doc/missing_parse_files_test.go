@@ -67,7 +67,7 @@ func TestMissingFileDiagnosticHidesPlatformPaths(t *testing.T) {
 }
 
 func TestMissingFileProcessingDiagnosticCode(t *testing.T) {
-	diagnostic := processingDiagnostic(orm.DocumentProcessingState{}, orm.Task{ID: "task"}, "FAILED", "", `[WinError 3] missing: 'C:\private\paper.pdf'`)
+	diagnostic := processingDiagnostic(orm.DocumentProcessingState{}, orm.Task{ID: "task"}, ProcessingLevelParsed, "FAILED", "", `[WinError 3] missing: 'C:\private\paper.pdf'`)
 	if diagnostic == nil || diagnostic.Code != "FILE_NOT_FOUND" || diagnostic.TaskID != "task" || strings.Contains(diagnostic.Message, "private") {
 		t.Fatalf("diagnostic: %+v", diagnostic)
 	}

@@ -4,11 +4,10 @@ from dataclasses import dataclass
 from typing import Any, Dict, List, Optional
 from urllib.parse import urlparse
 
-import lazyllm
-from lazyllm.common.globals import init_session
-
-from lazymind.model_config import inject_model_config, is_model_role_available
+from lazymind.chat.request_scope import request_configuration_scope
 from lazymind.common.optional_components import ComponentRequiredError, require_component
+from lazymind.config import EMBED_MAIN
+from lazymind.model_config import is_model_role_available
 
 _DEFAULT_RETRIEVER_TOPK = 20
 _DEFAULT_RERANK_TOPK = 20
@@ -72,40 +71,37 @@ def search(user_id: str, query: str, kb_ids: List[str], top_k: int,
     if top_k > 50:
         top_k = 50
 
-    init_session()
     try:
         require_component('rag')
-        inject_model_config(llm_config)
-        if not is_model_role_available('embed_main'):
-            raise KnowledgeSearchError(
-                'CAPABILITY_REQUIRED',
-                '向量检索需要默认向量模型。请前往设置中的默认模型配置；原文件、解析和阅读不受影响。',
+        with request_configuration_scope(model_config=llm_config):
+            if not is_model_role_available(EMBED_MAIN):
+                raise KnowledgeSearchError(
+                    'CAPABILITY_REQUIRED',
+                    '向量检索需要默认向量模型。请前往设置中的默认模型配置；原文件、解析和阅读不受影响。',
+                )
+            retrievers, reranker, image_retriever = _ensure_kb_search_runtime()
+            raw = search_kb(
+                {
+                    'query': query,
+                    'filters': {'kb_id': kb_ids},
+                    'user_id': user_id,
+                    'llm_config': llm_config or {},
+                },
+                retrievers=retrievers,
+                reranker=reranker,
+                image_retriever=image_retriever,
+                retriever_topk=max(_DEFAULT_RETRIEVER_TOPK, top_k),
+                rerank_topk=max(_DEFAULT_RERANK_TOPK, top_k),
+                k_max=top_k,
+                image_topk=_DEFAULT_IMAGE_TOPK,
             )
-        retrievers, reranker, image_retriever = _ensure_kb_search_runtime()
-        raw = search_kb(
-            {
-                'query': query,
-                'filters': {'kb_id': kb_ids},
-                'user_id': user_id,
-                'llm_config': llm_config or {},
-            },
-            retrievers=retrievers,
-            reranker=reranker,
-            image_retriever=image_retriever,
-            retriever_topk=max(_DEFAULT_RETRIEVER_TOPK, top_k),
-            rerank_topk=max(_DEFAULT_RERANK_TOPK, top_k),
-            k_max=top_k,
-            image_topk=_DEFAULT_IMAGE_TOPK,
-        )
-        return _hits_from_serialized(_serialize_kb_result(raw), kb_ids, top_k)
+            return _hits_from_serialized(_serialize_kb_result(raw), kb_ids, top_k)
     except ComponentRequiredError as exc:
         raise KnowledgeSearchError(exc.code, str(exc), exc) from exc
     except KnowledgeSearchError:
         raise
     except Exception as exc:
         raise KnowledgeSearchError('BACKEND_UNAVAILABLE', 'knowledge search backend unavailable', exc) from exc
-    finally:
-        lazyllm.globals.clear()
 
 
 def _hits_from_serialized(serialized: Any, allowed_kb_ids: List[str], limit: int) -> List[KnowledgeSearchHit]:

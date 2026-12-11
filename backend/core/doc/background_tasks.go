@@ -144,7 +144,7 @@ func ListProcessingTasks(w http.ResponseWriter, r *http.Request) {
 				if task.LazyllmTaskID == "" {
 					detail[1] = ext.ErrorMessage
 				}
-				if d := processingDiagnostic(state, task, "FAILED", detail[0], detail[1]); d != nil {
+				if d := processingDiagnostic(state, task, level, "FAILED", detail[0], detail[1]); d != nil {
 					item.Error = d.Message
 				}
 			}
