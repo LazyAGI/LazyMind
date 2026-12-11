@@ -4,9 +4,9 @@ import JSZip from '@progress/jszip-esm';
 import { encodeWorkflowLogSource } from './workflowLogManifest';
 import { useWorkflowLogExport } from './useWorkflowLogExport';
 
-function WorkflowLogExportButton({ runId }: { runId: string }) {
+function WorkflowLogExportButton({ runId, includeConversation = false }: { runId: string; includeConversation?: boolean }) {
   const { busy, exportLogs } = useWorkflowLogExport(runId);
-  return <button aria-busy={busy} onClick={() => void exportLogs()}>Export logs</button>;
+  return <button aria-busy={busy} onClick={() => void exportLogs(includeConversation)}>Export logs</button>;
 }
 
 const mocks = vi.hoisted(() => ({
@@ -122,9 +122,31 @@ it.each([true, false])('records source coverage in the ZIP (host available: %s)'
 });
 
 it('keeps recent rows and records the actual UTF-8 truncation', () => {
-  const oversized = { time: '2026-11-26T01:00:00Z', event: '旧'.repeat(400_000) };
+  const oversized = { time: '2026-11-26T01:00:00Z', event: '旧'.repeat(400_000), step_id: 'draft', status: 'failed' };
   const recent = { time: '2026-11-26T01:00:01Z', event: 'tool.result' };
   const { content, report } = encodeWorkflowLogSource('external-agent.jsonl', [oversized, recent]);
   expect(content).toBe(JSON.stringify(recent) + '\n');
   expect(report).toMatchObject({ record_count: 1, available_record_count: 2, truncated: true, reason: 'byte_limit' });
+  expect(report.stages).toContainEqual({ step: 'draft', available: 1, exported: 0, failed: 1 });
+});
+
+it.each([false, true])('keeps conversation text out of operational logs (opt-in: %s)', async includeConversation => {
+  const time = '2026-11-26T01:00:00Z';
+  mocks.read.mockResolvedValue({ data: { result: {
+    run_id: 'run', cutoff: time, correlation_version: 1, host_required: true, host_provider: 'codex',
+    host_grant: 'grant', scheduling: [{ time, event: 'workflow.started' }], agent: [],
+    conversation_status: 'exported', conversation: [{ time, event: 'conversation.user', text: 'native text' }],
+  } } });
+  mocks.host.mockResolvedValue({ run_id: 'run', entries: [
+    { time, event: 'tool.result', tool: 'search' }, { time, event: 'conversation.assistant', text: 'external text' },
+  ] });
+  render(<WorkflowLogExportButton runId="run" includeConversation={includeConversation} />);
+  fireEvent.click(screen.getByRole('button'));
+  await waitFor(() => expect(mocks.download).toHaveBeenCalledTimes(1));
+  expect(mocks.read.mock.calls[0][3]).toBe(includeConversation);
+  const archive = await new JSZip().loadAsync(mocks.download.mock.calls[0][0].blob);
+  expect(await archive.file('timeline.jsonl')?.async('string')).not.toContain('conversation.');
+  expect(await archive.file('external-agent.jsonl')?.async('string')).not.toContain('external text');
+  expect(Boolean(archive.file('lazymind-conversation.jsonl'))).toBe(includeConversation);
+  expect(Boolean(archive.file('external-conversation.jsonl'))).toBe(includeConversation);
 });

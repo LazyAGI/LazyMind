@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/url"
 	"regexp"
+	"strings"
 	"time"
 
 	"lazymind/agentconnector/internal/coreapi"
@@ -14,12 +15,13 @@ import (
 )
 
 type workflowLogRead struct {
-	ID              string `json:"id"`
-	RunID           string `json:"run_id"`
-	DriverID        string `json:"driver_session_id"`
-	CutoffMS        int64  `json:"cutoff_ms"`
-	ResultsCutoffMS int64  `json:"results_cutoff_ms"`
-	StartedMS       int64  `json:"started_ms"`
+	ID                  string `json:"id"`
+	RunID               string `json:"run_id"`
+	DriverID            string `json:"driver_session_id"`
+	CutoffMS            int64  `json:"cutoff_ms"`
+	ResultsCutoffMS     int64  `json:"results_cutoff_ms"`
+	StartedMS           int64  `json:"started_ms"`
+	IncludeConversation bool   `json:"include_conversation,omitempty"`
 }
 
 type workflowHostLog struct {
@@ -33,6 +35,10 @@ type workflowHostLog struct {
 	AttemptID    string    `json:"attempt_id,omitempty"`
 	ErrorCode    string    `json:"error_code,omitempty"`
 	ErrorSummary string    `json:"error_summary,omitempty"`
+	ErrorDetail  string    `json:"error_detail,omitempty"`
+	ErrorStack   string    `json:"error_stack,omitempty"`
+	Text         string    `json:"text,omitempty"`
+	OmittedCount int       `json:"omitted_count,omitempty"`
 }
 
 type pendingWorkflowLog struct {
@@ -43,12 +49,13 @@ type pendingWorkflowLog struct {
 }
 
 type workflowLogBinding struct {
-	Connector     string `json:"connector_id"`
-	Provider      string `json:"provider"`
-	Driver        string `json:"driver_session_id"`
-	Cutoff        int64  `json:"cutoff_ms"`
-	ResultsCutoff int64  `json:"results_cutoff_ms"`
-	Started       int64  `json:"started_ms"`
+	Connector           string `json:"connector_id"`
+	Provider            string `json:"provider"`
+	Driver              string `json:"driver_session_id"`
+	Cutoff              int64  `json:"cutoff_ms"`
+	ResultsCutoff       int64  `json:"results_cutoff_ms"`
+	Started             int64  `json:"started_ms"`
+	IncludeConversation bool   `json:"include_conversation"`
 }
 
 func (s *Server) handleWorkflowLogs(w http.ResponseWriter, r *http.Request) {
@@ -91,7 +98,8 @@ func (s *Server) handleWorkflowLogs(w http.ResponseWriter, r *http.Request) {
 	}
 
 	read := workflowLogRead{ID: rand.Text(), RunID: runID, DriverID: binding.Driver, CutoffMS: binding.Cutoff,
-		ResultsCutoffMS: max(binding.ResultsCutoff, binding.Cutoff), StartedMS: binding.Started}
+		ResultsCutoffMS: max(binding.ResultsCutoff, binding.Cutoff), StartedMS: binding.Started,
+		IncludeConversation: binding.IncludeConversation}
 	finish := func(entries []workflowHostLog) {
 		if entries == nil {
 			writeJSON(w, http.StatusBadGateway, map[string]string{"code": "LOG_HOST_UNAVAILABLE"})
@@ -174,6 +182,18 @@ func (s *Server) handleWorkflowLogResult(w http.ResponseWriter, r *http.Request)
 	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 }
 
+var privateHostLogText = regexp.MustCompile(`(?im)(?:^.*(?:authorization|cookie|api[-_ ]?key|(?:access|refresh|session)[-_ ]?token|password|client[-_ ]?secret|credential)["']?\s*[:=].*$)|(?:\bBearer\s+\S+)|(?:\b(?:sk-|gh[pousr]_|github_pat_|xox[baprs]-)\w[\w.-]*)|(?:[a-z][a-z0-9+.-]*://[^\s/@]+:[^\s/@]+@[^\s]+)|(?:https?://[^\s?#]+\?[^\s#]+)|(?:-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z ]*PRIVATE KEY-----|$))`)
+
+func safeHostLogText(text string, limit int) string {
+	text = strings.TrimSpace(privateHostLogText.ReplaceAllString(text, "[REDACTED]"))
+	for i := range text {
+		if i >= limit {
+			return text[:i] + "…"
+		}
+	}
+	return text
+}
+
 func filterWorkflowHostLogs(read workflowLogRead, entries []workflowHostLog) []workflowHostLog {
 	valid := make([]workflowHostLog, 0, len(entries))
 	for _, entry := range entries {
@@ -185,7 +205,22 @@ func filterWorkflowHostLogs(read workflowLogRead, entries []workflowHostLog) []w
 			continue
 		}
 		switch entry.Event {
+		case "export.truncated", "conversation.truncated":
+			if entry.OmittedCount > 0 && (entry.Event == "export.truncated" || read.IncludeConversation) {
+				valid = append(valid, workflowHostLog{Time: entry.Time, Event: entry.Event, OmittedCount: entry.OmittedCount})
+			}
+			continue
 		case "agent.turn", "tool.call", "tool.result":
+			entry.Text = ""
+		case "conversation.user", "conversation.assistant":
+			if !read.IncludeConversation || at > read.CutoffMS {
+				continue
+			}
+			entry.Text = safeHostLogText(entry.Text, 8192)
+			if entry.Text == "" {
+				continue
+			}
+			entry.Tool, entry.Status, entry.DurationMS, entry.AttemptID = "", "", nil, ""
 		default:
 			continue
 		}
@@ -210,8 +245,13 @@ func filterWorkflowHostLogs(read workflowLogRead, entries []workflowHostLog) []w
 			entry.DurationMS = nil
 		}
 		entry.ErrorCode, entry.ErrorSummary = "", ""
+		entry.OmittedCount = 0
 		if entry.Status == "failed" {
 			entry.ErrorCode, entry.ErrorSummary = "HOST_EXECUTION_FAILED", "Host reported an execution error"
+			entry.ErrorDetail = safeHostLogText(entry.ErrorDetail, 2048)
+			entry.ErrorStack = safeHostLogText(entry.ErrorStack, 8192)
+		} else {
+			entry.ErrorDetail, entry.ErrorStack = "", ""
 		}
 		valid = append(valid, entry)
 	}

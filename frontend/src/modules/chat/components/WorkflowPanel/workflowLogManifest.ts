@@ -1,26 +1,38 @@
 import type { LogRecord } from '@/modules/chat/utils/request';
 
-const maxSourceBytes = 1024 * 1024;
+export const maxWorkflowLogArchiveBytes = 4 * 1024 * 1024;
+const maxSourceBytes = 256 * 1024;
 
 export interface WorkflowLogSourceReport {
   file: string;
-  status: 'exported' | 'empty' | 'unavailable';
+  status: 'exported' | 'partial' | 'empty' | 'unavailable';
   record_count: number;
   available_record_count: number | null;
   truncated: boolean;
+  host_omitted_record_count?: number;
   reason?: string;
+  stages?: { step: string; available: number; exported: number; failed: number }[];
 }
 
-export function encodeWorkflowLogSource(file: string, records: LogRecord[]) {
+export function encodeWorkflowLogSource(file: string, records: LogRecord[], stageFor?: (row: LogRecord) => string | undefined) {
   const ordered = [...records].sort((a, b) => Date.parse(a.time) - Date.parse(b.time));
   const encoder = new TextEncoder();
   const lines: string[] = [];
+  const stages = new Map<string, { step: string; available: number; exported: number; failed: number }>();
   let bytes = 0;
   for (let index = ordered.length - 1; index >= 0; index--) {
-    const line = JSON.stringify(ordered[index]) + '\n';
+    const row = ordered[index] as LogRecord & { step_id?: string; status?: string };
+    let step = stageFor?.(row) ?? row.step_id ?? 'unresolved';
+    if (!stages.has(step) && stages.size >= 128) step = 'other';
+    const stage = stages.get(step) ?? { step, available: 0, exported: 0, failed: 0 };
+    stages.set(step, stage);
+    stage.available++;
+    if (row.status === 'failed') stage.failed++;
+    const line = JSON.stringify(row) + '\n';
     const size = encoder.encode(line).byteLength;
     if (bytes + size > maxSourceBytes) continue;
     bytes += size;
+    stage.exported++;
     lines.push(line);
   }
   const truncated = lines.length < records.length;
@@ -30,6 +42,7 @@ export function encodeWorkflowLogSource(file: string, records: LogRecord[]) {
     record_count: lines.length,
     available_record_count: records.length,
     truncated,
+    ...(truncated ? { stages: [...stages.values()] } : {}),
     ...(truncated ? { reason: 'byte_limit' } : records.length ? {} : { reason: 'no_records' }),
   };
   return { content: lines.reverse().join(''), report };

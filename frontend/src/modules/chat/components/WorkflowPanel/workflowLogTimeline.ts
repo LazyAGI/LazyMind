@@ -1,5 +1,6 @@
 import type JSZip from '@progress/jszip-esm';
 import type { LogRecord, WorkflowRunLogExport } from '@/modules/chat/utils/request';
+import { encodeWorkflowLogSource } from './workflowLogManifest';
 
 type CorrelatableLog = LogRecord & { attempt_id?: string; step_id?: string; task_id?: string };
 
@@ -38,5 +39,7 @@ export async function addWorkflowLogTimeline(zip: JSZip, run: WorkflowRunLogExpo
     host_provider: run.host_provider ?? null,
     attempts: [...attempts.values()],
   }, null, 2) + '\n');
-  zip.file('timeline.jsonl', timeline.map(row => JSON.stringify(row)).join('\n') + '\n');
+  const { content, report } = encodeWorkflowLogSource('timeline.jsonl', timeline);
+  zip.file('timeline.jsonl', content);
+  return report;
 }

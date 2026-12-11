@@ -7,7 +7,7 @@ import { AgentAppsAuth } from '@/components/auth';
 import { assistantBridgeJSON, AssistantBridgeRequestError } from '@/runtime/assistantSession';
 import { downloadWorkflowFile, readEmbeddedWorkflowHostLogs, WorkflowDownloadCancelled } from '@/modules/chat/utils/workflowDownload';
 import { WorkflowSessionApi, type LogRecord } from '@/modules/chat/utils/request';
-import { encodeWorkflowLogSource, unavailableWorkflowLogSource, type WorkflowLogSourceReport } from './workflowLogManifest';
+import { encodeWorkflowLogSource, maxWorkflowLogArchiveBytes, unavailableWorkflowLogSource, type WorkflowLogSourceReport } from './workflowLogManifest';
 
 export function useWorkflowLogExport(runId: string) {
   const { t } = useTranslation();
@@ -21,7 +21,7 @@ export function useWorkflowLogExport(runId: string) {
     };
   }, [runId]);
 
-  async function exportLogs() {
+  async function exportLogs(includeConversation = false) {
     if (pending.current) return;
     const identity = AgentAppsAuth.getSessionIdentity();
     const request = new AbortController();
@@ -31,26 +31,50 @@ export function useWorkflowLogExport(runId: string) {
     const current = () => !request.signal.aborted && identity === AgentAppsAuth.getSessionIdentity();
     const missing: string[] = [];
     try {
-      const response = await WorkflowSessionApi().getRunLogs(runId, cutoff, { signal: request.signal });
+      const response = await WorkflowSessionApi().getRunLogs(runId, cutoff, { signal: request.signal }, includeConversation);
       const data = response.data.result;
       if (!data || data.run_id !== runId) throw new Error('Invalid workflow log response');
       if (!current()) return;
       const zip = new JSZip();
       const sources: WorkflowLogSourceReport[] = [];
-      function add(name: string, rows: LogRecord[]) {
-        const { content, report } = encodeWorkflowLogSource(name, rows);
+      const attemptStages = new Map<string, string>();
+      for (const row of data.scheduling as (LogRecord & { attempt_id?: string; step_id?: string })[]) {
+        if (row.attempt_id && row.step_id) attemptStages.set(row.attempt_id, row.step_id);
+      }
+      function add(name: string, rows: LogRecord[], failure?: string, omitted = 0) {
+        const { content, report } = encodeWorkflowLogSource(name, rows, row =>
+          attemptStages.get((row as { attempt_id?: string }).attempt_id ?? ''));
+        if (failure === 'no_bound_history') {
+          report.reason = failure;
+        } else if (failure) {
+          report.status = content ? 'partial' : 'unavailable';
+          report.available_record_count = null;
+          report.reason = failure;
+        }
+        if (omitted) {
+          report.truncated = true;
+          report.reason = 'host_byte_limit';
+          report.available_record_count = rows.length + omitted;
+          report.host_omitted_record_count = omitted;
+        }
         sources.push(report);
         if (report.truncated) missing.push(t('chat.workflowLogsTruncated', { file: name }));
         if (content) zip.file(name, content);
         return Boolean(rows.length);
       }
-      if (!add('lazymind.jsonl', data.scheduling)) missing.push(t('chat.workflowLogsNoScheduling'));
+      if (!add('lazymind.jsonl', data.scheduling, data.unavailable) || data.unavailable) {
+        missing.push(t('chat.workflowLogsNoScheduling'));
+      }
+      if (includeConversation) {
+        const reason = data.conversation_status === 'exported' ? undefined : data.conversation_status ?? 'conversation_unsupported';
+        add('lazymind-conversation.jsonl', data.conversation ?? [], reason);
+      }
       if (data.host_required) {
         const providers: Record<string, string> = { codex: 'Codex', workbuddy: 'WorkBuddy', 'deepseek-harness': 'DSH' };
         const host = providers[data.host_provider ?? ''] || t('chat.workflowLogsExternalAgent');
         if (data.host_grant) {
           try {
-            type HostLogs = { run_id: string; entries: LogRecord[] };
+            type HostLogs = { run_id: string; entries: (LogRecord & { omitted_count?: number })[] };
             const result = await (readEmbeddedWorkflowHostLogs<HostLogs>(data.host_grant, request.signal) ?? assistantBridgeJSON<HostLogs>(
               `/workflow-runs/${encodeURIComponent(runId)}/host-logs`, {
                 method: 'POST', headers: { 'Content-Type': 'application/json' },
@@ -58,25 +82,38 @@ export function useWorkflowLogExport(runId: string) {
                 credentials: 'omit', redirect: 'error', cache: 'no-store',
               }, 17000));
             if (result.run_id !== runId || !Array.isArray(result.entries)) throw new Error('Invalid host log response');
-            if (!add('external-agent.jsonl', result.entries)) missing.push(t('chat.workflowLogsHostEmpty', { host }));
+            const omitted = (event: string) => {
+              const count = result.entries.find(row => row.event === event)?.omitted_count ?? 0;
+              return Number.isSafeInteger(count) && count > 0 ? count : 0;
+            };
+            const isDialogue = (row: LogRecord) => row.event === 'conversation.user' || row.event === 'conversation.assistant';
+            const operational = result.entries.filter(row => !isDialogue(row) && !row.event.endsWith('.truncated'));
+            if (!add('external-agent.jsonl', operational, undefined, omitted('export.truncated'))) {
+              missing.push(t('chat.workflowLogsHostEmpty', { host }));
+            }
+            if (includeConversation) add('external-conversation.jsonl', result.entries.filter(isDialogue),
+              data.host_provider === 'codex' ? undefined : 'conversation_unsupported', omitted('conversation.truncated'));
           } catch (error) {
             const code = error instanceof AssistantBridgeRequestError ? error.code : undefined;
             const reason = code === 'LOG_HOST_NOT_PAIRED' || code === 'LOG_HOST_TIMEOUT'
               || code === 'LOG_HOST_BUSY' || code === 'LOG_HOST_INVALID_RESULT'
               ? code.toLowerCase() : 'log_host_unavailable';
             sources.push(unavailableWorkflowLogSource('external-agent.jsonl', reason));
+            if (includeConversation) sources.push(unavailableWorkflowLogSource('external-conversation.jsonl', reason));
             const key = code === 'LOG_HOST_NOT_PAIRED'
               ? 'chat.workflowLogsHostUnpaired' : 'chat.workflowLogsHostUnavailable';
             missing.push(t(key, { host }));
           }
         } else {
           sources.push(unavailableWorkflowLogSource('external-agent.jsonl', 'log_host_not_paired'));
+          if (includeConversation) sources.push(unavailableWorkflowLogSource('external-conversation.jsonl', 'log_host_not_paired'));
           missing.push(t('chat.workflowLogsHostUnpaired', { host }));
         }
-      } else if (!add('native-agent.jsonl', data.agent)) {
+      } else if (!add('native-agent.jsonl', data.agent, data.agent_unavailable ?? data.unavailable)
+        || data.agent_unavailable || data.unavailable) {
         missing.push(t('chat.workflowLogsNoNativeAgent'));
       }
-      if (data.diagnostics && Object.keys(zip.files).length) {
+      if (data.diagnostics && (Object.keys(zip.files).length || sources.some(source => source.status === 'unavailable'))) {
         zip.file('diagnostics.json', JSON.stringify({
           schema_version: 1,
           run_id: runId,
@@ -85,14 +122,22 @@ export function useWorkflowLogExport(runId: string) {
         }, null, 2) + '\n');
       }
       if (!current()) return;
-      if (Object.keys(zip.files).length === 0) {
+      if (Object.keys(zip.files).length === 0 && !sources.some(source => source.status === 'unavailable' || source.truncated)) {
         message.warning(missing.join(' · '));
         return;
       }
-      if (data.correlation_version === 1) await addWorkflowLogTimeline(zip, data);
+      if (data.correlation_version === 1 && Object.keys(zip.files).some(name => name.endsWith('.jsonl'))) {
+        const timeline = await addWorkflowLogTimeline(zip, data);
+        sources.push(timeline);
+        if (timeline.truncated) missing.push(t('chat.workflowLogsTruncated', { file: timeline.file }));
+      }
       zip.file('summary.txt', `Workflow run ID: ${runId}\nExport cutoff (UTC): ${data.cutoff}\n`);
-      zip.file('manifest.json', JSON.stringify({ schema_version: 1, run_id: runId, cutoff: data.cutoff, sources }, null, 2) + '\n');
+      zip.file('manifest.json', JSON.stringify({
+        schema_version: 1, run_id: runId, cutoff: data.cutoff,
+        ...(includeConversation ? { include_conversation: true } : {}), sources,
+      }, null, 2) + '\n');
       const blob = await zip.generateAsync({ type: 'blob', compression: 'DEFLATE' });
+      if (blob.size > maxWorkflowLogArchiveBytes) throw new Error('Workflow log archive exceeds its size limit');
       if (!current()) return;
       await downloadWorkflowFile({ blob, filename: `workflow-logs-${runId}.zip` });
       if (missing.length && current()) message.warning(t('chat.workflowLogsPartial', { reason: missing.join(' · ') }));

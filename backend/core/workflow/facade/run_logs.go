@@ -26,6 +26,9 @@ type runLog struct {
 	DurationMS   *int64    `json:"duration_ms,omitempty"`
 	ErrorCode    string    `json:"error_code,omitempty"`
 	ErrorSummary string    `json:"error_summary,omitempty"`
+	ErrorDetail  string    `json:"error_detail,omitempty"`
+	ErrorStack   string    `json:"error_stack,omitempty"`
+	Text         string    `json:"text,omitempty"`
 }
 
 type runLogs struct {
@@ -39,6 +42,10 @@ type runLogs struct {
 	HostRequired       bool      `json:"host_required"`
 	HostGrant          string    `json:"host_grant,omitempty"`
 	HostProvider       string    `json:"host_provider,omitempty"`
+	Unavailable        string    `json:"unavailable,omitempty"`
+	AgentUnavailable   string    `json:"agent_unavailable,omitempty"`
+	Conversation       []runLog  `json:"conversation,omitempty"`
+	ConversationStatus string    `json:"conversation_status,omitempty"`
 }
 
 var logIdentifier = regexp.MustCompile(`^[a-zA-Z0-9_][a-zA-Z0-9_.:-]{0,127}$`)
@@ -83,14 +90,17 @@ func (h Handler) RunLogs(w http.ResponseWriter, r *http.Request) {
 	}
 	logs, err := h.readRunLogs(r.Context(), session, owner, cutoff)
 	if err != nil {
-		fail(w, http.StatusServiceUnavailable, "WORKFLOW_LOGS_UNAVAILABLE", "Workflow logs are unavailable", true)
-		return
+		logs.Unavailable = "workflow_log_read_failed"
+	}
+	includeConversation := r.URL.Query().Get("include_conversation") == "true"
+	if includeConversation {
+		logs.Conversation, logs.ConversationStatus = h.readRunConversation(r.Context(), session, cutoff)
 	}
 	if logs.HostRequired {
 		binding, err := controlstore.DecodeBinding(session)
 		logs.HostProvider = logToken(binding.Provider)
 		if err == nil && binding.ConnectorID != "" && binding.DriverSession != "" && binding.CredentialHash != "" {
-			logs.HostGrant = issueHostLogGrant(runID, owner, binding, cutoff, now)
+			logs.HostGrant = issueHostLogGrant(runID, owner, binding, cutoff, now, includeConversation)
 		}
 	}
 	writeJSON(w, http.StatusOK, envelope{Data: struct {
@@ -102,7 +112,7 @@ func (h Handler) RunLogs(w http.ResponseWriter, r *http.Request) {
 func (h Handler) logSession(ctx context.Context, runID, owner string) (orm.WorkflowSession, error) {
 	var session orm.WorkflowSession
 	err := h.Store.Database().WithContext(ctx).
-		Select("id", "conversation_id", "origin_host", "controller_host", "status", "control_binding_json", "created_at", "updated_at").
+		Select("id", "conversation_id", "trigger_history_id", "origin_host", "controller_host", "status", "control_binding_json", "created_at", "updated_at").
 		Where("id = ? AND create_user_id = ?", runID, owner).Take(&session).Error
 	return session, err
 }
@@ -150,7 +160,7 @@ func (h Handler) readRunLogs(ctx context.Context, session orm.WorkflowSession, o
 
 	db := h.Store.Database().WithContext(ctx)
 	var attempts []orm.WorkflowSessionStep
-	if err := db.Select("id", "step_id", "attempt", "task_id", "status", "terminal_code", "created_at", "updated_at").
+	if err := db.Select("id", "step_id", "attempt", "task_id", "status", "terminal_code", "result_json", "created_at", "updated_at").
 		Where("session_id = ? AND created_at <= ?", session.ID, cutoff).Find(&attempts).Error; err != nil {
 		return logs, err
 	}
@@ -167,13 +177,17 @@ func (h Handler) readRunLogs(ctx context.Context, session orm.WorkflowSession, o
 					state.ErrorSummary = runLogErrorSummary(state.ErrorCode)
 				}
 			}
+			if state.Status == "failed" {
+				state.ErrorDetail, state.ErrorStack = readLogFailure([]byte(attempt.ResultJSON))
+			}
 			logs.Scheduling = append(logs.Scheduling, state)
 		}
 		if !logs.HostRequired && attempt.TaskID != "" {
 			var task orm.SubAgentTask
 			if err := db.Select("id", "status", "created_at", "started_at", "finished_at").
 				Where("id = ? AND create_user_id = ? AND created_at <= ?", attempt.TaskID, owner, cutoff).Find(&task).Error; err != nil {
-				return logs, err
+				logs.AgentUnavailable = "native_agent_log_read_failed"
+				continue
 			}
 			if task.ID == "" {
 				continue
@@ -182,7 +196,8 @@ func (h Handler) readRunLogs(ctx context.Context, session orm.WorkflowSession, o
 			if err := db.Select("role", "content", "created_at").
 				Where("task_id = ? AND created_at <= ? AND role IN ?", task.ID, cutoff, []string{"assistant", "tool"}).
 				Order("seq ASC").Find(&steps).Error; err != nil {
-				return logs, err
+				logs.AgentUnavailable = "native_agent_log_read_failed"
+				continue
 			}
 			entry.Event, entry.Time = "agent.task", task.CreatedAt
 			if task.StartedAt != nil && !task.StartedAt.After(cutoff) {
@@ -251,6 +266,7 @@ func nativeToolLogs(attempt runLog, steps []orm.SubAgentStep) []runLog {
 			}
 			if json.Unmarshal(result.Result, &outcome) == nil && (outcome.IsError || outcome.MCPError || (len(outcome.Error) > 0 && string(outcome.Error) != "null" && string(outcome.Error) != "false" && string(outcome.Error) != `""`)) {
 				entry.Status, entry.ErrorCode, entry.ErrorSummary = "failed", "TOOL_ERROR", "Tool reported an error"
+				entry.ErrorDetail, entry.ErrorStack = readLogFailure(result.Result)
 			}
 			logs = append(logs, entry)
 		}

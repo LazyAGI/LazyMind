@@ -613,6 +613,10 @@ export interface WorkflowRunLogExport {
   host_required: boolean;
   host_provider?: string;
   host_grant?: string;
+  unavailable?: string;
+  agent_unavailable?: string;
+  conversation?: LogRecord[];
+  conversation_status?: string;
   diagnostics?: {
     workflow_id?: string;
     workflow_revision_id?: string;
@@ -629,10 +633,12 @@ export interface WorkflowRunLogExport {
 // Workflow Session API.
 export function WorkflowSessionApi() {
   return {
-    getRunLogs(sessionId: string, cutoffMS: number, options?: PublicationRequestOptions) {
+    getRunLogs(sessionId: string, cutoffMS: number, options?: PublicationRequestOptions, includeConversation = false) {
       return axiosInstance.get<{ result: WorkflowRunLogExport }>(
         `${coreApiBaseUrl}/workflow-sessions/${encodeURIComponent(sessionId)}/log-export`,
-        { ...options, silentError: true, params: { cutoff_ms: cutoffMS } } as PublicationRequestOptions,
+        { ...options, silentError: true, params: {
+          cutoff_ms: cutoffMS, ...(includeConversation ? { include_conversation: true } : {}),
+        } } as PublicationRequestOptions,
       );
     },
     pauseSession(sessionId: string) {

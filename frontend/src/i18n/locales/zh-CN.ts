@@ -5022,6 +5022,8 @@ const zhCN = {
     workflowExportModeEditable: "可编辑 PPTX",
     workflowPanelLoading: "正在加载工作流面板",
     workflowLogsExport: "导出日志",
+    workflowLogsExportWithConversation: "导出日志（含对话内容）",
+    workflowLogsConversationConfirmation: "导出包将包含与本次运行明确关联的对话文本。分享前请检查是否包含敏感信息。",
     workflowLogsPartial: "部分日志已导出。{{reason}}",
     workflowLogsTruncated: "日志文件 {{file}} 超过体积上限，部分记录已省略。",
     workflowLogsExportFailed: "日志导出失败，请重试。",

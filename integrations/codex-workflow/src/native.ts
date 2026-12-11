@@ -5,7 +5,12 @@ import { sessionExpression } from './presentation'
 export { selectCodexTarget } from './windows'
 export interface NativeTurn { id: string; status: string; startedAt?: number; items: any[] }
 export interface NativeThread { id: string; turns: NativeTurn[]; active: boolean; owner?: boolean; ready?: boolean; ownerScope?: 'host' | 'window' }
-type CodexHostLogEntry = HostLogEntry & { turn_id?: string; item_id?: string; attempt_id?: string }
+type CodexHostLogEntry = Omit<HostLogEntry, 'event'> & {
+  event: HostLogEntry['event'] | 'conversation.user' | 'conversation.assistant' | 'export.truncated' | 'conversation.truncated'
+  turn_id?: string; item_id?: string; attempt_id?: string
+  text?: string; error_detail?: string; error_stack?: string
+  omitted_count?: number
+}
 
 /** Runs inside the existing desktop renderer, never in a new App Server. */
 export async function codexOperation(input: any, readEvidence = workflowTurnEvidence, logEntry?: typeof hostLogEntry): Promise<any> {
@@ -171,11 +176,25 @@ export async function codexOperation(input: any, readEvidence = workflowTurnEvid
       ? value : undefined
     if (start >= 0) for (const turn of turns.slice(start)) {
       const startTime = turn.startedAt ?? input.started_ms
+      const boundTurn = readEvidence(turn).runId === input.run_id
+      const includeTurn = input.include_conversation === true && boundTurn
       const finished = turn.finishedAt ?? (turn.startedAt != null && typeof turn.durationMs === 'number'
         ? turn.startedAt + turn.durationMs : undefined)
       const turnLog = record('agent.turn', finished ?? startTime, input.cutoff_ms, turn.status, undefined, turn.durationMs)
       if (turnLog) logs.push({ ...turnLog, turn_id: logId(turn.id) })
       for (const item of turn.items) {
+        if (includeTurn && (item?.type === 'userMessage' || item?.type === 'agentMessage')) {
+          const user = item.type === 'userMessage'
+          const stamp = user ? startTime : item.completedAtMs ?? turn.finishedAt
+          const content = typeof item.text === 'string' ? item.text : Array.isArray(item.content)
+            ? item.content.filter((part: any) => part?.type === 'text' && typeof part.text === 'string')
+              .map((part: any) => part.text).join('\n') : ''
+          if (content && stamp) {
+            const row = record('agent.turn', stamp, input.cutoff_ms)
+            if (row) logs.push({ ...row, event: user ? 'conversation.user' : 'conversation.assistant',
+              turn_id: logId(turn.id), item_id: logId(item.id), text: content.slice(0, 8192) })
+          }
+        }
         const lazyMindTool = item?.type === 'mcpToolCall' && ['lazymind', 'lazymind-workflow'].includes(item.server)
         const runId = lazyMindTool ? item.arguments?.session_id : undefined
         if (typeof runId === 'string' && runId !== input.run_id) continue
@@ -203,11 +222,38 @@ export async function codexOperation(input: any, readEvidence = workflowTurnEvid
           // only from a tool call explicitly bound to the exported run.
           const attempt = lazyMindTool && runId === input.run_id ? logId(item.arguments?.execution_id ??
             item.result?.structuredContent?.execution?.execution_id) : undefined
-          logs.push({ ...row, turn_id: logId(turn.id), item_id: logId(item.id), attempt_id: attempt })
+          const failure = row.status === 'failed' && (boundTurn || (lazyMindTool && runId === input.run_id))
+            ? item.error ?? item.result?.structuredContent?.error : undefined
+          const detail = typeof failure === 'string' ? failure : failure?.message
+          const stack = failure?.stack ?? failure?.stack_trace
+          logs.push({ ...row, turn_id: logId(turn.id), item_id: logId(item.id), attempt_id: attempt,
+            ...(typeof detail === 'string' ? { error_detail: detail.slice(0, 2048) } : {}),
+            ...(typeof stack === 'string' ? { error_stack: stack.slice(0, 8192) } : {}) })
         }
       }
     }
-    return { id: state.id, turns: [], logs }
+    // Reserve space under the bridge's 1 MiB request limit. Keep independent
+    // budgets so a large transcript cannot displace execution receipts.
+    const encoder = new TextEncoder()
+    const budgets = { execution: 448 * 1024, conversation: 448 * 1024 }
+    const omitted = { execution: 0, conversation: 0 }
+    const retained = new Set<CodexHostLogEntry>()
+    for (const row of [...logs].sort((a, b) => Date.parse(b.time) - Date.parse(a.time))) {
+      const source = row.event.startsWith('conversation.') ? 'conversation' : 'execution'
+      const size = encoder.encode(JSON.stringify(row)).byteLength + 1
+      if (size > budgets[source]) {
+        omitted[source]++
+        continue
+      }
+      budgets[source] -= size
+      retained.add(row)
+    }
+    const limited = logs.filter(row => retained.has(row))
+    for (const source of ['execution', 'conversation'] as const) {
+      if (omitted[source]) limited.push({ time: new Date(input.cutoff_ms).toISOString(),
+        event: source === 'execution' ? 'export.truncated' : 'conversation.truncated', omitted_count: omitted[source] })
+    }
+    return { id: state.id, turns: [], logs: limited }
   }
   if (input.kind === 'logs') {
     const state = await manager.getConversation(input.threadId)

@@ -2,32 +2,44 @@ package facade
 
 import (
 	"context"
+	"runtime"
 
 	"lazymind/core/common/orm"
 )
 
-// Only persisted, allowlisted run fields belong in this snapshot. A missing
-// value is omitted rather than taken from the user's current configuration.
+// Run configuration comes from allowlisted persisted fields. ExportRuntime
+// identifies the process that produced the snapshot.
 type runLogDiagnostics struct {
-	WorkflowID     string `json:"workflow_id,omitempty"`
-	RevisionID     string `json:"workflow_revision_id,omitempty"`
-	RevisionNo     int64  `json:"workflow_revision_no,omitempty"`
-	TreeHash       string `json:"workflow_tree_hash,omitempty"`
-	GraphVersion   string `json:"graph_schema_version,omitempty"`
-	OriginHost     string `json:"origin_host,omitempty"`
-	ControllerHost string `json:"controller_host,omitempty"`
-	WorkflowMode   string `json:"workflow_mode,omitempty"`
-	ApprovalMode   string `json:"approval_mode,omitempty"`
+	WorkflowID     string            `json:"workflow_id,omitempty"`
+	RevisionID     string            `json:"workflow_revision_id,omitempty"`
+	RevisionNo     int64             `json:"workflow_revision_no,omitempty"`
+	TreeHash       string            `json:"workflow_tree_hash,omitempty"`
+	GraphVersion   string            `json:"graph_schema_version,omitempty"`
+	OriginHost     string            `json:"origin_host,omitempty"`
+	ControllerHost string            `json:"controller_host,omitempty"`
+	WorkflowMode   string            `json:"workflow_mode,omitempty"`
+	ApprovalMode   string            `json:"approval_mode,omitempty"`
+	GraphHash      string            `json:"graph_hash,omitempty"`
+	Adaptive       bool              `json:"adaptive_enabled"`
+	ApprovalSteps  map[string]bool   `json:"approval_steps,omitempty"`
+	ExportRuntime  map[string]string `json:"export_runtime"`
 }
 
 func (h Handler) readRunLogDiagnostics(ctx context.Context, runID, owner string) *runLogDiagnostics {
 	var session orm.WorkflowSession
 	err := h.Store.Database().WithContext(ctx).
 		Select("WorkflowID", "WorkflowRevisionID", "WorkflowRevisionNo", "WorkflowTreeHash",
-			"GraphSchemaVersion", "OriginHost", "ControllerHost", "WorkflowMode", "ApprovalMode").
+			"GraphSchemaVersion", "GraphHash", "OriginHost", "ControllerHost", "WorkflowMode", "ApprovalMode",
+			"AdaptiveEnabled", "ApprovalPreferences").
 		Where("id = ? AND create_user_id = ?", runID, owner).Take(&session).Error
 	if err != nil {
 		return nil
+	}
+	approval := make(map[string]bool)
+	for step, required := range session.ApprovalPreferences {
+		if step = logToken(step); step != "" {
+			approval[step] = required
+		}
 	}
 	return &runLogDiagnostics{
 		WorkflowID:     logToken(session.WorkflowID),
@@ -39,11 +51,14 @@ func (h Handler) readRunLogDiagnostics(ctx context.Context, runID, owner string)
 		ControllerHost: logToken(session.ControllerHost),
 		WorkflowMode:   logToken(session.WorkflowMode),
 		ApprovalMode:   logToken(session.ApprovalMode),
+		GraphHash:      logToken(session.GraphHash),
+		Adaptive:       session.AdaptiveEnabled,
+		ApprovalSteps:  approval,
+		ExportRuntime:  map[string]string{"os": runtime.GOOS, "arch": runtime.GOARCH, "go": runtime.Version()},
 	}
 }
 
-// Error details come from known machine codes. Free-form provider errors and
-// tool output can contain sensitive data and must not be copied into a ZIP.
+// These stable summaries describe terminal codes independently of any recorded details.
 func runLogErrorSummary(code string) string {
 	switch code {
 	case "CAPABILITY_UNAVAILABLE":
