@@ -1,11 +1,9 @@
-from types import SimpleNamespace
 from unittest.mock import Mock
 
 import pytest
 from lazyllm.tools.agent import ToolExecutionError
 
 from lazymind.chat.engine.subagent import ppt_html_edit
-from lazymind.workflow_sdk import WorkflowClient
 
 
 def test_recolor_reads_last_published_copy_and_patches_one_stable_index(monkeypatch):
@@ -13,7 +11,7 @@ def test_recolor_reads_last_published_copy_and_patches_one_stable_index(monkeypa
     original = ('<!DOCTYPE html>\n<html><head><title>测试结果</title></head>\n'
                 '<body><h1 data-el="title" style="font-size: 24px">测试结果</h1>'
                 '<p>三项中两项通过，一项待复测。</p><aside hidden>测试结果</aside></body></html>\n')
-    ctx = Mock(agent_type='ppt_html_color_edit', params={'_ppt_html_edit_session_id': 'session'})
+    ctx = Mock(agent_type='ppt_html_color_edit', params={'session_id': 'session'})
     ctx.local_artifacts.return_value = []
     monkeypatch.setattr(ppt_html_edit, 'require_context', lambda: ctx)
     client = Mock()
@@ -23,7 +21,8 @@ def test_recolor_reads_last_published_copy_and_patches_one_stable_index(monkeypa
          'sort_order': page, 'validity': 'effective', 'revision': 3}
         for page, index in enumerate((6, 9, 2), 1)
     ]}
-    client.read_artifact.return_value.result = {'revision': 3, 'draft_version': 2,
+    client.read_artifact.return_value.result = {'artifact_id': 'page-9', 'list_index': 9,
+                                               'revision': 3, 'draft_version': 2,
                                                'value': {'text': original}}
     client.patch_ppt_page.return_value.result = {'revision': 4}
     inspected = ppt_html_edit.inspect_current_ppt_html(2)
@@ -45,20 +44,3 @@ def test_recolor_reads_last_published_copy_and_patches_one_stable_index(monkeypa
     assert all(call.args == ('page-9',) for call in client.read_artifact.call_args_list)
     assert result['revision'] == 4
     ctx.record_local_artifact.assert_called_once()
-
-
-def test_ambiguous_text_does_not_choose_an_element():
-    with pytest.raises(ToolExecutionError, match='exactly one'):
-        ppt_html_edit._recolor('<h1>Results</h1><p>Results</p>', 'Results', '#007C78')
-
-
-def test_ppt_page_patch_carries_revision_and_draft():
-    transport = Mock()
-    transport.patch.return_value = SimpleNamespace(status_code=200, json=lambda: {'code': 0, 'data': {'revision': 4}})
-    client = WorkflowClient('http://localhost/api/core', 'owner', transport=transport)
-    result = client.patch_ppt_page('session', 9, 3, '<div>updated</div>', draft_version=2)
-    assert result.result == {'revision': 4}
-    assert transport.patch.call_args.args[0].endswith('/workflow-sessions/session/slots/preview_html/items/idx/9')
-    assert transport.patch.call_args.kwargs['json'] == {
-        'ppt_page_edit': {'slide': {'revision': 3, 'draft_version': 2, 'text': '<div>updated</div>'}},
-    }

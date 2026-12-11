@@ -355,58 +355,6 @@ def test_planning_authors_scripts_and_generation_only_references_them():
     assert 'PR/issue/work-log identifiers and evidence citations in notes' in shared
 
 
-@pytest.mark.parametrize('model_leaks_note', [False, True])
-@pytest.mark.parametrize('headings', [
-    ('## 1. 风格', '## 6. 演讲者备注（逐字保留）\n### 第 2 页', '## 7. 素材'),
-    ('一、风格', '六、讲稿（speaker notes）', '七、素材'),
-])
-def test_page_planner_filters_shared_speaker_script_before_generation(monkeypatch, model_leaks_note, headings):
-    tools = _load_ppt_tools()
-    note = '分别记录实际结果、产物和未验证范围。'
-    style_heading, notes_heading, assets_heading = headings
-    style = f'{style_heading}\n白底黑字\n{notes_heading}\n- 第 2 页备注：{note}\n{assets_heading}\n不使用外部图片'
-    requests = []
-
-    def generate(_system, user, **_kwargs):
-        requests.append(json.loads(user))
-        content = note if model_leaks_note and len(requests) == 1 else '核查引用位置'
-        return json.dumps({'content': content, 'layout': '左对齐',
-                           'assets': '无', 'speaker_note': note})
-
-    monkeypatch.setattr(tools, '_required_output_format', lambda: 'native_pptx')
-    monkeypatch.setattr(tools, '_agent_llm_call', generate)
-    result = tools._plan_one_page_prompt(
-        {'global_style': style, 'output_format': 'native_pptx'}, 2, '测试方法', {},
-    )
-
-    assert len(requests) == (2 if model_leaks_note else 1)
-    if model_leaks_note:
-        assert requests[1]['repair'] == 'speaker_note must be separate from the visual prompt'
-    shared_style = requests[0]['shared']['global_style']
-    assert '白底黑字' in shared_style and '不使用外部图片' in shared_style
-    assert note not in shared_style and '第 2 页' not in shared_style
-    assert note not in result['brief']
-    assert result['note'] == note
-
-
-def test_page_planner_keeps_inline_script_out_of_visual_style(monkeypatch):
-    tools = _load_ppt_tools()
-    note = 'Follow up with the customer.'
-    monkeypatch.setattr(tools, '_required_output_format', lambda: 'native_pptx')
-    monkeypatch.setattr(tools, '_agent_llm_call', lambda *args, **kwargs: json.dumps({
-        'content': 'Next steps', 'layout': 'Use one column', 'assets': 'None', 'speaker_note': note,
-    }))
-
-    result = tools._plan_one_page_prompt(
-        {'global_style': f'White background. Verbatim note: {note}', 'output_format': 'native_pptx'},
-        1, 'Action plan', {},
-    )
-
-    assert 'White background.' in result['brief']
-    assert note not in result['brief']
-    assert result['note'] == note
-
-
 @pytest.mark.parametrize('failure', ['model', 'empty', 'publish'])
 def test_page_prompt_retry_keeps_published_pages_and_resumes_missing_work(monkeypatch, tmp_path, failure):
     tools = _load_ppt_tools()

@@ -221,7 +221,6 @@ runtime:
     agent_type: ppt_html_color_edit
     title: HTML 幻灯片文字颜色修改
     session_params:
-    - _ppt_html_edit_session_id
     - session_id
     params:
       tools_only: true

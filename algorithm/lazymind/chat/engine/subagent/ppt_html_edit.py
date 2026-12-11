@@ -5,7 +5,7 @@ import re
 from pathlib import Path
 from typing import Any, Dict
 
-from bs4 import BeautifulSoup
+from bs4 import BeautifulSoup, Tag
 from lazyllm.tools import fc_register
 from lazyllm.tools.agent import ToolExecutionError
 
@@ -17,7 +17,7 @@ _OPENING_TAG = re.compile(r"""<[\w:-]+(?:[^"'<>]|"[^"]*"|'[^']*')*>""")
 _HIDDEN = {'head', 'script', 'style', 'template', 'noscript'}
 
 
-def _text(node):
+def _text(node: Tag) -> str:
     return ' '.join(node.get_text().split())
 
 
@@ -25,7 +25,7 @@ def _text_nodes(soup):
     for node in (soup.body or soup).find_all(True):
         if not any(tag.name in _HIDDEN or tag.has_attr('hidden')
                    or tag.get('aria-hidden') == 'true'
-                   or tag.get('id') == 'speaker-notes'
+                   or tag.get('id') == 'speaker-notes' or tag.get('data-el') == 'speaker-notes'
                    or 'speaker-notes' in tag.get('class', [])
                    for tag in (node, *node.parents)) and _text(node):
             yield node
@@ -42,15 +42,15 @@ def _recolor(markup: str, target: str, color: str) -> str:
     if len(matches) != 1:
         raise ToolExecutionError('The text must identify exactly one visible element on this page')
     node = matches[0]
-    lines = markup.splitlines(keepends=True)
-    start = sum(map(len, lines[:node.sourceline - 1])) + node.sourcepos
+    lines = markup.split('\n', node.sourceline - 1)
+    start = len(markup) - len(lines[-1]) + node.sourcepos
     opening = _OPENING_TAG.match(markup, start)
     if opening is None:
         raise ToolExecutionError('Unable to locate the original opening tag')
     attrs = dict(node.attrs)
     existing = attrs.get('style', '').strip().rstrip(';')
     declaration = f'color: {color.upper()} !important;'
-    if existing.split(';')[-1].strip() + ';' == declaration:
+    if existing.split(';')[-1].strip() == declaration.rstrip(';'):
         return markup
     attrs['style'] = f'{existing}; {declaration}' if existing else declaration
     tag = soup.new_tag(node.name, attrs=attrs).decode().removesuffix(f'</{node.name}>')
@@ -59,7 +59,7 @@ def _recolor(markup: str, target: str, color: str) -> str:
 
 def _read_page(page: int):
     ctx = require_context()
-    session = str(ctx.params.get('_ppt_html_edit_session_id') or '')
+    session = str(ctx.params.get('session_id') or '')
     if ctx.agent_type != 'ppt_html_color_edit' or not session:
         raise ToolExecutionError('A bound HTML preview editing task is required')
     client = _workflow_client()
@@ -70,33 +70,37 @@ def _read_page(page: int):
     if page < 1 or len(candidates) != 1:
         raise ToolExecutionError('The requested preview page is missing or ambiguous')
     row = client.read_artifact(candidates[0]['artifact_id']).result
-    if row.get('revision') != candidates[0].get('revision'):
-        raise ToolExecutionError('The page changed; inspect the current version again')
-    value = row['value']
+    value = row.get('value')
     if isinstance(value, str):
         markup = value
+    elif not isinstance(value, dict):
+        raise ToolExecutionError('The selected preview has no readable HTML')
     elif isinstance(value.get('text'), str):
         markup = value['text']
     elif value.get('content_base64'):
         markup = base64.b64decode(value['content_base64'], validate=True).decode('utf-8')
+    elif value.get('path'):
+        markup = Path(_materialize_local_path(value['path'])).read_bytes().decode('utf-8')
     else:
-        markup = Path(_materialize_local_path(value.get('path', ''))).read_bytes().decode('utf-8')
-    return client, session, row, candidates[0], markup
+        raise ToolExecutionError('The selected preview has no readable HTML')
+    return client, session, row, markup
 
 
-def _source_token(row, selected, markup):
-    # Bind the read to this exact page, publication and draft, even for identical HTML.
-    identity = (selected['list_index'], row['revision'], row.get('draft_version'), markup)
+def _source_token(row: dict, markup: str) -> str:
+    identity = (row['artifact_id'], row['revision'], row.get('draft_version', 0), markup)
     return hashlib.sha256(repr(identity).encode()).hexdigest()
 
 
 @fc_register(host_file='NONE')
 def inspect_current_ppt_html(page: int) -> Dict[str, Any]:
     """Read candidate visible texts for one existing HTML preview page (one-based)."""
-    _, _, row, selected, markup = _read_page(page)
+    _, _, row, markup = _read_page(page)
     texts = dict.fromkeys(_text(node) for node in _text_nodes(BeautifulSoup(markup, 'html.parser')))
-    return {'page': page, 'source_token': _source_token(row, selected, markup),
-            'visible_text': [value for value in texts if len(value) <= 250][:100]}
+    return {
+        'page': page,
+        'source_token': _source_token(row, markup),
+        'visible_text': [text for text in texts if len(text) <= 250][:100],
+    }
 
 
 @fc_register(host_file='NONE')
@@ -105,15 +109,15 @@ def publish_ppt_html_color(page: int, exact_text: str, color: str, source_token:
     ctx = require_context()
     if ctx.local_artifacts([_RECEIPT]):
         raise ToolExecutionError('This task already applied its color edit')
-    client, session, row, selected, markup = _read_page(page)
-    if _source_token(row, selected, markup) != source_token:
+    client, session, row, markup = _read_page(page)
+    if _source_token(row, markup) != source_token:
         raise ToolExecutionError('The page changed after inspection; inspect again before publishing')
     edited = _recolor(markup, exact_text, color)
     revision = row['revision']
     if edited != markup:
-        result = client.patch_ppt_page(session, selected['list_index'], revision, edited,
-                                       draft_version=row.get('draft_version', 0)).result
-        revision = result['revision']
+        revision = client.patch_ppt_page(
+            session, row['list_index'], revision, edited, draft_version=row.get('draft_version', 0),
+        ).result['revision']
     receipt = {'data': {'page': page, 'revision': revision, 'text': exact_text, 'color': color.upper()}}
     seq = ctx.next_artifact_seq(_RECEIPT)
     ctx.record_local_artifact(_RECEIPT, 'json', receipt, seq)
