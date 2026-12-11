@@ -76,24 +76,47 @@ function branchSignerContext(overrides = {}) {
   return context;
 }
 
+test("Windows publication transfers sealed build metadata and keeps latest installer smoke", () => {
+  const caller = windowsWorkflow.jobs["publish-windows-branch"];
+  assert.ok(caller.needs.includes("test-windows-installer"));
+  assert.ok(windowsWorkflow.jobs["test-windows-installer"].steps.some(step => step.name === "Run packaged application smoke"));
+  assert.ok(windowsWorkflow.jobs["test-windows-installer"].steps.some(step => step.name === "Uninstall"));
+  assert.equal(publication.jobs.verify, undefined);
+  const steps = windowsWorkflow.jobs[normalBuild].steps;
+  const metadata = steps.find(step => step.id === "publication_metadata");
+  const upload = steps.find(step => step.id === "upload_publication_metadata");
+  assert.match(metadata.run, /--windows-trial-app/);
+  assert.doesNotMatch(metadata.run, /go test/);
+  assert.equal(upload.with["if-no-files-found"], "error");
+  assert.ok(steps.indexOf(metadata) < steps.indexOf(upload));
+});
+
 function assertProtectedSigner(job, step, runnerOS) {
   const positive = signerContext(runnerOS);
+  const dispatch = { ...positive, github: { ...positive.github, event_name: "workflow_dispatch" } };
   const receivesKey = context => {
     if (!enabled(job, context) || !enabled(step, context)) return false;
     const runner = job["runs-on"];
     if (typeof runner === "string" && runner.startsWith("windows-") && context.runner.os !== "Windows") return false;
     return Object.values(step.env ?? {}).some(value => envValue(value, context) === releaseKeyFixture);
   };
-  assert.equal(receivesKey(positive), true, "protected Windows release tag must reach its dedicated signer");
+  assert.equal(receivesKey(dispatch), true, "a protected tag rebuild must retain its official signing identity");
+  if (runnerOS === "Windows") {
+    assert.equal(receivesKey(positive), true, "a pushed protected tag must still be able to build a signed installer");
+    assert.equal(evaluate(job.environment, dispatch), evaluate(job.environment, positive),
+      "manual and pushed protected tags must use the same installer signing environment");
+  } else {
+    assert.equal(receivesKey(positive), false, "a pushed tag must not reach the policy publisher's signing step");
+  }
   // Offer the sentinel key in each rejected context: the signer must reject the
   // workflow input itself, without relying on a missing Actions secret.
   for (const [label, context] of [
-    ["unprotected tag", { ...positive, github: { ...positive.github, ref_protected: false } }],
-    ["dispatch from the protected tag", { ...positive, github: { ...positive.github, event_name: "workflow_dispatch" } }],
-    ["legacy Windows configuration", { ...positive,
-      vars: { ...positive.vars, LAZYMIND_WINDOWS_UPDATE_CONFIG_JSON: JSON.stringify({ mode: "official" }) },
-      env: { ...positive.env, LAZYMIND_UPDATE_BUILD_CONFIG_JSON: JSON.stringify({ mode: "official" }) } }],
-    ["macOS", { ...positive, inputs: { ...positive.inputs, platform: "macos" }, runner: { ...positive.runner, os: "macOS" }, matrix: { platform: "macos" } }],
+    ["unprotected tag", { ...dispatch, github: { ...dispatch.github, ref_protected: false } }],
+    ["protected branch", { ...dispatch, github: { ...dispatch.github, ref: "refs/heads/main", ref_type: "branch" } }],
+    ["legacy Windows configuration", { ...dispatch,
+      vars: { ...dispatch.vars, LAZYMIND_WINDOWS_UPDATE_CONFIG_JSON: JSON.stringify({ mode: "official" }) },
+      env: { ...dispatch.env, LAZYMIND_UPDATE_BUILD_CONFIG_JSON: JSON.stringify({ mode: "official" }) } }],
+    ["macOS", { ...dispatch, inputs: { ...dispatch.inputs, platform: "macos" }, runner: { ...dispatch.runner, os: "macOS" }, matrix: { platform: "macos" } }],
   ]) {
     assert.equal(receivesKey(context), false, label);
   }
@@ -207,39 +230,17 @@ test("formal Windows policy signing uses its own key and precedes policy publica
     "the existing Windows RAG archive and catalog publication remains attached to the installer");
 });
 
-test("a Windows policy release still runs native format verification and the installed A-to-B smoke", () => {
-  const configuration = JSON.stringify({ mode: "windows-policy" });
-  const context = {
-    github: { event_name: "push", ref_type: "tag", ref_protected: true },
-    inputs: { update_track: "tag", platform: "windows", unsigned_update_test: false },
-    matrix: { platform: "windows" },
-    vars: { LAZYMIND_WINDOWS_UPDATE_CONFIG_JSON: configuration },
-  };
-  const verify = publication.jobs.verify;
-  assert.equal(enabled(verify, context), true);
-  assert.match(evaluate(verify["runs-on"], context), /^windows-/);
-  const release = verify.steps.find(step => step.uses?.startsWith("actions/download-artifact") && step.with?.path === "publication/current");
-  const format = verify.steps.find(step => step.run?.includes("verify-update-ci-pairs.py"));
-  assert.ok(release && format && verify.steps.indexOf(release) < verify.steps.indexOf(format));
-  assert.equal(enabled(release, context), true);
-  assert.equal(enabled(format, context), true);
-  assert.notEqual(format["continue-on-error"], true);
-  assert.doesNotMatch(format.run, /verify-update-ci-pairs\.py[^\n]*\|\|\s*true/);
+test("a Windows policy release requires verified metadata before policy publication", () => {
   const publish = publication.jobs.publish;
-  assert.deepEqual([publish.needs].flat(), ["verify"]);
-  for (const result of ["success", "failure", "skipped"]) {
-    assert.equal(enabled(publish, { ...context, needs: { verify: { result } }, cancelled: () => false, failure: () => result === "failure" }),
-      result === "success");
-  }
-
-  const upgrade = publication.jobs.test_installed_upgrade;
-  assert.deepEqual([upgrade.needs].flat(), ["publish"]);
-  const follow = { ...context, needs: { publish: { outputs: { lanes: '[{"platform":"windows"}]' } } } };
-  assert.equal(enabled(upgrade, follow), true);
-  const smoke = upgrade.steps.find(step => step.run?.includes("run-published-upgrade-smoke.py run"));
-  assert.ok(smoke && enabled(smoke, follow));
-  assert.notEqual(smoke["continue-on-error"], true);
-  assert.equal(evaluate(smoke.env.SMOKE_PUBLIC_CONFIG, follow), configuration);
+  const metadata = publish.steps.find(step => step.name === "Download verified publication metadata");
+  const prepare = publish.steps.find(step => step.run?.includes("prepare-update-ci-plan.py"));
+  const sign = publish.steps.find(step => step.run?.includes('update-publisher" sign'));
+  assert.ok(metadata && prepare && sign && publish.steps.indexOf(metadata) < publish.steps.indexOf(prepare)
+    && publish.steps.indexOf(prepare) < publish.steps.indexOf(sign));
+  assert.equal(metadata.with["digest-mismatch"], "error");
+  assert.match(prepare.run, /--release-metadata/);
+  assert.match(prepare.run, /cmp .*expected-policy-sha256/);
+  assert.notEqual(metadata["continue-on-error"], true);
 });
 
 test("configured branch builds select only the branch key", () => {
@@ -270,6 +271,10 @@ test("existing Windows test signer seals the dispatched commit in each configure
     ctx.env.LAZYMIND_WINDOWS_EXISTING_BRANCH_SIGNER = String(evaluate(windowsWorkflow.env.LAZYMIND_WINDOWS_EXISTING_BRANCH_SIGNER, ctx));
     assert.equal(evaluate(job.environment, ctx) === "desktop_updates_test", allowed);
     assert.equal(envValue(sign.env.WINDOWS_POLICY_UPDATE_PRIVATE_KEY, ctx) === branchTestKeyFixture, allowed);
-    if (allowed) assert.equal(envValue(checkout.with.ref, ctx), ctx.github.sha);
+    if (allowed) {
+      ctx.steps.pinned_source = { outputs: {} };
+      ctx.env.INSTALLER_SOURCE_OVERRIDE = envValue(windowsWorkflow.env.INSTALLER_SOURCE_OVERRIDE.trim(), ctx);
+      assert.equal(envValue(checkout.with.ref, ctx), ctx.github.sha);
+    }
   }
 });
