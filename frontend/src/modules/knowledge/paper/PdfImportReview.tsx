@@ -22,7 +22,10 @@ export default function PdfImportReview(props: Props) {
     const [authorsText, setAuthorsText] = useState(draft.authors.join('; '));
     const [previewOpen, setPreviewOpen] = useState(false);
     const [preview, setPreview] = useState<string>();
-    useEffect(() => setAuthorsText(draft.authors.join('; ')), [draft.authors]);
+    useEffect(() => {
+        const value = draft.authors.join('; ');
+        setAuthorsText(previous => parseAuthorInput(previous).join('; ') === value ? previous : value);
+    }, [draft.authors]);
     useEffect(() => {
         if (!previewOpen || !props.file || typeof URL.createObjectURL !== 'function')
             return;
@@ -33,8 +36,8 @@ export default function PdfImportReview(props: Props) {
     return <div className="paper-pdf-review">
     <div className="paper-pdf-review-intro"><span className="paper-pdf-review-mark" aria-hidden="true"><FilePdfOutlined/></span><div><strong>{props.file?.name || 'PDF 文件'}</strong><p>{props.target ? `添加到《${props.target.metadata.title}》` : '核对题名和作者后加入论文库'}</p></div></div>
     {!props.target && props.onMetadataChange && <section className="paper-pdf-metadata-editor" aria-label="修正导入题录">
-      <label className="paper-library-import-label">论文题名<Input aria-label="题名" placeholder="输入论文题名" value={draft.title} disabled={metadataDisabled} onChange={(event: { target: { value: string } }) => props.onMetadataChange?.({ ...draft, title: event.target.value })}/></label>
-      <label className="paper-library-import-label">作者<Input aria-label="作者（分号分隔）" placeholder="用分号分隔多位作者" value={authorsText} disabled={metadataDisabled} onChange={(event: { target: { value: string } }) => { setAuthorsText(event.target.value); props.onMetadataChange?.({ ...draft, authors: parseAuthorInput(event.target.value) }); }}/></label>
+      <label className="paper-library-import-label">论文题名<Input aria-label="题名" placeholder="输入论文题名" value={draft.title} disabled={metadataDisabled} onChange={(event: { target: { value: string } }) => props.onMetadataChange?.({ ...draft, title: event.target.value, titleSource: 'manual' })}/></label>
+      <label className="paper-library-import-label">作者<Input aria-label="作者（分号分隔）" placeholder="用分号分隔多位作者" value={authorsText} disabled={metadataDisabled} onChange={(event: { target: { value: string } }) => { setAuthorsText(event.target.value); props.onMetadataChange?.({ ...draft, authors: parseAuthorInput(event.target.value), authorsSource: 'manual' }); }}/></label>
       {!draft.title.trim() && <Alert type="warning" message="题名为空时将使用文件名"/>}
     </section>}
     {props.metadata.identificationError && <Alert type="warning" showIcon message="题录验证暂未完成，请核对 PDF" description={props.metadata.identificationError}/>}

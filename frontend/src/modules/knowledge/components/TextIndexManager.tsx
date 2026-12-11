@@ -9,7 +9,7 @@ import { clearEmbeddingChunks } from "@/modules/modelProvider/api";
 
 type IndexDocument = { id: string; name: string; parse_status: string; index_status: string; embedding_version: string; error: string };
 type IndexState = { generation: number; model_name?: string; provider_name?: string; indexed_knowledge_bases: number; operation_phase: string; index_identity: string };
-const statusNames: Record<string, string> = { succeeded: "已完成", pending: "未建立", running: "处理中", processing: "处理中", failed: "失败" };
+const statusNames: Record<string, string> = { succeeded: "已完成", pending: "未建立", queued: "排队中", running: "处理中", processing: "处理中", failed: "失败" };
 
 export default function TextIndexManager({ datasetId, autoOpen = false, onAutoOpen }: { datasetId?: string; autoOpen?: boolean; onAutoOpen?: () => void }) {
   const { availability: ragAvailability, refresh: refreshRAG } = useRAGComponent();
@@ -89,9 +89,21 @@ export default function TextIndexManager({ datasetId, autoOpen = false, onAutoOp
     setError("");
     try {
       const response = await axiosInstance.post(`${BASE_URL}/api/core/datasets/${encodeURIComponent(dataset)}/text-index`, { document_ids: selected });
-      const failed = (response.data.tasks ?? []).filter((task: { status: string }) => task.status !== "STARTED");
-      if (failed.length) setError(failed.map((task: { message: string }) => task.message).join("；"));
-      else { setSelected([]); message.success("索引任务已提交；知识库的默认处理级别保持不变。"); await refresh(); }
+      const tasks = response.data.tasks as { document_id: string; display_name?: string; status: string; message?: string }[] | undefined;
+      const results = new Map(tasks?.map(task => [task.document_id, task]));
+      const accepted = new Set(selected.filter(id => results.get(String(id))?.status === "STARTED"));
+      const failures = selected.filter(id => !accepted.has(id)).map(id => {
+        const task = results.get(String(id));
+        const name = task?.display_name || rows.find(row => row.id === id)?.name || id;
+        return `${name}：${task?.message || "索引服务未确认受理，请刷新状态后检查。"}`;
+      });
+      if (failures.length) setError(failures.join("；"));
+      if (accepted.size) {
+        setSelected(current => current.filter(id => !accepted.has(id)));
+        if (failures.length) message.warning(`已提交 ${accepted.size} 份文档的索引任务，${failures.length} 份提交失败。`);
+        else message.success(`已提交 ${accepted.size} 份文档的索引任务。`);
+      }
+      await refresh();
     } catch { setError("索引未启动，请检查向量模型和 RAG 服务状态后重试。原文件不受影响。"); }
     finally { setBusy(false); }
   };
@@ -115,8 +127,8 @@ export default function TextIndexManager({ datasetId, autoOpen = false, onAutoOp
     : state?.operation_phase === "cleanup_failed" ? "清理未完成"
       : state?.index_identity === "verified" ? "模型已确认" : state?.model_name ? "索引待确认" : "未配置模型";
   const statusTag = (value: string, row?: IndexDocument) => {
-    const manual = ["reembed:manual", "rebuild:manual"].includes(row?.embedding_version || "") && !["running", "processing", "failed"].includes(value);
-    return <Tag color={manual ? "default" : value === "succeeded" ? "success" : value === "failed" ? "error" : ["running", "processing"].includes(value) ? "processing" : "default"}>
+    const manual = ["reembed:manual", "rebuild:manual"].includes(row?.embedding_version || "") && !["queued", "running", "processing", "failed"].includes(value);
+    return <Tag color={manual ? "default" : value === "succeeded" ? "success" : value === "failed" ? "error" : ["queued", "running", "processing"].includes(value) ? "processing" : "default"}>
       {manual ? "待重新索引" : statusNames[value] || "待核实"}
     </Tag>;
   };
@@ -174,7 +186,7 @@ export default function TextIndexManager({ datasetId, autoOpen = false, onAutoOp
             showTotal: (count: number) => `共 ${count} 份文档`, onChange: (value: number) => { setPage(value); setSelected([]); } } : false}
           locale={{ emptyText: <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description={!dataset ? "选择资料库，查看文档的解析与索引状态" : "这个资料库还没有可索引的文档"} /> }}
           rowSelection={{ selectedRowKeys: selected, onChange: (keys: React.Key[]) => setSelected(keys.slice(0, 20)),
-            getCheckboxProps: (row: IndexDocument) => ({ disabled: busy || maintenance || ["running", "processing"].includes(row.index_status) || ["running", "processing"].includes(row.parse_status) || (selected.length >= 20 && !selected.includes(row.id)) }) }}
+            getCheckboxProps: (row: IndexDocument) => ({ disabled: busy || maintenance || ["queued", "running", "processing"].includes(row.index_status) || ["queued", "running", "processing"].includes(row.parse_status) || (selected.length >= 20 && !selected.includes(row.id)) }) }}
           columns={[
             { title: "文档", dataIndex: "name", width: "44%", render: (name: string, row: IndexDocument) => <div className="text-index-document-name"><FileTextOutlined /><span title={name || row.id}>{name || row.id}</span></div> },
             { title: "解析状态", dataIndex: "parse_status", width: 110, render: (value: string) => statusTag(value) },

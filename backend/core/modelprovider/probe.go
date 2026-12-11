@@ -28,7 +28,7 @@ const maxModelProbeEmbeddingDimensions int64 = 1<<53 - 1 // JavaScript safe inte
 // generated media, credentials, endpoint addresses or inference output.
 type ModelProbeResponse struct {
 	Status              string `json:"status" enum:"passed,failed,unsupported,accepted"`
-	Code                string `json:"code" enum:"ok,accepted,unsupported_type,unsupported_provider,unknown_type,authentication_failed,permission_denied,model_not_found,rate_limited,quota_exceeded,invalid_request,timeout,connection_error,invalid_response,empty_response,upstream_error,configuration_changed,key_disabled,key_required,probe_in_progress"`
+	Code                string `json:"code" enum:"ok,accepted,unsupported_type,unsupported_provider,unknown_type,authentication_failed,permission_denied,model_not_found,rate_limited,quota_exceeded,invalid_request,timeout,connection_error,invalid_response,response_too_large,empty_response,upstream_error,configuration_changed,key_disabled,key_required,probe_in_progress"`
 	ModelType           string `json:"model_type"`
 	ElapsedMS           int64  `json:"elapsed_ms"`
 	HTTPStatus          int    `json:"http_status,omitempty"`
@@ -330,7 +330,7 @@ func validModelProbeOutcome(status, code string) bool {
 		return code == "unsupported_type" || code == "unsupported_provider" || code == "unknown_type"
 	case "failed":
 		switch code {
-		case "authentication_failed", "permission_denied", "model_not_found", "rate_limited", "quota_exceeded", "invalid_request", "timeout", "connection_error", "invalid_response", "empty_response", "upstream_error", "configuration_changed", "key_disabled", "key_required", "probe_in_progress":
+		case "authentication_failed", "permission_denied", "model_not_found", "rate_limited", "quota_exceeded", "invalid_request", "timeout", "connection_error", "invalid_response", "response_too_large", "empty_response", "upstream_error", "configuration_changed", "key_disabled", "key_required", "probe_in_progress":
 			return true
 		}
 	}
