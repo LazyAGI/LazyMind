@@ -604,12 +604,26 @@ export interface LogRecord { time: string; event: string }
 
 export interface WorkflowRunLogExport {
   run_id: string;
+  correlation_version?: number;
+  conversation_id?: string;
+  driver_session_id?: string;
   cutoff: string;
   scheduling: LogRecord[];
   agent: LogRecord[];
   host_required: boolean;
   host_provider?: string;
   host_grant?: string;
+  diagnostics?: {
+    workflow_id?: string;
+    workflow_revision_id?: string;
+    workflow_revision_no?: number;
+    workflow_tree_hash?: string;
+    graph_schema_version?: string;
+    origin_host?: string;
+    controller_host?: string;
+    workflow_mode?: string;
+    approval_mode?: string;
+  };
 }
 
 // Workflow Session API.

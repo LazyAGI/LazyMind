@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { message } from 'antd';
 import { useTranslation } from 'react-i18next';
 import JSZip from '@progress/jszip-esm';
+import { addWorkflowLogTimeline } from './workflowLogTimeline';
 import { AgentAppsAuth } from '@/components/auth';
 import { assistantBridgeJSON, AssistantBridgeRequestError } from '@/runtime/assistantSession';
 import { downloadWorkflowFile, readEmbeddedWorkflowHostLogs, WorkflowDownloadCancelled } from '@/modules/chat/utils/workflowDownload';
@@ -75,11 +76,20 @@ export function useWorkflowLogExport(runId: string) {
       } else if (!add('native-agent.jsonl', data.agent)) {
         missing.push(t('chat.workflowLogsNoNativeAgent'));
       }
+      if (data.diagnostics && Object.keys(zip.files).length) {
+        zip.file('diagnostics.json', JSON.stringify({
+          schema_version: 1,
+          run_id: runId,
+          snapshot_kind: 'persisted_run_metadata',
+          workflow: data.diagnostics,
+        }, null, 2) + '\n');
+      }
       if (!current()) return;
       if (Object.keys(zip.files).length === 0) {
         message.warning(missing.join(' · '));
         return;
       }
+      if (data.correlation_version === 1) await addWorkflowLogTimeline(zip, data);
       zip.file('summary.txt', `Workflow run ID: ${runId}\nExport cutoff (UTC): ${data.cutoff}\n`);
       zip.file('manifest.json', JSON.stringify({ schema_version: 1, run_id: runId, cutoff: data.cutoff, sources }, null, 2) + '\n');
       const blob = await zip.generateAsync({ type: 'blob', compression: 'DEFLATE' });

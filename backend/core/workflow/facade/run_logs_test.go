@@ -22,7 +22,7 @@ func TestRunLogsExportFiltersOwnerCutoffAndPayloads(t *testing.T) {
 	start := time.Now().UTC().Add(-time.Minute).Truncate(time.Millisecond)
 	cutoff := start.Add(3 * time.Second)
 	for _, row := range []any{
-		&orm.WorkflowSession{ID: "run", CreateUserID: "owner", Status: "completed", CreatedAt: start, UpdatedAt: cutoff.Add(time.Second)},
+		&orm.WorkflowSession{ID: "run", ConversationID: "conversation", CreateUserID: "owner", Status: "completed", CreatedAt: start, UpdatedAt: cutoff.Add(time.Second)},
 		&orm.WorkflowSessionStep{ID: "attempt", SessionID: "run", StepID: "search", Attempt: 1, TaskID: "task",
 			Status: "succeeded", CreatedAt: start, UpdatedAt: cutoff.Add(time.Second)},
 		&orm.SubAgentTask{ID: "task", CreateUserID: "owner", CreatedAt: start, StartedAt: &start,
@@ -54,7 +54,9 @@ func TestRunLogsExportFiltersOwnerCutoffAndPayloads(t *testing.T) {
 	body := w.Body.String()
 	if w.Code != http.StatusOK || !strings.Contains(body, "control.changed.resume") ||
 		!strings.Contains(body, `"tool":"search"`) || !strings.Contains(body, `"error_code":"TOOL_ERROR"`) ||
-		!strings.Contains(body, `"duration_ms":1000`) || strings.Contains(body, "PRIVATE_") ||
+		!strings.Contains(body, `"duration_ms":1000`) || !strings.Contains(body, `"conversation_id":"conversation"`) ||
+		!strings.Contains(body, `"correlation_version":1`) ||
+		!strings.Contains(body, `"attempt_id":"attempt","task_id":"task"`) || strings.Contains(body, "PRIVATE_") ||
 		strings.Contains(body, "LATE_TOOL") || strings.Contains(body, `"status":"succeeded"`) {
 		t.Fatalf("unexpected export %d: %s", w.Code, body)
 	}

@@ -5,6 +5,7 @@ import { sessionExpression } from './presentation'
 export { selectCodexTarget } from './windows'
 export interface NativeTurn { id: string; status: string; startedAt?: number; items: any[] }
 export interface NativeThread { id: string; turns: NativeTurn[]; active: boolean; owner?: boolean; ready?: boolean; ownerScope?: 'host' | 'window' }
+type CodexHostLogEntry = HostLogEntry & { turn_id?: string; item_id?: string; attempt_id?: string }
 
 /** Runs inside the existing desktop renderer, never in a new App Server. */
 export async function codexOperation(input: any, readEvidence = workflowTurnEvidence, logEntry?: typeof hostLogEntry): Promise<any> {
@@ -164,15 +165,20 @@ export async function codexOperation(input: any, readEvidence = workflowTurnEvid
       || turn.items.some(item => item?.type === 'mcpToolCall' && ['lazymind', 'lazymind-workflow'].includes(item.server)
         && ['workflow.state', 'workflow.step.begin', 'workflow.step.claim', 'workflow.step.resume', 'workflow.step.complete'].includes(item.tool)
         && item.status === 'completed' && !item.error && item.result?.isError !== true && item.arguments?.session_id === input.run_id))
-    const logs: HostLogEntry[] = []
+    const logs: CodexHostLogEntry[] = []
     const resultsCutoff = input.results_cutoff_ms ?? input.cutoff_ms
+    const logId = (value: unknown) => typeof value === 'string' && /^[a-zA-Z0-9_][a-zA-Z0-9_.:-]{0,127}$/.test(value)
+      ? value : undefined
     if (start >= 0) for (const turn of turns.slice(start)) {
       const startTime = turn.startedAt ?? input.started_ms
       const finished = turn.finishedAt ?? (turn.startedAt != null && typeof turn.durationMs === 'number'
         ? turn.startedAt + turn.durationMs : undefined)
       const turnLog = record('agent.turn', finished ?? startTime, input.cutoff_ms, turn.status, undefined, turn.durationMs)
-      if (turnLog) logs.push(turnLog)
+      if (turnLog) logs.push({ ...turnLog, turn_id: logId(turn.id) })
       for (const item of turn.items) {
+        const lazyMindTool = item?.type === 'mcpToolCall' && ['lazymind', 'lazymind-workflow'].includes(item.server)
+        const runId = lazyMindTool ? item.arguments?.session_id : undefined
+        if (typeof runId === 'string' && runId !== input.run_id) continue
         const tool = item?.type === 'mcpToolCall' || item?.type === 'dynamicToolCall' ? item.tool
           : ['commandExecution', 'fileChange', 'webSearch', 'collabAgentToolCall'].includes(item?.type) ? item.type : undefined
         if (!tool) continue
@@ -192,7 +198,13 @@ export async function codexOperation(input: any, readEvidence = workflowTurnEvid
         const duration = resultTime > input.cutoff_ms ? elapsed : reportedDuration ?? elapsed
         const row = record(pending ? 'tool.call' : 'tool.result', pending ? callTime : resultTime ?? callTime,
           pending ? input.cutoff_ms : resultsCutoff, pending ? 'running' : status ?? 'completed', tool, pending ? undefined : duration)
-        if (row) logs.push(row)
+        if (row) {
+          // LazyMind's external execution ID is the step attempt ID. Read it
+          // only from a tool call explicitly bound to the exported run.
+          const attempt = lazyMindTool && runId === input.run_id ? logId(item.arguments?.execution_id ??
+            item.result?.structuredContent?.execution?.execution_id) : undefined
+          logs.push({ ...row, turn_id: logId(turn.id), item_id: logId(item.id), attempt_id: attempt })
+        }
       }
     }
     return { id: state.id, turns: [], logs }

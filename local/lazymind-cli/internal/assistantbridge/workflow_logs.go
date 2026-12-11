@@ -28,6 +28,9 @@ type workflowHostLog struct {
 	Tool         string    `json:"tool,omitempty"`
 	Status       string    `json:"status,omitempty"`
 	DurationMS   *int64    `json:"duration_ms,omitempty"`
+	TurnID       string    `json:"turn_id,omitempty"`
+	ItemID       string    `json:"item_id,omitempty"`
+	AttemptID    string    `json:"attempt_id,omitempty"`
 	ErrorCode    string    `json:"error_code,omitempty"`
 	ErrorSummary string    `json:"error_summary,omitempty"`
 }
@@ -193,6 +196,15 @@ func filterWorkflowHostLogs(read workflowLogRead, entries []workflowHostLog) []w
 		}
 		if !workflowLogTool.MatchString(entry.Tool) {
 			entry.Tool = ""
+		}
+		if !workflowLogTool.MatchString(entry.TurnID) {
+			entry.TurnID = ""
+		}
+		if !workflowLogTool.MatchString(entry.ItemID) {
+			entry.ItemID = ""
+		}
+		if !workflowLogTool.MatchString(entry.AttemptID) {
+			entry.AttemptID = ""
 		}
 		if entry.DurationMS != nil && *entry.DurationMS < 0 {
 			entry.DurationMS = nil
