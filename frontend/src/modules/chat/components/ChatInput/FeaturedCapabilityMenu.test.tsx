@@ -1,14 +1,22 @@
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import FeaturedCapabilityMenu from './FeaturedCapabilityMenu';
 import { useFeaturedSelectionStore } from '@/modules/chat/store/featuredSelection';
 import { MemoryRouter, useLocation } from 'react-router-dom';
 import { useState } from 'react';
+import { enableBuiltinSkill } from '@/modules/memory/skillApi';
+import i18n from '@/i18n';
+import { setupAntdStaticCleanup } from '@/test/antdStatic';
+
+setupAntdStaticCleanup();
 
 const list = vi.hoisted(() => vi.fn());
 vi.mock('@/modules/showcase/api', () => ({ listShowcaseCases: list }));
 vi.mock('@/modules/memory/skillApi', () => ({ enableBuiltinSkill: vi.fn() }));
-vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key }) }));
+vi.mock('react-i18next', async (importOriginal) => ({
+  ...await importOriginal<typeof import('react-i18next')>(),
+  useTranslation: () => ({ t: (key: string) => key }),
+}));
 
 function LocationProbe() {
   const location = useLocation();
@@ -17,6 +25,41 @@ function LocationProbe() {
 
 describe('featured capability two-level menu', () => {
   beforeEach(() => { useFeaturedSelectionStore.setState({ selections: {} }); });
+  it('reopens failed skill download details after the toast expires and the selector is reopened without reinstalling', async () => {
+    await i18n.changeLanguage('zh-CN');
+    vi.mocked(enableBuiltinSkill).mockReset().mockRejectedValue({ response: { status: 502, data: { code: 2003147, data: { source_failures: [
+      { source: 'origin', reason: 'unreachable' },
+      { source: 'modelscope', reason: 'missing' },
+      { source: 'hugging_face', reason: 'invalid_package' },
+    ] } } } });
+    const consoleError = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    list.mockResolvedValue({ cases: [{ id: 'writer', title: 'Writer', type: 'chat', builtin_skill_uid: 'bsk-writer', featured: true, tasks: [] }] });
+    useFeaturedSelectionStore.getState().setSelection('failed-skill', { caseId: 'writer' });
+    const props = { selectionKey: 'failed-skill', onOpenChange: vi.fn(), disabled: false, runInBackground: false, onBindingChange: vi.fn(), onPromptChange: vi.fn() };
+    try {
+      const { rerender } = render(<FeaturedCapabilityMenu {...props} open />);
+      await screen.findByRole('button', { name: 'admin.memoryBuiltinSkillDownloadDetails' });
+      vi.useFakeTimers();
+      act(() => vi.advanceTimersByTime(9000));
+      vi.useRealTimers();
+      for (let attempt = 0; attempt < 2; attempt += 1) {
+        fireEvent.click(screen.getByRole('button', { name: 'admin.memoryBuiltinSkillDownloadDetails' }));
+        const dialog = within(await screen.findByRole('dialog'));
+        expect(dialog.getAllByRole('listitem').map(item => item.textContent)).toEqual([
+          '原下载源：无法连接下载源', 'ModelScope：安装包不存在', 'Hugging Face：安装包校验不通过',
+        ]);
+        fireEvent.click(dialog.getByRole('button', { name: /关\s*闭/ }));
+        await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+        rerender(<FeaturedCapabilityMenu {...props} open={false} />);
+        rerender(<FeaturedCapabilityMenu {...props} open />);
+      }
+      expect(enableBuiltinSkill).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+      consoleError.mockRestore();
+    }
+  });
+
   it('keeps one entry and selects a function inside the same menu', async () => {
     const onChange = vi.fn();
     const onOpenChange = vi.fn();
