@@ -14,7 +14,7 @@ from .host_file_resolution import FileResolution, open_input_file
 from .host_access_guard import get_host_access_guard
 from .workspace_context import get_workspace_permission_context
 from .conversation_workspace import (
-    _CHAT_FILE_DIRECTORY, _scope_hash, _current_artifact_scope, _resolve_workspace_path,
+    _CHAT_FILE_DIRECTORY, _scope_hash, _current_artifact_scope, _resolve_workspace_path, pptx_storage_path,
 )
 
 _MAX_ARTIFACT_BYTES = 2 * 1024 * 1024
@@ -237,7 +237,10 @@ def save_chat_file(
     source = _resolve_source_file(path, user_id, conversation_id)
     artifact_id = artifact_id or str(uuid.uuid4())
     destination_dir = _published_file_directory(user_id, conversation_id, artifact_id)
-    destination = os.path.join(destination_dir, filename)
+    destination = (
+        pptx_storage_path(destination_dir, filename)
+        if filename.lower().endswith('.pptx') else os.path.join(destination_dir, filename)
+    )
     temporary = os.path.join(destination_dir, f'.{uuid.uuid4().hex[:8]}.tmp')
     created_directory = False
 
