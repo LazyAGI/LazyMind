@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { PdfStructureStatus } from '../api/pdfArtifacts';
-import { getPdfIR, requestPdfIR, pdfIRQuotaWaiting, type PdfIRState } from '../api/pdfIR';
+import { getPdfIR, requestPdfIR, pdfIRDiagnostic, pdfIRQuotaWaiting, type PdfIRState } from '../api/pdfIR';
 import PdfParseStatus from './PdfParseStatus';
 import type { ParseState } from './model';
 
@@ -78,7 +78,7 @@ function BoundStatus({ dataset, document, initial, fallback, fallbackError, disa
       submitting.current = false;
     }
   };
-  return <PdfParseStatus status={badgeState} error={structure ? structure.error_message : fallbackError} available={structure?.available}
+  return <PdfParseStatus status={badgeState} error={structure ? structure.error_message : fallbackError} errorCode={structure?.error_code} available={structure?.available}
     quotaWaiting={quotaWaiting} onOpenChange={setOpen} onRefresh={refresh} onParse={submit}
-    disabledReason={disabledReason || (structure?.status === 'unavailable' ? structure.error_message || 'PDF 结构不可用' : undefined)} />;
+    disabledReason={disabledReason || (structure?.status === 'unavailable' ? pdfIRDiagnostic(structure.error_message, structure.error_code) || 'PDF 结构不可用' : undefined)} />;
 }

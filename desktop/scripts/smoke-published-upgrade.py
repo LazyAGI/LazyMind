@@ -400,9 +400,17 @@ def run(args):
     require(expected <= {'rag', 'cluster'}, 'Unknown optional component')
     require(args.report.parent.is_dir() and not args.report.exists(), 'Choose a new result file in an existing directory')
     root = Path.home() / 'Library/Application Support' if sys.platform == 'darwin' else Path(os.environ['LOCALAPPDATA'])
-    runtime_root = (args.runtime_root or root / 'LazyMind').resolve()
+    default_runtime = root / 'LazyMind'
+    if sys.platform == 'darwin':
+        destinations = [Path.home() / 'Applications/LazyMind.app', Path('/Applications/LazyMind.app')]
+    elif args.provision_only:
+        destinations = [root / 'Programs/LazyMind/LazyMind.exe']
+    else:
+        probe = runpy.run_path(str(Path(__file__).with_name('verify-update-format.py')))
+        install_dir, default_runtime = probe['windows_default_install_paths'](root)
+        destinations = [install_dir / 'LazyMind.exe']
+    runtime_root = (args.runtime_root or default_runtime).resolve()
     state_file = runtime_root / 'state/runtime-state.json'
-    destinations = [Path.home() / 'Applications/LazyMind.app', Path('/Applications/LazyMind.app')] if sys.platform == 'darwin' else [root / 'Programs/LazyMind/LazyMind.exe']
     app = args.app.resolve()
     require(any(app == p.resolve() for p in destinations), 'Use the installed A in its normal destination')
     if args.provision_only:

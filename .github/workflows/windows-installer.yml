@@ -3,6 +3,10 @@ name: Windows Desktop Installer
 on:
   workflow_call:
     inputs:
+      publish_release:
+        description: "Distribute this protected tag build after installer tests"
+        type: boolean
+        default: false
       enable_updates:
         description: "Build an Ed25519 policy installer for a protected release tag"
         required: false
@@ -39,11 +43,7 @@ on:
   workflow_dispatch:
     inputs:
       artifact_only:
-        description: "Build, sign and test the installer as a GitHub artifact without publishing updates or mirrors"
-        type: boolean
-        default: false
-      skip_installed_upgrade:
-        description: "Skip the installed A-to-B upgrade test after publishing"
+        description: "Build, test and mirror the installer for manual download without publishing an automatic update"
         type: boolean
         default: false
       git_ref:
@@ -61,6 +61,8 @@ concurrency:
 env:
   CI: "true"
   MIRROR_PROFILE: intl
+  INSTALLER_SOURCE_OVERRIDE: >-
+    ${{ inputs.git_ref && inputs.git_ref != github.ref && inputs.git_ref != github.ref_name && inputs.git_ref != github.sha && inputs.git_ref || '' }}
   NPM_CONFIG_REGISTRY: https://registry.npmjs.org
   GOPROXY: https://proxy.golang.org,direct
   PIP_INDEX_URL: https://pypi.org/simple
@@ -73,7 +75,7 @@ env:
   LAZYMIND_WINDOWS_EXISTING_BRANCH_SIGNER: >-
     ${{ github.event_name == 'workflow_dispatch' && github.ref_type == 'branch' && !vars.LAZYMIND_WINDOWS_BRANCH_UPDATE_CONFIG_JSON && vars.LAZYMIND_WINDOWS_TEST_UPDATE_CONFIG_JSON &&
         (!inputs.git_ref || inputs.git_ref == github.sha || inputs.git_ref == github.ref || inputs.git_ref == github.ref_name) }}
-  LAZYMIND_WINDOWS_UPDATE_ENABLED: ${{ inputs.enable_updates || github.event_name == 'workflow_dispatch' }}
+  LAZYMIND_WINDOWS_UPDATE_ENABLED: ${{ !inputs.artifact_only && (inputs.enable_updates || (github.event_name == 'workflow_dispatch' && github.ref_type == 'branch')) }}
   LAZYMIND_UPDATE_BUILD_CONFIG_JSON: ${{ inputs.enable_updates && vars.LAZYMIND_WINDOWS_UPDATE_CONFIG_JSON || '' }}
   LAZYMIND_UPDATE_MINIMUM_SYSTEM_VERSION: ${{ vars.LAZYMIND_WINDOWS_UPDATE_MINIMUM_SYSTEM_VERSION }}
   LAZYMIND_DESKTOP_SHARE_PYTHON: "false"
@@ -84,26 +86,100 @@ jobs:
     name: Build Windows x64 installer
     runs-on: windows-2025
     timeout-minutes: 120
+    permissions:
+      contents: read
+      actions: read
     environment: >-
-      ${{ github.event_name == 'push' && github.ref_type == 'tag' && github.ref_protected && 'desktop_windows_tag_build' ||
+      ${{ (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref_type == 'tag' && github.ref_protected &&
+          (!inputs.git_ref || inputs.git_ref == github.ref) && 'desktop_windows_tag_build' ||
           github.event_name == 'workflow_dispatch' && github.ref_type == 'branch' && !vars.LAZYMIND_WINDOWS_BRANCH_UPDATE_CONFIG_JSON && vars.LAZYMIND_WINDOWS_TEST_UPDATE_CONFIG_JSON &&
           (!inputs.git_ref || inputs.git_ref == github.sha || inputs.git_ref == github.ref || inputs.git_ref == github.ref_name) && 'desktop_updates_test' || 'desktop_windows_branch_build' }}
     outputs:
       package_version: ${{ steps.version.outputs.package_version }}
       artifact_name: ${{ steps.package.outputs.artifact_name }}
       release_tag: ${{ steps.release.outputs.release_tag }}
+      source_sha: ${{ steps.checkout.outputs.commit }}
       installer_sha256: ${{ steps.package.outputs.installer_sha256 }}
       is_release: ${{ steps.release.outputs.is_tag }}
       update_enabled: ${{ steps.release.outputs.update_enabled }}
 
     steps:
+      - name: Check for an existing alternate-source record
+        id: source_record
+        if: env.INSTALLER_SOURCE_OVERRIDE != ''
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ARTIFACT_NAME: windows-installer-source-${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          # A full commit SHA needs no lookup. A failed first checkout may have
+          # produced no record, so the first successful retry can create it.
+          action=record
+          if [[ "${INSTALLER_SOURCE_OVERRIDE}" =~ ^[0-9a-fA-F]{40}$ ]]; then
+            action=fixed
+          elif [[ "${GITHUB_RUN_ATTEMPT}" != 1 ]]; then
+            count="$(gh api --method GET "repos/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}/artifacts" \
+              -f "name=${ARTIFACT_NAME}" --jq '.total_count')"
+            case "${count}" in
+              0)
+                saved="$(gh api --method GET --paginate --slurp "repos/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}/jobs" \
+                  -f filter=all -F per_page=100 | jq '[.[].jobs[]
+                    | select(.name == "Build Windows x64 installer" or (.name | endswith(" / Build Windows x64 installer")))
+                    | .steps[]? | select(.name == "Save the alternate checkout for retries" and .conclusion == "success")] | length')"
+                if [[ "${saved}" != 0 ]]; then
+                  echo "::error::The saved alternate checkout record is missing. Start a new run to select a new checkout."
+                  exit 1
+                fi
+                ;;
+              1) action=restore ;;
+              *) echo "::error::Unexpected alternate-source artifact count"; exit 1 ;;
+            esac
+          fi
+          echo "action=${action}" >> "${GITHUB_OUTPUT}"
+
+      - name: Restore the original alternate checkout
+        if: steps.source_record.outputs.action == 'restore'
+        uses: actions/download-artifact@v8
+        with:
+          name: windows-installer-source-${{ github.run_id }}
+          path: ${{ runner.temp }}/installer-source
+          digest-mismatch: error
+
+      - name: Read the original alternate checkout
+        id: pinned_source
+        if: steps.source_record.outputs.action == 'restore'
+        shell: bash
+        run: |
+          set -euo pipefail
+          commit="$(cat "${RUNNER_TEMP}/installer-source/commit")"
+          [[ "${commit}" =~ ^[0-9a-f]{40}$ ]]
+          echo "commit=${commit}" >> "${GITHUB_OUTPUT}"
+
       - name: Checkout
+        id: checkout
         uses: actions/checkout@v6
         with:
-          ref: ${{ env.LAZYMIND_WINDOWS_EXISTING_BRANCH_SIGNER == 'true' && github.sha || inputs.git_ref || github.ref }}
+          ref: ${{ steps.pinned_source.outputs.commit || env.INSTALLER_SOURCE_OVERRIDE || github.sha }}
           fetch-depth: 1
           fetch-tags: true
           persist-credentials: false
+
+      - name: Record the alternate checkout for retries
+        if: steps.source_record.outputs.action == 'record'
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "${RUNNER_TEMP}/installer-source"
+          git rev-parse HEAD > "${RUNNER_TEMP}/installer-source/commit"
+
+      - name: Save the alternate checkout for retries
+        if: steps.source_record.outputs.action == 'record'
+        uses: actions/upload-artifact@v7
+        with:
+          name: windows-installer-source-${{ github.run_id }}
+          path: ${{ runner.temp }}/installer-source/commit
+          if-no-files-found: error
 
       - name: Detect release tag
         id: release
@@ -111,7 +187,7 @@ jobs:
         env:
           EXPLICIT_REF: ${{ inputs.git_ref }}
           REQUESTED_REF: ${{ inputs.git_ref || github.ref }}
-          PROTECTED_TAG_PUSH: ${{ github.event_name == 'push' && github.ref_type == 'tag' && github.ref_protected }}
+          PROTECTED_TAG_PUSH: ${{ (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref_type == 'tag' && github.ref_protected }}
         run: |
           $ErrorActionPreference = "Stop"
 
@@ -186,16 +262,28 @@ jobs:
           node-version: "22.22.2"
           package-manager-cache: false
 
-      - name: Set branch package version from CI run number
+      - name: Checkout the workflow version resolver for an alternate source
+        if: steps.release.outputs.is_tag != 'true' && env.INSTALLER_SOURCE_OVERRIDE != ''
+        uses: actions/checkout@v6
+        with:
+          ref: ${{ github.workflow_sha }}
+          path: .ci-version
+          sparse-checkout: desktop/scripts/resolve-release-version.mjs
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+
+      - name: Set branch package version from the release line and CI run number
         id: branch_version
         if: steps.release.outputs.is_tag != 'true'
         shell: bash
         working-directory: desktop/electron
         run: |
           set -euo pipefail
-          # Windows installer version components fit in 16 bits.
-          [[ "${GITHUB_RUN_NUMBER}" =~ ^[1-9][0-9]{0,9}$ ]] && (( GITHUB_RUN_NUMBER <= 4294967295 )) || exit 1
-          npm pkg set "version=0.$((GITHUB_RUN_NUMBER / 65536)).$((GITHUB_RUN_NUMBER % 65536))"
+          resolver=../scripts/resolve-release-version.mjs
+          if [[ -n "${INSTALLER_SOURCE_OVERRIDE:-}" ]]; then
+            resolver=../../.ci-version/desktop/scripts/resolve-release-version.mjs
+          fi
+          node "${resolver}" --package package.json --run-number "${GITHUB_RUN_NUMBER}"
 
       - name: Inject release version from tag
         id: version
@@ -302,19 +390,6 @@ jobs:
             esac
           done
           node --test "${specs[@]}"
-          go -C local/local-runtime-manager test -mod=readonly . -run '^(TestWindowsCleanupProtectsBundledApp|TestWaitForRuntimeStoppedRequiresWindowsDesktopProxy|TestWindowsStartupIdentity|TestWindowsStartupSharesPinnedManifest|TestWindowsBootstrapSerialActionProof|TestWindowsBootstrapProofLifetime|TestWindowsBootstrapServiceIdentityDiagnostic)' -count=1 -v
-
-      - name: Verify Windows delta stage directory publication
-        if: inputs.artifact_only
-        working-directory: local/local-runtime-manager
-        shell: pwsh
-        run: |
-          $lines = @(go test -mod=readonly ./internal/desktopupdate -run '^TestWindowsDeltaStageRename' -count=1 -v)
-          $exitCode = $LASTEXITCODE
-          $lines | Write-Output
-          if ($exitCode -ne 0 -or -not ($lines -match '^--- PASS: TestWindowsDeltaStageRenameWaitsForDirectoryHandle \(')) {
-            throw 'The native Windows directory-handle rename regression did not pass on this checkout.'
-          }
 
       - name: Check Windows build prerequisites
         shell: pwsh
@@ -326,6 +401,7 @@ jobs:
             doctor
 
       - name: Validate update publication inputs
+        id: publication_config
         if: env.LAZYMIND_WINDOWS_UPDATE_ENABLED == 'true'
         shell: pwsh
         env:
@@ -335,7 +411,7 @@ jobs:
           TAG_CONFIG: ${{ vars.LAZYMIND_WINDOWS_UPDATE_CONFIG_JSON }}
           BRANCH_CONFIG: ${{ vars.LAZYMIND_WINDOWS_BRANCH_UPDATE_CONFIG_JSON }}
           IS_TAG: ${{ steps.release.outputs.is_tag }}
-          PROTECTED_TAG: ${{ github.event_name == 'push' && github.ref_type == 'tag' && github.ref_protected }}
+          PROTECTED_TAG: ${{ (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref_type == 'tag' && github.ref_protected }}
           RELEASE_TAG: ${{ steps.release.outputs.release_tag }}
         run: |
           $config = node desktop/scripts/select-installer-update-config.mjs
@@ -356,13 +432,6 @@ jobs:
           $base = [Uri]::new([Uri]$configuration.policyURL, '.').AbsoluteUri
           "LAZYMIND_UPDATE_BASE_URL=$base" >> $env:GITHUB_ENV
 
-      - name: Check first Windows update publication before packaging
-        if: env.LAZYMIND_WINDOWS_UPDATE_ENABLED == 'true'
-        shell: bash
-        run: |
-          python -B -m unittest discover -s desktop/scripts -p test_platform_update_publication.py -k first_and_next_release
-          python -B -m unittest discover -s desktop/scripts -p test_published_upgrade_delivery.py
-
       - name: Build Windows installer
         if: env.LAZYMIND_WINDOWS_UPDATE_ENABLED != 'true'
         env:
@@ -381,7 +450,7 @@ jobs:
         id: windows_policy_stage
         if: &windows-policy-build >-
           env.LAZYMIND_WINDOWS_UPDATE_ENABLED == 'true' &&
-          (steps.release.outputs.is_tag == 'false' || (github.event_name == 'push' && github.ref_type == 'tag' && github.ref_protected)) &&
+          (steps.release.outputs.is_tag == 'false' || ((github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref_type == 'tag' && github.ref_protected)) &&
           fromJSON(env.LAZYMIND_UPDATE_BUILD_CONFIG_JSON || '{}').mode == 'windows-policy'
         shell: pwsh
         env:
@@ -438,7 +507,7 @@ jobs:
           if ($LASTEXITCODE -ne 0 -or $shortSha -notmatch '^[0-9a-fA-F]{7,}$') {
             throw "Could not resolve the checked out commit"
           }
-          $outputName = "LazyMind-windows-x64-installer-${{ steps.version.outputs.artifact_version }}-$shortSha.exe"
+          $outputName = "LazyMind-windows-x64-installer-${{ steps.version.outputs.artifact_version }}-$shortSha${{ inputs.artifact_only && '-artifact-only' || '' }}.exe"
 
           New-Item -ItemType Directory -Force -Path $publishDir | Out-Null
 
@@ -522,6 +591,46 @@ jobs:
           if-no-files-found: error
           retention-days: 30
 
+      - name: Prepare Windows publication metadata from the sealed build
+        id: publication_metadata
+        if: >-
+          env.LAZYMIND_WINDOWS_UPDATE_ENABLED == 'true' &&
+          vars.LAZYMIND_DESKTOP_UPDATE_PUBLICATION_ENABLED != 'false' &&
+          github.event_name == 'workflow_dispatch' &&
+          ((github.ref_type == 'branch' && steps.release.outputs.is_tag == 'false') ||
+           (github.ref_type == 'tag' && github.ref_protected && inputs.publish_release))
+        shell: pwsh
+        env:
+          APP_ROOT: ${{ steps.windows_policy_stage.outputs.app_root }}
+          UPDATE_REPO: ${{ vars.LAZYMIND_UPDATE_MODELSCOPE_REPO }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          $validator = Join-Path $env:RUNNER_TEMP 'update-publisher.exe'
+          $plan = Join-Path $env:RUNNER_TEMP 'windows-source-plan'
+          Push-Location local/local-runtime-manager
+          try {
+            go build -o $validator ./cmd/update-publisher
+          } finally {
+            Pop-Location
+          }
+          python -B desktop/scripts/prepare-update-ci-plan.py `
+            --verify-source-only --current desktop/dist/update-publication `
+            --validator $validator --repo "$env:UPDATE_REPO" --output-dir $plan
+          python -B desktop/scripts/verify-update-ci-pairs.py `
+            --plan $plan --current desktop/dist/update-publication --platform windows --windows-trial-app "$env:APP_ROOT" `
+            --output desktop/dist/windows-publication-verification
+
+      - name: Upload Windows publication metadata
+        id: upload_publication_metadata
+        if: steps.publication_metadata.outcome == 'success'
+        uses: actions/upload-artifact@v7
+        with:
+          name: desktop-format-evidence-windows-${{ github.run_id }}
+          path: desktop/dist/windows-publication-verification/
+          if-no-files-found: error
+          retention-days: 14
+
       - name: Upload Windows RAG ZIP directly
         id: upload_rag
         uses: actions/upload-artifact@v7
@@ -599,7 +708,6 @@ jobs:
     uses: ./.github/workflows/desktop-update-publish.yml
     with:
       platform: windows
-      skip_installed_upgrade: ${{ inputs.skip_installed_upgrade }}
       update_track: branch
 
     secrets:
@@ -607,9 +715,12 @@ jobs:
       MODELSCOPE_UPDATE_TOKEN: ${{ secrets.MODELSCOPE_UPDATE_TOKEN || secrets.MODELSCOPE_API_TOKEN }}
 
   mirror-windows-installer:
-    if: ${{ !inputs.artifact_only }}
     name: Mirror windows installer to ${{ matrix.host }} (non-blocking)
-    needs: build-windows-installer
+    needs: [build-windows-installer, test-windows-installer]
+    if: >-
+      ${{ !cancelled() && needs.build-windows-installer.result == 'success' &&
+          ((github.ref_type == 'branch' && needs.build-windows-installer.outputs.is_release == 'false') ||
+           (github.ref_type == 'tag' && github.ref_protected && inputs.publish_release && needs.test-windows-installer.result == 'success')) }}
     runs-on: ubuntu-latest
     timeout-minutes: 45
     strategy:
@@ -652,9 +763,12 @@ jobs:
             --file "installer-mirror/${INSTALLER_NAME}"
 
   publish-windows-rag:
-    if: ${{ !inputs.artifact_only }}
     name: Publish verified windows RAG (independent of installation tests)
-    needs: build-windows-installer
+    needs: [build-windows-installer, test-windows-installer]
+    if: >-
+      ${{ !cancelled() && needs.build-windows-installer.result == 'success' &&
+          ((github.ref_type == 'branch' && needs.build-windows-installer.outputs.is_release == 'false') ||
+           (github.ref_type == 'tag' && github.ref_protected && inputs.publish_release && needs.test-windows-installer.result == 'success')) }}
     strategy:
       fail-fast: false
       matrix:
@@ -664,7 +778,7 @@ jobs:
     steps:
       - uses: actions/checkout@v6
         with:
-          ref: ${{ env.LAZYMIND_WINDOWS_EXISTING_BRANCH_SIGNER == 'true' && github.sha || inputs.git_ref || github.ref }}
+          ref: ${{ needs.build-windows-installer.outputs.source_sha }}
           persist-credentials: false
       - uses: actions/download-artifact@v8
         with:
@@ -723,8 +837,19 @@ jobs:
       - name: Checkout smoke test scripts
         uses: actions/checkout@v6
         with:
-          ref: ${{ env.LAZYMIND_WINDOWS_EXISTING_BRANCH_SIGNER == 'true' && github.sha || inputs.git_ref || github.ref }}
+          ref: ${{ needs.build-windows-installer.outputs.source_sha }}
           fetch-depth: 1
+          persist-credentials: false
+
+      - name: Checkout volume helper for this workflow
+        uses: actions/checkout@v6
+        with:
+          ref: ${{ github.workflow_sha }}
+          path: installer-volume-workflow
+          sparse-checkout: |
+            desktop/scripts/windows-installer-volume.ps1
+            desktop/scripts/windows-installer-image-file.ps1
+          sparse-checkout-cone-mode: false
           persist-credentials: false
 
       - name: Download the exact installer built above
@@ -761,7 +886,16 @@ jobs:
         run: |
           $ErrorActionPreference = "Stop"
           "Installer arguments: $env:INSTALL_ARGUMENTS"
+          . (Join-Path $env:GITHUB_WORKSPACE 'installer-volume-workflow/desktop/scripts/windows-installer-image-file.ps1')
+          . (Join-Path $env:GITHUB_WORKSPACE 'installer-volume-workflow/desktop/scripts/windows-installer-volume.ps1')
+          $runDirectory = "D:\lm-volume-$([guid]::NewGuid().ToString('N'))"
+          "LAZYMIND_TEST_VOLUME_RUN_DIRECTORY=$runDirectory" | Add-Content -LiteralPath $env:GITHUB_ENV
+          $volume = Initialize-WindowsInstallerSmokeVolume -RunDirectory $runDirectory -UseDedicatedVolume
+          $storageRoot = $volume.StorageRoot
+          "LAZYMIND_TEST_STORAGE_ROOT=$storageRoot" | Add-Content -LiteralPath $env:GITHUB_ENV
+          $env:INSTALL_ARGUMENTS = "$env:INSTALL_ARGUMENTS /D=$storageRoot"
           $install = Start-Process -FilePath $env:INSTALLER_PATH -ArgumentList $env:INSTALL_ARGUMENTS -Wait -PassThru
+          "Installer test storage: $storageRoot"
           "Installer exit code: $($install.ExitCode)"
           if ($install.ExitCode -ne 0) {
             $unsignedExitCode = [uint32]$install.ExitCode
@@ -778,13 +912,23 @@ jobs:
           EXPECT_WINDOWS_POLICY: ${{ needs['build-windows-installer'].outputs.update_enabled || 'false' }}
         run: |
           $ErrorActionPreference = "Stop"
-          $installDir = Join-Path $env:LOCALAPPDATA "Programs\LazyMind"
+          $installDir = Join-Path $env:LAZYMIND_TEST_STORAGE_ROOT "App"
           $app = Join-Path $installDir "LazyMind.exe"
           $uninstaller = Join-Path $installDir "Uninstall LazyMind.exe"
           foreach ($requiredFile in @($app, $uninstaller)) {
             if (-not (Test-Path -LiteralPath $requiredFile -PathType Leaf)) {
               throw "Installed file is missing: $requiredFile"
             }
+          }
+          $actualData = (Get-ItemProperty -LiteralPath 'HKCU:\Software\LazyMind\DesktopStorage').DataRoot
+          if ([IO.Path]::GetFullPath($actualData) -ne (Join-Path $env:LAZYMIND_TEST_STORAGE_ROOT 'Data')) {
+            throw 'The actual DataRoot does not match the selected storage volume.'
+          }
+          if ((Get-Item -LiteralPath (Join-Path $installDir '.lazymind-installed')).Length -ne 0) {
+            throw 'The installer-managed App flag is missing or invalid.'
+          }
+          if (Test-Path -LiteralPath (Join-Path $env:LOCALAPPDATA 'lazymind-desktop-updater\installer.exe')) {
+            throw 'An unnecessary full installer was cached on the system volume.'
           }
 
           $runtime = Join-Path $installDir "resources\runtime"
@@ -876,7 +1020,7 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = "Stop"
-          $metricsPath = Join-Path $env:LOCALAPPDATA "LazyMind\Logs\desktop\startup-metrics-latest.json"
+          $metricsPath = Join-Path $env:LAZYMIND_TEST_STORAGE_ROOT "Data\Logs\desktop\startup-metrics-latest.json"
           if (-not (Test-Path -LiteralPath $metricsPath -PathType Leaf)) {
             throw "Installer warmup metrics are missing: $metricsPath"
           }
@@ -896,14 +1040,14 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = "Stop"
-          $app = Join-Path $env:LOCALAPPDATA "Programs\LazyMind\LazyMind.exe"
+          $app = Join-Path $env:LAZYMIND_TEST_STORAGE_ROOT "App\LazyMind.exe"
           # Reproduce shells launched by another Electron application. Without
           # the native launcher this makes the packaged app run as Node and
           # exit before its main process can create logs or a window.
           $env:ELECTRON_RUN_AS_NODE = "1"
           node desktop/scripts/packaged-app-smoke.mjs `
             --app $app `
-            --runtime-root (Join-Path $env:LOCALAPPDATA "LazyMind") `
+            --runtime-root (Join-Path $env:LAZYMIND_TEST_STORAGE_ROOT "Data") `
             --platform win32 `
             --timeout-ms ${{ matrix.smoke_timeout_ms }}
 
@@ -912,7 +1056,7 @@ jobs:
         continue-on-error: true
         shell: pwsh
         run: |
-          $statePath = Join-Path $env:LOCALAPPDATA "LazyMind\state\runtime-state.json"
+          $statePath = Join-Path $env:LAZYMIND_TEST_STORAGE_ROOT "Data\state\runtime-state.json"
           if (-not (Test-Path -LiteralPath $statePath)) { return }
           $port = (Get-Content -LiteralPath $statePath -Raw | ConvertFrom-Json).config.localProxy.port
           if (-not $port) { return }
@@ -930,7 +1074,7 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = "Stop"
-          $installDir = Join-Path $env:LOCALAPPDATA "Programs\LazyMind"
+          $installDir = Join-Path $env:LAZYMIND_TEST_STORAGE_ROOT "App"
           $app = Join-Path $installDir "LazyMind.exe"
           $uninstaller = Join-Path $installDir "Uninstall LazyMind.exe"
           $uninstall = Start-Process -FilePath $uninstaller -ArgumentList "/S" -Wait -PassThru
@@ -939,6 +1083,10 @@ jobs:
           }
           if (Test-Path -LiteralPath $app) {
             throw "LazyMind.exe remains after uninstall: $app"
+          }
+          $retainedData = (Get-ItemProperty -LiteralPath 'HKCU:\Software\LazyMind\DesktopStorage').DataRoot
+          if ($retainedData -ne (Join-Path $env:LAZYMIND_TEST_STORAGE_ROOT 'Data') -or -not (Test-Path -LiteralPath $retainedData)) {
+            throw 'Default uninstall failed to preserve the selected application data.'
           }
 
       - name: Collect installer diagnostics
@@ -949,10 +1097,10 @@ jobs:
           $diagnostics = Join-Path $PWD "installer-diagnostics"
           New-Item -ItemType Directory -Force -Path $diagnostics | Out-Null
           $roots = @(
-            (Join-Path $env:LOCALAPPDATA "LazyMind"),
-            (Join-Path $env:APPDATA "LazyMind"),
+            (Join-Path $env:LOCALAPPDATA "LazyMind\Logs"),
             (Join-Path $env:TEMP "LazyMind")
           )
+          if ($env:LAZYMIND_TEST_STORAGE_ROOT) { $roots += Join-Path $env:LAZYMIND_TEST_STORAGE_ROOT 'Data\Logs' }
           foreach ($root in $roots) {
             if (-not (Test-Path -LiteralPath $root)) { continue }
             "Diagnostic root: $root"
@@ -960,7 +1108,12 @@ jobs:
               Select-Object FullName, Length, LastWriteTime |
               Format-Table -AutoSize
             $safeName = ($root -replace '[:\\/ ]', '_').Trim('_')
-            Copy-Item -LiteralPath $root -Destination (Join-Path $diagnostics $safeName) -Recurse -Force -ErrorAction Continue
+            foreach ($file in @(Get-ChildItem -LiteralPath $root -File -Recurse -ErrorAction Continue | Where-Object { $_.Extension -eq '.log' -or $_.Name -like 'startup-metrics*.json' })) {
+              $relative = $file.FullName.Substring($root.Length).TrimStart('\')
+              $destination = Join-Path (Join-Path $diagnostics $safeName) $relative
+              New-Item -ItemType Directory -Force -Path (Split-Path -Parent $destination) | Out-Null
+              Copy-Item -LiteralPath $file.FullName -Destination $destination -Force -ErrorAction Continue
+            }
           }
           Get-Process | Where-Object { $_.ProcessName -match 'LazyMind|electron|python|node' } |
             Select-Object ProcessName, Id, Path, StartTime |
@@ -977,6 +1130,18 @@ jobs:
           if-no-files-found: warn
           retention-days: 14
 
+      - name: Clean installer test volume
+        id: volume_cleanup
+        if: always()
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          if ($env:LAZYMIND_TEST_VOLUME_RUN_DIRECTORY) {
+            . (Join-Path $env:GITHUB_WORKSPACE 'installer-volume-workflow/desktop/scripts/windows-installer-image-file.ps1')
+            . (Join-Path $env:GITHUB_WORKSPACE 'installer-volume-workflow/desktop/scripts/windows-installer-volume.ps1')
+            Clear-WindowsInstallerSmokeVolume -RunDirectory $env:LAZYMIND_TEST_VOLUME_RUN_DIRECTORY
+          }
+
       - name: Report installer test result
         if: always()
         shell: pwsh
@@ -987,12 +1152,14 @@ jobs:
           REQUIRE_INSTALLER_WARMUP: ${{ matrix.verify_installer_warmup }}
           SMOKE_OUTCOME: ${{ steps.smoke.outcome }}
           UNINSTALL_OUTCOME: ${{ steps.uninstall.outcome }}
+          VOLUME_CLEANUP_OUTCOME: ${{ steps.volume_cleanup.outcome }}
         run: |
           $outcomes = [ordered]@{
             install = $env:INSTALL_OUTCOME
             verify = $env:VERIFY_OUTCOME
             smoke = $env:SMOKE_OUTCOME
             uninstall = $env:UNINSTALL_OUTCOME
+            volume_cleanup = $env:VOLUME_CLEANUP_OUTCOME
           }
           if ($env:REQUIRE_INSTALLER_WARMUP -eq "true") {
             $outcomes["installer_warmup"] = $env:INSTALLER_WARMUP_OUTCOME

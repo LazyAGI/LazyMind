@@ -48,12 +48,11 @@ func (target embeddingSwitchActivation) run(ctx context.Context, db *gorm.DB, re
 	if err != nil {
 		return errEmbeddingCleanupFailed
 	}
-	matchesTarget := state.TargetModelID == req.ModelID && state.TargetSource == req.Source && state.TargetSignature == signature
 	if state.Phase == "ready" && state.Generation == req.Generation+1 && state.ActiveModelID == req.ModelID && state.ActiveSource == req.Source && state.Signature == signature {
 		// The previous response may have been lost. Never delete the new index.
 		return nil
 	}
-	resuming := matchesTarget && (state.Phase == "clearing" || state.Phase == "cleanup_failed" || state.Phase == "cleared")
+	resuming := canResumeEmbeddingSwitch(state, req.ModelID, req.Source, signature)
 	if state.Generation != req.Generation && (!resuming || state.Generation != req.Generation+1) {
 		return errEmbeddingIndexBusy
 	}

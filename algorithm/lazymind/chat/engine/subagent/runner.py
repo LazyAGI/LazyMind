@@ -266,9 +266,19 @@ async def merge_agent_and_stream_events(
 
         # Deliver callbacks queued immediately before the tool/agent future completed.
         await asyncio.sleep(0)
-        if stream_task is not None and stream_task.done():
-            yield 'stream', stream_task.result()
+        if stream_task is not None:
+            # Stop the competing getter before draining. The downstream sink
+            # may suspend this generator for verification; a live getter could
+            # consume the next artifact during that suspension and lose it in
+            # cleanup. Preserve an item it already took before cancellation.
+            if not stream_task.done():
+                stream_task.cancel()
+            result, = await asyncio.gather(stream_task, return_exceptions=True)
             stream_task = None
+            if not isinstance(result, asyncio.CancelledError):
+                if isinstance(result, BaseException):
+                    raise result
+                yield 'stream', result
         while not stream_events.empty():
             yield 'stream', stream_events.get_nowait()
         if agent_error is not None:
@@ -443,6 +453,7 @@ def _build_subagent_tools(
     *,
     tools_only: bool = False,
     include_artifact_writes: bool = True,
+    workflow_step: bool = False,
 ) -> List[Any]:
     """Combine mandatory SubAgent infra tools with optional domain tools.
 
@@ -463,6 +474,8 @@ def _build_subagent_tools(
         list_skill_files,
         subagent_tools.find_artifact,
     ]
+    if workflow_step:
+        base.append(subagent_tools.report_workflow_input_conflict)
     if include_artifact_writes:
         base.extend([
             subagent_tools.save_artifacts,
@@ -578,6 +591,7 @@ _STRUCTURED_PARAM_KEYS = {
     'remote_root', 'step_id', 'session_id', 'user_input', 'hand_off',
     'launch_user_input', 'current_user_input', 'runtime_instruction',
     'chat_session_id', 'workflow_mode', 'user_id', 'preflight_id',
+    'trace_id', 'parent_span_id',
     'legacy_tools', 'terminal_tools_only', 'parent_agentic_config', 'filters', '_enable_tool_retrieval',
     '_workspace_execution', '_core_workspace_context', '_core_local_runtime', 'workspace_context',
     SUBAGENT_SKILLS_CONTEXT_KEY,
@@ -625,6 +639,10 @@ def _workflow_material_bindings_section(params: Dict[str, Any]) -> str:
         revision_binding = (params.get('remote_input_bindings') or {}).get(slot)
         if revision_binding is not None:
             bindings[str(slot)]['revision_binding'] = revision_binding
+        prior_output = (params.get('remote_prior_outputs') or {}).get(slot)
+        if prior_output:
+            bindings[str(slot)]['role'] = 'own_prior_output_for_revision'
+            bindings[str(slot)]['publish_correction_to'] = prior_output
     return '\n'.join((
         'These are typed Workflow material bindings, not user-uploaded attachments.',
         'For kind=value, pass the exact value to scalar tool arguments. For kind=reference, '
@@ -794,7 +812,10 @@ def _build_subagent_plan(
     # Inject artifact context: workflow session reads from slot revisions with sort_order;
     # ordinary SubAgent reads from sub_agent_artifacts of prior succeeded steps.
     session_id: str = ctx.params.get('session_id', '')
-    if session_id or ctx.input_slots:
+    # Workflow workers already receive their exact frozen material bindings.
+    # A session-wide inventory leaks unrelated captions/outputs into the input
+    # basis and adds a redundant Core request on every step.
+    if ctx.agent_type != 'workflow_step' and (session_id or ctx.input_slots):
         artifact_section = build_artifact_context_section(ctx.params) if db else []
         if artifact_section:
             builder.runtime(
@@ -834,6 +855,7 @@ def _build_subagent_plan(
         skip_pdf=True,
     )
     file_catalog = ''
+    file_catalog_observed = True
     attachment_context = _attachment_context(ctx.params)
     conversation_id = str(
         getattr(ctx, 'conversation_id', '')
@@ -852,6 +874,7 @@ def _build_subagent_plan(
             file_catalog = render_file_resource_catalog(store)
         except Exception:
             file_catalog = ''
+            file_catalog_observed = False
     if file_catalog:
         attachment_section = (
             f'{file_catalog}\n\n{attachment_section}' if attachment_section else file_catalog
@@ -872,9 +895,30 @@ def _build_subagent_plan(
                 authoritative=True,
                 content_kind='instruction',
             )
+    if ctx.agent_type == 'workflow_step':
+        from lazymind.chat.workflow.execution_policy import WORKFLOW_EDIT_SCOPE_POLICY
+        builder.system('workflow_edit_scope', 'Workflow edit scope', WORKFLOW_EDIT_SCOPE_POLICY,
+                       'platform.workflow', priority=21)
+        from lazymind.chat.workflow.reuse_evidence import workflow_reuse_scope, artifact_tool_names_shadowed
+        ctx.workflow_input_scope = workflow_reuse_scope(ctx, ambient_context=bool(
+            file_catalog or not file_catalog_observed or any(history_files_per_turn.values())
+            or parent_context or _environment_context(ctx.params)
+            or ctx.params.get('runtime_instruction') or ctx.params.get('retry_hint')
+            or ctx.params.get('instruction') or partial_indices
+            or ctx.params.get('tools_only') or artifact_tool_names_shadowed(tools)
+            or _hard_constraints_from_params(ctx.params)
+            or set(display_params) - {
+                'is_cold_start', 'tools', 'tools_only', 'terminal_tools',
+                'output_slot_types', 'output_slot_cardinality', 'output_descriptions',
+            }
+            or ctx.params.get('current_user_input') not in (None, '', ctx.params.get('user_input'))
+        ))
     publisher_owned_outputs = _publisher_owns_outputs(ctx)
     _, required_keys = resolve_output_contract(ctx.agent_type, ctx.output_slots, ctx.params)
     output_lines = []
+    if ctx.agent_type == 'workflow_step' and not ctx.params.get('tools_only'):
+        from lazymind.chat.workflow.input_consistency import EXECUTION_CONSISTENCY
+        output_lines.append(EXECUTION_CONSISTENCY)
     extension = resolve_runtime_extension(ctx.agent_type, ctx.params)
     if extension.output_instruction:
         output_lines.append(extension.output_instruction)
@@ -1151,17 +1195,18 @@ def _persist_step(
         ctx.db.append_step(ctx.task_id, seq, 'assistant', content)
         return content
     elif tag == 'tool_results':
+        from lazymind.chat.workflow.reuse_evidence import stamp_workflow_reuse_scope
         results = []
         for tr in event.get('tool_results', []) or []:
             if not isinstance(tr, dict):
                 continue
             raw_result = tr.get('result', tr.get('content', ''))
             tool_name = tr.get('name', '')
-            results.append({
+            results.append(stamp_workflow_reuse_scope(ctx, {
                 'tool_call_id': tr.get('tool_call_id') or tr.get('id', ''),
                 'name': tool_name,
                 'result': _truncate_tool_result(ctx, raw_result, tool_name),
-            })
+            }))
         content = {'tool_results': results}
         ctx.db.append_step(ctx.task_id, seq, 'tool', content)
         return content
@@ -1290,6 +1335,7 @@ async def run_subagent_stream(
     model_fallback_current_id: str = '',
     model_fallback_candidates: Optional[List[Dict[str, Any]]] = None,
     model_fallback_initial_switch: Optional[Dict[str, Any]] = None,
+    publication_barrier=None,
 ):
     """Async generator yielding Task SSE lines.
 
@@ -1422,6 +1468,13 @@ async def run_subagent_stream(
 
     def _emit(ev: Dict[str, Any]) -> None:
         event_type = ev.get('type')
+        if event_type == 'publication_read_barrier':
+            if publication_barrier is not None:
+                publication_barrier.wait(lambda: loop.call_soon_threadsafe(
+                    stream_events.put_nowait, {'type': 'publication_barrier'}))
+            return
+        if event_type == 'artifact' and publication_barrier is not None:
+            publication_barrier.emitted(ev.get('slot'), ev.get('seq', 1))
         if event_type == 'think' and not include_reasoning:
             return
         if (
@@ -1547,6 +1600,7 @@ async def run_subagent_stream(
             attachment_configs,
             tools_only=bool(ctx.params.get('tools_only')),
             include_artifact_writes=not _publisher_owns_outputs(ctx),
+            workflow_step=effective_agent_type == 'workflow_step',
         )
         from lazymind.chat.service.knowledge_management import build_knowledge_runtime, BUILTIN_ID
         knowledge_management = None
@@ -1602,6 +1656,12 @@ async def run_subagent_stream(
                       for value in (values or ())),
                 ]),
                 citation_state=agentic_config['citation_state'],
+                workflow_input_files=normalize_managed_files([
+                    path
+                    for key, value in (params.get('remote_inputs') or {}).items()
+                    if (params.get('remote_input_transports') or {}).get(key) == 'path'
+                    for path in (value if isinstance(value, list) else [value])
+                ]) if effective_agent_type == 'workflow_step' else frozenset(),
             ),
         )
 
@@ -1906,6 +1966,15 @@ async def run_subagent_stream(
             yield 'data: [DONE]\n\n'
             return
 
+        from lazymind.chat.workflow.input_consistency import input_conflict_failure
+        conflict = input_conflict_failure(ctx)
+        if conflict:
+            yield _sse({'type': 'error', 'task_id': task_id, 'status': 'failed',
+                        'current_phase': 'input_conflict', 'summary': conflict, 'message': conflict,
+                        'cost': round(time.time() - start_time, 3)})
+            yield 'data: [DONE]\n\n'
+            return
+
         completion_failure = (
             extension.completion_failure(extension_state) if extension.completion_failure is not None else None
         )
@@ -1917,9 +1986,14 @@ async def run_subagent_stream(
             yield 'data: [DONE]\n\n'
             return
 
-        # Commit valid required drafts before enforcing the delivery contract.
-        if required_output_keys:
-            _auto_flush_drafts(ctx, db)
+        # Drain the verifier's preceding batch before any boundary-time inventory
+        # read. The consumer commits it while this generator is suspended; waiting
+        # synchronously here would block the very consumer that must acknowledge it.
+        if publication_barrier is not None:
+            yield _sse({'type': 'publication_barrier'})
+        if cancel_check is not None:
+            cancel_check(None)
+        _auto_flush_drafts(ctx, db)
 
         # Completeness check: every required output key must have at least one artifact.
         saved = set(ctx.saved_keys())
@@ -1930,6 +2004,8 @@ async def run_subagent_stream(
             ev = emitted.pop(0)
             ev['task_id'] = task_id
             yield _sse(ev)
+        if publication_barrier is not None:
+            yield _sse({'type': 'publication_barrier'})
         artifacts = [*db.load_artifacts(task_id), *ctx.local_artifacts()]
         # Workflow acceptance checks publication records only. A saved locator or
         # resumed record is sufficient; do not open bodies or rejudge their content.
@@ -2011,12 +2087,6 @@ async def run_subagent_stream(
                 return
 
         cost = round(time.time() - start_time, 3)
-        # Auto-flush any pending drafts before emitting done.
-        _auto_flush_drafts(ctx, db)
-        while emitted:
-            ev = emitted.pop(0)
-            ev['task_id'] = task_id
-            yield _sse(ev)
         if cancel_check is not None:
             cancel_check(None)
         yield _sse({
@@ -2089,6 +2159,7 @@ def _auto_flush_drafts(ctx: 'SubAgentContext', db: Any) -> None:
     _, required_keys = resolve_output_contract(ctx.agent_type, ctx.output_slots, ctx.params)
     required = set(required_keys)
     saved = set(ctx.saved_keys())
+    prepared = []
     for base_key, list_index, original_type, content in ctx.list_pending_drafts():
         if required:
             if base_key not in required and base_key not in saved:
@@ -2105,15 +2176,18 @@ def _auto_flush_drafts(ctx: 'SubAgentContext', db: Any) -> None:
                 base_key, ctx.task_id,
             )
             continue
-        try:
-            sort_order = (list_index + 1) if list_index is not None else None
-            subagent_tools._save_artifact(
-                base_key, content, content_type=original_type, sort_order=sort_order,
-            )
-            ctx.delete_draft(base_key, list_index)
-            LOG.info('[SubAgent] auto-flushed draft key=%r for task=%s', base_key, ctx.task_id)
-        except Exception as exc:
-            LOG.warning('[SubAgent] auto-flush draft key=%r failed: %s', base_key, exc)
+        # Draft identities already contain durable indices, not UI positions.
+        # Preserve the same generic-write admission as save_artifacts, then use
+        # the Host's known index without reading or guessing the display order.
+        subagent_tools._validate_generic_artifact_write(ctx, base_key)
+        prepared.append((base_key, list_index, subagent_tools._prepare_artifact(
+            base_key, content, content_type=original_type, internal_publish=True, publisher_list_index=list_index,
+        )))
+    # Prepare the whole batch before emitting its first item, like save_artifacts.
+    for base_key, list_index, artifact in prepared:
+        subagent_tools._publish_artifact(artifact)
+        ctx.delete_draft(base_key, list_index)
+        LOG.info('[SubAgent] auto-flushed draft key=%r for task=%s', base_key, ctx.task_id)
 
 
 def _coerce_str_list(value: Any) -> List[str]:
@@ -2373,6 +2447,21 @@ def _rebuild_history_from_steps(db: Any, task_id: str) -> List[Dict[str, Any]]:
     for step in steps:
         role = step.get('role')
         content = step.get('content') or {}
+        # Host publication checks are durable acceptance evidence, not Agent
+        # turns. They may occur between a publisher call and its result; replaying
+        # them would split that exchange and discard an already completed call.
+        if role == 'assistant':
+            records = (content.get('assistant_message') or content).get('tool_calls') or []
+        elif role == 'tool':
+            records = content.get('tool_results') or []
+        else:
+            records = []
+        if records and all(
+            (record.get('name') or (record.get('function') or {}).get('name')) == 'workflow_verify_publication'
+            and str(record.get('id') or record.get('tool_call_id') or '').startswith('publication-')
+            for record in records
+        ):
+            continue
         if role == 'assistant':
             if pending_ids:
                 break

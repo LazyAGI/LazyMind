@@ -1235,11 +1235,11 @@ describe("ChatLayout conversation loading", () => {
     mocks.workflowUIs['smoke:zh-CN'] = { tabs: [] };
     const view = render(<ChatLayout {...sidebarProps} />);
     await waitFor(() => expect(mocks.fetchWorkflowUI).toHaveBeenLastCalledWith('smoke', 'v1'));
-    expect(mocks.taskCenterDisplayCount).toHaveBeenLastCalledWith([], [], false, 2);
+    expect(mocks.taskCenterDisplayCount).toHaveBeenLastCalledWith([], [], false, 2, undefined);
     mocks.workflowSessions.source = { ...mocks.workflowSessions.source, session_id: 'run-2', pinned_revision_id: 'v2' };
     view.rerender(<ChatLayout {...sidebarProps} />);
     await waitFor(() => expect(mocks.fetchWorkflowUI).toHaveBeenLastCalledWith('smoke', 'v2'));
-    expect(mocks.taskCenterDisplayCount).toHaveBeenLastCalledWith([], [], false, 3);
+    expect(mocks.taskCenterDisplayCount).toHaveBeenLastCalledWith([], [], false, 3, undefined);
   });
 
   async function openOverview() {
@@ -1294,6 +1294,34 @@ describe("ChatLayout conversation loading", () => {
     rerender(<ChatLayout {...sidebarProps} />);
     expect(screen.getByRole("button", { name: "chat.sidebar.open" })).toBeInTheDocument();
     expect(screen.queryByTestId("task-center")).not.toBeInTheDocument();
+  });
+
+  it("shows the subtask total on the tab when the workflow groups its execution records", async () => {
+    mocks.workflowSessions.source = { session_id: 'wf-1', workflow_id: 'smoke', status: 'active', steps: [] };
+    mocks.workflowUIs[workflowUICacheKey('smoke', undefined, 'zh-CN')] = { task_presentation: { grouped: true } };
+    mocks.tasksByConversation.source = [1, 2, 3, 4].map(id => ({ task_id: String(id) }));
+    render(<ChatLayout {...sidebarProps} />);
+    await screen.findByTestId('task-center');
+    act(() => window.dispatchEvent(new CustomEvent('lazymind:workflow-panel-expanded', {
+      detail: { conversationId: 'source', expanded: true },
+    })));
+    expect(screen.getByRole('tab', { name: /taskCenter.panelTitle/ })).toHaveTextContent('4');
+  });
+
+  it("excludes hidden workflow stages from the badge while counting visible planned tabs", async () => {
+    const ids = ['prepare', 'analyze', 'report'];
+    mocks.workflowSessions.source = { session_id: 'wf-1', workflow_id: 'smoke', status: 'active', steps: [
+      { id: 's1', session_id: 'wf-1', step_id: 'prepare', task_id: 't1', status: 'succeeded', attempt: 1 },
+    ] };
+    mocks.workflowUIs[workflowUICacheKey('smoke', undefined, 'zh-CN')] = {
+      tabs: ids.map(id => ({ id, label: id, step_id: id, slots: [] })),
+      task_presentation: { grouped: true, hidden_steps: ['prepare'] },
+    };
+    render(<ChatLayout {...sidebarProps} />);
+    await screen.findByTestId('task-center');
+    expect(mocks.taskCenterDisplayCount).toHaveBeenLastCalledWith(
+      [], mocks.workflowSessions.source.steps, false, 2, ['prepare'],
+    );
   });
 
   it("replays the subtask pending reply indicator", async () => {

@@ -455,6 +455,14 @@ func TestGuardedWindowsFullTreeProtectsUnchangedDirectory(t *testing.T) {
 		}
 	}
 	handOff(true)
+	const marker = ".lazymind-installed"
+	put(marker, "")
+	handOff(false) // An unregistered marker does not authorize deleting an extra file.
+	p.storageMarker = marker
+	handOff(true)
+	put(marker, "unexpected data")
+	handOff(false)
+	put(marker, "")
 	personal := filepath.Join(dir, "stable", "personal.db")
 	put("stable/personal.db", "keep")
 	if err := p.checkWindowsGuardedFiles(t.Context(), dir); ErrorCode(err) != windowsUnownedContent {

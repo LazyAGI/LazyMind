@@ -92,6 +92,9 @@ func replacementPayload(t *testing.T, id, release string, py replacementPython) 
 		file := "site-packages/" + strings.ReplaceAll(name, ".", "/") + "/__init__.py"
 		files[file] = []byte(fmt.Sprintf("from %s import %s as native\nBUILD = %q\n", pkg, py.Module, release))
 	}
+	if id == "cluster" {
+		files["site-packages/umap/lazy_helper.py"] = []byte("VALUE = 7\n")
+	}
 	var archive bytes.Buffer
 	writer := zip.NewWriter(&archive)
 	for name, data := range files {

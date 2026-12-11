@@ -425,7 +425,7 @@ func SetSelectedModels(w http.ResponseWriter, r *http.Request) {
 			common.ReplyErr(w, "embedding state unavailable", 503)
 			return
 		}
-		if status.AffectedKnowledgeBases == 0 && state.ActiveModelID != "" && state.Signature != embeddingSignature {
+		if needsEmptyEmbeddingReset(state, status.AffectedKnowledgeBases, embeddingSignature) {
 			if err := clearEmbeddingChunks(r.Context(), db, state, embeddingModelID, embeddingSource, embeddingSignature, true); err != nil {
 				common.ReplyErr(w, err.Error(), 409)
 				return

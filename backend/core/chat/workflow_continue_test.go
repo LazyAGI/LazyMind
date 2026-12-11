@@ -9,6 +9,30 @@ import (
 	"lazymind/core/workflow/displaystate"
 )
 
+func TestFailedWorkflowContinuationAuthorizesOnlyCurrentFailedTask(t *testing.T) {
+	failed := orm.WorkflowSession{Status: workflow.SessionStatusFailed}
+	for _, query := range []string{"继续", "请继续执行。", "继续完成这份活动说明。", "继续完成这个报告", "continue", "Please resume this report."} {
+		if !userRequestedFailedWorkflowContinuation(&failed, query) {
+			t.Errorf("failed task continuation not recognized: %q", query)
+		}
+		for _, status := range []string{"active", "completed", "waiting", "stopped", "pausing"} {
+			session := orm.WorkflowSession{Status: status}
+			if userRequestedFailedWorkflowContinuation(&session, query) {
+				t.Errorf("must not authorize rerun for %s: %q", status, query)
+			}
+		}
+	}
+	for _, query := range []string{"不要继续", "继续讨论失败原因", "继续完成一个新任务", "继续完成这个报告但不要执行", "继续完成这份说明，先解释原因", "continue this report but do not run", "如何继续", "继续\n不要执行"} {
+		if userRequestedFailedWorkflowContinuation(&failed, query) {
+			t.Errorf("not an unqualified current-task continuation: %q", query)
+		}
+	}
+	failed.Dismissed = true
+	if userRequestedFailedWorkflowContinuation(&failed, "继续") || userRequestedFailedWorkflowContinuation(nil, "继续") {
+		t.Fatal("missing or dismissed task authorized")
+	}
+}
+
 func TestExactWorkflowContinueAllowlist(t *testing.T) {
 	session := orm.WorkflowSession{ID: "run", StateVersion: 7, ControllerHost: "lazymind"}
 	view := displaystate.View{Status: "waiting", ApprovalStepID: "review"}

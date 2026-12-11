@@ -23,6 +23,7 @@ import (
 type PythonComponentMaintenanceContext struct {
 	RuntimeRoot, ResourcesRoot, UpdaterRoot string
 	ReleaseID, Python, AlgorithmSource      string
+	UpdaterProtocol                         int
 	Client                                  *http.Client
 }
 
