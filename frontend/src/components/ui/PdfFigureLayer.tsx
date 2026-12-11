@@ -17,7 +17,7 @@ export function PdfFigureLayer({ blocks, allBlocks, onSelect, onAsk, selectedId 
     if (!box || box.length !== 4 || !box.every(n => Number.isFinite(n) && n >= 0 && n <= 1)
         || box[0] >= box[2] || box[1] >= box[3]) return null;
     const title = paperVisualLabel(block, allBlocks, label);
-    const ask = language === "zh" ? "对这张图提问" : "Ask about this figure";
+    const ask = language === "zh" ? "发送到聊天" : "Send to chat";
     return <Fragment key={block.id}>
       <button type="button" style={{ left: `${Math.min(94, box[2] * 100)}%`, top: `${box[1] * 100}%` }}
         aria-label={title} onClick={() => onSelect(block)}>▧</button>
