@@ -12,11 +12,21 @@ import (
 // elevated process creates the cache. It can still grant other users only
 // read/execute access, including through inherited grants.
 func CheckStorageACL(sd *windows.SECURITY_DESCRIPTOR, name, sid string, updaterState bool) error {
+	return checkStorageACL(sd, name, sid, updaterState, updaterState)
+}
+
+// CheckLegacyUninstallDataACL allows the historical Administrators owner while
+// applying the ordinary private-data access rules.
+func CheckLegacyUninstallDataACL(sd *windows.SECURITY_DESCRIPTOR, name, sid string) error {
+	return checkStorageACL(sd, name, sid, true, false)
+}
+
+func checkStorageACL(sd *windows.SECURITY_DESCRIPTOR, name, sid string, allowAdministratorsOwner, updaterState bool) error {
 	owner, _, err := sd.Owner()
 	if err != nil {
 		return err
 	}
-	if owner == nil || owner.String() != sid && !(updaterState && owner.IsWellKnown(windows.WinBuiltinAdministratorsSid)) {
+	if owner == nil || owner.String() != sid && !(allowAdministratorsOwner && owner.IsWellKnown(windows.WinBuiltinAdministratorsSid)) {
 		return fmt.Errorf("path is not owned by the current user: %s", name)
 	}
 	dacl, _, err := sd.DACL()

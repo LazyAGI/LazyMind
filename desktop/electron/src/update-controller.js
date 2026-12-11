@@ -7,6 +7,12 @@ const reasonFor = (error) => /^[a-z_]{1,64}$/.test(error?.code || "") ? error.co
 const minimumCheckInterval = 25 * 60_000;
 const focusRetryDelay = 60_000;
 
+function noticeIdFor({ phase, currentVersion, nextVersion, targetVersion, pendingDownload, pendingUpdate, updating }) {
+  if (pendingDownload || pendingUpdate || updating) return;
+  if (phase === "installed") return `installed:${currentVersion}`;
+  if (phase === "available" && nextVersion) return `available:${nextVersion}:${targetVersion || nextVersion}`;
+}
+
 function createDesktopUpdater({ currentVersion, invokeHelper, readLocalState, revealPackage = () => {},
   downloadIntent, installIntent, nativeInstaller, runtime, clock = { setTimeout, clearTimeout }, random = Math.random, report = () => {} }) {
   let state = { revision: 0, phase: "idle", currentVersion, canInstall: false, route: [] };
@@ -15,10 +21,16 @@ function createDesktopUpdater({ currentVersion, invokeHelper, readLocalState, re
   let nextFocusCheckAt = 0;
   let installFlow;
   const listeners = new Set();
+  const dismissedNotices = new Set();
+  let lastNoticeId;
   const getState = () => clone(state);
   const publish = (patch) => {
     if (disposed) return;
     state = { ...state, ...patch, revision: state.revision + 1, canInstall: Boolean(installFlow?.supported(config?.config)) };
+    const noticeId = noticeIdFor(state);
+    state.notice = noticeId ? { id: noticeId, dismissed: dismissedNotices.has(noticeId) } : undefined;
+    // A check may temporarily hide the notice before a click reaches the main process.
+    if (noticeId) lastNoticeId = noticeId;
     // A destroyed renderer must never turn a successful transfer into failure.
     for (const listener of listeners) { try { listener(getState()); } catch { /* Renderer lifecycle is independent of downloading. */ } }
   };
@@ -226,6 +238,13 @@ function createDesktopUpdater({ currentVersion, invokeHelper, readLocalState, re
       return installFlow.begin(releaseId || state.releaseId);
     },
     async later() { return installFlow ? installFlow.later() : cancel(); },
+    dismissNotice(noticeId) {
+      if (!disposed && noticeId && noticeId === lastNoticeId && !dismissedNotices.has(noticeId)) {
+        dismissedNotices.add(noticeId);
+        publish({});
+      }
+      return getState();
+    },
     subscribe(listener) { listeners.add(listener); return () => listeners.delete(listener); },
     consumeStoppedWindowsUpdate(stop, sourceReleaseId) {
       const saved = interrupted;
@@ -244,7 +263,7 @@ function createDesktopUpdater({ currentVersion, invokeHelper, readLocalState, re
 }
 
 function registerUpdateIPC({ ipcMain, updater, authorize }) {
-  const actions = { status: () => updater.getState(), check: () => updater.check(), download: (releaseId) => updater.download(releaseId), cancel: () => updater.cancel(), reveal: () => updater.revealDownloaded(), resume: () => updater.resumeDownload(), install: (releaseId) => updater.install(releaseId), later: () => updater.later() };
+  const actions = { status: () => updater.getState(), check: () => updater.check(), download: (releaseId) => updater.download(releaseId), cancel: () => updater.cancel(), reveal: () => updater.revealDownloaded(), resume: () => updater.resumeDownload(), install: (releaseId) => updater.install(releaseId), later: () => updater.later(), "dismiss-notice": (noticeId) => updater.dismissNotice(noticeId) };
   for (const [name, action] of Object.entries(actions)) ipcMain.handle(`lazymind:update:${name}`, async (event, value) => {
     if (!authorize(event)) throw failure("update_sender_untrusted");
     return action(value);

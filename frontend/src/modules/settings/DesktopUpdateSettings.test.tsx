@@ -65,6 +65,7 @@ it("makes an available update discoverable in the app shell and links to its set
   render(<MemoryRouter><DesktopUpdateNotice /></MemoryRouter>);
   const details = await screen.findByRole("link", { name: "desktopUpdates.details" });
   expect(details).toHaveAttribute("href", "/settings?section=updates");
+  expect(screen.getByText("desktopUpdates.availableVia 1.1.0 2.0.0")).toBeInTheDocument();
   fireEvent.click(screen.getByRole("button", { name: "desktopUpdates.download" }));
   await waitFor(() => expect(bridge.download).toHaveBeenCalledWith("r2"));
 });

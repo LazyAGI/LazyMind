@@ -51,11 +51,15 @@ fi
 # A shell-visible zero is insufficient: a launcher failure such as 0xFFFD0000
 # can appear as zero in WSL. Require the helper's postcondition acknowledgement.
 reply=$(printf '%s' "$reply" | tr -d '\r')
-if [ "$reply" != "LAZYMIND_ASSISTANT_BRIDGE_OK:$action" ]; then
+receipt=$(printf '%s\n' "$reply" | tail -n 1)
+if [ "$receipt" != "LAZYMIND_ASSISTANT_BRIDGE_OK:$action" ] ||
+    { [ "$action" = start ] && [ "$reply" != "$receipt" ]; }; then
     echo 'Windows Assistant Bridge did not acknowledge completion; startup/stop was not verified.' >&2
     exit 1
 fi
 
 if [ "$action" = start ]; then
     rm -f "$repo_root/local/build/bin/lazymind"
+else
+    printf '%s\n' "$reply" | sed '$d'
 fi

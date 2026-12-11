@@ -488,7 +488,7 @@ const ChatContainerComponent = forwardRef<ChatImperativeProps, ChatContainerProp
           activeConversationId &&
           !activeConversationId.startsWith("temp_")
         ) {
-          return followUps.enqueue(params, activeConversationId);
+          return params.workflowAskHistoryId ? Promise.resolve(false) : followUps.enqueue(params, activeConversationId);
         }
         return sendNow(params);
       },

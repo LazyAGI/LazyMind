@@ -616,7 +616,10 @@ ifeq ($(HOST_IS_WSL),1)
 	@sh local/scripts/assistant-bridge-wsl.sh stop
 else
 	@if [ -x "$(LAZYMIND_CLI_BIN)" ]; then \
-		LAZYMIND_RUNTIME_PROFILE="$(_ASSISTANT_PROFILE)" "$(LAZYMIND_CLI_BIN)" assistant stop $(_ASSISTANT_CLIENT_ARGS) >/dev/null || true; \
+		LAZYMIND_RUNTIME_PROFILE="$(_ASSISTANT_PROFILE)" "$(LAZYMIND_CLI_BIN)" assistant stop $(_ASSISTANT_CLIENT_ARGS); \
+	else \
+		echo "No Assistant Bridge launcher found; unable to verify shutdown." >&2; \
+		exit 1; \
 	fi
 endif
 
@@ -718,13 +721,14 @@ local-up-lan: skills-materialize local-pandoc local-runtime-manager-build lazymi
 	@$(LOCAL_PANDOC_ENV) LAZYMIND_LOCAL_NETWORK_PROFILE=lan LAZYMIND_LOCAL_AUTO_LOGIN_ALLOW_LAN=true "$(LOCAL_RUNTIME_MANAGER_BIN)" up
 
 local-down:
-	@$(MAKE) --no-print-directory assistant-bridge-stop LAZYMIND_ASSISTANT_DEPLOYMENT=local || \
-		echo "Could not stop the optional developer Assistant Bridge."
-	@if [ -x "$(LOCAL_RUNTIME_MANAGER_BIN)" ]; then \
-		"$(LOCAL_RUNTIME_MANAGER_BIN)" down; \
+	@bridge_status=0; \
+	$(MAKE) --no-print-directory assistant-bridge-stop LAZYMIND_ASSISTANT_DEPLOYMENT=local || bridge_status=$$?; \
+	if [ -x "$(LOCAL_RUNTIME_MANAGER_BIN)" ]; then \
+		"$(LOCAL_RUNTIME_MANAGER_BIN)" down || exit $$?; \
 	else \
 		echo "ℹ️  No Local Runtime manager found; skipping"; \
-	fi
+	fi; \
+	exit $$bridge_status
 
 local-clean:
 	@echo "🧹 Removing repo-local application artifacts: $(LOCAL_BUILD_DIR)"

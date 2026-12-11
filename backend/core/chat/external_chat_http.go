@@ -217,16 +217,46 @@ func ListExternalChatRuns(w http.ResponseWriter, r *http.Request) {
 	common.ReplyOK(w, map[string]any{"runs": runs})
 }
 
+type externalChatHostReport struct {
+	Installed         *bool  `json:"installed"`
+	Ready             *bool  `json:"ready"`
+	UnavailableReason string `json:"unavailable_reason"`
+	ReportVersion     uint16 `json:"report_version"`
+}
+
+func (report externalChatHostReport) host(owner, provider, hostID string) orm.ExternalChatHost {
+	// Earlier CLI hosts omitted both fields. DSH requires explicit readiness.
+	installed, ready := provider != ChatExecutorDSH, provider != ChatExecutorDSH
+	if report.Installed != nil {
+		installed = *report.Installed
+	}
+	if report.Ready != nil {
+		ready = *report.Ready
+	}
+	// PostgreSQL limits this field by characters and rejects NUL in text.
+	reason := strings.TrimSpace(strings.ReplaceAll(report.UnavailableReason, "\x00", ""))
+	characters := 0
+	for offset := range reason {
+		if characters == 512 {
+			reason = reason[:offset]
+			break
+		}
+		characters++
+	}
+	return orm.ExternalChatHost{
+		ActorUserID: owner, Provider: provider, HostID: hostID,
+		Installed: installed, Ready: installed && ready, UnavailableReason: reason, ReportVersion: report.ReportVersion,
+	}
+}
+
 // ClaimExternalChatRun is the Host-facing long poll. Claim and lease fencing
 // are performed transactionally by Core; connector processes keep no queue.
 func ClaimExternalChatRun(w http.ResponseWriter, r *http.Request) {
 	owner := store.UserID(r)
 	provider := strings.ToLower(strings.TrimSpace(mux.Vars(r)["provider"]))
 	var input struct {
-		HostID            string `json:"host_id"`
-		Installed         *bool  `json:"installed"`
-		Ready             *bool  `json:"ready"`
-		UnavailableReason string `json:"unavailable_reason"`
+		HostID string `json:"host_id"`
+		externalChatHostReport
 	}
 	if owner == "" || !isExternalChatProvider(provider) ||
 		json.NewDecoder(r.Body).Decode(&input) != nil || strings.TrimSpace(input.HostID) == "" {
@@ -238,22 +268,9 @@ func ClaimExternalChatRun(w http.ResponseWriter, r *http.Request) {
 		common.ReplyErr(w, "host_id is too long", http.StatusBadRequest)
 		return
 	}
-	input.UnavailableReason = strings.TrimSpace(input.UnavailableReason)
-	if len(input.UnavailableReason) > 512 {
-		input.UnavailableReason = input.UnavailableReason[:512]
-	}
-	// Earlier CLI hosts omitted both fields. DSH execution requires an explicit
-	// opt-in and readiness report from its paired host.
-	installed, ready := provider != ChatExecutorDSH, provider != ChatExecutorDSH
-	if input.Installed != nil {
-		installed = *input.Installed
-	}
-	if input.Ready != nil {
-		ready = *input.Ready
-	}
-	ready = ready && installed
+	host := input.host(owner, provider, input.HostID)
 	app := newExternalChatApplication(store.DB())
-	if err := app.reportHost(r.Context(), owner, provider, input.HostID, installed, ready, input.UnavailableReason); err != nil {
+	if err := app.reportHost(r.Context(), host); err != nil {
 		common.ReplyErr(w, err.Error(), http.StatusServiceUnavailable)
 		return
 	}
@@ -265,7 +282,7 @@ func ClaimExternalChatRun(w http.ResponseWriter, r *http.Request) {
 		available := externalRunsAvailable.subscribe()
 		var job *externalChatJob
 		var err error
-		if ready {
+		if host.Ready {
 			job, err = app.claim(r.Context(), owner, provider, input.HostID)
 		}
 		if err != nil {
@@ -311,6 +328,7 @@ func HeartbeatExternalChatRun(w http.ResponseWriter, r *http.Request) {
 	var input struct {
 		HostID     string `json:"host_id"`
 		LeaseToken string `json:"lease_token"`
+		externalChatHostReport
 	}
 	if json.NewDecoder(r.Body).Decode(&input) != nil ||
 		strings.TrimSpace(input.HostID) == "" || strings.TrimSpace(input.LeaseToken) == "" {
@@ -318,7 +336,7 @@ func HeartbeatExternalChatRun(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	stop, err := newExternalChatApplication(store.DB()).heartbeat(
-		r.Context(), owner, mux.Vars(r)["run_id"], strings.TrimSpace(input.HostID), strings.TrimSpace(input.LeaseToken),
+		r.Context(), owner, mux.Vars(r)["run_id"], strings.TrimSpace(input.HostID), strings.TrimSpace(input.LeaseToken), input.externalChatHostReport,
 	)
 	if err != nil {
 		common.ReplyErr(w, err.Error(), http.StatusConflict)

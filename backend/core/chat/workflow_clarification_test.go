@@ -2,9 +2,12 @@ package chat
 
 import (
 	"encoding/json"
+	"errors"
+	"net/http"
 	"testing"
 	"time"
 
+	"lazymind/core/common"
 	"lazymind/core/common/orm"
 )
 
@@ -76,6 +79,58 @@ func workflowQuestionFixture(t *testing.T) ([]orm.ChatHistory, map[string]any) {
 		"answer": map[string]any{"type": "text", "value": "8000"},
 	}}}
 	return []orm.ChatHistory{{ID: "owned", Ext: ext}}, submitted
+}
+
+func TestWorkflowAskReceiptCommitsWithContinuation(t *testing.T) {
+	db := orm.MigrateTestDB(t, &orm.Conversation{}, &orm.ChatHistory{}, &orm.TaskCenterTask{}).DB
+	const conversation = "ppt-conversation"
+	if err := db.Create(&orm.Conversation{ID: conversation}).Error; err != nil {
+		t.Fatal(err)
+	}
+	history, submission := workflowQuestionFixture(t)
+	history[0].ConversationID, history[0].Seq = conversation, 1
+	for _, row := range []orm.ChatHistory{history[0], {ID: "occupied", ConversationID: "another-conversation"}} {
+		if err := db.Create(&row).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	target := chatPersistTarget{Seq: 2, WorkflowAsk: &workflowAskAnswer{history[0], submission}}
+	readAnswered := func() bool {
+		t.Helper()
+		var question orm.ChatHistory
+		if err := db.First(&question, "id = ?", history[0].ID).Error; err != nil {
+			t.Fatal(err)
+		}
+		return chatHistoryToResponseItem(question)["ask_answered"] == true
+	}
+	if err := registerForkableHistoryRun(t.Context(), db, conversation, "occupied", "failed-run", "Answer", target, nil); err == nil {
+		t.Fatal("expected the continuation insert to fail")
+	}
+	if readAnswered() {
+		t.Fatal("a failed continuation registration consumed the original question")
+	}
+	if err := registerForkableHistoryRun(t.Context(), db, conversation, "continuation", "accepted-run", "Answer", target, nil); err != nil {
+		t.Fatal(err)
+	}
+	if !readAnswered() {
+		t.Fatal("the original question has no receipt for its accepted continuation")
+	}
+	failed := &RunTerminal{Status: "failed", Reason: "runtime_failure", Code: "upstream_request_failed"}
+	if !persistImmediateRunTerminal(t.Context(), db, conversation, "continuation", "Answer", "accepted-run", target, nil, failed) {
+		t.Fatal("failed to persist the accepted run's failure")
+	}
+	if !readAnswered() {
+		t.Fatal("a generation failure removed the durable answer receipt")
+	}
+	err := registerForkableHistoryRun(t.Context(), db, conversation, "duplicate", "duplicate-run", "Answer", target, nil)
+	var appErr *common.AppError
+	if !errors.As(err, &appErr) || appErr.HTTPStatus != http.StatusConflict {
+		t.Fatalf("duplicate registration should be rejected: %v", err)
+	}
+	var count int64
+	if err := db.Model(&orm.ChatHistory{}).Where("conversation_id = ?", conversation).Count(&count).Error; err != nil || count != 2 {
+		t.Fatalf("expected the question and one continuation, got %d: %v", count, err)
+	}
 }
 
 func TestWorkflowAskContinuationUsesOwnedIdentityAndStableField(t *testing.T) {

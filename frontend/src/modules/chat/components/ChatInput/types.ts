@@ -43,6 +43,8 @@ export interface SendMessageParams {
   /** Model binding used when the first message creates a conversation. */
   initial_model_selection?: ChatModelSelectionRequest;
   ask_answers_structured?: import("@/modules/chat/components/AskCard").AskAnswersStructured;
+  /** Local identity of the workflow question whose receipt must be verified. */
+  workflowAskHistoryId?: string;
   mail_draft_confirm_id?: string;
   mail_draft_confirm_revision?: number;
   mail_draft_patch?: {

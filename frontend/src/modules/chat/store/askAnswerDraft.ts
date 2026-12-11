@@ -7,6 +7,16 @@ interface AskDraft {
 
 const STORAGE_PREFIX = "askDraft:";
 
+export type WorkflowAskDraftScope = readonly [owner: string, conversation: string, history: string, ask: string];
+type Answers = Record<number, AnswerState>;
+
+export function accessDesktopWorkflowAskDraft(scope: WorkflowAskDraftScope, answers?: Answers | null) {
+  const desktop = (window as Window & { lazymindDesktop?: {
+    workflowAskDraft?: (scope: WorkflowAskDraftScope, answers?: Answers | null) => Promise<Answers | null>;
+  } }).lazymindDesktop;
+  return desktop?.workflowAskDraft?.(scope, answers) ?? Promise.resolve(null);
+}
+
 // Edits stay in memory while typing. Persist only on page exit, synchronously,
 // so a reload cannot discard edits still waiting for the backend debounce.
 export class AskDraftStore {

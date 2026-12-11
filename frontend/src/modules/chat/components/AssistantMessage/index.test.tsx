@@ -1198,6 +1198,52 @@ describe("ask answer drafts", () => {
     vi.useRealTimers();
   });
 
+  it("restores a workflow selection after reopening and waits for the backend receipt", async () => {
+    localStorage.setItem("lazymind:user", JSON.stringify({ username: "ppt-owner", userId: "ppt-owner", token: "fixture" }));
+    let desktopDraft: unknown;
+    const scope = ["ppt-owner", props.sessionId, item.history_id, pending.ask_id];
+    const workflowAskDraft = vi.fn(async (_scope, answers) => {
+      if (answers !== undefined) desktopDraft = answers;
+      return desktopDraft ?? null;
+    });
+    vi.stubGlobal("lazymindDesktop", { workflowAskDraft });
+    try {
+      const workflow = { workflow_ref: "ppt-workflow", startup_request_id: "ppt-start" };
+      const selected = "启用｜为每页生成独立 AI 底图";
+      const askItem = { ...item, ask_pending: { ...pending, workflow, questions: [{
+        id: "generate_background_images", text: "是否为每一页启用 AI 生成底图？", type: "single", required: true,
+        choice_policy: "fixed", choices: [selected, "不启用｜使用纯色、渐变和矢量装饰"],
+      }] } };
+      const bottomChoice = { 0: { type: "single", value: selected, otherText: "" } };
+      const sendMessage = vi.fn().mockResolvedValue(true);
+      const view = render(<AssistantMessage {...props} item={askItem} sendMessage={sendMessage} />);
+      fireEvent.click(screen.getByRole("radio", { name: selected }));
+      await waitFor(() => expect(workflowAskDraft).toHaveBeenCalledWith(scope, bottomChoice));
+      view.unmount();
+      askDraftStore.clear();
+      sessionStorage.clear();
+
+      const reopened = render(<AssistantMessage {...props} item={askItem} sendMessage={sendMessage} />);
+      await waitFor(() => expect(screen.getByRole("radio", { name: selected })).toBeChecked());
+      fireEvent.click(screen.getByRole("button", { name: "chat.askCardSubmit" }));
+      await waitFor(() => expect(sendMessage).toHaveBeenCalledWith(expect.any(String), undefined, expect.objectContaining({
+        workflowAskHistoryId: item.history_id,
+        ask_answers_structured: expect.objectContaining({
+          ask_id: pending.ask_id, questions: [expect.objectContaining({ answer: bottomChoice[0] })],
+        }),
+      })));
+      expect(screen.queryByText("chat.askCardAnswered")).not.toBeInTheDocument();
+      expect(desktopDraft).toEqual(bottomChoice);
+      reopened.rerender(<AssistantMessage {...props} item={{ ...askItem, ask_answered: true,
+        ask_saved_answers: bottomChoice }} sendMessage={sendMessage} />);
+      expect(screen.getByText("chat.askCardAnswered")).toBeVisible();
+      await waitFor(() => expect(workflowAskDraft).toHaveBeenLastCalledWith(scope, null));
+    } finally {
+      vi.unstubAllGlobals();
+      localStorage.removeItem("lazymind:user");
+    }
+  });
+
   it("keeps rapid typing out of the conversation render tree and debounces a complete draft", async () => {
     vi.useFakeTimers();
     const renderText = vi.fn(() => null);

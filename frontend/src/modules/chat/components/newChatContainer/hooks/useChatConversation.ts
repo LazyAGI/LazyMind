@@ -91,6 +91,11 @@ import {
 
 type UserEditApi = ReturnType<typeof useUserMessageEdit>;
 type RuntimeWaitingOperation = "chat" | "workflow";
+type WorkflowAskReceipt = {
+  historyId: string;
+  check: (retry?: boolean) => Promise<boolean | undefined>;
+  restoreUnanswered: () => void;
+};
 
 const MEDIA_CAPABILITY_PENDING_STORAGE_PREFIX = "chat-capability-pending:";
 
@@ -159,6 +164,7 @@ export function useChatConversation({
   const messageListRef = useRef<any[]>([]);
   const pendingStops = useRef(new Set<string>());
   const mailConfirmationReplays = useRef(new MailConfirmationReplayStore());
+  const workflowAskReceipts = useRef(new Map<string, WorkflowAskReceipt>());
   const saveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const conversationMessagesCache = useRef<Map<string, any[]>>(new Map());
   const ffmpegErrorBufferRef = useRef("");
@@ -1348,6 +1354,7 @@ export function useChatConversation({
     action: ChatConversationsRequestActionEnum,
     extras?: Record<string, unknown>,
     onSubmissionError?: (event?: CustomEvent) => Promise<void>,
+    onSubmissionResponse?: (finished: boolean) => void,
   ) => {
     if (isModelSelectionSaving?.() || isWorkspacePermissionSaving?.()) {
       return false;
@@ -1385,6 +1392,8 @@ export function useChatConversation({
     let receivedMessage = false;
     const callbacks: Record<string, (e: CustomEvent) => void> = {
       message: (e) => {
+        const finished = streamManager.isStreamFinished(conversationId);
+        if (!receivedMessage || finished) onSubmissionResponse?.(finished);
         receivedMessage = true;
         onMessage(e);
       },
@@ -1512,10 +1521,31 @@ export function useChatConversation({
     setIsStreaming(true);
 
     let awaitingHistoryId = latestTurn;
+    let receivedMessage = false;
+    let resumedStream: typeof sseRef.current;
+    const workflowAskReceipt = workflowAskReceipts.current.get(conversationId);
     const callbacks: Record<string, (e: CustomEvent) => void> = {
       message: (e) => {
+        const finished = streamManager.isStreamFinished(conversationId);
+        const shouldCheckReceipt = !receivedMessage || finished;
+        receivedMessage = true;
+        const replayHistoryId = (workflowAskReceipt || awaitingHistoryId)
+          ? UIUtils.jsonParser((e as CustomEvent & { data: string }).data)?.result?.history_id : undefined;
+        if (workflowAskReceipt && replayHistoryId === workflowAskReceipt.historyId) {
+          // Core can replay the old question when it never received the new answer.
+          // Keep that history ID away from the optimistic submission.
+          if (shouldCheckReceipt) void workflowAskReceipt.check(true).then(confirmed => {
+            if (confirmed === false) workflowAskReceipt.restoreUnanswered();
+            else if (finished && streamManager.getStream(conversationId) === resumedStream) {
+              streamManager.removeStreamEntry(conversationId);
+              void handleStreamRecoveryFailure(conversationId, 0, latestTurn);
+            }
+          });
+          return;
+        }
+        if (shouldCheckReceipt) void workflowAskReceipt?.check(true);
         onMessage(e, latestTurn);
-        if (awaitingHistoryId && UIUtils.jsonParser((e as CustomEvent & { data: string }).data)?.result?.history_id) {
+        if (awaitingHistoryId && replayHistoryId) {
           awaitingHistoryId = false;
         }
       },
@@ -1540,6 +1570,7 @@ export function useChatConversation({
         sse?.close?.();
         return false;
       }
+      resumedStream = sse;
       sseRef.current = sse;
 
       streamManager.registerStream(conversationId, sse, callbacks, undefined, {
@@ -1886,6 +1917,98 @@ export function useChatConversation({
     }
     const previousMessages = messageListRef.current;
     const confirmationConversationId = currentConversationIdRef.current;
+    const { workflowAskHistoryId } = params;
+    const workflowAskId = workflowAskHistoryId && params.ask_answers_structured?.ask_id;
+    const updateWorkflowAskMessages = (update: (list: any[]) => any[]) => {
+      const visible = currentConversationIdRef.current === confirmationConversationId;
+      const list = visible ? messageListRef.current : conversationMessagesCache.current.get(confirmationConversationId);
+      if (!list) return false;
+      const next = update(list);
+      if (next === list) return false;
+      conversationMessagesCache.current.set(confirmationConversationId, next);
+      streamManager.saveMessageList(confirmationConversationId, next);
+      if (visible) {
+        messageListRef.current = next;
+        setMessageList(next);
+      }
+      return true;
+    };
+    const removeRejectedWorkflowAnswer = () => {
+      clearWorkflowAskReceipt();
+      const removed = updateWorkflowAskMessages(list => {
+        const reply = list[list.length - 1];
+        if (reply === userMessage) return list.slice(0, -1);
+        return list[list.length - 2] === userMessage && reply?.role === RoleTypes.ASSISTANT && !reply.history_id
+          ? list.slice(0, -2) : list;
+      });
+      if (removed) {
+        clearStreamRecovery(confirmationConversationId);
+        stopStreamAfterReconciliation(confirmationConversationId);
+        if (currentConversationIdRef.current === confirmationConversationId) onRequestPendingChange?.(false);
+      }
+      return removed;
+    };
+    const readWorkflowAskReceipt = async () => {
+      try {
+        const response = await ChatServiceApi().conversationServiceGetConversationHistory({
+          name: confirmationConversationId, anchorHistoryId: workflowAskHistoryId,
+        });
+        const card = buildChatMessageListFromHistory(response.data.history ?? []).find(item =>
+          item.role === RoleTypes.ASSISTANT && item.history_id === workflowAskHistoryId
+          && item.ask_pending?.ask_id === workflowAskId);
+        if (!card || !isCurrentWorkflowAskReceipt()) return undefined;
+        if (!card.ask_answered) return false;
+        updateWorkflowAskMessages(list => list.map(item =>
+          item.role === RoleTypes.ASSISTANT && item.history_id === workflowAskHistoryId
+          && item.ask_pending?.ask_id === workflowAskId
+            ? { ...item, ask_answered: true, ask_saved_answers: card.ask_saved_answers } : item));
+        clearWorkflowAskReceipt();
+        return true;
+      } catch {
+        return undefined;
+      }
+    };
+    let workflowReceipt: Promise<boolean | undefined> | undefined;
+    const isCurrentWorkflowAskReceipt = () =>
+      workflowAskReceipts.current.get(confirmationConversationId)?.check === checkWorkflowAskResponse;
+    const clearWorkflowAskReceipt = () => {
+      if (isCurrentWorkflowAskReceipt()) {
+        workflowAskReceipts.current.delete(confirmationConversationId);
+      }
+    };
+    const checkWorkflowAskResponse = (retry = false): Promise<boolean | undefined> => {
+      if (!isCurrentWorkflowAskReceipt()) return Promise.resolve(undefined);
+      if (workflowReceipt && retry) {
+        return workflowReceipt.then(confirmed => confirmed === true ? true : checkWorkflowAskResponse());
+      }
+      workflowReceipt ??= readWorkflowAskReceipt().finally(() => { workflowReceipt = undefined; });
+      return workflowReceipt;
+    };
+    const handleWorkflowAskError = async (event?: CustomEvent) => {
+      const { data, status, reason } = (event ?? {}) as { data?: string; status?: number; reason?: RealtimeRefusal };
+      const refusal = parseCoreChatStreamError(data, status);
+      if (refusal?.httpStatus === 503 && String(refusal.appCode) === "2004817") {
+        removeRejectedWorkflowAnswer();
+        message.warning(t("chat.askCardUpdatePaused"));
+        return;
+      }
+      if (reason) {
+        removeRejectedWorkflowAnswer();
+        message.error(reason === "offline" ? t("chat.askCardOffline") : t("chat.askCardSubmitRetry"));
+        return;
+      }
+      if (refusal && !refusal.historyId) {
+        const confirmed = await checkWorkflowAskResponse();
+        if (confirmed !== undefined) {
+          removeRejectedWorkflowAnswer();
+          if (!confirmed) message.error(getLocalizedErrorMessage({ response: { status, data: { code: refusal.appCode } } }));
+          return;
+        }
+      }
+      if (event?.type === "timeout") onTimeout(event);
+      else if (event) onError(event);
+      void checkWorkflowAskResponse();
+    };
     const isEnvConfirmation = !!params.ask_answers_structured && previousMessages.some(
       (item) => item.ask_pending?.user_env_delete &&
         item.ask_pending.ask_id === params.ask_answers_structured?.ask_id,
@@ -1986,6 +2109,15 @@ export function useChatConversation({
     scroll.scrollToEnd();
     // The runtime recognizes rewind commands by step ID. Keep the visible name in history.
     const rewindStepId = params.workflow_control?.kind === 'rewind' && params.workflow_control.step_id;
+    if (workflowAskId && workflowAskHistoryId) {
+      workflowAskReceipts.current.set(confirmationConversationId, {
+        historyId: workflowAskHistoryId,
+        check: checkWorkflowAskResponse,
+        restoreUnanswered: () => {
+          if (isCurrentWorkflowAskReceipt() && removeRejectedWorkflowAnswer()) message.error(t("chat.askCardSubmitRetry"));
+        },
+      });
+    }
     const opened = await openSSE(
       rewindStepId ? inputs.map(input => input.input_type === 'text'
         ? { ...input, text: `${t('chat.workflowRollbackPrefix')}${rewindStepId}` }
@@ -2030,10 +2162,16 @@ export function useChatConversation({
           ? { mail_mailbox_confirm_draft_id: params.mail_mailbox_confirm_draft_id }
           : {}),
       },
-      isEnvConfirmation ? restoreEnvConfirmation : params.onMailSubmissionRefused ? handleMailSubmissionError : undefined,
+      workflowAskId ? handleWorkflowAskError
+        : isEnvConfirmation ? restoreEnvConfirmation : params.onMailSubmissionRefused ? handleMailSubmissionError : undefined,
+      workflowAskId ? checkWorkflowAskResponse : undefined,
     );
     if (!opened) {
-      if (isEnvConfirmation) await restoreEnvConfirmation();
+      if (workflowAskId) {
+        removeRejectedWorkflowAnswer();
+        message.error(t("chat.askCardSubmitRetry"));
+      }
+      else if (isEnvConfirmation) await restoreEnvConfirmation();
       return false;
     }
 

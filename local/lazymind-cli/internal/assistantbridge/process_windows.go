@@ -99,7 +99,7 @@ func startBridgeOutsideJob(command *exec.Cmd) (<-chan error, func(), error) {
 	defer os.Remove(config.Name())
 	err = json.NewEncoder(config).Encode(map[string]any{
 		"executable": command.Path, "arguments": command.Args[1:],
-		"environment": command.Env,
+		"environment": command.Env, "directory": command.Dir,
 	})
 	closeErr := config.Close()
 	if err != nil {
@@ -184,6 +184,9 @@ try {
     }
     $arguments = @($config.arguments)
     Remove-Item -LiteralPath $configPath
+    $stage = 'set working directory'
+    Set-Location -LiteralPath $config.directory
+    [Environment]::CurrentDirectory = (Get-Location).ProviderPath
     $stage = 'run executable'
     $ErrorActionPreference = 'Continue'
     $global:LASTEXITCODE = 1
