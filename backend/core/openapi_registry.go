@@ -1804,6 +1804,7 @@ type skillOrganizeApprovalItemOpenAPIResponse struct {
 	DeleteKeys      []string `json:"delete_keys"`
 	DependsOn       []string `json:"depends_on"`
 	Content         string   `json:"content,omitempty"`
+	Error           string   `json:"error,omitempty"`
 }
 
 type skillOrganizeApprovalTaskOpenAPIResponse struct {
@@ -3878,7 +3879,7 @@ func registeredCoreOperations() []openAPIOperation {
 			Method:      "GET",
 			Path:        "/skill_organize/approvals",
 			Summary:     "List completed skill organize approvals",
-			Description: "Returns pending and accepted plan items after the organize task has finished writing. Items from a running task are omitted.",
+			Description: "Returns pending, stale and accepted plan items once the organize task finishes writing, including item-level approval errors.",
 			Tags:        []string{"skills"},
 			Responses:   map[int]openAPIResponse{200: resp("Skill organize approvals", skillOrganizeApprovalListOpenAPIResponse{})},
 		},

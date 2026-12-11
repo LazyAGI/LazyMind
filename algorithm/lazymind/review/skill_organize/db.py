@@ -7,8 +7,8 @@ from decimal import Decimal
 from typing import Any, Optional
 from uuid import UUID
 
-from sqlalchemy import text
-from sqlalchemy.engine import Engine
+from sqlalchemy import bindparam, inspect, text
+from sqlalchemy.engine import Connection, Engine
 
 from lazymind.common.database.postgres import (
     create_database_engine,
@@ -25,6 +25,18 @@ _engine_cache: dict[str, Engine] = {}
 _engine_cache_lock = threading.Lock()
 
 
+class OrganizeSourceChanged(ValueError):
+    category = 'source_changed'
+
+
+class OrganizeWorkerTimeout(RuntimeError):
+    category = 'worker_timeout'
+
+
+_STAGED_OWNER = 'skill-organize-staged'
+_TERMINAL_TASK_STATUS = {'completed': 'done', 'failed': 'failed', 'skipped': 'skipped', 'cancelled': 'skipped'}
+
+
 def insert_skill_organize_result(
     *,
     record_id: str,
@@ -39,6 +51,14 @@ def insert_skill_organize_result(
     engine = _get_app_conn()
     summary_value = _summary_value_sql(engine)
     with engine.begin() as conn:
+        reservation = _lock_reservation(conn, user_id, requestid)
+        if reservation and (reservation.status != 'running' or reservation.result_id not in (None, '', record_id)):
+            return 0
+        staged = reservation is not None and reservation.locked_by == _STAGED_OWNER
+        if staged and reservation.expired and status not in ('failed', 'cancelled'):
+            raise OrganizeWorkerTimeout('Skill organize exceeded its execution deadline.')
+        if staged and status in ('completed', 'skipped'):
+            _assert_sources_still_exist(conn, user_id, reservation.request_json)
         result = conn.execute(
             text(
                 f"""INSERT INTO {SKILL_REVIEW_RUN_STATS_TABLE}
@@ -57,7 +77,9 @@ def insert_skill_organize_result(
                        started_at = EXCLUDED.started_at,
                        duration_ms = EXCLUDED.duration_ms,
                        summary = EXCLUDED.summary
-                    WHERE {SKILL_REVIEW_RUN_STATS_TABLE}.status NOT IN ('cancelled', 'completed', 'failed', 'skipped')"""
+                    WHERE {SKILL_REVIEW_RUN_STATS_TABLE}.status NOT IN ('cancelled', 'completed', 'failed', 'skipped')
+                        AND {SKILL_REVIEW_RUN_STATS_TABLE}.userid = EXCLUDED.userid
+                        AND {SKILL_REVIEW_RUN_STATS_TABLE}.requestid = EXCLUDED.requestid"""
             ),
             {
                 'id': record_id,
@@ -69,7 +91,59 @@ def insert_skill_organize_result(
                 'summary': summary,
             },
         )
+        if result.rowcount and staged:
+            _update_reservation(conn, reservation.id, record_id, status, organize_result)
     return result.rowcount
+
+
+def _lock_reservation(conn: Connection, user_id: str, request_id: str):
+    # Older standalone algorithm instances can have a stats database without
+    # Core tables. Core-managed requests always share Core's database.
+    if not inspect(conn).has_table('resource_update_tasks'):
+        return None
+    where = "user_id = :user_id AND trigger_id = :trigger_id AND task_type = 'organize_skill'"
+    params = {'user_id': user_id, 'trigger_id': f'skill_organize:{user_id}:{request_id}'}
+    # SQLite starts a write transaction here. PostgreSQL takes the same row
+    # lock as Core's cancellation path before either side touches stats.
+    conn.execute(text(f'UPDATE resource_update_tasks SET updated_at = updated_at WHERE {where}'), params)
+    return conn.execute(
+        text(f'''SELECT id, status, result_id, request_json, locked_by,
+                        locked_until <= CURRENT_TIMESTAMP AS expired
+                 FROM resource_update_tasks WHERE {where}'''), params,
+    ).first()
+
+
+def _assert_sources_still_exist(conn: Connection, user_id: str, raw_request):
+    request = json.loads(raw_request) if isinstance(raw_request, str) else (raw_request or {})
+    skill_ids = set(request.get('skill_ids') or [])
+    if not skill_ids:
+        return
+    lock = 'FOR UPDATE' if conn.dialect.name == 'postgresql' else ''
+    existing = conn.execute(text(
+        'SELECT id FROM skills WHERE owner_user_id = :user_id AND deleted_at IS NULL '
+        f'AND id IN :skill_ids ORDER BY id {lock}'
+    ).bindparams(bindparam('skill_ids', expanding=True)), {'user_id': user_id, 'skill_ids': sorted(skill_ids)}).scalars()
+    if set(existing) != skill_ids:
+        raise OrganizeSourceChanged('A selected skill was deleted or replaced during organization.')
+
+
+def _update_reservation(conn: Connection, reservation_id: str, record_id: str, status: str, summary: dict[str, Any]):
+    task_status = _TERMINAL_TASK_STATUS.get(status)
+    args = {'id': reservation_id, 'result_id': record_id}
+    if task_status is None:
+        conn.execute(text(
+            'UPDATE resource_update_tasks SET result_id = :result_id, updated_at = CURRENT_TIMESTAMP WHERE id = :id'
+        ), args)
+        return
+    conn.execute(text(
+        """UPDATE resource_update_tasks SET status = :status, result_id = :result_id,
+               error_code = :error_code, error_message = :error_message,
+               locked_by = '', locked_until = NULL, finished_at = CURRENT_TIMESTAMP, updated_at = CURRENT_TIMESTAMP
+           WHERE id = :id"""
+    ), {
+        **args, 'status': task_status, 'error_code': summary.get('error_code') or '',
+        'error_message': summary.get('error') or '',
+    })
 
 
 def is_skill_organize_cancelled(requestid: str, user_id: str) -> bool:

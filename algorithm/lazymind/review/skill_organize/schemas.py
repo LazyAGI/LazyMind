@@ -88,7 +88,7 @@ class SkillPlan(BaseModel):
 class SkillOrganizePlan(BaseModel):
     model_config = ConfigDict(extra='forbid')
 
-    plans: List[SkillPlan] = Field(default_factory=list)
+    plans: List[SkillPlan]
 
 
 class SkillFsDraftItem(BaseModel):

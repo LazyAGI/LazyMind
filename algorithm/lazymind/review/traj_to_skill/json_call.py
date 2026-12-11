@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import re
 import threading
+from time import monotonic
 from contextlib import contextmanager
 from contextvars import ContextVar
 from typing import Any
@@ -28,14 +29,17 @@ class ModelJSONError(ValueError):
 
 
 _cancel_check = ContextVar('review_model_cancel_check', default=None)
+_enforce_model_deadline = ContextVar('review_model_enforce_deadline', default=False)
 
 
 @contextmanager
-def cancellable_model_calls(check):
+def cancellable_model_calls(check, *, enforce_timeout: bool = False):
     token = _cancel_check.set(check)
+    deadline_token = _enforce_model_deadline.set(enforce_timeout)
     try:
         yield
     finally:
+        _enforce_model_deadline.reset(deadline_token)
         _cancel_check.reset(token)
 
 
@@ -64,8 +68,13 @@ def _call_model(llm, prompt):
     # daemon; cancellation releases the organizer worker and discards its result.
     worker = Thread(target=llm, args=(prompt,), kwargs=kwargs, daemon=True)
     worker.start()
+    deadline = monotonic() + DEFAULT_LLM_CALL_TIMEOUT_SECONDS if _enforce_model_deadline.get() else None
     while worker.is_alive():
-        worker.join(0.05)
+        remaining = 0.05 if deadline is None else deadline - monotonic()
+        if remaining <= 0:
+            check_model_cancelled()
+            raise TimeoutError('Model call timed out.')
+        worker.join(min(remaining, 0.05))
         check_model_cancelled()
     check_model_cancelled()
     return worker.get_result()

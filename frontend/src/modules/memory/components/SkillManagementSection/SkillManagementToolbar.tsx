@@ -25,7 +25,7 @@ import {
   skillOrganizeRunningTitleKey,
 } from "./skillOrganizeProgress";
 
-export type SkillOrganizeStatus = "idle" | "running" | "success" | "skipped" | "error";
+export type SkillOrganizeStatus = "idle" | "running" | "success" | "skipped" | "no_changes" | "cancelled" | "error";
 
 interface SkillManagementToolbarProps {
   t: (key: string, options?: Record<string, unknown>) => string;
@@ -169,6 +169,8 @@ export default function SkillManagementToolbar({
     running: t(skillOrganizeRunningTitleKey(organizeRunStatus)),
     success: t("admin.memorySkillOrganizeCompleted"),
     skipped: t("admin.memorySkillOrganizeSkipped"),
+    no_changes: t("admin.memorySkillOrganizeNoChanges"),
+    cancelled: t("admin.memorySkillOrganizeStatusCancelled"),
     error: organizeError || t("admin.memorySkillOrganizeFailed"),
   }[organizeStatus];
   const organizeElapsedHint =
@@ -191,6 +193,8 @@ export default function SkillManagementToolbar({
     running: <LoadingOutlined spin />,
     success: <CheckOutlined />,
     skipped: <ApartmentOutlined />,
+    no_changes: <CheckOutlined />,
+    cancelled: <ApartmentOutlined />,
     error: <ExclamationCircleOutlined />,
   }[organizeStatus];
 
