@@ -27,3 +27,16 @@ it('joins only explicit attempts and preserves the source logs', async () => {
   });
   expect(await zip.file('external-agent.jsonl')!.async('string')).toBe(external);
 });
+
+it('retains known attempt mappings even when the scheduling record was truncated', async () => {
+  const zip = new JSZip();
+  const time = '2026-11-26T01:00:00Z';
+  const attempt = { time, event: 'step.attempt_created', attempt_id: 'early', step_id: 'draft', task_id: 'task' };
+  zip.file('external-agent.jsonl', JSON.stringify({ time, event: 'tool.result', attempt_id: 'early' }));
+  await addWorkflowLogTimeline(zip, {
+    run_id: 'run', cutoff: time, host_required: true, scheduling: [attempt], agent: [],
+  });
+  expect(JSON.parse(await zip.file('timeline.jsonl')!.async('string'))).toMatchObject({
+    attempt_id: 'early', step_id: 'draft', task_id: 'task', association: 'attempt',
+  });
+});

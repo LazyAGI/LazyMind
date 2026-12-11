@@ -10,6 +10,7 @@ export interface WorkflowLogSourceReport {
   available_record_count: number | null;
   truncated: boolean;
   host_omitted_record_count?: number;
+  truncated_field_counts?: Record<string, number>;
   reason?: string;
   stages?: { step: string; available: number; exported: number; failed: number }[];
 }
@@ -19,6 +20,7 @@ export function encodeWorkflowLogSource(file: string, records: LogRecord[], stag
   const encoder = new TextEncoder();
   const lines: string[] = [];
   const stages = new Map<string, { step: string; available: number; exported: number; failed: number }>();
+  const fieldCounts: Record<string, number> = {};
   let bytes = 0;
   for (let index = ordered.length - 1; index >= 0; index--) {
     const row = ordered[index] as LogRecord & { step_id?: string; status?: string };
@@ -28,6 +30,11 @@ export function encodeWorkflowLogSource(file: string, records: LogRecord[], stag
     stages.set(step, stage);
     stage.available++;
     if (row.status === 'failed') stage.failed++;
+    for (const field of new Set(row.truncated_fields)) {
+      if (field === 'text' || field === 'error_detail' || field === 'error_stack') {
+        fieldCounts[field] = (fieldCounts[field] ?? 0) + 1;
+      }
+    }
     const line = JSON.stringify(row) + '\n';
     const size = encoder.encode(line).byteLength;
     if (bytes + size > maxSourceBytes) continue;
@@ -35,15 +42,18 @@ export function encodeWorkflowLogSource(file: string, records: LogRecord[], stag
     stage.exported++;
     lines.push(line);
   }
-  const truncated = lines.length < records.length;
+  const recordsTruncated = lines.length < records.length;
+  const fieldsTruncated = Object.keys(fieldCounts).length > 0;
   const report: WorkflowLogSourceReport = {
     file,
     status: lines.length ? 'exported' : 'empty',
     record_count: lines.length,
     available_record_count: records.length,
-    truncated,
-    ...(truncated ? { stages: [...stages.values()] } : {}),
-    ...(truncated ? { reason: 'byte_limit' } : records.length ? {} : { reason: 'no_records' }),
+    truncated: recordsTruncated || fieldsTruncated,
+    ...(recordsTruncated ? { stages: [...stages.values()] } : {}),
+    ...(fieldsTruncated ? { truncated_field_counts: fieldCounts } : {}),
+    ...(recordsTruncated ? { reason: 'byte_limit' }
+      : fieldsTruncated ? { reason: 'field_limit' } : records.length ? {} : { reason: 'no_records' }),
   };
   return { content: lines.reverse().join(''), report };
 }

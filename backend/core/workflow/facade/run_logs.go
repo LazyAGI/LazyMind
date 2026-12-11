@@ -15,20 +15,22 @@ import (
 )
 
 type runLog struct {
-	Time         time.Time `json:"time"`
-	Event        string    `json:"event"`
-	StepID       string    `json:"step_id,omitempty"`
-	AttemptID    string    `json:"attempt_id,omitempty"`
-	TaskID       string    `json:"task_id,omitempty"`
-	Attempt      int       `json:"attempt,omitempty"`
-	Tool         string    `json:"tool,omitempty"`
-	Status       string    `json:"status,omitempty"`
-	DurationMS   *int64    `json:"duration_ms,omitempty"`
-	ErrorCode    string    `json:"error_code,omitempty"`
-	ErrorSummary string    `json:"error_summary,omitempty"`
-	ErrorDetail  string    `json:"error_detail,omitempty"`
-	ErrorStack   string    `json:"error_stack,omitempty"`
-	Text         string    `json:"text,omitempty"`
+	Time            time.Time `json:"time"`
+	Event           string    `json:"event"`
+	StepID          string    `json:"step_id,omitempty"`
+	AttemptID       string    `json:"attempt_id,omitempty"`
+	TaskID          string    `json:"task_id,omitempty"`
+	ExecutorHost    string    `json:"executor_host,omitempty"`
+	Attempt         int       `json:"attempt,omitempty"`
+	Tool            string    `json:"tool,omitempty"`
+	Status          string    `json:"status,omitempty"`
+	DurationMS      *int64    `json:"duration_ms,omitempty"`
+	ErrorCode       string    `json:"error_code,omitempty"`
+	ErrorSummary    string    `json:"error_summary,omitempty"`
+	ErrorDetail     string    `json:"error_detail,omitempty"`
+	ErrorStack      string    `json:"error_stack,omitempty"`
+	Text            string    `json:"text,omitempty"`
+	TruncatedFields []string  `json:"truncated_fields,omitempty"`
 }
 
 type runLogs struct {
@@ -106,7 +108,7 @@ func (h Handler) RunLogs(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, envelope{Data: struct {
 		runLogs
 		Diagnostics *runLogDiagnostics `json:"diagnostics,omitempty"`
-	}{runLogs: logs, Diagnostics: h.readRunLogDiagnostics(r.Context(), runID, owner)}})
+	}{runLogs: logs, Diagnostics: h.readRunLogDiagnostics(r.Context(), runID, owner, cutoff)}})
 }
 
 func (h Handler) logSession(ctx context.Context, runID, owner string) (orm.WorkflowSession, error) {
@@ -160,13 +162,13 @@ func (h Handler) readRunLogs(ctx context.Context, session orm.WorkflowSession, o
 
 	db := h.Store.Database().WithContext(ctx)
 	var attempts []orm.WorkflowSessionStep
-	if err := db.Select("id", "step_id", "attempt", "task_id", "status", "terminal_code", "result_json", "created_at", "updated_at").
+	if err := db.Select("id", "step_id", "attempt", "task_id", "executor_host", "status", "terminal_code", "result_json", "created_at", "updated_at").
 		Where("session_id = ? AND created_at <= ?", session.ID, cutoff).Find(&attempts).Error; err != nil {
 		return logs, err
 	}
 	for _, attempt := range attempts {
 		entry := runLog{Time: attempt.CreatedAt, Event: "step.attempt_created", StepID: logToken(attempt.StepID),
-			AttemptID: logToken(attempt.ID), TaskID: logToken(attempt.TaskID), Attempt: attempt.Attempt}
+			AttemptID: logToken(attempt.ID), TaskID: logToken(attempt.TaskID), Attempt: attempt.Attempt, ExecutorHost: logToken(attempt.ExecutorHost)}
 		logs.Scheduling = append(logs.Scheduling, entry)
 		if !attempt.UpdatedAt.After(cutoff) {
 			state := entry
@@ -178,7 +180,7 @@ func (h Handler) readRunLogs(ctx context.Context, session orm.WorkflowSession, o
 				}
 			}
 			if state.Status == "failed" {
-				state.ErrorDetail, state.ErrorStack = readLogFailure([]byte(attempt.ResultJSON))
+				state.readFailure([]byte(attempt.ResultJSON))
 			}
 			logs.Scheduling = append(logs.Scheduling, state)
 		}
@@ -266,7 +268,7 @@ func nativeToolLogs(attempt runLog, steps []orm.SubAgentStep) []runLog {
 			}
 			if json.Unmarshal(result.Result, &outcome) == nil && (outcome.IsError || outcome.MCPError || (len(outcome.Error) > 0 && string(outcome.Error) != "null" && string(outcome.Error) != "false" && string(outcome.Error) != `""`)) {
 				entry.Status, entry.ErrorCode, entry.ErrorSummary = "failed", "TOOL_ERROR", "Tool reported an error"
-				entry.ErrorDetail, entry.ErrorStack = readLogFailure(result.Result)
+				entry.readFailure(result.Result)
 			}
 			logs = append(logs, entry)
 		}

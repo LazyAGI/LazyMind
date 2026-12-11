@@ -7,25 +7,31 @@ import (
 	"regexp"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"gorm.io/gorm"
 	"lazymind/core/common/orm"
 )
 
-var privateLogText = regexp.MustCompile(`(?im)(?:^.*(?:authorization|cookie|api[-_ ]?key|(?:access|refresh|session)[-_ ]?token|password|client[-_ ]?secret|credential)["']?\s*[:=].*$)|(?:\bBearer\s+\S+)|(?:\b(?:sk-|gh[pousr]_|github_pat_|xox[baprs]-)\w[\w.-]*)|(?:[a-z][a-z0-9+.-]*://[^\s/@]+:[^\s/@]+@[^\s]+)|(?:https?://[^\s?#]+\?[^\s#]+)|(?:-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z ]*PRIVATE KEY-----|$))`)
-var internalChatBlocks = regexp.MustCompile(`(?is)<(think|tool_call|tool_result)\b[^>]*>.*?(?:</(?:think|tool_call|tool_result)>|$)`)
+var privateLogKey = regexp.MustCompile(`(?is)-----BEGIN [A-Z ]*PRIVATE KEY-----.*?(?:-----END [A-Z ]*PRIVATE KEY-----|\z)`)
+var privateLogText = regexp.MustCompile(`(?im)^.*(?:authorization|cookie|api[-_ ]?key|[\w-]*token|password|[\w-]*secret|credential|execution[-_ ]?handle|\bx-[\w-]+)["\x27]?\s*[:=].*$|\b(?:Bearer|Basic)\s+[A-Za-z0-9+/_.~=-]+|\b(?:sk-|gh[pousr]_|github_pat_|xox[baprs]-)\w[\w.-]*|\beyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+|[a-z][a-z0-9+.-]*://[^\s/@]+:[^\s/@]+@[^\s]+|https?://[^\s?#]+\?[^\s#]+`)
+var internalChatTags = regexp.MustCompile(`(?i)<(/?)(think|tool_call|tool_result)\b[^>]*(?:>|$)`)
 
-func safeLogText(text string, limit int) string {
+func safeLogText(text string, limit int) (string, bool) {
+	text = privateLogKey.ReplaceAllString(text, "[REDACTED]")
 	text = strings.TrimSpace(privateLogText.ReplaceAllString(text, "[REDACTED]"))
-	for i := range text {
-		if i >= limit {
-			return text[:i] + "…"
+	if len(text) <= limit {
+		return text, false
+	}
+	for i := limit; i >= 0; i-- {
+		if utf8.RuneStart(text[i]) {
+			return text[:i] + "…", true
 		}
 	}
-	return text
+	return "", true
 }
 
-func readLogFailure(raw []byte) (string, string) {
+func (entry *runLog) readFailure(raw []byte) {
 	var failure struct {
 		Message    string          `json:"message"`
 		Detail     string          `json:"error_message"`
@@ -34,7 +40,7 @@ func readLogFailure(raw []byte) (string, string) {
 		Error      json.RawMessage `json:"error"`
 	}
 	if json.Unmarshal(raw, &failure) != nil {
-		return "", ""
+		return
 	}
 	message, stack := failure.Detail, failure.Stack
 	var nested struct {
@@ -62,7 +68,38 @@ func readLogFailure(raw []byte) (string, string) {
 	if stack == "" {
 		stack = nested.Trace
 	}
-	return safeLogText(message, 2048), safeLogText(stack, 8192)
+	entry.ErrorDetail = entry.limitText("error_detail", message, 2048)
+	entry.ErrorStack = entry.limitText("error_stack", stack, 8192)
+}
+
+func (entry *runLog) limitText(field, value string, limit int) string {
+	text, truncated := safeLogText(value, limit)
+	if truncated {
+		entry.TruncatedFields = append(entry.TruncatedFields, field)
+	}
+	return text
+}
+
+func visibleLogAnswer(result string) string {
+	var visible strings.Builder
+	var open []string
+	end := 0
+	for _, match := range internalChatTags.FindAllStringSubmatchIndex(result, -1) {
+		if len(open) == 0 {
+			visible.WriteString(result[end:match[0]])
+		}
+		tag := strings.ToLower(result[match[4]:match[5]])
+		if match[2] == match[3] {
+			open = append(open, tag)
+		} else if len(open) > 0 && open[len(open)-1] == tag {
+			open = open[:len(open)-1]
+		}
+		end = match[1]
+	}
+	if len(open) == 0 {
+		visible.WriteString(result[end:])
+	}
+	return visible.String()
 }
 
 // Only the trigger history is definitively bound to this workflow run.
@@ -81,13 +118,14 @@ func (h Handler) readRunConversation(ctx context.Context, session orm.WorkflowSe
 		return nil, "conversation_read_failed"
 	}
 	var messages []runLog
-	if prompt := safeLogText(row.RawContent, 8192); prompt != "" {
-		messages = append(messages, runLog{Time: row.CreateTime, Event: "conversation.user", Text: prompt})
+	prompt := runLog{Time: row.CreateTime, Event: "conversation.user"}
+	if prompt.Text = prompt.limitText("text", row.RawContent, 8192); prompt.Text != "" {
+		messages = append(messages, prompt)
 	}
 	if !row.UpdateTime.After(cutoff) {
-		answer := safeLogText(internalChatBlocks.ReplaceAllString(row.Result, ""), 8192)
-		if answer != "" {
-			messages = append(messages, runLog{Time: row.UpdateTime, Event: "conversation.assistant", Text: answer})
+		answer := runLog{Time: row.UpdateTime, Event: "conversation.assistant"}
+		if answer.Text = answer.limitText("text", visibleLogAnswer(row.Result), 8192); answer.Text != "" {
+			messages = append(messages, answer)
 		}
 	}
 	if len(messages) == 0 {

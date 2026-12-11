@@ -130,6 +130,36 @@ it('keeps recent rows and records the actual UTF-8 truncation', () => {
   expect(report.stages).toContainEqual({ step: 'draft', available: 1, exported: 0, failed: 1 });
 });
 
+it('records clipped fields when all records still fit', () => {
+  const row = { time: '2026-11-26T01:00:00Z', event: 'tool.result', truncated_fields: ['error_stack'] };
+  const { report } = encodeWorkflowLogSource('external-agent.jsonl', [row]);
+  expect(report).toMatchObject({
+    record_count: 1, available_record_count: 1, truncated: true,
+    reason: 'field_limit', truncated_field_counts: { error_stack: 1 },
+  });
+});
+
+it('exports recorded host runtime and identifies missing fields', async () => {
+  const time = '2026-11-26T01:00:00Z';
+  mocks.read.mockResolvedValue({ data: { result: {
+    run_id: 'run', cutoff: time, host_required: true, host_provider: 'codex', host_grant: 'grant',
+    scheduling: [{ time, event: 'workflow.started' }], agent: [], diagnostics: { workflow_revision_id: 'revision' },
+  } } });
+  mocks.host.mockResolvedValue({ run_id: 'run', entries: [{ time, event: 'agent.turn' }],
+    runtime_turns: [{ turn_id: 'turn', client_version: '1.2.3', model: 'recorded-model', reasoning_effort: 'low' }],
+  });
+  render(<WorkflowLogExportButton runId="run" />);
+  fireEvent.click(screen.getByRole('button'));
+  await waitFor(() => expect(mocks.download).toHaveBeenCalledTimes(1));
+  const archive = await new JSZip().loadAsync(mocks.download.mock.calls[0][0].blob);
+  expect(JSON.parse(await archive.file('diagnostics.json')!.async('string'))).toMatchObject({
+    external_runtime: {
+      provider: 'codex', source: 'codex_rollout', missing_fields: ['model_provider'],
+      turns: [{ turn_id: 'turn', client_version: '1.2.3', model: 'recorded-model', reasoning_effort: 'low' }],
+    },
+  });
+});
+
 it.each([false, true])('keeps conversation text out of operational logs (opt-in: %s)', async includeConversation => {
   const time = '2026-11-26T01:00:00Z';
   mocks.read.mockResolvedValue({ data: { result: {

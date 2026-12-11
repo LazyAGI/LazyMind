@@ -23,7 +23,7 @@ func TestRunLogsExportFiltersOwnerCutoffAndPayloads(t *testing.T) {
 	cutoff := start.Add(3 * time.Second)
 	for _, row := range []any{
 		&orm.WorkflowSession{ID: "run", ConversationID: "conversation", TriggerHistoryID: "trigger", CreateUserID: "owner", Status: "completed", CreatedAt: start, UpdatedAt: cutoff.Add(time.Second)},
-		&orm.ChatHistory{ID: "trigger", ConversationID: "conversation", RawContent: "Bound prompt", Result: "<think>PRIVATE_REASONING</think>Visible answer",
+		&orm.ChatHistory{ID: "trigger", ConversationID: "conversation", RawContent: "Bound prompt", Result: "<think><tool_call>PRIVATE_TOOL</tool_call>PRIVATE_REASONING</think>Visible answer",
 			TimeMixin: orm.TimeMixin{CreateTime: start, UpdateTime: start.Add(time.Second)}},
 		&orm.ChatHistory{ID: "unrelated", Seq: 1, ConversationID: "conversation", RawContent: "PRIVATE_UNRELATED",
 			TimeMixin: orm.TimeMixin{CreateTime: start, UpdateTime: start}},
@@ -34,7 +34,7 @@ func TestRunLogsExportFiltersOwnerCutoffAndPayloads(t *testing.T) {
 		&orm.SubAgentStep{ID: "call", TaskID: "task", Role: "assistant", CreatedAt: start.Add(time.Second),
 			Content: json.RawMessage(`{"tool_calls":[{"id":"c1","function":{"name":"search","arguments":"PRIVATE_ARGUMENT"}}],"text":"PRIVATE_MESSAGE"}`)},
 		&orm.SubAgentStep{ID: "failure", TaskID: "task", Role: "tool", Seq: 1, CreatedAt: start.Add(2 * time.Second),
-			Content: json.RawMessage(`{"tool_results":[{"tool_call_id":"c1","result":{"isError":true,"error":{"message":"Search timed out","stack":"at search.go:42\nAuthorization: PRIVATE_CREDENTIAL"},"content":"PRIVATE_RESULT"}}]}`)},
+			Content: json.RawMessage(`{"tool_results":[{"tool_call_id":"c1","result":{"isError":true,"error":{"message":"Search timed out","stack":"at search.go:42\nX-Auth-Token: PRIVATE_CREDENTIAL\nclient_secret: -----BEGIN PRIVATE KEY-----\nPRIVATE_MULTILINE_CREDENTIAL\n-----END PRIVATE KEY-----"},"content":"PRIVATE_RESULT"}}]}`)},
 		&orm.SubAgentStep{ID: "late", TaskID: "task", Role: "assistant", Seq: 2, CreatedAt: cutoff.Add(time.Second),
 			Content: json.RawMessage(`{"tool_calls":[{"id":"c2","name":"LATE_TOOL"}]}`)},
 		&orm.WorkflowEvent{SessionID: "run", OwnerUserID: "owner", EventType: "control.changed", CreatedAt: start.Add(time.Second),
@@ -69,6 +69,21 @@ func TestRunLogsExportFiltersOwnerCutoffAndPayloads(t *testing.T) {
 	body = read("owner", "&include_conversation=true").Body.String()
 	if !strings.Contains(body, "Bound prompt") || !strings.Contains(body, "Visible answer") || strings.Contains(body, "PRIVATE_") {
 		t.Fatalf("unexpected scoped conversation data: %s", body)
+	}
+}
+
+func TestRunLogFieldsReportTruncation(t *testing.T) {
+	var row runLog
+	raw, err := json.Marshal(map[string]string{"error_message": strings.Repeat("字", 700), "stack": strings.Repeat("s", 8192)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	row.readFailure(raw)
+	if len(row.TruncatedFields) != 1 || row.TruncatedFields[0] != "error_detail" || !strings.HasSuffix(row.ErrorDetail, "…") {
+		t.Fatalf("unexpected truncation fields: %v", row.TruncatedFields)
+	}
+	if got := visibleLogAnswer("Visible before <think><tool_call>hidden</tool_call>still hidden"); got != "Visible before " {
+		t.Fatalf("unclosed reasoning escaped the visible answer filter: %q", got)
 	}
 }
 

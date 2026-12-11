@@ -600,7 +600,11 @@ export interface ExecuteArtifactActionResult {
 
 type PublicationRequestOptions = RawAxiosRequestConfig & { silentError?: boolean };
 
-export interface LogRecord { time: string; event: string }
+export interface LogRecord {
+  time: string;
+  event: string;
+  truncated_fields?: string[];
+}
 
 export interface WorkflowRunLogExport {
   run_id: string;

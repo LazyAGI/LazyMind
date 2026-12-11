@@ -7,10 +7,13 @@ import (
 	"net/http"
 	"net/url"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"lazymind/agentconnector/internal/coreapi"
+	"lazymind/agentconnector/internal/hostevidence"
 	"lazymind/agentconnector/internal/workflowhost"
 )
 
@@ -25,20 +28,22 @@ type workflowLogRead struct {
 }
 
 type workflowHostLog struct {
-	Time         time.Time `json:"time"`
-	Event        string    `json:"event"`
-	Tool         string    `json:"tool,omitempty"`
-	Status       string    `json:"status,omitempty"`
-	DurationMS   *int64    `json:"duration_ms,omitempty"`
-	TurnID       string    `json:"turn_id,omitempty"`
-	ItemID       string    `json:"item_id,omitempty"`
-	AttemptID    string    `json:"attempt_id,omitempty"`
-	ErrorCode    string    `json:"error_code,omitempty"`
-	ErrorSummary string    `json:"error_summary,omitempty"`
-	ErrorDetail  string    `json:"error_detail,omitempty"`
-	ErrorStack   string    `json:"error_stack,omitempty"`
-	Text         string    `json:"text,omitempty"`
-	OmittedCount int       `json:"omitted_count,omitempty"`
+	Time            time.Time `json:"time"`
+	Event           string    `json:"event"`
+	Tool            string    `json:"tool,omitempty"`
+	Status          string    `json:"status,omitempty"`
+	DurationMS      *int64    `json:"duration_ms,omitempty"`
+	TurnID          string    `json:"turn_id,omitempty"`
+	ItemID          string    `json:"item_id,omitempty"`
+	AttemptID       string    `json:"attempt_id,omitempty"`
+	ErrorCode       string    `json:"error_code,omitempty"`
+	ErrorSummary    string    `json:"error_summary,omitempty"`
+	ErrorDetail     string    `json:"error_detail,omitempty"`
+	ErrorStack      string    `json:"error_stack,omitempty"`
+	Text            string    `json:"text,omitempty"`
+	OmittedCount    int       `json:"omitted_count,omitempty"`
+	TruncatedFields []string  `json:"truncated_fields,omitempty"`
+	RunBound        bool      `json:"run_bound,omitempty"`
 }
 
 type pendingWorkflowLog struct {
@@ -113,7 +118,24 @@ func (s *Server) handleWorkflowLogs(w http.ResponseWriter, r *http.Request) {
 			workflowHostError(w, err)
 			return
 		}
-		writeJSON(w, http.StatusOK, map[string]any{"run_id": runID, "entries": filterWorkflowHostLogs(read, entries)})
+		filtered := filterWorkflowHostLogs(read, entries)
+		result := map[string]any{"run_id": runID, "entries": filtered}
+		if pair.Provider == "codex" {
+			turns := make(map[string]bool)
+			for i := range filtered {
+				entry := &filtered[i]
+				if entry.RunBound && len(turns) < 128 {
+					turns[entry.TurnID] = true
+				}
+				entry.RunBound = false
+			}
+			runtimeCtx, cancel := context.WithTimeout(ctx, time.Second)
+			defer cancel()
+			if turns := hostevidence.ReadCodexTurnRuntime(runtimeCtx, pair.Profile, read.DriverID, turns, time.UnixMilli(read.CutoffMS)); len(turns) > 0 {
+				result["runtime_turns"] = turns
+			}
+		}
+		writeJSON(w, http.StatusOK, result)
 	}
 	if pair.Provider == "workbuddy" {
 		finish(readWorkBuddyWorkflowLogs(ctx, read))
@@ -182,21 +204,35 @@ func (s *Server) handleWorkflowLogResult(w http.ResponseWriter, r *http.Request)
 	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 }
 
-var privateHostLogText = regexp.MustCompile(`(?im)(?:^.*(?:authorization|cookie|api[-_ ]?key|(?:access|refresh|session)[-_ ]?token|password|client[-_ ]?secret|credential)["']?\s*[:=].*$)|(?:\bBearer\s+\S+)|(?:\b(?:sk-|gh[pousr]_|github_pat_|xox[baprs]-)\w[\w.-]*)|(?:[a-z][a-z0-9+.-]*://[^\s/@]+:[^\s/@]+@[^\s]+)|(?:https?://[^\s?#]+\?[^\s#]+)|(?:-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z ]*PRIVATE KEY-----|$))`)
+var privateHostLogKey = regexp.MustCompile(`(?is)-----BEGIN [A-Z ]*PRIVATE KEY-----.*?(?:-----END [A-Z ]*PRIVATE KEY-----|\z)`)
+var privateHostLogText = regexp.MustCompile(`(?im)^.*(?:authorization|cookie|api[-_ ]?key|[\w-]*token|password|[\w-]*secret|credential|execution[-_ ]?handle|\bx-[\w-]+)["\x27]?\s*[:=].*$|\b(?:Bearer|Basic)\s+[A-Za-z0-9+/_.~=-]+|\b(?:sk-|gh[pousr]_|github_pat_|xox[baprs]-)\w[\w.-]*|\beyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+|[a-z][a-z0-9+.-]*://[^\s/@]+:[^\s/@]+@[^\s]+|https?://[^\s?#]+\?[^\s#]+`)
 
-func safeHostLogText(text string, limit int) string {
+func safeHostLogText(text string, limit int) (string, bool) {
+	text = privateHostLogKey.ReplaceAllString(text, "[REDACTED]")
 	text = strings.TrimSpace(privateHostLogText.ReplaceAllString(text, "[REDACTED]"))
-	for i := range text {
-		if i >= limit {
-			return text[:i] + "…"
+	if len(text) <= limit {
+		return text, false
+	}
+	for i := limit; i >= 0; i-- {
+		if utf8.RuneStart(text[i]) {
+			return text[:i] + "…", true
 		}
 	}
-	return text
+	return "", true
 }
 
 func filterWorkflowHostLogs(read workflowLogRead, entries []workflowHostLog) []workflowHostLog {
 	valid := make([]workflowHostLog, 0, len(entries))
 	for _, entry := range entries {
+		hostTruncation := entry.TruncatedFields
+		entry.TruncatedFields = nil
+		limitText := func(field, text string, limit int) string {
+			value, truncated := safeHostLogText(text, limit)
+			if truncated || slices.Contains(hostTruncation, field) {
+				entry.TruncatedFields = append(entry.TruncatedFields, field)
+			}
+			return value
+		}
 		at := entry.Time.UnixMilli()
 		if entry.Time.IsZero() || at > read.ResultsCutoffMS {
 			continue
@@ -216,7 +252,7 @@ func filterWorkflowHostLogs(read workflowLogRead, entries []workflowHostLog) []w
 			if !read.IncludeConversation || at > read.CutoffMS {
 				continue
 			}
-			entry.Text = safeHostLogText(entry.Text, 8192)
+			entry.Text = limitText("text", entry.Text, 8192)
 			if entry.Text == "" {
 				continue
 			}
@@ -235,6 +271,7 @@ func filterWorkflowHostLogs(read workflowLogRead, entries []workflowHostLog) []w
 		if !workflowLogTool.MatchString(entry.TurnID) {
 			entry.TurnID = ""
 		}
+		entry.RunBound = entry.RunBound && entry.Event == "agent.turn" && entry.TurnID != ""
 		if !workflowLogTool.MatchString(entry.ItemID) {
 			entry.ItemID = ""
 		}
@@ -248,8 +285,8 @@ func filterWorkflowHostLogs(read workflowLogRead, entries []workflowHostLog) []w
 		entry.OmittedCount = 0
 		if entry.Status == "failed" {
 			entry.ErrorCode, entry.ErrorSummary = "HOST_EXECUTION_FAILED", "Host reported an execution error"
-			entry.ErrorDetail = safeHostLogText(entry.ErrorDetail, 2048)
-			entry.ErrorStack = safeHostLogText(entry.ErrorStack, 8192)
+			entry.ErrorDetail = limitText("error_detail", entry.ErrorDetail, 2048)
+			entry.ErrorStack = limitText("error_stack", entry.ErrorStack, 8192)
 		} else {
 			entry.ErrorDetail, entry.ErrorStack = "", ""
 		}

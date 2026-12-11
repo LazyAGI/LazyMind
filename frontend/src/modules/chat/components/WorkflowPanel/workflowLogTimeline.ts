@@ -17,10 +17,16 @@ export async function addWorkflowLogTimeline(zip: JSZip, run: WorkflowRunLogExpo
     const rows: CorrelatableLog[] = content ? content.trimEnd().split('\n').map(line => JSON.parse(line)) : [];
     return { source, rows };
   }));
+  const retainedAttempts = new Set(groups.flatMap(({ rows }) => rows.map(row => row.attempt_id)));
   const attempts = new Map<string, { attempt_id: string; step_id?: string; task_id?: string }>();
-  for (const row of groups[0].rows) {
-    if (row.attempt_id && !attempts.has(row.attempt_id)) {
-      attempts.set(row.attempt_id, { attempt_id: row.attempt_id, step_id: row.step_id, task_id: row.task_id });
+  for (const row of [...run.scheduling, ...run.agent] as CorrelatableLog[]) {
+    if (row.attempt_id && retainedAttempts.has(row.attempt_id)) {
+      const previous = attempts.get(row.attempt_id);
+      attempts.set(row.attempt_id, {
+        attempt_id: row.attempt_id,
+        step_id: previous?.step_id ?? row.step_id,
+        task_id: previous?.task_id ?? row.task_id,
+      });
     }
   }
   const timeline = groups.flatMap(({ source, rows }) => rows.map(row => {

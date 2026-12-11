@@ -76,6 +76,33 @@ describe('Codex renderer native API mapping',()=>{
   expect(await codexOperation({kind:'probe'})).toEqual({ready:false})
   expect((globalThis as any).__lazymindCodexManager).toBeUndefined()
  })
+ it('scopes dialogue and failure text to their Workflow input segment', async () => {
+  const time = Date.parse('2026-11-26T00:00:00Z')
+  const rpc = Object.assign(() => {}, {
+   getHostId: async () => 'local',
+   getConversation: async () => ({ id: 'chat', turns: [{
+    id: 'mixed', status: 'completed', startedAtMs: time, finishedAtMs: time + 500, items: [
+     { id: 'other', type: 'userMessage', content: [{ type: 'text', text: 'unrelated prompt' }] },
+     { id: 'other-failure', type: 'dynamicToolCall', tool: 'old_task', error: 'unrelated error', startedAtMs: time + 50, completedAtMs: time + 70 },
+     { id: 'steered', type: 'steeringUserMessage', input: [{ type: 'text', text: 'start workflow' }] },
+     { type: 'mcpToolCall', server: 'lazymind', tool: 'workflow.start', status: 'completed', result: { structuredContent: { session_id: 'run' } } },
+     { id: 'run-failure', type: 'dynamicToolCall', tool: 'run_task', error: { message: 'run error', stack: 's'.repeat(8200) },
+       startedAtMs: time + 410, completedAtMs: time + 450 },
+     { id: 'answer', type: 'agentMessage', text: 'run answer' },
+    ],
+   }] }),
+  })
+  rpcFixture(rpc)
+  const input = { kind: 'logs', threadId: 'chat', run_id: 'run', started_ms: time + 400, cutoff_ms: time + 600 }
+  const optedIn = await (0,eval)(nativeExpression({ ...input, include_conversation: true }))
+  expect(optedIn.logs).toContainEqual(expect.objectContaining({ event: 'conversation.user', text: 'start workflow' }))
+  expect(optedIn.logs).toContainEqual(expect.objectContaining({ event: 'conversation.assistant', text: 'run answer' }))
+  expect(optedIn.logs).toContainEqual(expect.objectContaining({ error_detail: 'run error', truncated_fields: ['error_stack'] }))
+  expect(JSON.stringify(optedIn.logs)).not.toContain('unrelated')
+  const regular = await (0,eval)(nativeExpression(input))
+  expect(regular.logs.some((row: { event: string }) => row.event.startsWith('conversation.'))).toBe(false)
+  expect(JSON.stringify(regular.logs)).not.toContain('unrelated error')
+ })
  it('uses the existing RPC admission and waits for native ownership before starting',async()=>{
   let role:any=null
   const disposeResult=vi.fn()

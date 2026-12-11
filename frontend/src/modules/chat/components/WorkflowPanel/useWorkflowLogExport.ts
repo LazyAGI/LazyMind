@@ -9,6 +9,14 @@ import { downloadWorkflowFile, readEmbeddedWorkflowHostLogs, WorkflowDownloadCan
 import { WorkflowSessionApi, type LogRecord } from '@/modules/chat/utils/request';
 import { encodeWorkflowLogSource, maxWorkflowLogArchiveBytes, unavailableWorkflowLogSource, type WorkflowLogSourceReport } from './workflowLogManifest';
 
+interface ExternalRuntimeTurn {
+  turn_id: string;
+  client_version?: string;
+  model?: string;
+  model_provider?: string;
+  reasoning_effort?: string;
+}
+
 export function useWorkflowLogExport(runId: string) {
   const { t } = useTranslation();
   const [busy, setBusy] = useState(false);
@@ -37,6 +45,7 @@ export function useWorkflowLogExport(runId: string) {
       if (!current()) return;
       const zip = new JSZip();
       const sources: WorkflowLogSourceReport[] = [];
+      let runtimeTurns: ExternalRuntimeTurn[] = [];
       const attemptStages = new Map<string, string>();
       for (const row of data.scheduling as (LogRecord & { attempt_id?: string; step_id?: string })[]) {
         if (row.attempt_id && row.step_id) attemptStages.set(row.attempt_id, row.step_id);
@@ -74,7 +83,11 @@ export function useWorkflowLogExport(runId: string) {
         const host = providers[data.host_provider ?? ''] || t('chat.workflowLogsExternalAgent');
         if (data.host_grant) {
           try {
-            type HostLogs = { run_id: string; entries: (LogRecord & { omitted_count?: number })[] };
+            type HostLogs = {
+              run_id: string;
+              entries: (LogRecord & { omitted_count?: number })[];
+              runtime_turns?: ExternalRuntimeTurn[];
+            };
             const result = await (readEmbeddedWorkflowHostLogs<HostLogs>(data.host_grant, request.signal) ?? assistantBridgeJSON<HostLogs>(
               `/workflow-runs/${encodeURIComponent(runId)}/host-logs`, {
                 method: 'POST', headers: { 'Content-Type': 'application/json' },
@@ -82,6 +95,7 @@ export function useWorkflowLogExport(runId: string) {
                 credentials: 'omit', redirect: 'error', cache: 'no-store',
               }, 17000));
             if (result.run_id !== runId || !Array.isArray(result.entries)) throw new Error('Invalid host log response');
+            runtimeTurns = result.runtime_turns ?? [];
             const omitted = (event: string) => {
               const count = result.entries.find(row => row.event === event)?.omitted_count ?? 0;
               return Number.isSafeInteger(count) && count > 0 ? count : 0;
@@ -113,12 +127,25 @@ export function useWorkflowLogExport(runId: string) {
         || data.agent_unavailable || data.unavailable) {
         missing.push(t('chat.workflowLogsNoNativeAgent'));
       }
-      if (data.diagnostics && (Object.keys(zip.files).length || sources.some(source => source.status === 'unavailable'))) {
+      if ((data.diagnostics || data.host_provider)
+        && (Object.keys(zip.files).length || sources.some(source => source.status === 'unavailable'))) {
         zip.file('diagnostics.json', JSON.stringify({
           schema_version: 1,
           run_id: runId,
           snapshot_kind: 'persisted_run_metadata',
           workflow: data.diagnostics,
+          ...(data.host_provider ? {
+            external_runtime: {
+              provider: data.host_provider,
+              ...(runtimeTurns.length ? { source: 'codex_rollout', turns: runtimeTurns } : {}),
+              missing_fields: [
+                ...(!runtimeTurns.length || runtimeTurns.some(turn => !turn.client_version) ? ['client_version'] : []),
+                ...(!runtimeTurns.length || runtimeTurns.some(turn => !turn.model) ? ['model'] : []),
+                ...(!runtimeTurns.length || runtimeTurns.some(turn => !turn.model_provider) ? ['model_provider'] : []),
+                ...(!runtimeTurns.length || runtimeTurns.some(turn => !turn.reasoning_effort) ? ['reasoning_effort'] : []),
+              ],
+            },
+          } : {}),
         }, null, 2) + '\n');
       }
       if (!current()) return;
