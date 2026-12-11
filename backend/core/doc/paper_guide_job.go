@@ -37,6 +37,8 @@ func paperGuideService() paperguide.Service {
 					class = "timeout"
 				case "invalid_model_output":
 					class = "schema"
+				case "balance_exhausted", "credit_balance_exhausted":
+					class = "balance_exhausted"
 				case "rate_limited":
 					class = "rate_limited"
 				case "model_refusal":

@@ -47,6 +47,7 @@ interface PdfTemporaryChatProps {
 export interface PdfTemporaryChatHandle {
   startNewConversation: () => void;
   openConversation: (row: DocumentConversation) => Promise<boolean>;
+  deleteConversation: (id: string) => Promise<void>;
 }
 
 function newPreviewConversationId() {
@@ -251,6 +252,7 @@ const PdfTemporaryChat = forwardRef<PdfTemporaryChatHandle, PdfTemporaryChatProp
   }, [conversationId]);
 
   const historyVersion = useRef(0);
+  const deletedConversations = useRef(new Set<string>());
   const activeTitle = useRef("");
   const openConversation = async (row: DocumentConversation) => {
     const version = ++historyVersion.current;
@@ -260,7 +262,7 @@ const PdfTemporaryChat = forwardRef<PdfTemporaryChatHandle, PdfTemporaryChatProp
         getDocumentTranscript(id, () => version === historyVersion.current),
         ChatServiceApi().conversationServiceGetChatStatus({ conversationId: id }),
       ]);
-      if (historyVersion.current !== version || !chatRef.current) return false;
+      if (historyVersion.current !== version || deletedConversations.current.has(id) || !chatRef.current) return false;
       const generating = Boolean(status.data?.is_generating);
       const list = buildChatMessageListFromHistory(history, { isGenerating: generating });
       if (id !== conversationIdRef.current) {
@@ -489,7 +491,15 @@ const PdfTemporaryChat = forwardRef<PdfTemporaryChatHandle, PdfTemporaryChatProp
     return nextId;
   };
 
-  useImperativeHandle(ref, () => ({ startNewConversation, openConversation }));
+  const deleteConversation = async (id: string) => {
+    await ChatServiceApi().conversationServiceDeleteConversation({ conversation: id });
+    deletedConversations.current.add(id);
+    if (conversationIdRef.current === id) startNewConversation();
+    else if (readCachedPdfChat(documentId)?.conversationId === id) clearCachedPdfChat(documentId);
+    onHistoryChange?.();
+  };
+
+  useImperativeHandle(ref, () => ({ startNewConversation, openConversation, deleteConversation }));
 
   useEffect(() => {
     if (!translationRequest || handledTranslationRequestRef.current === translationRequest.id) return;

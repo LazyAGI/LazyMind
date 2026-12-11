@@ -90,3 +90,28 @@ func TestVisualTableEvidencePreservesMergedCellsOverFlattenedText(t *testing.T) 
 		}
 	}
 }
+
+func TestStudyStatusProjectsChartCoverage(t *testing.T) {
+	d := pdfir.Document{Version: 1, CoordinateSpace: "normalized_top_left", Blocks: []pdfir.Block{
+		{ID: "chart", Type: "chart", Image: &pdfir.Image{Captions: []string{"Figure 1 | Throughput"}}},
+		{ID: "missing", Type: "chart"},
+		{ID: "image", Type: "image"},
+		{ID: "text", Type: "text", Text: "Unrelated text"},
+	}}
+	block, evidence, err := paperVisualContext(d, "chart")
+	if err != nil || block.Type != "chart" || len(evidence) == 0 || evidence[0].Text != "Figure 1 | Throughput" {
+		t.Fatalf("chart evidence unavailable: %v %+v", err, evidence)
+	}
+	if studyBlockScope(d.Blocks[0]) != "figure" {
+		t.Fatal("chart coverage is missing")
+	}
+	caps, err := readReadingCapabilities(pdfIRResponse{Document: &d}, "paper.pdf", "ds", "doc", "owner", nil)
+	if err != nil || caps[1].Total != 3 || caps[1].Failed != 1 || caps[1].ErrorMessage == "" {
+		t.Fatalf("incorrect chart coverage: %+v %v", caps, err)
+	}
+	d.Blocks = d.Blocks[3:]
+	caps, err = readReadingCapabilities(pdfIRResponse{Document: &d}, "paper.pdf", "ds", "doc", "owner", nil)
+	if err != nil || caps[1].Status != "empty" || caps[1].Total != 0 {
+		t.Fatalf("document without figures: %+v %v", caps, err)
+	}
+}

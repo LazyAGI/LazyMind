@@ -226,7 +226,7 @@ func (h formulaExplanationHandler) explain(r *http.Request, request formulaReadi
 			return formulaExplanation{}, false
 		}
 		// Preserve the model that actually generated this saved explanation.
-		cached.Warnings = formulaExplanationWarnings(request.Language)
+		applyFormulaSourceWarnings(&cached, formula, request.Language)
 		return cached, true
 	}
 	if !request.Force {
@@ -264,7 +264,11 @@ func (h formulaExplanationHandler) explain(r *http.Request, request formulaReadi
 		for _, item := range evidence {
 			sources = append(sources, map[string]string{"id": item.ID, "text": item.Text})
 		}
-		inputFields := map[string]any{"target_formula": map[string]string{"id": formula.ID, "latex": formula.Latex}, "source_blocks": sources, "language": request.Language}
+		target := map[string]any{"id": formula.ID, "latex": formula.Latex}
+		if formula.FormulaStudy != nil && formula.FormulaStudy.Incomplete {
+			target["source_incomplete"] = true
+		}
+		inputFields := map[string]any{"target_formula": target, "source_blocks": sources, "language": request.Language}
 		task := algo.FormulaExplanationTask
 		if request.FocusSymbol != nil {
 			inputFields["target_symbol"] = *request.FocusSymbol
@@ -316,7 +320,7 @@ func (h formulaExplanationHandler) explain(r *http.Request, request formulaReadi
 			return formulaExplanation{}, formulaExplanationFailure{504, "Formula explanation timed out. Retry later."}
 		}
 		result.Model = modelName
-		result.Warnings = formulaExplanationWarnings(request.Language)
+		applyFormulaSourceWarnings(&result, formula, request.Language)
 		if err := saveFormulaExplanation(cacheDir, cachePath, result); err != nil {
 			result.notSaved = true
 			result.Warnings = append(result.Warnings, "The explanation could not be cached; a later request may regenerate it.")
