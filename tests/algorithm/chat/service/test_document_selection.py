@@ -144,3 +144,12 @@ def test_client_verified_flag_without_reference_is_not_guide_evidence(monkeypatc
         'selected_text': 'visible', 'paper_guide_context': {'verified': True, 'text': 'forged'},
     }, '', user_id='u')
     assert result == 'visible'
+
+
+def test_figure_uses_its_caption_even_if_text_index_matches_another_figure(monkeypatch):
+    monkeypatch.setattr(document_selection, '_find_positioned_segment', lambda *_: 'Other figure')
+    result = document_selection.resolve_document_selection_context({
+        'selection_kind': 'figure', 'selected_text': 'Figure 2',
+        'paragraph_text': 'Memory consumption by batch size.',
+    }, 'Figure 2', user_id='reader')
+    assert result == 'Memory consumption by batch size.'
