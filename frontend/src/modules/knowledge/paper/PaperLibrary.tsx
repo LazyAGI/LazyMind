@@ -4,7 +4,7 @@ import { requestPdfIR, pdfIRQuotaWaiting, pdfIRSubmissionMessage } from '../api/
 import ReadingPreferencesModal from "./ReadingPreferencesModal";
 import { readLibraryViewCache, writeLibraryViewCache } from "./libraryViewCache";
 import { usePaperImports, PaperImportDialog } from './usePaperImports';
-import { useCallback, useEffect, useId, useMemo, useRef, useState, type ReactNode, type ChangeEvent } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode, type ChangeEvent } from "react";
 import { Alert, Button, Dropdown, Input, Modal, Popover, Pagination, Select, Spin, Tooltip, message } from "antd";
 import { DndContext, DragOverlay, PointerSensor, pointerWithin, useDraggable, useSensor, useSensors, type DragEndEvent, type DragStartEvent, type DragOverEvent } from "@dnd-kit/core";
 import { ArrowLeftOutlined, DownOutlined, FileTextOutlined, FolderOutlined, LinkOutlined, PlusOutlined, DeleteOutlined, StarOutlined, CloseOutlined, UploadOutlined, FilterOutlined, ExportOutlined, SettingOutlined, HolderOutlined, EllipsisOutlined } from "@ant-design/icons";
@@ -531,9 +531,18 @@ function PaperLibraryContent({ userId, datasetId, onUploadPdf, title = "论文�
         if (editing && ids.includes(editing.id))
             setEditing(null);
     };
+    const activeParseDeleteReason = "有 PDF 解析或阅读准备任务正在排队或运行，请等待结束后再删除";
+    const hasActiveParse = (paper: PaperRecord) => {
+        const attachments = materialByPaper.get(paper.id)?.pdfs || [];
+        return ["parsing", "queued"].includes(paper.parse) || attachments.some(attachment =>
+            ["queued", "running"].includes(attachment.pdf_structure?.status || "") ||
+            ["queued", "parsing"].includes(attachment.parse || "") ||
+            (attachment.contentRef && pendingParses.has(JSON.stringify([datasetId, attachment.contentRef]))));
+    };
+    const selectedHasActiveParse = data.papers.some(paper => selected.includes(paper.id) && hasActiveParse(paper));
     const confirmDeletePapers = (ids: string[]) => {
         const papers = dataRef.current.papers.filter(p => ids.includes(p.id));
-        if (!papers.length) return;
+        if (!papers.length || papers.some(hasActiveParse)) return;
         Modal.confirm({
             title: `彻底删除 ${papers.length} 篇论文？`,
             content: '将删除这些论文在本库中的原文件、附件和笔记，无法撤销。其他知识库中的副本不受影响。若只想整理目录，请选择“从此文件夹中移出”。',
@@ -764,14 +773,14 @@ function PaperLibraryContent({ userId, datasetId, onUploadPdf, title = "论文�
               {filters.tags.map(tag => <button type="button" key={tag} aria-label={`移除标签筛选 ${tag}`}
                   onClick={() => setFilters(current => ({ ...current, tags: current.tags.filter(item => item !== tag) }))}><span>{tag}</span><CloseOutlined /></button>)}
             </div>}
-          <PaperChildFolders key={`${datasetId}:${libraryView}:${folderId}`} data={data} parentId={folderId} onSelect={id => selectView(id, 'directory')}/>
           <PaperTasks key={datasetId} dataset={datasetId} historyContainer={historyContainer} selected={selectedDocuments} selectedTitles={selectedPapers.map(item => item.metadata.title)} selectionError={selectionError} canImport={canWrite} onImportSubmitted={() => setSyncRevision(value => value + 1)} onNotification={notify} onNotificationResolved={resolve}/>
           {selectedPapers.length > 0 && (<div className="paper-library-selection-bar" role="region" aria-label="已选论文">
           <div className="paper-library-selection-summary"><Button type="text" size="small" aria-label="取消选择" icon={<CloseOutlined />} onClick={() => setSelected([])}/><span>已选 <strong>{selectedPapers.length}</strong> 篇</span></div>
           <Dropdown trigger={["click"]} menu={{ items: (Object.keys(statusLabel) as ReadingStatus[]).map(status => ({ key: status, label: `标为${statusLabel[status]}`, onClick: () => void updateReadingStatuses(selectedPapers, status) })) }}><Button type="text" size="small" disabled={personalDisabled}>阅读状态<DownOutlined/></Button></Dropdown>
           <Dropdown trigger={["click"]} menu={{ items: folderOptions.map((folder) => ({ key: folder.value, label: folder.label, onClick: () => placePapers(selected, folder.value) })) }}><Button type="text" size="small" disabled={disabled} icon={<FolderOutlined />}>移动到<DownOutlined /></Button></Dropdown>
           <Button type="text" size="small" disabled={disabled || !selectedPapers.some(paper => paper.folderId || paper.collectionIds?.length)} onClick={() => void placePapers(selected, 'none')}>从文件夹中移出</Button>
-          <Button type="text" size="small" disabled={disabled} danger icon={<DeleteOutlined />} onClick={() => confirmDeletePapers(selected)}>彻底删除</Button>
+          <Button type="text" size="small" disabled={disabled || selectedHasActiveParse} aria-label="彻底删除" danger icon={<DeleteOutlined />} onClick={() => confirmDeletePapers(selected)}>彻底删除</Button>
+          {selectedHasActiveParse && <span>{activeParseDeleteReason}</span>}
           </div>)}
           <div className="paper-library-table-scroll" aria-busy={initialLoading || loading}>
           <table className="paper-library-table" aria-label="论文列表">
@@ -842,7 +851,9 @@ function PaperLibraryContent({ userId, datasetId, onUploadPdf, title = "论文�
                     { type: "divider" },
                     { key: "move", label: "移动到", disabled, children: folderOptions.map((option) => ({ key: option.value, label: option.label, onClick: () => placePapers([item.id], option.value) })) },
                     { key: "unfile", label: "从文件夹中移出", disabled: disabled || !(item.folderId || item.collectionIds?.length), onClick: () => void placePapers([item.id], 'none') },
-                    { key: "delete", label: "彻底删除", disabled, danger: true, onClick: () => confirmDeletePapers([item.id]) },
+                    { key: "delete", label: hasActiveParse(item) ? "彻底删除（PDF 处理中）" : "彻底删除",
+                        disabled: disabled || hasActiveParse(item), title: hasActiveParse(item) ? activeParseDeleteReason : undefined,
+                        danger: true, onClick: () => confirmDeletePapers([item.id]) },
                 ] }}>
                     <button type="button" className="paper-library-more" aria-label={`${item.metadata.title} 的更多操作`}><EllipsisOutlined /></button>
                   </Dropdown>
@@ -871,38 +882,6 @@ function PaperLibraryContent({ userId, datasetId, onUploadPdf, title = "论文�
     </section>
     <DragOverlay dropAnimation={null}>{draggedIds.length > 0 && <div className="paper-library-drag-preview"><HolderOutlined /><span><strong>移动 {draggedIds.length} 篇文献</strong><small>{data.papers.find(p => p.id === draggedIds[0])?.metadata.title}</small></span></div>}</DragOverlay>
     </DndContext>);
-}
-function PaperChildFolders({ data, parentId, onSelect }: {
-    data: PaperLibraryData;
-    parentId: string | null;
-    onSelect: (id: string) => void;
-}) {
-    const gridRef = useRef<HTMLDivElement>(null);
-    const gridId = useId();
-    const [columns, setColumns] = useState(3);
-    const [expanded, setExpanded] = useState(false);
-    const folders = data.folders.filter(folder => (folder.parentId || null) === parentId);
-    useEffect(() => {
-        const grid = gridRef.current;
-        if (!grid) return;
-        const measure = () => {
-            if (!grid.clientWidth) return;
-            setColumns(getComputedStyle(grid).gridTemplateColumns.split(' ').length);
-        };
-        measure();
-        const observer = new ResizeObserver(measure);
-        observer.observe(grid);
-        return () => observer.disconnect();
-    }, [folders.length]);
-    if (!folders.length) return null;
-    return <section className="paper-library-child-folders" aria-label="子目录">
-      <div className="paper-library-child-heading"><span>子目录 · {folders.length}</span>{folders.length > columns * 2 && <Button type="text" size="small" aria-expanded={expanded} aria-controls={gridId} onClick={() => setExpanded(value => !value)}>{expanded ? '收起' : `展开全部（${folders.length}）`}</Button>}</div>
-      <div ref={gridRef} id={gridId} className="paper-library-child-grid">{folders.slice(0, expanded ? folders.length : columns * 2).map(folder => {
-          const descendants = descendantFolderIds(data.folders, folder.id);
-          const count = data.papers.filter(paper => !!paper.folderId && descendants.has(paper.folderId)).length;
-          return <Tooltip title={folder.name} key={folder.id}><Button type="text" icon={<FolderOutlined />} onClick={() => onSelect(folder.id)}><span className="paper-library-child-name">{folder.name}</span><span className="paper-library-child-count">{count} 篇</span></Button></Tooltip>;
-      })}</div>
-    </section>;
 }
 function PaperDragHandle({ item, disabled }: {
     item: PaperRecord;

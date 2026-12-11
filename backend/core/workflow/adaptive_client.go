@@ -12,27 +12,33 @@ import (
 )
 
 type adaptiveEvaluation struct {
-	MechanismVersion int                        `json:"mechanism_version,omitempty"`
-	Experiments      []adaptiveExperimentMemory `json:"experiments,omitempty"`
-	Execution        *adaptiveExecutionEvidence `json:"execution,omitempty"`
-	References       []adaptiveReference        `json:"references,omitempty"`
-	Requirements     []adaptiveRequirement      `json:"requirements,omitempty"`
-	Comparison       *adaptiveComparisonInput   `json:"comparison,omitempty"`
-	Criteria         []adaptiveCriterion        `json:"criteria,omitempty"`
-	WorkflowMode     string                     `json:"workflow_mode"`
-	Runtime          string                     `json:"runtime"`
-	SessionID        string                     `json:"session_id"`
-	StepID           string                     `json:"step_id"`
-	Result           string                     `json:"result"`
-	Intent           string                     `json:"intent"`
-	WorkflowYAML     string                     `json:"workflow_yaml"`
-	StateYAML        string                     `json:"state_yaml"`
-	Artifacts        string                     `json:"artifacts"`
-	LLMConfig        map[string]any             `json:"llm_config"`
-	History          []string                   `json:"history,omitempty"`
+	AssessmentOnly          bool                       `json:"assessment_only,omitempty"`
+	EvaluationWaitSupported bool                       `json:"evaluation_wait_supported,omitempty"`
+	Reuse                   []adaptiveReuseRequest     `json:"reuse,omitempty"`
+	MechanismVersion        int                        `json:"mechanism_version,omitempty"`
+	Experiments             []adaptiveExperimentMemory `json:"experiments,omitempty"`
+	Execution               *adaptiveExecutionEvidence `json:"execution,omitempty"`
+	References              []adaptiveReference        `json:"references,omitempty"`
+	Requirements            []adaptiveRequirement      `json:"requirements,omitempty"`
+	Comparison              *adaptiveComparisonInput   `json:"comparison,omitempty"`
+	Criteria                []adaptiveCriterion        `json:"criteria,omitempty"`
+	WorkflowMode            string                     `json:"workflow_mode"`
+	Runtime                 string                     `json:"runtime"`
+	SessionID               string                     `json:"session_id"`
+	StepID                  string                     `json:"step_id"`
+	Result                  string                     `json:"result"`
+	Intent                  string                     `json:"intent"`
+	WorkflowYAML            string                     `json:"workflow_yaml"`
+	StateYAML               string                     `json:"state_yaml"`
+	Artifacts               string                     `json:"artifacts"`
+	LLMConfig               map[string]any             `json:"llm_config"`
+	History                 []string                   `json:"history,omitempty"`
 }
 
 func evaluateAdaptive(ctx context.Context, request adaptiveEvaluation) (adaptiveProposal, error) {
+	// Execution and independent acceptance must read the same active intent.
+	// Retired requirements are audit history, not additional acceptance criteria.
+	request.Intent = string(mustJSON(map[string]string{"text": sessionIntentText(request.Intent)}))
 	body, err := json.Marshal(request)
 	if err != nil {
 		return adaptiveProposal{}, err
@@ -48,14 +54,30 @@ func evaluateAdaptive(ctx context.Context, request adaptiveEvaluation) (adaptive
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		if resp.StatusCode == http.StatusUnprocessableEntity {
+		if resp.StatusCode == http.StatusUnprocessableEntity || resp.StatusCode == http.StatusServiceUnavailable {
 			var failure struct {
 				Detail struct {
-					Code string `json:"code"`
+					Code    string `json:"code"`
+					Failure struct {
+						Code string `json:"code"`
+					} `json:"failure"`
 				} `json:"detail"`
 			}
 			if err := json.NewDecoder(io.LimitReader(resp.Body, 4096)).Decode(&failure); err == nil {
 				switch failure.Detail.Code {
+				case "WORKFLOW_OPTIMIZER_MODEL_FAILED":
+					switch failure.Detail.Failure.Code {
+					case "balance_exhausted", "quota_exhausted", "usage_limit_exceeded", "organization_spend_limit_exceeded", "project_spend_limit_exceeded":
+						return adaptiveProposal{}, fmt.Errorf("动态评估模型额度不足，评估未完成；恢复额度后可继续")
+					case "rate_limited", "concurrency_limited":
+						return adaptiveProposal{}, fmt.Errorf("动态评估模型暂时限流，评估未完成；稍后可继续")
+					case "authentication_failed", "permission_denied":
+						return adaptiveProposal{}, fmt.Errorf("动态评估模型鉴权或权限异常，请检查模型配置后继续")
+					case "request_timeout":
+						return adaptiveProposal{}, fmt.Errorf("动态评估模型请求超时，评估未完成；稍后可继续")
+					default:
+						return adaptiveProposal{}, fmt.Errorf("动态评估模型调用失败，评估未完成；请检查模型服务后继续")
+					}
 				case "WORKFLOW_OPTIMIZER_INVALID_OUTPUT":
 					return adaptiveProposal{}, fmt.Errorf("模型返回的调整方案格式不符合要求，本次方案未应用")
 				case "WORKFLOW_OPTIMIZER_EVIDENCE_UNAVAILABLE":
@@ -71,7 +93,11 @@ func evaluateAdaptive(ctx context.Context, request adaptiveEvaluation) (adaptive
 	if err := decoder.Decode(&out); err != nil {
 		return out, err
 	}
-	if request.Comparison == nil {
+	if len(request.Reuse) > 0 {
+		if out.Reuse == nil {
+			return out, fmt.Errorf("reuse response is missing")
+		}
+	} else if request.Comparison == nil {
 		if err := validateAdaptiveFeedback(request, out); err != nil {
 			return out, err
 		}

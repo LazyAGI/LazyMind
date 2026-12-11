@@ -25,6 +25,9 @@ func answerWorkflowInput(ctx context.Context, tx *gorm.DB, session *orm.Workflow
 	if request == nil || request.ArtifactID != command.InputArtifactID || request.Revision != command.InputRevision {
 		return controlstore.Reject("STATE_VERSION_CONFLICT", "the question changed or was already answered; refresh before answering")
 	}
+	if request.Adaptive {
+		return answerAdaptiveInput(ctx, tx, session, request, answer)
+	}
 	if err := controlstore.GuardMaterialEdit(tx, *session, request.Slot); err != nil {
 		return err
 	}

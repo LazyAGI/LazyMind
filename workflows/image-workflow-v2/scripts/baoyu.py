@@ -13,8 +13,11 @@ from PIL import Image
 
 from lazymind.chat.engine.tools.infra.image_generation_support import (
     _resolve_source_image_paths,
+    run_image_model,
     run_image_model_instance,
 )
+
+from lazymind.model_config import get_model_role_runtime_identity
 
 _BAOYU_ADAPTER = 'baoyu-image-gen'
 _BAOYU_PROVIDER = 'seedream'
@@ -259,16 +262,18 @@ def _publish_generated_images(slot: str, result: Dict[str, Any], source_tool: st
     """Publish only files returned by the in-process image provider call."""
     from lazymind.chat.engine.subagent.tools import _save_artifact
 
+    if isinstance(result, dict) and result.get('ok') is False:
+        raise ToolExecutionError(str(result.get('value') or 'Configured image model failed.'))
     images = result.get('images') if isinstance(result, dict) else None
     if not isinstance(images, list) or not images:
-        raise ToolExecutionError('Seedream returned no normalized image payloads.')
+        raise ToolExecutionError('Image model returned no normalized image payloads.')
     saved = []
     for index, image in enumerate(images):
         if not isinstance(image, dict):
-            raise ToolExecutionError('Seedream returned an invalid image payload.')
+            raise ToolExecutionError('Image model returned an invalid image payload.')
         local_path = str(image.get('local_path') or '').strip()
         if not local_path or not Path(local_path).is_file():
-            raise ToolExecutionError('Seedream image payload has no real local file.')
+            raise ToolExecutionError('Image model payload has no real local file.')
         save_options: Dict[str, Any] = {
             'content_type': 'image',
             'source_tool': source_tool,
@@ -331,11 +336,19 @@ def generate_ordinary_image() -> Dict[str, Any]:
         prompt += '\nCurrent user requirements (override conflicting prompt details):\n' + update
         ratio_request += '\n' + marker + update
     references = _artifact_image_refs('source_image', 'material_images')
-    result = baoyu_image_generator(
-        prompt,
-        aspect_ratio=_requested_aspect_ratio(ratio_request),
-        urls=references or None,
+    role = 'image_editor' if references else 'image_generator'
+    identity = get_model_role_runtime_identity(role)
+    # Use the normal configured model dispatcher, with provider-neutral dimensions.
+    # Keep the requested ratio and align both sides to 16 pixels; Seedream's
+    # native size table contains dimensions unsuitable for other configured models.
+    width, height = map(int, _requested_aspect_ratio(ratio_request).split(':'))
+    scale = math.ceil(math.sqrt(_TARGET_PIXELS / (width * height)) / 16) * 16
+    result = run_image_model(
+        role, prompt,
+        files=_resolve_source_image_paths(references) if references else None,
+        image_size=f'{width * scale}x{height * scale}', batch_size=1,
     )
+    result.update(provider=identity['source'], model=identity['model'])
     return _publish_generated_images(
         'ordinary_output', result, 'generate_ordinary_image',
     )

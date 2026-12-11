@@ -3,7 +3,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 const mocks = vi.hoisted(() => ({ get: vi.fn(), post: vi.fn(), patch: vi.fn(), delete: vi.fn() }));
 vi.mock("@/components/request", () => ({ BASE_URL: "", axiosInstance: mocks }));
 
-import { ensureDocumentParsed, completePdfRenderJob, createSearchablePdfJob, createTranslationPdfJob, deletePdfArtifact, getPdfArtifactData, getPdfArtifactLayout, isActivePdfJob, isRasterLayoutBlock, latestActiveTranslationJob, latestTranslationJob, listPdfLayoutBlocks, matchPdfTranslationDraftBlock, pdfArtifactContentUrl, retranslatePdfDraftBlock, revisePdfTranslation, splitTranslationText, translateTextWithLLM, validatePdfLayoutBlocks } from "./pdfArtifacts";
+import { ensureDocumentParsed, retryDocumentParsed, completePdfRenderJob, createSearchablePdfJob, createTranslationPdfJob, deletePdfArtifact, getPdfArtifactData, getPdfArtifactLayout, isActivePdfJob, isRasterLayoutBlock, latestActiveTranslationJob, latestTranslationJob, listPdfLayoutBlocks, matchPdfTranslationDraftBlock, pdfArtifactContentUrl, retranslatePdfDraftBlock, revisePdfTranslation, splitTranslationText, translateTextWithLLM, validatePdfLayoutBlocks } from "./pdfArtifacts";
 
 describe("PDF artifacts API", () => {
   beforeEach(() => vi.clearAllMocks());
@@ -13,6 +13,15 @@ describe("PDF artifacts API", () => {
     mocks.post.mockRejectedValueOnce(failure);
     await expect(ensureDocumentParsed("d", "blank")).rejects.toBe(failure);
     expect(mocks.post).toHaveBeenCalledWith(expect.stringContaining(":ensure-parsed"), {}, { silentError: true });
+  });
+
+  it("returns the current submission diagnostic from a failed reparse receipt", async () => {
+    const diagnostic = { code: "PROCESSING_FAILED", message: "Missing knowledge-base algorithm binding", recovery: "Check the library's parser configuration." };
+    mocks.post.mockResolvedValueOnce({ data: { items: [{
+      resource_status: "failed", processing_status: "failed", task_id: "retry-task",
+      processing_error: diagnostic, error: { code: "PROCESSING_FAILED", message: "old failure summary" },
+    }] } });
+    await expect(retryDocumentParsed("d", "paper")).resolves.toEqual({ status: "failed", task_id: "retry-task", error: diagnostic });
   });
 
   it("normalizes MinerU zero-based pages and preserves bbox dimensions", async () => {

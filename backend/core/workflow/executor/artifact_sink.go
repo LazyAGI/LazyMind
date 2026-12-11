@@ -265,6 +265,18 @@ func (sink DBArtifactSink) Save(ctx context.Context, attempt AttemptContext, art
 		}
 		listIndex, _, err := artifactListIndex(tx, attempt, artifact, cardinality)
 		if err != nil {
+			// A batch publisher may repeat an unchanged companion item. This
+			// acknowledges exact retained content without allocating a revision,
+			// widening the edit scope or replacing its original verification.
+			if len(attempt.PartialSelector) > 0 && cardinality == "list" {
+				unchanged, checkErr := retainedPublicationMatches(tx, attempt, artifact, storedValue)
+				if checkErr != nil {
+					return checkErr
+				}
+				if unchanged {
+					return nil
+				}
+			}
 			return err
 		}
 		preparedValue := storedValue
@@ -358,11 +370,53 @@ func (sink DBArtifactSink) Save(ctx context.Context, attempt AttemptContext, art
 	return err
 }
 
+func retainedPublicationMatches(tx *gorm.DB, attempt AttemptContext, artifact Artifact, value json.RawMessage) (bool, error) {
+	var metadata map[string]any
+	if json.Unmarshal(value, &metadata) != nil {
+		return false, nil
+	}
+	index := metadataListIndex(metadata)
+	if index == nil {
+		return false, nil
+	}
+	var current orm.WorkflowSlotRevision
+	err := tx.Where("session_id=? AND slot_id=? AND list_index=? AND producer_attempt_id=? AND selected=? AND validity=? AND change_source=?", attempt.SessionID, artifact.Slot, *index, attempt.AttemptID, true, "effective", "reuse").First(&current).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	if current.HumanArtifactID == nil {
+		return false, nil
+	}
+	var saved orm.WorkflowHumanArtifact
+	if err := tx.First(&saved, "id=?", *current.HumanArtifactID).Error; err != nil {
+		return false, err
+	}
+	return saved.ContentType == artifact.ContentType && bytes.Equal(artifactIdentity(saved.Value, saved.ContentType), artifactIdentity(value, artifact.ContentType)), nil
+}
+
 func artifactListIndex(tx *gorm.DB, attempt AttemptContext, artifact Artifact, cardinality string) (*int, bool, error) {
 	if cardinality != "list" {
+		if len(attempt.PartialSelector) > 0 {
+			return nil, false, fmt.Errorf("single output outside partial replacement scope: %s", artifact.Slot)
+		}
 		return nil, false, nil
 	}
-	if selected := attempt.PartialSelector[artifact.Slot]; len(selected) > 0 {
+	if len(attempt.PartialSelector) > 0 {
+		selected := attempt.PartialSelector[artifact.Slot]
+		var metadata map[string]any
+		if json.Unmarshal(artifact.Value, &metadata) == nil {
+			if index := metadataListIndex(metadata); index != nil {
+				for _, allowed := range selected {
+					if allowed == *index {
+						return index, false, nil
+					}
+				}
+				return nil, false, fmt.Errorf("artifact outside partial replacement scope: %s[%d]", artifact.Slot, *index)
+			}
+		}
 		position := artifact.Seq - 1
 		if position < 0 || position >= len(selected) {
 			return nil, false, gorm.ErrInvalidData

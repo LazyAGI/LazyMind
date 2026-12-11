@@ -9,7 +9,7 @@ import "./ModelProbeButton.scss";
 interface ModelProbeButtonProps extends ModelProbeIdentity {
   modelName: string;
   configurationKey?: string;
-  onVerified?: () => void;
+  onVerified?: (status: "passed" | "accepted") => void;
   signal?: AbortSignal;
   disabledReason?: string;
   disabled?: boolean;
@@ -56,7 +56,7 @@ export function ModelProbeButton(props: ModelProbeButtonProps) {
       if (request === sequence.current && !abort.signal.aborted) {
         if (props.configurationKey !== undefined) saveProbeHealth(props.modelId, props.configurationKey, next);
         setResult(next);
-        if (next.status === "passed" || next.status === "accepted") props.onVerified?.();
+        if (next.status === "passed" || next.status === "accepted") props.onVerified?.(next.status);
       }
     } catch (error) {
       if (request === sequence.current && !abort.signal.aborted) {
@@ -77,20 +77,26 @@ export function ModelProbeButton(props: ModelProbeButtonProps) {
   const status = result?.status;
   const latency = result?.status === "passed" ? result.elapsed_ms >= 3000 ? "slow" : "normal" : undefined;
   const Icon = status === "passed" ? CheckCircleOutlined : status === "failed" ? CloseCircleOutlined : status === "accepted" ? ClockCircleOutlined : status === "unsupported" ? MinusCircleOutlined : ApiOutlined;
-  const name = t(`modelProvider.probe.${pending ? "running" : status || (props.onVerified ? "apply" : "action")}`, { name: props.modelName });
-  const title = props.disabledReason || (pending ? t("modelProvider.probe.running", { name: props.modelName }) : result ? (
+  const action = props.onVerified ? "apply" : "action";
+  const model = { name: props.modelName };
+  const actionName = t(`modelProvider.probe.${action}`, model);
+  const statusName = pending || status ? t(`modelProvider.probe.${pending ? "running" : status}`, model) : actionName;
+  const applyLabel = props.onVerified ? t("modelProvider.probe.applyLabel") : undefined;
+  const buttonName = props.onVerified ? actionName : statusName;
+  const title = props.disabledReason || (pending ? statusName : result ? (
     <div className="model-probe-result">
-      <strong>{t(`modelProvider.probe.${result.status}`, { name: props.modelName })}</strong>
+      {applyLabel ? <span>{applyLabel}</span> : null}
+      <strong>{statusName}</strong>
       <span>{t(`modelProvider.probe.reason.${result.code}`)}</span>
       {result.embedding_dimensions ? <span>{t("modelProvider.probe.embeddingDimensions", { dimensions: result.embedding_dimensions })}</span> : null}
       <small>{t("modelProvider.probe.elapsed", { elapsed: result.elapsed_ms })}</small>
     </div>
-  ) : props.onVerified ? name : t("modelProvider.probe.hint"));
+  ) : applyLabel || t("modelProvider.probe.hint"));
   return <Tooltip title={title} trigger={["hover", "focus"]}>
-    <span className="model-probe-control" tabIndex={props.disabledReason ? 0 : undefined} aria-label={props.disabledReason ? `${name} · ${props.disabledReason}` : undefined}>
-      <Button type="text" aria-label={name} aria-busy={pending} data-probe-status={status} data-probe-latency={latency}
+    <span className="model-probe-control" tabIndex={props.disabledReason ? 0 : undefined} aria-label={props.disabledReason ? `${statusName} · ${props.disabledReason}` : undefined}>
+      <Button type="text" aria-label={buttonName} aria-busy={pending} data-probe-status={status} data-probe-latency={latency}
         icon={<Icon aria-hidden="true" />} loading={pending} disabled={pending || props.disabled || Boolean(props.disabledReason)} onClick={() => void run()} />
-      <span className="model-probe-announcement" role="status" aria-live="polite">{status ? name : ""}</span>
+      <span className="model-probe-announcement" role="status" aria-live="polite">{status ? statusName : ""}</span>
     </span>
   </Tooltip>;
 }

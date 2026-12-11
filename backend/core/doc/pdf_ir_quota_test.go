@@ -12,6 +12,8 @@ import (
 func TestExplicitPDFParsePromotesQuotaDeferredJob(t *testing.T) {
 	db := newDocumentTestDB(t)
 	db.AutoMigrate(&orm.AsyncJob{})
+	seedDocumentListDoc(t, db, "ds", "doc", "paper.pdf", time.Now(), "owner", nil)
+	row := orm.Document{ID: "doc", DatasetID: "ds"}
 	payload := pdfIRPayload{DatasetID: "ds", DocumentID: "doc", SourceSHA256: "hash", Automatic: true}
 	req := asyncjob.EnqueueRequest{JobType: pdfIRJobType, IdempotencyKey: "same", ResourceType: "document_pdf_ir", ResourceID: "doc", Payload: payload, CreateUserID: "owner"}
 	old, err := asyncjob.Enqueue(t.Context(), db.DB, req)
@@ -22,7 +24,7 @@ func TestExplicitPDFParsePromotesQuotaDeferredJob(t *testing.T) {
 	payload.Automatic = false
 	payload.Force = true
 	req.Payload = payload
-	job, err := enqueuePDFIR(t.Context(), db.DB, req, false)
+	job, err := enqueuePDFIR(t.Context(), db.DB, row, req, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -34,7 +36,7 @@ func TestExplicitPDFParsePromotesQuotaDeferredJob(t *testing.T) {
 	// A normal queued/running job must not be stolen or duplicated.
 	db.Model(&orm.AsyncJob{}).Where("id=?", old.ID).Updates(map[string]any{"status": "running", "error_code": readingpolicy.QuotaErrorCode})
 	req.Payload = payload
-	again, err := enqueuePDFIR(t.Context(), db.DB, req, false)
+	again, err := enqueuePDFIR(t.Context(), db.DB, row, req, false)
 	if err != nil || again.ID != old.ID || again.Status != "running" {
 		t.Fatalf("active job replaced: %+v %v", again, err)
 	}

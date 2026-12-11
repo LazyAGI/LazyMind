@@ -41,6 +41,13 @@ function duration(ms: number) {
   return seconds < 60 ? `${seconds} 秒` : `${Math.floor(seconds / 60)} 分 ${String(seconds % 60).padStart(2, '0')} 秒`;
 }
 
+function phaseElapsed(step: Step, now: number) {
+  if (step.status !== 'running' && step.elapsed_ms != null) return step.elapsed_ms;
+  const start = Date.parse(step.started_at ?? '');
+  const end = step.status === 'running' ? now : Date.parse(step.finished_at ?? '');
+  return Number.isFinite(start) && Number.isFinite(end) ? Math.max(0, end - start) : step.elapsed_ms ?? null;
+}
+
 function ModelOutput({ output, reasoning = false, title }: { output: Output; reasoning?: boolean; title?: string }) {
   const [visible, setVisible] = useState(!reasoning && output.mode === 'buffered' ? '' : output.text);
   const [reasoningOpen, setReasoningOpen] = useState(false);
@@ -151,7 +158,7 @@ export function PaperAnalysisProgress({ session, active = true }: { session: Wor
   const latest = steps[steps.length - 1];
   const start = Date.parse(view?.timing.started_at ?? step.created_at);
   const end = Date.parse(view?.timing.finished_at ?? '') || now;
-  const currentWait = current?.started_at ? now - Date.parse(current.started_at) : 0;
+  const currentWait = current ? phaseElapsed(current, now) : null;
   const retrying = !!current?.summary?.includes('连接已断开');
   const label = status === 'succeeded' ? '分析完成，产物已保存' : status === 'failed' ? '本次分析未完成'
     : status === 'canceled' || status === 'interrupted' ? '本次分析已停止' : current?.title ?? (steps.length ? '正在确认阶段结果' : status === 'pending' ? '等待执行数据分析' : '正在准备分析内容');
@@ -160,11 +167,11 @@ export function PaperAnalysisProgress({ session, active = true }: { session: Wor
     <div className='paper-f4-progress__overview'>
       <div className='paper-f4-progress__heading'><Mark /><strong role='status' aria-live='polite'>{label}</strong>
         <span>总耗时 {duration(Number.isFinite(start) ? end - start : 0)}</span></div>
-      {running && current && <p className='paper-f4-progress__wait'>本阶段已用时 {duration(currentWait)}{current.summary ? ` · ${current.summary}` : ''}</p>}
+      {running && current && <p className='paper-f4-progress__wait'>{currentWait == null ? '本阶段开始时间未知' : `本阶段已用时 ${duration(currentWait)}`}{current.summary ? ` · ${current.summary}` : ''}</p>}
       <p className='paper-f4-progress__confirmed'>{completed.length ? `已完成 ${completed.length} 个执行阶段` : running ? '分析方案和阶段结果提交后将在此展示。' : '本次任务未记录可展示的分析内容。'}
         {completed.find(item => item.summary?.startsWith('计划已确定'))?.summary && ` · ${completed.find(item => item.summary?.startsWith('计划已确定'))!.summary}`}</p>
       {!connected && <div className='paper-f4-progress__notice' role='status'>进度连接暂时中断，正在重连；执行状态尚待确认。<button type='button' onClick={() => setReload(value => value + 1)}>重新连接</button></div>}
-      {connected && running && currentWait >= 60000 && !current?.output?.text && !retrying && <div className='paper-f4-progress__notice'><ClockCircleOutlined />{current?.summary?.startsWith('已收到推理片段')
+      {connected && running && currentWait != null && currentWait >= 60000 && !current?.output?.text && !retrying && <div className='paper-f4-progress__notice'><ClockCircleOutlined />{current?.summary?.startsWith('已收到推理片段')
         ? '已收到模型的推理信号，尚未返回正文；任务仍在运行。'
         : '尚未收到可展示的正文，任务仍在运行，可稍后回来查看。'}</div>}
       {!running && (view?.error || latest?.status === 'failed') && <p className='paper-f4-progress__notice' role='alert'>{view?.error?.message || latest?.summary}</p>}
@@ -174,15 +181,18 @@ export function PaperAnalysisProgress({ session, active = true }: { session: Wor
     <details open={expanded} onToggle={event => setExpanded(event.currentTarget.open)}>
       <summary className='paper-f4-progress__toggle'><span>{running ? '查看当前执行过程' : '查看执行记录'}</span><DownOutlined rotate={expanded ? 180 : 0} /></summary>
       <ol className='paper-f4-progress__timeline'>
-        {steps.map(item => <li key={item.step_id} className={`is-${item.status}`}>
-          <span className='paper-f4-progress__marker'>{item.status === 'succeeded' ? <CheckCircleOutlined /> : item.status === 'running' ? <LoadingOutlined /> : <WarningOutlined />}</span>
-          <div><div className='paper-f4-progress__step-heading'><strong>{item.title}</strong><span>{item.elapsed_ms != null ? duration(item.elapsed_ms) : item.started_at ? `已等待 ${duration(now - Date.parse(item.started_at))}` : ''}</span></div>
-            {item.summary && <p>{item.summary}</p>}
-            {item.reasoning?.text && (!running || item.step_id !== current?.step_id || expanded) && <ModelOutput output={item.reasoning} reasoning />}
-            {item.output && (!running || item.step_id !== current?.step_id || expanded) && <ModelOutput output={item.output} title={item.step_id.startsWith('f4-agent-')
-              ? item.output.format === 'python' ? '查看本轮代码' : '查看阶段内容' : undefined} />}
-          </div>
-        </li>)}
+        {steps.map(item => {
+          const elapsed = phaseElapsed(item, now);
+          return <li key={item.step_id} className={`is-${item.status}`}>
+            <span className='paper-f4-progress__marker'>{item.status === 'succeeded' ? <CheckCircleOutlined /> : item.status === 'running' ? <LoadingOutlined /> : <WarningOutlined />}</span>
+            <div><div className='paper-f4-progress__step-heading'><strong>{item.title}</strong><span>{elapsed == null ? '' : item.status === 'running' ? `已等待 ${duration(elapsed)}` : duration(elapsed)}</span></div>
+              {item.summary && <p>{item.summary}</p>}
+              {item.reasoning?.text && (!running || item.step_id !== current?.step_id || expanded) && <ModelOutput output={item.reasoning} reasoning />}
+              {item.output && (!running || item.step_id !== current?.step_id || expanded) && <ModelOutput output={item.output} title={item.step_id.startsWith('f4-agent-')
+                ? item.output.format === 'python' ? '查看本轮代码' : '查看阶段内容' : undefined} />}
+            </div>
+          </li>;
+        })}
       </ol>
       {!steps.length && <p className='paper-f4-progress__empty'>当前任务尚无可展示的执行记录。</p>}
     </details>
