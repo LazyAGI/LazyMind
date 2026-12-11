@@ -11,12 +11,13 @@ import (
 // SelectedComponents contains user intent, not executable paths or artifact
 // addresses. The verified target release and its packaged catalog own those.
 type SelectedComponents struct {
-	ReleaseID          string            `json:"releaseId"`
-	ComponentsSHA256   string            `json:"componentsSHA256"`
-	TransactionID      string            `json:"transactionId"`
-	Wanted             []string          `json:"wanted"`
-	SourceRevisions    map[string]string `json:"sourceRevisions,omitempty"`
-	VerifiedComponents map[string]string `json:"verifiedComponents,omitempty"`
+	ReleaseID          string              `json:"releaseId"`
+	ComponentsSHA256   string              `json:"componentsSHA256"`
+	TransactionID      string              `json:"transactionId"`
+	Wanted             []string            `json:"wanted"`
+	SourceRevisions    map[string]string   `json:"sourceRevisions,omitempty"`
+	RetiredRevisions   map[string][]string `json:"retiredRevisions,omitempty"`
+	VerifiedComponents map[string]string   `json:"verifiedComponents,omitempty"`
 }
 
 func sortedComponentIDs(ids []string) []string {
@@ -48,6 +49,16 @@ func (s *SelectedComponents) valid() bool {
 	for id, revision := range s.VerifiedComponents {
 		if !slices.Contains(s.Wanted, id) || !digestPattern.MatchString(revision) {
 			return false
+		}
+	}
+	for id, revisions := range s.RetiredRevisions {
+		if !slices.Contains(s.Wanted, id) {
+			return false
+		}
+		for i, revision := range revisions {
+			if !digestPattern.MatchString(revision) || slices.Contains(revisions[:i], revision) {
+				return false
+			}
 		}
 	}
 	return identifier.MatchString(s.ReleaseID) && digestPattern.MatchString(s.ComponentsSHA256) && validID(s.TransactionID) && validWantedComponents(s.Wanted)

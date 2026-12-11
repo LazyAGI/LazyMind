@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/mesotron7x/LazyMind/local/local-runtime-manager/internal/teststorage"
 	"github.com/mesotron7x/LazyMind/local/local-runtime-manager/internal/winprocess"
 )
 
@@ -173,15 +174,15 @@ func TestParseCommandOptions(t *testing.T) {
 	}
 }
 
-func TestParseUninstallPurgeRequiresInstallDirectory(t *testing.T) {
-	const command = "purge-uninstall-data"
+func TestParseUpgradeRemovalRejectsPurge(t *testing.T) {
 	installDir := filepath.Join(t.TempDir(), "Programs", "LazyMind")
-	opts, err := parseCommandOptions([]string{command, "--install-dir", installDir})
-	if err != nil || opts.Command != command || opts.InstallDir != installDir {
-		t.Fatalf("explicit uninstall purge options = %#v, err = %v", opts, err)
+	args := []string{"remove-program", "--install-dir", installDir, "--upgrade"}
+	opts, err := parseCommandOptions(args)
+	if err != nil || !opts.Upgrade || opts.Purge {
+		t.Fatalf("upgrade removal options = %#v, err = %v", opts, err)
 	}
-	if _, err := parseCommandOptions([]string{command}); err == nil {
-		t.Fatal("uninstall purge without an install directory was accepted")
+	if _, err := parseCommandOptions(append(args, "--purge")); err == nil {
+		t.Fatal("upgrade with data purge was accepted")
 	}
 }
 
@@ -304,7 +305,7 @@ func TestPurgeLocalDataDoesNotTouchSiblingData(t *testing.T) {
 	base := t.TempDir()
 	target := filepath.Join(base, "LazyMind")
 	documents := filepath.Join(base, "Documents", "LazyMind")
-	if err := os.MkdirAll(target, 0o755); err != nil {
+	if err := createPrivateDirectory(target, teststorage.SID(t)); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.MkdirAll(documents, 0o755); err != nil {

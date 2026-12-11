@@ -284,7 +284,7 @@ func validateNativeRecord(r *NativeRecord) error {
 	_, hadRAG := source["rag"]
 	if len(r.WantedComponents) != 0 {
 		for i, family := range r.SourceStorage.OptionalAbsent {
-			if hadRAG || (family != "scan" && family != "scan-state") || slices.Contains(r.SourceStorage.OptionalAbsent[:i], family) {
+			if (family != "scan" && family != "scan-state") || slices.Contains(r.SourceStorage.OptionalAbsent[:i], family) {
 				return bad()
 			}
 		}
@@ -321,7 +321,7 @@ func validRecordComponentUpdates(r *NativeRecord) bool {
 				}
 				continue
 			}
-			if d.ID != id || !validUpdateComponent(d) || d.Platform != r.Platform || d.Arch != r.Arch {
+			if d.ID != id || !ValidUpdateComponent(d) || d.Platform != r.Platform || d.Arch != r.Arch {
 				return false
 			}
 		}
@@ -335,7 +335,7 @@ func validNativeComponentUpdates(source, target map[string]ComponentDescriptor, 
 	}
 	for id, before := range source {
 		after, ok := target[id]
-		if !ok || before.ID != id || after.ID != id || !validUpdateComponent(before) || !validUpdateComponent(after) ||
+		if !ok || before.ID != id || after.ID != id || !ValidUpdateComponent(before) || !ValidUpdateComponent(after) ||
 			before.Platform != platform || after.Platform != platform || before.Arch != arch || after.Arch != arch || before.PythonABI != after.PythonABI {
 			return false
 		}
@@ -349,7 +349,7 @@ func validNativeRepairComponents(r *NativeRecord, target *NativeRepairTarget) bo
 			return false
 		}
 		for id, d := range target.TargetComponents {
-			if !slices.Contains(r.WantedComponents, id) || d.ID != id || !validUpdateComponent(d) || d.Platform != r.Platform || d.Arch != r.Arch {
+			if !slices.Contains(r.WantedComponents, id) || d.ID != id || !ValidUpdateComponent(d) || d.Platform != r.Platform || d.Arch != r.Arch {
 				return false
 			}
 		}
@@ -467,15 +467,15 @@ func NativeUpdateStateCommand(ctx context.Context, root, action string, input []
 
 // Recheck the source selection under the same writer lock that publishes the
 // record. A user install or removal completed after discovery must win.
-func CreateNativeRecord(ctx context.Context, root string, record *NativeRecord, checkSelection func() error) ([]byte, error) {
+func CreateNativeRecord(ctx context.Context, root string, record *NativeRecord, selectComponents func(*NativeRecord) error) ([]byte, error) {
 	raw, err := json.Marshal(record)
 	if err != nil {
 		return nil, err
 	}
-	return runNativeUpdateState(ctx, root, "create", raw, checkSelection)
+	return runNativeUpdateState(ctx, root, "create", raw, selectComponents)
 }
 
-func runNativeUpdateState(ctx context.Context, root, action string, input []byte, checkSelection func() error) ([]byte, error) {
+func runNativeUpdateState(ctx context.Context, root, action string, input []byte, selectComponents func(*NativeRecord) error) ([]byte, error) {
 	result := func(status, reason string) ([]byte, error) {
 		return json.Marshal(map[string]any{"status": status, "reason": reason})
 	}
@@ -559,9 +559,12 @@ func runNativeUpdateState(ctx context.Context, root, action string, input []byte
 			return blocked("update_transaction_busy")
 		}
 		defer releaseLock(component)
-		if checkSelection != nil {
-			if err := checkSelection(); err != nil {
+		if selectComponents != nil {
+			if err := selectComponents(&candidate.NativeRecord); err != nil {
 				return nil, err
+			}
+			if err := validateNativeRecord(&candidate.NativeRecord); err != nil {
+				return blocked("update_request_invalid")
 			}
 		}
 		// An older target can complete without knowing about the sidecar.
@@ -804,7 +807,7 @@ func verifyNativeTargetSelection(root string, target ComponentDescriptor) error 
 
 func verifyNativeComponentPayload(root, dir string, target ComponentDescriptor) error {
 	bad := func() error { return failure("component_state_unknown", nil) }
-	if !validUpdateComponent(target) {
+	if !ValidUpdateComponent(target) {
 		return bad()
 	}
 	base, err := canonicalPath(root)
@@ -887,7 +890,7 @@ func releaseNativeSourceComponent(components *os.Root, source, target ComponentD
 		}
 		var selected ComponentDescriptor
 		if readMetadata(filepath.Join(components.Name(), source.ID, entry.Name()), &selected) != nil ||
-			!validUpdateComponent(selected) || selected.ID != source.ID || selected.Tag != tag {
+			!ValidUpdateComponent(selected) || selected.ID != source.ID || selected.Tag != tag {
 			return
 		}
 		if entry.Name() == receiptName {

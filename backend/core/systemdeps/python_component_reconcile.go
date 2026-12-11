@@ -2,9 +2,12 @@ package systemdeps
 
 import (
 	"context"
+	"crypto/rand"
+	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"io/fs"
 	"maps"
 	"os"
 	"os/exec"
@@ -12,6 +15,7 @@ import (
 	"reflect"
 	"runtime"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -21,12 +25,13 @@ import (
 // Download addresses and revisions come from the installed app's bound
 // catalog. The durable record contains only which optional components to keep.
 type selectedComponentUpdate struct {
-	ReleaseID       string            `json:"releaseId"`
-	CatalogSHA256   string            `json:"componentsSHA256"`
-	TransactionID   string            `json:"transactionId"`
-	Wanted          []string          `json:"wanted"`
-	SourceRevisions map[string]string `json:"sourceRevisions,omitempty"`
-	Verified        map[string]string `json:"verifiedComponents,omitempty"`
+	ReleaseID        string              `json:"releaseId"`
+	CatalogSHA256    string              `json:"componentsSHA256"`
+	TransactionID    string              `json:"transactionId"`
+	Wanted           []string            `json:"wanted"`
+	SourceRevisions  map[string]string   `json:"sourceRevisions,omitempty"`
+	RetiredRevisions map[string][]string `json:"retiredRevisions,omitempty"`
+	Verified         map[string]string   `json:"verifiedComponents,omitempty"`
 }
 
 func (want selectedComponentUpdate) sameRelease(other selectedComponentUpdate) bool {
@@ -50,16 +55,22 @@ func (env *PythonComponentMaintenanceContext) VerifyInstalledRelease(ctx context
 	// Allow the helper's bounded 60-second signature verification to finish.
 	bounded, cancel := context.WithTimeout(ctx, 75*time.Second)
 	defer cancel()
-	output, err := exec.CommandContext(bounded, filepath.Join(env.ResourcesRoot, "bin", helperName), "verify-identity").Output()
+	command := exec.CommandContext(bounded, filepath.Join(env.ResourcesRoot, "bin", helperName), "verify-identity")
+	configureComponentCommand(command)
+	output, err := command.Output()
 	var identity struct {
 		Status string
-		Config struct{ ReleaseID string }
+		Config struct {
+			ReleaseID       string
+			UpdaterProtocol int
+		}
 	}
 	if err != nil || len(output) > 1024*1024 || json.Unmarshal(output, &identity) != nil ||
 		identity.Status != "enabled" || identity.Config.ReleaseID == "" {
 		return errors.New("installed component runtime identity unavailable")
 	}
 	env.ReleaseID = identity.Config.ReleaseID
+	env.UpdaterProtocol = identity.Config.UpdaterProtocol
 	return nil
 }
 
@@ -126,8 +137,38 @@ func deferSelectedComponents(env PythonComponentMaintenanceContext, record compo
 		return invalid
 	}
 	slices.Sort(want.Wanted)
-	if previous, _, err := env.selectedCatalog(); err == nil && previous.sameRelease(want) && slices.Equal(previous.Wanted, want.Wanted) {
+	previous, previousErr := readSelectedComponentUpdate(env.RuntimeRoot)
+	if previousErr == nil && previous.sameRelease(want) && slices.Equal(previous.Wanted, want.Wanted) {
 		return nil
+	}
+	// An interrupted target may have already written this transaction's receipt.
+	keepRetirements := previousErr == nil && (previous.ReleaseID == record.SourceReleaseID ||
+		record.RepairTarget != nil && previous.TransactionID == record.TransactionID)
+	for _, id := range want.Wanted {
+		if keepRetirements {
+			for _, revision := range previous.retirementRevisions(id) {
+				if revision == want.SourceRevisions[id] {
+					continue
+				}
+				if want.RetiredRevisions == nil {
+					want.RetiredRevisions = map[string][]string{}
+				}
+				want.RetiredRevisions[id] = append(want.RetiredRevisions[id], revision)
+			}
+		}
+		target, exists := catalog.Components[id]
+		if !exists || !slices.Contains(want.retirementRevisions(id), target.Revision) ||
+			!reusableSelectedComponent(env.RuntimeRoot, target, false) {
+			continue
+		}
+		if err := bindReusedComponent(env.RuntimeRoot, target); err != nil {
+			appLog.Logger.Warn().Str("component", id).Err(err).Msg("component.reuse.deferred")
+			continue
+		}
+		if want.Verified == nil {
+			want.Verified = map[string]string{}
+		}
+		want.Verified[id] = target.Revision
 	}
 	if err := want.save(env.RuntimeRoot); err != nil {
 		return invalid
@@ -137,7 +178,7 @@ func deferSelectedComponents(env PythonComponentMaintenanceContext, record compo
 
 func readSelectedComponentUpdate(root string) (selectedComponentUpdate, error) {
 	var want selectedComponentUpdate
-	raw, err := componentFileBytes(selectionFile(root), 4096)
+	raw, err := componentFileBytes(selectionFile(root), 2*1024*1024)
 	if err != nil {
 		return want, err
 	}
@@ -179,24 +220,43 @@ func (env *PythonComponentMaintenanceContext) selectedCatalog() (selectedCompone
 // choice. Only reuse an existing, locally validated overlay in that case.
 func (want selectedComponentUpdate) target(root string, pin PythonComponent) PythonComponent {
 	selected := installedPythonDescriptor(root, pin)
-	if selected.Revision != pin.Revision && (want.Verified[pin.ID] != "" || selected.Revision != want.SourceRevisions[pin.ID]) {
+	if selected.Revision != pin.Revision && selected.Revision == want.Verified[pin.ID] &&
+		reusableSelectedComponent(root, selected, true) {
 		return selected
 	}
 	return pin
 }
 
 func (want selectedComponentUpdate) ready(root string, pin, target PythonComponent) bool {
-	// An old receipt records a past verification. Without content evidence
-	// the worker must still probe the local overlay on this startup.
+	// target has already validated any explicit override's complete content.
 	return want.Verified[target.ID] == target.Revision && exactComponentSelection(root, target) &&
 		(target.Revision != pin.Revision || selectedComponentContentMatches(pythonComponentDir(root, target), target))
 }
 
-func reusablePinnedComponent(root string, target PythonComponent) bool {
-	// An old fixed-URL installation can have a ready payload without a
-	// catalog receipt. A missing marker permits a probe of that layout.
-	return exactComponentSelection(root, target) &&
-		(selectedComponentContentMatches(pythonComponentDir(root, target), target) || selectedComponentContentMissing(root, target))
+func reusableSelectedComponent(root string, target PythonComponent, allowContentReceipt bool) bool {
+	if !realSelectedComponentDir(root, target) {
+		return false
+	}
+	dir := pythonComponentDir(root, target)
+	ready, err := componentFileBytes(filepath.Join(dir, ".ready"), 66)
+	if err != nil || !pythonComponentDigest.MatchString(strings.TrimSpace(string(ready))) ||
+		validatePythonComponent(dir, target) != nil {
+		return false
+	}
+	// Startup reuse requires a match to the signed revision.
+	return (allowContentReceipt && strings.TrimSpace(string(ready)) == target.SHA256 &&
+		selectedComponentContentMatches(dir, target)) || selectedComponentRevisionMatches(dir, target)
+}
+
+func bindReusedComponent(root string, target PythonComponent) error {
+	dir := pythonComponentDir(root, target)
+	if err := writeSelectedComponentContent(dir, target); err != nil {
+		return err
+	}
+	if err := componentAtomicWrite(filepath.Join(dir, ".ready"), []byte(target.SHA256+"\n")); err != nil {
+		return err
+	}
+	return savePythonDescriptor(root, target)
 }
 
 // This read-only preflight avoids a full app signature check on every boot of
@@ -216,7 +276,7 @@ func HasPendingSelectedComponentWork(root, resources string) (bool, error) {
 	for _, id := range want.Wanted {
 		if pin, ok := catalog.Components[id]; ok {
 			target := want.target(root, pin)
-			if !want.ready(root, pin, target) {
+			if !want.ready(root, pin, target) || len(want.sourcesToRelease(root, target)) != 0 {
 				return true, nil
 			}
 		}
@@ -231,6 +291,7 @@ func (env *PythonComponentMaintenanceContext) ReconcileSelectedPythonComponents(
 	if err != nil {
 		return err
 	}
+	cleanupErr := env.releaseSelectedSources(ctx, want, catalog)
 	var workers sync.WaitGroup
 	for _, id := range want.Wanted {
 		entry, available := catalog.Components[id]
@@ -268,7 +329,135 @@ func (env *PythonComponentMaintenanceContext) ReconcileSelectedPythonComponents(
 		}(entry)
 	}
 	workers.Wait()
-	return ctx.Err()
+	return errors.Join(ctx.Err(), cleanupErr)
+}
+
+// The current Core's environment records the revision selected at service
+// startup. A staged or just-verified overlay alone cannot witness cutover.
+func (want selectedComponentUpdate) retirementRevisions(id string) []string {
+	revisions := append(slices.Clone(want.RetiredRevisions[id]), want.SourceRevisions[id])
+	slices.Sort(revisions)
+	return slices.DeleteFunc(slices.Compact(revisions), func(revision string) bool {
+		return !pythonComponentDigest.MatchString(revision)
+	})
+}
+
+func (want selectedComponentUpdate) sourcesToRelease(root string, target PythonComponent) []string {
+	site := filepath.Join(pythonComponentDir(root, target), "site-packages")
+	if want.Verified[target.ID] != target.Revision || !slices.Contains(filepath.SplitList(os.Getenv("LAZYMIND_PYTHON_COMPONENT_PATHS")), site) {
+		return nil
+	}
+	return slices.DeleteFunc(want.retirementRevisions(target.ID), func(revision string) bool { return revision == target.Revision })
+}
+
+func (env *PythonComponentMaintenanceContext) releaseSelectedSources(ctx context.Context, want selectedComponentUpdate, catalog maintenanceCatalog) error {
+	for _, id := range want.Wanted {
+		if pin, ok := catalog.Components[id]; ok && len(want.sourcesToRelease(env.RuntimeRoot, want.target(env.RuntimeRoot, pin))) != 0 {
+			return env.pruneSelectedSources(ctx, want)
+		}
+	}
+	return nil
+}
+
+func (env *PythonComponentMaintenanceContext) pruneSelectedSources(ctx context.Context, want selectedComponentUpdate) error {
+	state, err := componentMaintenanceStateLock(ctx, env.UpdaterRoot)
+	if err != nil {
+		return err
+	}
+	defer releaseComponentLock(state)
+	if _, err := os.Lstat(filepath.Join(env.UpdaterRoot, "native-v2", "active.json")); !os.IsNotExist(err) {
+		return errors.New("update_transaction_busy")
+	}
+	if !env.componentCutoverReady() {
+		return errors.New("component_runtime_not_ready")
+	}
+	writer, err := acquireComponentWriter(env.RuntimeRoot)
+	if err != nil {
+		return err
+	}
+	defer releaseComponentLock(writer)
+	current, catalog, err := env.selectedCatalog()
+	if err != nil || !current.sameRelease(want) {
+		return err
+	}
+	root, err := os.OpenRoot(env.RuntimeRoot)
+	if err != nil {
+		return err
+	}
+	defer root.Close()
+	var cleanupErr error
+	for _, id := range current.Wanted {
+		pin, ok := catalog.Components[id]
+		if !ok {
+			continue
+		}
+		target := current.target(env.RuntimeRoot, pin)
+		previous := current.sourcesToRelease(env.RuntimeRoot, target)
+		if len(previous) == 0 || !realSelectedComponentDir(env.RuntimeRoot, target) || !current.ready(env.RuntimeRoot, pin, target) {
+			continue
+		}
+		for _, revision := range previous {
+			if err := removeSelectedSource(root, id, revision); err != nil {
+				cleanupErr = errors.Join(cleanupErr, err)
+				continue
+			}
+			if revision == current.SourceRevisions[id] {
+				delete(current.SourceRevisions, id)
+			}
+			remaining := slices.DeleteFunc(current.RetiredRevisions[id], func(old string) bool { return old == revision })
+			if len(remaining) == 0 {
+				delete(current.RetiredRevisions, id)
+			} else {
+				current.RetiredRevisions[id] = remaining
+			}
+		}
+	}
+	return errors.Join(cleanupErr, current.save(env.RuntimeRoot))
+}
+
+// The supervisor only marks the current runtime ready after all of its
+// services, including the algorithm workers, have passed readiness checks.
+func (env *PythonComponentMaintenanceContext) componentCutoverReady() bool {
+	var state struct {
+		Profile, OwnerToken, RuntimeRoot, ResourcesRoot, OverallStatus string
+	}
+	owner := os.Getenv("LAZYMIND_RUNTIME_OWNER_TOKEN")
+	raw, err := componentFileBytes(filepath.Join(env.RuntimeRoot, "state", "runtime-state.json"), 1024*1024)
+	return owner != "" && err == nil && json.Unmarshal(raw, &state) == nil && state.Profile == "desktop" &&
+		state.OwnerToken == owner && state.OverallStatus == "ready" &&
+		filepath.Clean(state.RuntimeRoot) == filepath.Clean(env.RuntimeRoot) &&
+		filepath.Clean(state.ResourcesRoot) == filepath.Clean(env.ResourcesRoot)
+}
+
+func removeSelectedSource(root *os.Root, id, revision string) error {
+	parent := filepath.Join("deps", "python-components", id)
+	old := filepath.Join(parent, revision)
+	if info, err := root.Lstat(old); err == nil && info.Mode().Type() == os.ModeDir {
+		if err := root.RemoveAll(old); err != nil {
+			return err
+		}
+	} else if !os.IsNotExist(err) {
+		return errors.New("component_path_invalid")
+	}
+	entries, err := fs.ReadDir(root.FS(), filepath.ToSlash(parent))
+	if err != nil {
+		return err
+	}
+	for _, entry := range entries {
+		if !strings.HasPrefix(entry.Name(), "catalog-") || !strings.HasSuffix(entry.Name(), ".json") {
+			continue
+		}
+		path := filepath.Join(parent, entry.Name())
+		raw, err := componentFileBytes(filepath.Join(root.Name(), path), 1024*1024)
+		var receipt PythonComponent
+		if err == nil && json.Unmarshal(raw, &receipt) == nil && receipt.ID == id && receipt.Revision == revision &&
+			pythonComponentDigest.MatchString(receipt.Tag) && entry.Name() == "catalog-"+receipt.Tag+".json" {
+			if err := root.Remove(path); err != nil && !os.IsNotExist(err) {
+				return err
+			}
+		}
+	}
+	return nil
 }
 
 func (env *PythonComponentMaintenanceContext) reconcileComponent(ctx context.Context, want selectedComponentUpdate, fingerprint string, pin, target PythonComponent) error {
@@ -310,18 +499,17 @@ func (env *PythonComponentMaintenanceContext) reconcileComponent(ctx context.Con
 		return err
 	}
 	defer root.RemoveAll(work)
-	updates := map[string]componentMaintenanceUpdate{id: {Target: target}}
 	pinned := target.Revision == pin.Revision
 	final := pythonComponentDir(env.RuntimeRoot, target)
 	probe := func(path string) error {
 		probes := map[string]componentProbeInput{id: {Path: filepath.Join(path, "site-packages"), Descriptor: target}}
 		return verifyTargetComponents(ctx, probes, fingerprint, *env)
 	}
-	reuse := !pinned || reusablePinnedComponent(env.RuntimeRoot, target)
+	reuse := reusableSelectedComponent(env.RuntimeRoot, target, true)
+	if !pinned && !reuse {
+		return errors.New("component_selection_changed")
+	}
 	if reuse {
-		if !pinned && !exactComponentSelection(env.RuntimeRoot, target) {
-			return errors.New("component_selection_changed")
-		}
 		if err := probe(final); err != nil {
 			if !pinned || ctx.Err() != nil {
 				return err
@@ -330,19 +518,12 @@ func (env *PythonComponentMaintenanceContext) reconcileComponent(ctx context.Con
 		}
 	}
 	var stage componentMaintenanceStageItem
-	path := final
-	if reuse {
-		rel, err := filepath.Rel(env.RuntimeRoot, final)
-		if err != nil {
-			return err
-		}
-		stage = componentMaintenanceStageItem{StagePath: rel, Revision: target.Revision, SHA256: target.SHA256}
-	} else {
+	if !reuse {
 		stage, err = downloadTargetComponentIn(ctx, *env, root, target, work)
 		if err != nil {
 			return err
 		}
-		path = filepath.Join(env.RuntimeRoot, stage.StagePath)
+		path := filepath.Join(env.RuntimeRoot, stage.StagePath)
 		if err := writeSelectedComponentContent(path, target); err != nil {
 			return err
 		}
@@ -370,27 +551,26 @@ func (env *PythonComponentMaintenanceContext) reconcileComponent(ctx context.Con
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	stages := map[string]componentMaintenanceStageItem{id: stage}
-	switch {
-	case pinned && reuse:
-		if !reusablePinnedComponent(env.RuntimeRoot, target) {
+	if reuse {
+		if !reusableSelectedComponent(env.RuntimeRoot, target, true) {
 			return errors.New("component_selection_changed")
 		}
-		if current.Verified[id] == target.Revision {
-			return nil
+		if !exactComponentSelection(env.RuntimeRoot, target) || !selectedComponentContentMatches(final, target) {
+			if err := bindReusedComponent(env.RuntimeRoot, target); err != nil {
+				return err
+			}
 		}
-	case pinned:
+	} else {
+		path := filepath.Join(env.RuntimeRoot, stage.StagePath)
 		if !selectedComponentContentMatches(path, target) {
 			return errors.New("component_file_invalid")
 		}
 		if !exactComponentSelection(env.RuntimeRoot, target) || !selectedComponentContentMatches(final, target) {
+			stages := map[string]componentMaintenanceStageItem{id: stage}
+			updates := map[string]componentMaintenanceUpdate{id: {Target: target}}
 			if err := replaceSelectedComponent(env.RuntimeRoot, root, parent, target, stages, updates); err != nil {
 				return err
 			}
-		}
-	default:
-		if err := activateTargetComponents(env.RuntimeRoot, root, stages, updates, []string{id}); err != nil {
-			return err
 		}
 	}
 	if current.Verified == nil {
@@ -440,19 +620,28 @@ func replaceSelectedComponent(runtimeRoot string, root *os.Root, parent string, 
 	return err
 }
 
-// The explicit install path already owns the component writer lock. A later
-// user choice belongs to the same B selection only after B verifies it.
+// The explicit install path already owns the component writer lock. Persist
+// the user's choice before transfer, even if the app has never been upgraded.
 func installRequestedPythonComponent(ctx context.Context, env PythonComponentMaintenanceContext, entry PythonComponent) error {
-	file := selectionFile(env.RuntimeRoot)
-	if _, err := os.Lstat(file); os.IsNotExist(err) {
+	_, statErr := os.Lstat(selectionFile(env.RuntimeRoot))
+	if statErr != nil && !os.IsNotExist(statErr) {
+		return statErr
+	}
+	identityErr := env.VerifyInstalledRelease(ctx)
+	if os.IsNotExist(statErr) && (identityErr != nil || env.UpdaterProtocol != 2) {
 		return installPythonComponent(ctx, env.RuntimeRoot, entry, entry.URL)
-	} else if err != nil {
-		return err
 	}
-	if err := env.VerifyInstalledRelease(ctx); err != nil {
-		return err
+	if identityErr != nil {
+		return identityErr
 	}
-	want, catalog, err := env.selectedCatalog()
+	var want selectedComponentUpdate
+	var catalog maintenanceCatalog
+	var err error
+	if os.IsNotExist(statErr) {
+		want, catalog, err = initialComponentSelection(env)
+	} else {
+		want, catalog, err = env.selectedCatalog()
+	}
 	if err != nil {
 		return err
 	}
@@ -460,27 +649,60 @@ func installRequestedPythonComponent(ctx context.Context, env PythonComponentMai
 	if !ok {
 		return errors.New("component_state_unknown")
 	}
-	if err := installPythonComponent(ctx, env.RuntimeRoot, entry, entry.URL); err != nil {
+	if !slices.Contains(want.Wanted, entry.ID) {
+		want.Wanted = append(want.Wanted, entry.ID)
+		slices.Sort(want.Wanted)
+		if err := want.save(env.RuntimeRoot); err != nil {
+			return err
+		}
+	}
+	if err := installPythonComponentWithContentCheck(ctx, env.RuntimeRoot, entry, entry.URL, true); err != nil {
 		return err
 	}
 	target := installedPythonDescriptor(env.RuntimeRoot, pin)
-	if !pythonComponentInstalled(env.RuntimeRoot, target) {
+	if !reusableSelectedComponent(env.RuntimeRoot, target, true) {
 		return errors.New("component_state_unknown")
-	}
-	if want.Verified[target.ID] == target.Revision && slices.Contains(want.Wanted, target.ID) {
-		return nil
 	}
 	probe := componentProbeInput{Path: filepath.Join(pythonComponentDir(env.RuntimeRoot, target), "site-packages"), Descriptor: target}
 	if err := verifyTargetComponents(ctx, map[string]componentProbeInput{target.ID: probe}, catalog.RuntimeBaseFingerprint, env); err != nil {
 		return err
 	}
-	if !slices.Contains(want.Wanted, target.ID) {
-		want.Wanted = append(want.Wanted, target.ID)
-		slices.Sort(want.Wanted)
+	if err := writeSelectedComponentContent(pythonComponentDir(env.RuntimeRoot, target), target); err != nil {
+		return err
 	}
 	if want.Verified == nil {
 		want.Verified = map[string]string{}
 	}
 	want.Verified[target.ID] = target.Revision
 	return want.save(env.RuntimeRoot)
+}
+
+func initialComponentSelection(env PythonComponentMaintenanceContext) (selectedComponentUpdate, maintenanceCatalog, error) {
+	raw, err := componentFileBytes(filepath.Join(env.ResourcesRoot, "config", "python-components.json"), 1024*1024)
+	if err != nil {
+		return selectedComponentUpdate{}, maintenanceCatalog{}, err
+	}
+	hash := sha256.Sum256(raw)
+	digest := hex.EncodeToString(hash[:])
+	catalog, err := parseBoundComponentCatalog(raw, digest)
+	if err != nil {
+		return selectedComponentUpdate{}, catalog, err
+	}
+	var tx [16]byte
+	if _, err := rand.Read(tx[:]); err != nil {
+		return selectedComponentUpdate{}, catalog, err
+	}
+	want := selectedComponentUpdate{ReleaseID: env.ReleaseID, CatalogSHA256: digest, TransactionID: hex.EncodeToString(tx[:]),
+		Verified: map[string]string{}}
+	for _, pin := range catalog.Components {
+		chosen := installedPythonDescriptor(env.RuntimeRoot, pin)
+		if exactComponentSelection(env.RuntimeRoot, chosen) {
+			want.Wanted = append(want.Wanted, pin.ID)
+			if reusableSelectedComponent(env.RuntimeRoot, chosen, true) {
+				want.Verified[pin.ID] = chosen.Revision
+			}
+		}
+	}
+	slices.Sort(want.Wanted)
+	return want, catalog, nil
 }

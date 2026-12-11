@@ -74,17 +74,15 @@ def read_records(directory):
     return records
 
 
-def installed_manifest_key_id(record, record_path):
+def check_installed_manifest_digest(record, record_path):
     manifest = record_path.with_name('installed-manifest.json')
     if manifest.is_symlink() or not manifest.is_file():
-        return None
+        return
     expected = record['release']['installedManifest']
     with manifest.open('rb') as stream:
         raw = stream.read(expected['size'] + 1)
     if len(raw) != expected['size'] or hashlib.sha256(raw).hexdigest() != expected['sha256']:
         raise PlanError('Windows installed manifest differs from the build record')
-    key_id = publisher.envelope_key_id(raw)
-    return key_id if key_id in record['config']['publicKeys'] else None
 
 
 def validate_record(record, expected):
@@ -163,7 +161,7 @@ def validate_publication_identity(records, expected_config):
 
 
 def prepare(current, history, evidence, validator, output, *, repo=None, verify_source_only=False,
-            unsigned_test=False, validity_days=90, fetch=None):
+            unsigned_test=False, validity_days=90, fetch=None, release_metadata=False):
     records = read_records(current)
     if not records:
         raise PlanError('Current build must provide update release records')
@@ -174,6 +172,7 @@ def prepare(current, history, evidence, validator, output, *, repo=None, verify_
         raise PlanError('Automatic publication requires v2 records in the selected release mode')
     policy_url = config['policyURL']
     trial_branch = mode == 'windows-policy' and policy_url == publisher.WINDOWS_TRIAL_BRANCH_POLICY_URL
+    metadata_only = (release_metadata or trial_branch) and evidence is None and not verify_source_only
     if expected_config := os.environ.get('LAZYMIND_EXPECTED_UPDATE_CONFIG_JSON'):
         validate_publication_identity(records, expected_config)
     source = re.match(rf'^https://modelscope\.cn/datasets/({REPOSITORY})/resolve/master/', policy_url)
@@ -215,7 +214,6 @@ def prepare(current, history, evidence, validator, output, *, repo=None, verify_
     selected = dict(records)
     pairs, edges = [], []
     sequence = 1
-    latest_trial_only = False
     if previous is None:
         if historical_records or reports:
             raise PlanError('No published policy exists for the requested upgrade source')
@@ -236,7 +234,7 @@ def prepare(current, history, evidence, validator, output, *, repo=None, verify_
                 if mode == 'official' and not any(r['platform'] == target['config']['platform'] for r in publication['releases']):
                     continue
                 if not historical_records and not verify_source_only:
-                    raise PlanError('An existing platform requires release records from native source verification')
+                    raise PlanError('An existing platform requires verified historical release records')
                 # The verifier also checks that the target is newer than the latest matching release.
                 latest = verified_policy(validator, old_path, config_file, source_only=True)
                 revoked = set(publication['revoked'] or [])
@@ -248,10 +246,8 @@ def prepare(current, history, evidence, validator, output, *, repo=None, verify_
                     if semver(latest['version']) < minimum:
                         raise PlanError('Windows trial branch requires a published baseline at or above '
                                         + WINDOWS_TRIAL_MINIMUM_SOURCE_VERSION)
-                    build_key = installed_manifest_key_id(target, target_path)
-                    latest_trial_only = (build_key is not None and build_key == publisher.envelope_key_id(previous)
-                                         and historical_records.keys() <= {latest['releaseId']})
-                    sources = [latest] if latest_trial_only else [r for r in sources if semver(r['version']) >= minimum]
+                    check_installed_manifest_digest(target, target_path)
+                    sources = [r for r in sources if semver(r['version']) >= minimum]
                 for source in sources:
                     source_id = source['releaseId']
                     baseline = source_id == latest['releaseId']
@@ -262,15 +258,28 @@ def prepare(current, history, evidence, validator, output, *, repo=None, verify_
                     if verify_source_only and (not baseline or not historical_records):
                         continue
                     loaded = historical_records.get(source_id)
+                    if loaded is None and metadata_only and not baseline:
+                        # The existing signed graph retains older compatibility routes.
+                        continue
                     if loaded is None or loaded[0]['release'] != source:
                         raise PlanError('Source release record does not match published policy')
                     prior = loaded[0]
                     validate_record(prior, config)
+                    if metadata_only and prior['formatProfile'] != target['formatProfile']:
+                        if baseline:
+                            raise PlanError('Cannot verify the latest source against the new data format')
+                        continue
                     # Clients that need a bridge must also trust the new signed policy.
                     selected[source_id] = loaded
                     if verify_source_only:
                         continue
-                    edge = verified_edge(pair, prior, target, reports.pop((source_id, target_id), None), baseline)
+                    if metadata_only:
+                        source_class = {field: prior['componentDescriptor'][field] for field in RAG_CLASS_FIELDS}
+                        transition = {'sourceClasses': [source_class],
+                                      'targetComponentsSHA256': target['release']['components']['sha256']}
+                        edge = {**pair, 'priority': 0, 'componentTransitions': {'rag': transition}}
+                    else:
+                        edge = verified_edge(pair, prior, target, reports.pop((source_id, target_id), None), baseline)
                     if edge is not None:
                         edges.append(edge)
     if reports:
@@ -293,7 +302,9 @@ def prepare(current, history, evidence, validator, output, *, repo=None, verify_
         plan = {'policySequence': sequence, 'issuedAt': now.isoformat(),
             'expiresAt': (now + timedelta(days=validity_days)).isoformat(), 'releaseIds': list(selected),
             'edges': edges, 'revoked': []}
-        if latest_trial_only:
+        if release_metadata:
+            plan['releaseMetadata'] = True
+        if trial_branch and metadata_only and previous is not None:
             plan['windowsTrialMinimumSourceVersion'] = WINDOWS_TRIAL_MINIMUM_SOURCE_VERSION
         write_json(output / 'plan.json', plan)
 
@@ -307,6 +318,7 @@ def main():
     parser.add_argument('--output-dir', type=Path, required=True)
     parser.add_argument('--repo', help='Expected ModelScope publication repository (owner/name)')
     parser.add_argument('--verify-source-only', action='store_true')
+    parser.add_argument('--release-metadata', action='store_true')
     parser.add_argument('--unsigned-test', action='store_true')
     parser.add_argument('--validity-days', type=int, default=90)
     args = parser.parse_args()
@@ -314,7 +326,8 @@ def main():
         parser.error('--validity-days must be between 1 and 365')
     try:
         prepare(args.current, args.history, args.evidence, args.validator.resolve(), args.output_dir, repo=args.repo,
-                verify_source_only=args.verify_source_only, unsigned_test=args.unsigned_test, validity_days=args.validity_days)
+                verify_source_only=args.verify_source_only, unsigned_test=args.unsigned_test, validity_days=args.validity_days,
+                release_metadata=args.release_metadata)
     except PlanError as exc:
         raise SystemExit(f'Desktop update plan rejected: {exc}') from None
     except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError):

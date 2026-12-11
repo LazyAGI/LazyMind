@@ -80,6 +80,7 @@ export default {
     artifact_hash: "下载文件校验失败，请重新下载。",
     artifact_size: "下载文件大小不符，请重新下载。",
     windows_delta_unowned_content: "安装目录中有不属于此版本的文件。更新已停止，原文件已保留。",
+    windows_update_preflight_failed: "更新在替换文件前停止，当前版本仍可使用。",
     windows_source_inventory_unknown: "无法核实旧版本的目录清单。更新已停止，原文件已保留。",
     offer_changed: "可用更新已发生变化，请重新检查。",
     download_busy: "另一个更新正在处理文件，请稍后重试。",

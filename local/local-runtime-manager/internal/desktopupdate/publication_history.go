@@ -18,8 +18,8 @@ func publishedRAGState(r Release, profile string, class ComponentSourceClass) Lo
 		ComponentMetadata: map[string]ComponentDescriptor{"rag": meta}}
 }
 
-// ValidateWindowsTrialRoutes checks a validated candidate with the same decision
-// function as the installed updater, including its search limit and format transitions.
+// ValidateWindowsTrialRoutes checks that the installed updater selects the new
+// Windows trial release directly for every supported historical source.
 func ValidateWindowsTrialRoutes(p Policy, config Config, minimumSourceVersion string) error {
 	targetIndex := slices.IndexFunc(p.Releases, func(r Release) bool { return r.ID == config.ReleaseID })
 	if config.Mode != "windows-policy" || p.SchemaVersion != 2 || targetIndex < 0 {
@@ -74,8 +74,9 @@ func ValidateWindowsTrialRoutes(p Policy, config Config, minimumSourceVersion st
 			}
 			for _, state := range states {
 				state.SystemVersion = system
-				if decide(p, client, state).TargetVersion != target.Version {
-					return fmt.Errorf("Windows trial source %s has no compatible route to %s on Windows %s", source.ID, target.ID, system)
+				decision := decide(p, client, state)
+				if decision.Next == nil || decision.Next.ID != target.ID || len(decision.Route) != 1 {
+					return fmt.Errorf("Windows trial source %s has no direct route to %s on Windows %s", source.ID, target.ID, system)
 				}
 			}
 		}
