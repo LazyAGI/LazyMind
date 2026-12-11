@@ -618,6 +618,7 @@ export function useChatConversation({
 
   async function reconcileStreamRecovery(
     conversationId: string,
+    latestTurn = false,
   ): Promise<"terminal" | "generating" | "stopped" | "unavailable"> {
     const [statusResult, historyResult] = await Promise.allSettled([
       ChatServiceApi().conversationServiceGetChatStatus({ conversationId }),
@@ -640,7 +641,7 @@ export function useChatConversation({
         (item) => item?.role === RoleTypes.ASSISTANT,
       )?.history_id;
       const latestHistory =
-        history.find((record) => record.id === activeHistoryId) ??
+        (latestTurn ? undefined : history.find((record) => record.id === activeHistoryId)) ??
         history.reduce<(typeof history)[number] | undefined>(
           (latest, record) =>
             !latest || Number(record.seq || 0) > Number(latest.seq || 0)
@@ -648,11 +649,13 @@ export function useChatConversation({
               : latest,
           undefined,
         );
-      const historyHasTerminal = hasTerminalChatRun(latestHistory);
+      // History may still end with the previous reply while the new turn starts.
+      const previousTurnOnly = latestTurn && isGenerating !== false && latestHistory?.id === activeHistoryId;
+      const historyHasTerminal = !previousTurnOnly && hasTerminalChatRun(latestHistory);
       const apiList = buildChatMessageListFromHistory(
         history as Parameters<typeof buildChatMessageListFromHistory>[0],
         {
-          isGenerating: isGenerating === true && !historyHasTerminal,
+          isGenerating: isGenerating === true && !historyHasTerminal && !previousTurnOnly,
         },
       );
       applyReconciledHistory(conversationId, apiList);
@@ -764,7 +767,7 @@ export function useChatConversation({
     }
     const nextAttempt = entry.attempt + 1;
     if (nextAttempt > STREAM_RECOVERY_MAX_ATTEMPTS) {
-      void handleStreamRecoveryFailure(conversationId, 0);
+      void handleStreamRecoveryFailure(conversationId, 0, entry.latestTurn);
       return;
     }
     entry.status = "resuming";
@@ -776,9 +779,9 @@ export function useChatConversation({
       }
       currentEntry.timer = null;
       currentEntry.attempt = nextAttempt;
-      void openResumeSSE(conversationId, { recovery: true }).then((opened) => {
+      void openResumeSSE(conversationId, { recovery: true, latestTurn: currentEntry.latestTurn }).then((opened) => {
         if (!opened && streamRecoveryRegistryRef.current.get(conversationId) === currentEntry) {
-          void handleStreamRecoveryFailure(conversationId, 0);
+          void handleStreamRecoveryFailure(conversationId, 0, currentEntry.latestTurn);
         }
       });
     }, recoveryDelayForAttempt(nextAttempt));
@@ -787,16 +790,18 @@ export function useChatConversation({
   async function handleStreamRecoveryFailure(
     conversationId: string,
     status: number,
+    latestTurn = false,
   ) {
-    if (conversationHasAuthoritativeTerminal(conversationId)) {
+    if (!latestTurn && conversationHasAuthoritativeTerminal(conversationId)) {
       clearStreamRecovery(conversationId);
       stopStreamAfterReconciliation(conversationId);
       return;
     }
 
     const entry = streamRecoveryRegistryRef.current.ensure(conversationId);
+    entry.latestTurn = latestTurn;
     if (!isTemporaryStreamFailure(status)) {
-      const result = await reconcileStreamRecovery(conversationId);
+      const result = await reconcileStreamRecovery(conversationId, latestTurn);
       if (result !== "terminal") {
         markStreamRecoveryFailed(conversationId);
       }
@@ -809,7 +814,7 @@ export function useChatConversation({
       return;
     }
 
-    const result = await reconcileStreamRecovery(conversationId);
+    const result = await reconcileStreamRecovery(conversationId, latestTurn);
     if (result === "terminal") {
       return;
     }
@@ -820,7 +825,7 @@ export function useChatConversation({
     markStreamRecoveryFailed(conversationId);
   }
 
-  function onError(e: any, isResume = false) {
+  function onError(e: any, isResume = false, latestTurn = false) {
     if (e.type !== "error") {
       return;
     }
@@ -858,7 +863,7 @@ export function useChatConversation({
         (e as any).data,
         (e as any).status,
       );
-      if (mappedError && !(isResume && mappedError.terminal.reason === "runtime_failure")) {
+      if (mappedError && !latestTurn && !(isResume && mappedError.terminal.reason === "runtime_failure")) {
         // A pre-creation rejection can include an error code but has no saved turn.
         if (mappedError.historyId) confirmPendingClientConversation(errorConversationId);
         if (!conversationHasAuthoritativeTerminal(errorConversationId)) {
@@ -875,6 +880,7 @@ export function useChatConversation({
       void handleStreamRecoveryFailure(
         errorConversationId,
         Number((e as any).status || 0),
+        latestTurn,
       );
     }
   }
@@ -1482,7 +1488,7 @@ export function useChatConversation({
     if (!ready) {
       pendingResumeRef.current = null;
       if (!recovery) {
-        void handleStreamRecoveryFailure(conversationId, 0);
+        void handleStreamRecoveryFailure(conversationId, 0, latestTurn);
       }
       onRequestPendingChange?.(false);
       return false;
@@ -1499,10 +1505,16 @@ export function useChatConversation({
     setLoading(true);
     setIsStreaming(true);
 
+    let awaitingHistoryId = latestTurn;
     const callbacks: Record<string, (e: CustomEvent) => void> = {
-      message: (e) => onMessage(e, latestTurn),
-      error: (e) => onError(e, true),
-      timeout: (e) => onTimeout(e),
+      message: (e) => {
+        onMessage(e, latestTurn);
+        if (awaitingHistoryId && UIUtils.jsonParser((e as CustomEvent & { data: string }).data)?.result?.history_id) {
+          awaitingHistoryId = false;
+        }
+      },
+      error: (e) => onError(e, true, awaitingHistoryId),
+      timeout: (e) => onError({ type: "error", data: (e as CustomEvent & { data: string }).data, status: 0 }, true, awaitingHistoryId),
     };
     const latestAssistant = messageListRef.current.findLast(
       (item) => item?.role === RoleTypes.ASSISTANT,
@@ -1539,7 +1551,7 @@ export function useChatConversation({
       console.error("Failed to open resume SSE:", error);
       rollbackFailedStreamOpen(conversationId, sseRef.current);
       if (!recovery) {
-        void handleStreamRecoveryFailure(conversationId, 0);
+        void handleStreamRecoveryFailure(conversationId, 0, latestTurn);
       }
       onRequestPendingChange?.(false);
       return false;
@@ -2462,12 +2474,14 @@ export function useChatConversation({
       return;
     }
 
+    const latestTurn = streamRecoveryRegistryRef.current.get(conversationId)?.latestTurn;
     streamRecoveryRegistryRef.current.clear(conversationId);
     const entry = streamRecoveryRegistryRef.current.ensure(conversationId);
     entry.status = "resuming";
+    entry.latestTurn = latestTurn;
     updateVisibleRecovery(conversationId, entry, 1);
 
-    const result = await reconcileStreamRecovery(conversationId);
+    const result = await reconcileStreamRecovery(conversationId, latestTurn);
     if (result === "terminal") {
       return;
     }

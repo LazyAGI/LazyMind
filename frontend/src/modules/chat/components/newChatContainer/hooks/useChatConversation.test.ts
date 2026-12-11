@@ -588,6 +588,34 @@ describe("useChatConversation regeneration recovery", () => {
     streamManager.closeAndCleanup(conversationId);
   });
 
+  it("reconnects to the automatic turn when the stream breaks before its first frame", async () => {
+    vi.useFakeTimers();
+    const conversationId = "auto-ppt-first-frame-recovery";
+    const first = createMockStream();
+    const resumed = createMockStream();
+    const onOpenResumeSSE = vi.fn().mockReturnValueOnce(first.stream).mockReturnValueOnce(resumed.stream);
+    const { result, unmount } = renderConversation({ onOpenResumeSSE });
+    const previous = { id: "previous", seq: 1, query: "制作 PPT", result: "大纲已生成", run_status: "completed" };
+    getHistoryMock.mockResolvedValue({ data: { history: [previous] } });
+    act(() => result.current.replaceMessageList(conversationId, buildChatMessageListFromHistory([previous])));
+    await act(async () => {
+      window.dispatchEvent(new CustomEvent(CHAT_AUTO_ADVANCE_EVENT, { detail: { conversationId, automaticTurn: true } }));
+    });
+    act(() => first.listeners.get("error")?.({ type: "error", status: 0 }));
+    await act(async () => { await vi.advanceTimersByTimeAsync(1_000); });
+    expect(onOpenResumeSSE).toHaveBeenNthCalledWith(2, conversationId, {}, { historyId: undefined, afterSequence: 0 });
+    await act(async () => resumed.listeners.get("message")?.({ data: JSON.stringify({ result: {
+      conversation_id: conversationId, history_id: "automatic", seq: 2, delta: "PPT 已生成",
+    } }) }));
+    expect(result.current.messageList.map(({ role, history_id }) => [role, history_id])).toEqual([
+      [RoleTypes.USER, "previous"],
+      [RoleTypes.ASSISTANT, "previous"],
+      [RoleTypes.ASSISTANT, "automatic"],
+    ]);
+    unmount();
+    streamManager.closeAndCleanup(conversationId);
+  });
+
   it.each([zhCN, enUS])("reuses the five-second notice for live task switches without announcing snapshot history", async (messages) => {
     vi.useFakeTimers();
     const { result } = renderConversation({ t: modelFallbackTranslate(messages) });

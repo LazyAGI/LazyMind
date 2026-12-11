@@ -597,7 +597,7 @@ const ChatLayout: FC<IChatLayoutProps> = (props) => {
     const activeWorkflowSession = useWorkflowStore.getState().sessionByConversation[sessionId];
     const draftSessionId = activeWorkflowSession?.session_id ?? sessionId;
     await draftStore.flushAllDrafts(draftSessionId);
-    if (activeWorkflowSession?.status === "waiting" && !extras?.workflow_control
+    if (activeWorkflowSession && !extras?.workflow_control
       && !await flushWorkflowEdits(draftSessionId)) {
       const error = t("chat.writerMarkdown.saveFailed");
       message.error(error);

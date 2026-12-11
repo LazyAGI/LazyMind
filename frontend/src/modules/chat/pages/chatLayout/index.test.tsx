@@ -517,9 +517,9 @@ describe("ChatLayout conversation loading", () => {
     expect(JSON.parse(mocks.sseConstructor.mock.calls[1][1].payload)).not.toHaveProperty("workflow_control");
   });
 
-  it("saves a pending PPT background edit before sending a typed continuation", async () => {
+  it.each(["waiting", "completed"])("saves a pending PPT background edit before continuing a %s workflow", async (status) => {
     mocks.workflowSessions.source = {
-      session_id: "ppt-run", workflow_id: "ppt-workflow", status: "waiting", steps: [], slots: [],
+      session_id: "ppt-run", workflow_id: "ppt-workflow", status, steps: [], slots: [],
     };
     const pendingSave = deferred<boolean>();
     const flush = vi.fn(() => pendingSave.promise);
