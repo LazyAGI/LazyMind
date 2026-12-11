@@ -242,8 +242,31 @@ func TestDesktopAgentServiceUsesExistingPairingAfterRestart(t *testing.T) {
 	if _, err := connectorconfig.ReadDesktopBridgeEndpoint(home); !errors.Is(err, connectorconfig.ErrDesktopBridgeUnavailable) {
 		t.Fatalf("Desktop endpoint did not go offline: %v", err)
 	}
-	if _, err := assistantbridge.Start(t.Context(), strings.TrimPrefix(legacy.URL, "http://")); err == nil || !strings.Contains(err.Error(), "separate LAZYMIND_HOME") {
-		t.Fatalf("Local ignored Desktop ownership: %v", err)
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	localAddress := listener.Addr().String()
+	_ = listener.Close()
+	const localClient = "local-test"
+	t.Cleanup(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		_ = runAssistant(ctx, []string{"stop", "--client-id", localClient}, io.Discard, io.Discard)
+	})
+	if err := runAssistant(t.Context(), []string{"start", "--listen", localAddress, "--client-id", localClient}, io.Discard, io.Discard); err != nil {
+		t.Fatalf("Local failed to start after Desktop stopped: %v", err)
+	}
+	var localStatus bytes.Buffer
+	if err := runAssistant(t.Context(), []string{"status"}, &localStatus, io.Discard); err != nil {
+		t.Fatalf("Local status did not find its Bridge: %v", err)
+	}
+	var local map[string]any
+	if err := json.Unmarshal(localStatus.Bytes(), &local); err != nil || local["scope"] != "local" || local["home"] == home {
+		t.Fatalf("Local did not select a separate connector home: %s", localStatus.Bytes())
+	}
+	if _, err := connectorconfig.ReadDesktopBridgeEndpoint(home); !errors.Is(err, connectorconfig.ErrDesktopBridgeUnavailable) {
+		t.Fatalf("Local changed Desktop's offline endpoint: %v", err)
 	}
 	replacement := desktopServiceCommand()
 	_, crashed := startDesktopService(t, replacement)
@@ -264,6 +287,15 @@ func TestDesktopAgentServiceUsesExistingPairingAfterRestart(t *testing.T) {
 	_, _ = startDesktopService(t, desktopServiceCommand())
 	third := awaitDesktopService(t, home)
 	checkConnection(third.URL)
+	if err := runAssistant(t.Context(), []string{"status", "--listen", strings.TrimPrefix(third.URL, "http://")}, io.Discard, io.Discard); err == nil {
+		t.Fatal("Local status accepted the Desktop listener")
+	}
+	if err := runAssistant(t.Context(), []string{"stop", "--client-id", localClient}, io.Discard, io.Discard); err != nil {
+		t.Fatalf("Local failed to stop its Bridge: %v", err)
+	}
+	if _, err := assistantbridge.Health(t.Context(), localAddress); err == nil {
+		t.Fatal("Local Bridge survived stop")
+	}
 	bind(third.URL, "", pair.Token, http.StatusOK)
 	if bindings.Load() != 2 || legacyHits.Load() != 0 {
 		t.Fatalf("bindings=%v, legacy requests=%v", bindings.Load(), legacyHits.Load())
@@ -296,7 +328,16 @@ func TestDesktopAgentServiceExitsAfterOwnerCrash(t *testing.T) {
 }
 
 func TestCodexWorkflowMCPDoesNotStartOrAcquireBridge(t *testing.T) {
-	home := desktopServiceEnvironment(t)
+	desktopServiceEnvironment(t)
+	t.Setenv("LAZYMIND_RUNTIME_PROFILE", "")
+	root := t.TempDir()
+	t.Setenv("LAZYMIND_HOME", root)
+	// An origin-scoped connection stays signed out even when a developer
+	// has a Local instance offering automatic login on the default port.
+	home, err := connectorconfig.EnvironmentHome(root, "origin:http://127.0.0.1:1")
+	if err != nil {
+		t.Fatal(err)
+	}
 	var legacyRequests atomic.Int32
 	legacy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		legacyRequests.Add(1)
@@ -311,7 +352,6 @@ func TestCodexWorkflowMCPDoesNotStartOrAcquireBridge(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Setenv(connectorconfig.EnvironmentKey, conn)
-	t.Setenv("LAZYMIND_RUNTIME_PROFILE", "")
 	out, err := exec.Command(os.Args[0], "mcp", "codex-workflow").CombinedOutput()
 	if err == nil || !strings.Contains(string(out), "not logged in to LazyMind") {
 		t.Fatalf("stdio entry did not reach the normal MCP startup path: %v, %s", err, out)

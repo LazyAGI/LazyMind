@@ -583,18 +583,14 @@ export function filterWorkflowTabs(
         && !steps.some(wasExecuted)) return false;
     if (hideUnstartedSteps && executionStarted && !steps.some(wasExecuted)
         && !tab.slots.some((slot) => present.has(slot.id))) return false;
+    // Branch exclusion is a runtime fact, not a package display preference.
+    // Keep actual work/results visible; a future or blocked step is not skipped.
+    if (steps.every(id => wasSkipped(id) && !wasExecuted(id))) return false;
     if (hideSkippedSteps) {
       if (projection?.completed && !steps.some(wasExecuted)
           && !tab.slots.some((slot) => present.has(slot.id))) return false;
       if (tab.hide_when_step_skipped && wasSkipped(tab.hide_when_step_skipped)
           && !steps.some(wasExecuted)) return false;
-      const allSkipped = steps.every((id) => {
-        // Never hide effective results, in-flight work or errors merely because
-        // another branch was pruned. Missing/blocked/future is not skipped.
-        if (wasExecuted(id)) return false;
-        return wasSkipped(id);
-      });
-      if (allSkipped) return false;
     }
     if (!tab.hide_when_material) return true;
     const stepIds = new Set([tab.step_id ?? tab.id, ...(tab.status_step_ids ?? [])]);

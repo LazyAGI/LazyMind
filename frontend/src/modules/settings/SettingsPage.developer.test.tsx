@@ -93,7 +93,7 @@ describe("SettingsPage developer preferences", () => {
     });
   });
 
-  it("checks and saves developer mode directly without a confirmation dialog", async () => {
+  it("confirms developer mode before checking GitHub and saving", async () => {
     mocks.fetchUserUiPreferences.mockResolvedValue({
       developer_mode_active: false,
       performance_stats_enabled: true,
@@ -108,12 +108,11 @@ describe("SettingsPage developer preferences", () => {
     expect(within(group).queryByRole("status")).not.toBeInTheDocument();
     expect(within(group).queryByText("settingsPage.developer.inactiveNotice")).not.toBeInTheDocument();
     fireEvent.click(toggle);
-    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    fireEvent.click(screen.getByText("settingsPage.confirmEnable"));
     await waitFor(() => expect(mocks.applySettingsChange).toHaveBeenCalledTimes(1));
     expect(toggle).toHaveAttribute("aria-checked", "false");
     expect(dataSourceCloudOauthApi.listConnectionsApiAuthserviceV1CloudConnectionsGet).toHaveBeenCalledTimes(1);
     expect(mocks.readLocalCapability).not.toHaveBeenCalled();
-    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
     expect(screen.getByRole("switch", { name: "settingsPage.developer.performanceAria" })).toBeDisabled();
     await act(async () => finish({ key: "developer_mode_active", enabled: true,
       preferences: { developer_mode_active: true } }));
@@ -136,11 +135,23 @@ describe("SettingsPage developer preferences", () => {
     }
   });
 
+  it("leaves developer mode off when enabling is canceled", async () => {
+    render(<MemoryRouter initialEntries={["/settings?section=developer"]}><SettingsPage /></MemoryRouter>);
+    const toggle = await screen.findByRole("switch", { name: "settingsPage.developer.modeAria" });
+    fireEvent.click(toggle);
+    fireEvent.click(await screen.findByText("settingsPage.cancel"));
+    expect(toggle).not.toBeChecked();
+    expect(mocks.applySettingsChange).not.toHaveBeenCalled();
+    expect(dataSourceCloudOauthApi.listConnectionsApiAuthserviceV1CloudConnectionsGet).not.toHaveBeenCalled();
+  });
+
   it("checks GitHub before enabling from the settings overview", async () => {
     render(<ConfigProvider theme={{ token: { motion: false } }}><MemoryRouter initialEntries={["/settings?section=overview"]}><SettingsPage /></MemoryRouter></ConfigProvider>);
     const toggle = await screen.findByRole("switch", { name: "settingsPage.overview.enableDeveloper" });
     fireEvent.click(toggle);
-    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    expect(toggle).not.toBeChecked();
+    expect(mocks.applySettingsChange).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByText("settingsPage.confirmEnable"));
     await waitFor(() => expect(toggle).toBeChecked());
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
     expect(dataSourceCloudOauthApi.listConnectionsApiAuthserviceV1CloudConnectionsGet).toHaveBeenCalledTimes(1);
@@ -157,6 +168,7 @@ describe("SettingsPage developer preferences", () => {
     render(<ConfigProvider theme={{ token: { motion: false } }}><MemoryRouter initialEntries={[`/settings?section=${section}`]}><SettingsPage /></MemoryRouter></ConfigProvider>);
     const toggle = await screen.findByRole("switch", { name });
     fireEvent.click(toggle);
+    fireEvent.click(screen.getByText("settingsPage.confirmEnable"));
     await screen.findByText("settingsPage.developer.githubGuideDescription");
     expect(screen.queryByText("settingsPage.confirm.developerEnableContent")).not.toBeInTheDocument();
     expect(dataSourceCloudOauthApi.listConnectionsApiAuthserviceV1CloudConnectionsGet).toHaveBeenCalledTimes(1);
@@ -179,7 +191,7 @@ describe("SettingsPage developer preferences", () => {
     render(<ConfigProvider theme={{ token: { motion: false } }}><MemoryRouter initialEntries={[`/settings?section=${section}`]}><SettingsPage /></MemoryRouter></ConfigProvider>);
     const toggle = await screen.findByRole("switch", { name });
     fireEvent.click(toggle);
-    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    fireEvent.click(screen.getByText("settingsPage.confirmEnable"));
     await waitFor(() => expect(toggle).toBeChecked());
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
     expect(mocks.readLocalCapability).toHaveBeenCalledTimes(1);
@@ -196,6 +208,7 @@ describe("SettingsPage developer preferences", () => {
       </Routes>
     </MemoryRouter></ConfigProvider>);
     fireEvent.click(await screen.findByRole("switch", { name: "settingsPage.developer.modeAria" }));
+    fireEvent.click(screen.getByText("settingsPage.confirmEnable"));
     fireEvent.click(await screen.findByText("settingsPage.developer.githubGuideConnect"));
     fireEvent.click(await screen.findByText("Return from GitHub"));
     const toggle = await screen.findByRole("switch", { name: "settingsPage.developer.modeAria" });
@@ -203,6 +216,7 @@ describe("SettingsPage developer preferences", () => {
     expect(mocks.applySettingsChange).not.toHaveBeenCalled();
     vi.mocked(dataSourceCloudOauthApi.listConnectionsApiAuthserviceV1CloudConnectionsGet).mockResolvedValue({ data: { items: [{ provider: "github", status: "ACTIVE" }] } } as never);
     fireEvent.click(toggle);
+    fireEvent.click(screen.getByText("settingsPage.confirmEnable"));
     await waitFor(() => expect(toggle).toBeChecked());
     expect(mocks.applySettingsChange).toHaveBeenCalledTimes(1);
     expect(dataSourceCloudOauthApi.listConnectionsApiAuthserviceV1CloudConnectionsGet).toHaveBeenCalledTimes(2);
@@ -223,6 +237,7 @@ describe("SettingsPage developer preferences", () => {
     render(<ConfigProvider theme={{ token: { motion: false } }}><MemoryRouter initialEntries={["/settings?section=developer"]}><SettingsPage /></MemoryRouter></ConfigProvider>);
     const toggle = await screen.findByRole("switch", { name: "settingsPage.developer.modeAria" });
     fireEvent.click(toggle);
+    fireEvent.click(screen.getByText("settingsPage.confirmEnable"));
     await screen.findByText("settingsPage.developer.githubGuideDescription");
     expect(screen.queryByText("settingsPage.confirm.developerEnableContent")).not.toBeInTheDocument();
     fireEvent.click(screen.getByText("settingsPage.developer.githubGuideCancel"));
@@ -244,14 +259,18 @@ describe("SettingsPage developer preferences", () => {
     expect(mocks.applySettingsChange).not.toHaveBeenCalled();
   });
 
-  it("disables developer mode without a confirmation when no tasks are running", async () => {
+  it("confirms before disabling developer mode when no tasks are running", async () => {
     mocks.fetchUserUiPreferences.mockResolvedValue({ developer_mode_active: true });
     mocks.applySettingsChange.mockResolvedValue({ key: "developer_mode_active", enabled: false, preferences: { developer_mode_active: false } });
-    render(<MemoryRouter initialEntries={["/settings?section=developer"]}><SettingsPage /></MemoryRouter>);
+    render(<ConfigProvider theme={{ token: { motion: false } }}><MemoryRouter initialEntries={["/settings?section=developer"]}><SettingsPage /></MemoryRouter></ConfigProvider>);
     const toggle = await screen.findByRole("switch", { name: "settingsPage.developer.modeAria" });
     fireEvent.click(toggle);
+    await screen.findByText("settingsPage.confirm.developerDisableContent");
+    expect(toggle).toBeChecked();
+    expect(mocks.applySettingsChange).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByText("settingsPage.confirmDisable"));
     await waitFor(() => expect(toggle).toHaveAttribute("aria-checked", "false"));
-    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
     expect(mocks.listTasks).toHaveBeenCalledWith({ status: "running", page_size: 1 });
     expect(screen.getByRole("switch", { name: "settingsPage.developer.performanceAria" })).toBeDisabled();
   });

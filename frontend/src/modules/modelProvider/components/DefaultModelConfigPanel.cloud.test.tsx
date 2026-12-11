@@ -122,7 +122,6 @@ describe("Default model services with the LazyMind Cloud system provider", () =>
     fireEvent.mouseDown(llmSelect);
     const option = await screen.findByText("LazyMind Text");
     fireEvent.click(option);
-    fireEvent.click(document.activeElement!);
 
     await waitFor(() =>
       expect(mocks.saveSelectedModels).toHaveBeenCalledWith({

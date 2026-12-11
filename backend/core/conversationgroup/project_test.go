@@ -80,7 +80,7 @@ func TestProjectsReuseDirectoriesAndStayOutsideOrganizer(t *testing.T) {
 	if err := MoveConversation(ctx, db.DB, uid, "free", first.ID, CreatedByUser, ""); err == nil {
 		t.Fatal("free conversation accepted by project")
 	}
-	snapshot, locks, err := buildSnapshot(ctx, db.DB, "run", uid)
+	snapshot, locks, err := buildSnapshot(ctx, db.DB, "run", uid, false)
 	if err != nil {
 		t.Fatal(err)
 	}

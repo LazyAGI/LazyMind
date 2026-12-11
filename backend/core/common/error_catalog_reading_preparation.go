@@ -35,6 +35,8 @@ func init() {
 		{2005421, http.StatusServiceUnavailable, "Question model unavailable", []string{"question model unavailable"}},
 		{2005422, http.StatusServiceUnavailable, "Could not generate follow-up questions", []string{"could not generate follow-up questions"}},
 		{2005423, http.StatusInternalServerError, "Could not save follow-up questions", []string{"could not save follow-up questions"}},
+		{2005424, http.StatusConflict, "The original paper file was deleted", []string{"论文原文件已删除"}},
+		{2005425, http.StatusBadGateway, "MinerU authorization failed. Check or update the MinerU API key and retry.", []string{"MinerU API authorization failed", "MinerU 鉴权失败，请检查或更新 MinerU API Key 后重试。"}},
 	} {
 		for _, source := range group.sources {
 			if strings.Contains(source, "%") {

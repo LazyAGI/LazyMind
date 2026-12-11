@@ -4802,6 +4802,8 @@ components:
                 free_conversation_count:
                     format: int64
                     type: integer
+                is_task_conv:
+                    type: boolean
                 latest_successful_run_id:
                     nullable: true
                     type: string
@@ -8397,6 +8399,7 @@ components:
                         - same
                         - clear_required
                         - probe_failed
+                        - rag_unavailable
                     type: string
                 signature_status:
                     type: string
@@ -10201,6 +10204,7 @@ components:
                         - timeout
                         - connection_error
                         - invalid_response
+                        - response_too_large
                         - empty_response
                         - upstream_error
                         - configuration_changed
@@ -25647,7 +25651,7 @@ paths:
                         application/json:
                             schema:
                                 $ref: '#/components/schemas/EmptyObject'
-                    description: Remove a group preserving conversations, or trash a project and its conversations
+                    description: Ungroup conversations when deleting a group, or move them to Trash when deleting a project
                 "400":
                     content:
                         application/json:
@@ -25666,7 +25670,7 @@ paths:
                             schema:
                                 $ref: '#/components/schemas/ErrorResponse'
                     description: Name, membership, scope version or task conflict
-            summary: Remove a group preserving conversations, or trash a project and its conversations
+            summary: Ungroup conversations when deleting a group, or move them to Trash when deleting a project
             tags:
                 - ConversationGroups
         get:
@@ -25898,6 +25902,12 @@ paths:
     /api/core/conversation-organizer-runs:
         post:
             operationId: startConversationOrganizer
+            parameters:
+                - in: query
+                  name: is_task_conv
+                  required: false
+                  schema:
+                    type: boolean
             responses:
                 "202":
                     content:
@@ -26162,6 +26172,12 @@ paths:
     /api/core/conversation-organizer-runs:latest:
         get:
             operationId: getLatestConversationOrganizer
+            parameters:
+                - in: query
+                  name: is_task_conv
+                  required: false
+                  schema:
+                    type: boolean
             responses:
                 "200":
                     content:

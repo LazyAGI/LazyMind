@@ -11,11 +11,24 @@ WRITING_INSTRUCTIONS = (
     'the whole-paper budget across them; do not replace an explicit user target with a default. Do not '
     'impose a hard length limit when no target is provided. For Chinese, count Chinese characters plus '
     'English words; for English, count words. The target tolerance is ±10%.\n'
-    "Within the authorized writing or editing scope, use the discipline's customary academic style. "
-    'Avoid boilerplate, repetition and mechanical paragraph patterns. If bilingual abstracts are '
-    'requested, use natural language in both versions and keep objectives, methods, numerical values and '
-    'conclusions consistent. Do not add bilingual abstracts on your own or use them to justify '
-    'out-of-scope edits.\n'
+    'Within the authorized writing or editing scope, write in the authentic scholarly voice of a top-tier '
+    'journal/conference paper (e.g., Nature, CHI, ACL) or graduate thesis, adapting depth to paper type and length. '
+    'Use crisp, direct sentences (avoid 100+ character nested-clause chains), open directly with the concrete '
+    'problem rather than macro slogans, and transition through substantive implications rather than mechanical '
+    'tour-guide trailers ("below we turn to..."). In literature discussions, use claim-first synthesis with '
+    'clustered citations—naming specific authors only for key anchor or contrasting studies and weighting detail '
+    'by relevance to this paper rather than author-by-author stringing or recapping F2 verbatim. Keep internal '
+    'workflow IDs (q1/r1/fig1), raw code column names (e.g., time_diff_min) and unrequested raw implementation '
+    'scripts out of reader-facing prose and main tables, using natural scientific variable names and compact '
+    'equations instead. Avoid survey-report material commentary ("the existing materials mainly cover...", '
+    '"these sources provide a basis/reference for...") and repetitive defensive AI hedging ("these sources do '
+    'not directly come from...", "cannot directly prove..."). Preserve necessary evidence boundaries through '
+    'precise academic calibration: when introducing prior work, first state its findings and analytical relation '
+    'to the theme, then note local limits succinctly at the corresponding conclusion, and consolidate broader '
+    'methodological/evidence limits once in a constructive Limitations subsection rather than repeating identical '
+    'caveats across sections. If bilingual abstracts are requested, use natural language in both versions and '
+    'keep objectives, methods, numerical values and conclusions consistent. Do not add bilingual abstracts on '
+    'your own or use them to justify out-of-scope edits.\n'
     "Write from the study authors' perspective, using an independent academic narrative and scientific "
     'study and dataset labels. Preserve the supplied contribution grouping.\n'
     'Use one H1 and at least one H2, without skipping heading levels. Use only the supplied charts; do '
@@ -25,9 +38,17 @@ WRITING_INSTRUCTIONS = (
 )
 
 PAPER_OUTLINE_INSTRUCTIONS = (
-    '\nPlan an Abstract before the Introduction and a Conclusion after the Discussion, each a single '
-    'paragraph. For English papers, allocate about 150–250 words to the Abstract and 100–200 to the '
-    'Conclusion, adjusted to venue requirements. Give methods and results the main share of the paper.'
+    '\nPlan an argument-driven outline matching top-tier journal/conference or graduate-thesis conventions: for '
+    'each section state its central claim, informative claim-led or question-led subheadings and evidence anchors '
+    'rather than a material-inventory checklist, and tailor Literature Review / Related Work around 2–4 '
+    'claim-first comparative axes that directly motivate this paper\'s hypotheses and design (not a verbatim '
+    'compression of F2 or paper-by-paper summaries). Plan a compact single-paragraph Abstract (4–6 crisp '
+    'sentences) before the Introduction and a compact 1–2 paragraph Conclusion (4–6 sentences) after Discussion '
+    '(about 150–220 words Abstract and 100–160 Conclusion for English papers, or about 250–380 characters Abstract '
+    'and 200–350 Conclusion for Chinese papers, adjusted to venue and task). Give literature synthesis, methods, '
+    'results and discussion the main share of the paper, keep raw implementation scripts and internal IDs out of '
+    'main prose, and consolidate study scope and limitations into one dedicated Limitations subsection instead of '
+    'repeating disclaimer instructions under every heading.'
 )
 
 MATERIAL_USAGE_INSTRUCTIONS = (
@@ -214,8 +235,12 @@ DRAFT_MODE_INSTRUCTIONS = (
     'Do not fabricate experiments or statements about ethics approval or conflicts of interest to fill the structure. '
     'Keep the final outline and body headings consistent in name and order. When an outline is supplied, '
     'preserve its confirmed structure. '
-    'Keep the Abstract and Conclusion as one compact paragraph each. For English papers, aim for '
-    '150–250 words in the Abstract and 100–200 in the Conclusion, adjusted to venue requirements.'
+    'Keep the Abstract as one compact paragraph of 4–6 crisp sentences and the Conclusion as 1–2 brief paragraphs '
+    'of 4–6 crisp sentences (about 150–220 words Abstract and 100–160 Conclusion for English papers; about '
+    '250–380 characters Abstract and 200–350 Conclusion for Chinese papers, adjusted to venue requirements). '
+    'State provenance or simulation status plainly once where first introduced, keep internal IDs, raw column '
+    'names and unrequested code dumps out of main prose, and consolidate broader limitations once in a '
+    'constructive Limitations subsection rather than repeating disclaimers in every section.'
 
 )
 
@@ -249,7 +274,9 @@ REVIEW_REVISION_INSTRUCTIONS = MODIFICATION_LOCATION_INSTRUCTIONS + (
     'existing neighbor and create the section without rewriting unaffected text. Never invent an '
     'existing heading reference. quote is evidence, not the entire editing scope. '
     'For issues requiring materials or experiments, record outstanding research in the review report. '
-    'Apply evidence-supported manuscript changes in ordinary academic prose. External work remains '
+    'Apply evidence-supported manuscript changes in ordinary, authoritative academic prose: when tightening '
+    'claims for evidence boundaries, refine the subject, conditions or verb strength rather than bolting on '
+    'repetitive negative disclaimers. External work remains '
     'pending even after a text edit. If no textual action is executable, omit that operation and '
     'continue other selected issues. Never modify unselected issues. Do not present unrelated edits or '
     'an editing plan as resolution.\n'

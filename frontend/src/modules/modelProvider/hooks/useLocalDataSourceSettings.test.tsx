@@ -54,14 +54,14 @@ describe("useLocalDataSourceSettings", () => {
     await waitFor(() => expect(result.current.loading).toBe(false));
     expect(result.current.canCreateLocalSource).toBe(true);
     expect(mocks.listSources).toHaveBeenCalledTimes(1);
-    expect(mocks.listBindingChatSettings).toHaveBeenCalledTimes(1);
+    expect(mocks.listBindingChatSettings).not.toHaveBeenCalled();
 
     mocks.ragAvailability = "ready";
     rerender();
 
     await waitFor(() => expect(mocks.listSources).toHaveBeenCalledTimes(1));
     await waitFor(() =>
-      expect(mocks.listBindingChatSettings).toHaveBeenCalledTimes(1),
+      expect(mocks.listBindingChatSettings).not.toHaveBeenCalled(),
     );
     expect(result.current.canCreateLocalSource).toBe(true);
   });

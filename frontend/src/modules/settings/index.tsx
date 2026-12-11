@@ -7,6 +7,7 @@ import {
   ApartmentOutlined,
   BellOutlined,
   ArrowLeftOutlined,
+  ArrowUpOutlined,
   CheckCircleFilled,
   ClockCircleOutlined,
   CloudOutlined,
@@ -54,6 +55,7 @@ import { setDeveloperModeActive } from "@/utils/developerMode";
 import { setSensitiveWordFilterEnabled } from "@/utils/sensitiveWordFilter";
 import { setPerformanceStatsEnabled as cachePerformanceStatsEnabled } from "@/utils/performanceStatsPreference";
 import MemoryCapabilitySettings, { MemoryCapabilityOverview } from "./MemoryCapabilitySettings";
+import { useOverviewHighlight } from "./useOverviewHighlight";
 import { useMemoryCapabilities } from "./useMemoryCapabilities";
 import { SettingsOverviewCard, SettingsOverviewRow } from "./SettingsOverviewCard";
 import { SettingsOverviewModuleRows } from "./SettingsOverviewModules";
@@ -62,6 +64,7 @@ import CloudUsageSettings from "./CloudUsageSettings";
 import KnowledgeDataSettings from "./KnowledgeDataSettings";
 import KnowledgeToolSettings, { isKnowledgeToolView } from "./KnowledgeToolSettings";
 import QuickModelSettings from "./QuickModelSettings";
+import ModelSharingSettings from "./ModelSharingSettings";
 import RecoverySettings from "./RecoverySettings";
 import DesktopUpdateSettings from "./DesktopUpdateSettings";
 import VocabularySettings from "@/modules/vocabulary/VocabularySettings";
@@ -75,6 +78,7 @@ import {
   settingsModelTarget,
   settingsReturnTo,
   settingsRouteParams,
+  settingsSupplierModelTypes,
 } from "./settingsRouteContext";
 import { isSettingsSectionVisible } from "./settingsSectionVisibility";
 import {
@@ -303,8 +307,13 @@ function SettingsPageContent() {
   const modelProviderTarget = searchParams.get("provider_id") || undefined;
   const returnTo = settingsReturnTo(searchParams.get("return_to"));
   const taskView = candidate !== "defaults" && searchParams.get("view") === "tasks" ? "tasks" : "conversation";
-  const organizationView = searchParams.get("view") === "groups" ? "groups" : "users";
-  const setOrganizationView = (view: "users" | "groups") => setSearchParams(
+  const organizationTabs = [
+    { view: "users", label: t("admin.userManagement") },
+    { view: "groups", label: t("admin.groupManagement") },
+    { view: "sharing", label: t("settingsPage.organization.sharingTab") },
+  ] as const;
+  const organizationView = organizationTabs.find(({ view }) => view === searchParams.get("view"))?.view ?? "users";
+  const setOrganizationView = (view: typeof organizationView) => setSearchParams(
     settingsRouteParams(searchParams, { section: "organization", view }),
   );
   const [mcpRefreshToken, setMcpRefreshToken] = useState(0);
@@ -368,6 +377,7 @@ function SettingsPageContent() {
 	  return () => window.removeEventListener(LAZYMIND_CLOUD_SESSION_CHANGED_EVENT, handleCloudSessionChanged);
 	}, [refreshCloudVisibility]);
   useEffect(() => { headingRef.current?.focus(); }, [section]);
+  const overviewContent = useOverviewHighlight(!loading && !loadError);
 
   const filteredGroups = useMemo(() => {
     const query = keyword.trim().toLowerCase();
@@ -493,6 +503,11 @@ function SettingsPageContent() {
   );
 
   const renderDashboard = () => {
+    const open = (params: Record<string, string>, target?: string) => {
+      const next = settingsRouteParams(searchParams, params);
+      if (params.provider_id) next.set("provider_id", params.provider_id);
+      setSearchParams(next, target ? { state: { overviewModule: target } } : undefined);
+    };
     const sections = overview?.sections || [];
     const get = (id: string) => sections.find((item) => item.id === id) || sectionFallback(id as SectionID, t);
     const models = sections.find((item) => item.id === "models");
@@ -506,21 +521,17 @@ function SettingsPageContent() {
           : t("settingsPage.overview.modelServicesDesc"),
         rows: <OverviewModelServiceRows
           section={models}
-          onConfigure={(providerId) => {
-            const params = settingsRouteParams(searchParams, { section: "models", view: "providers" });
-            if (providerId) params.set("provider_id", providerId);
-            setSearchParams(params);
-          }}
-          onConfigureService={(service, item) => setSearchParams(settingsRouteParams(searchParams, {
-            section: "model_defaults", service, editor: "service", item,
-          }))}
+          onConfigure={(providerId) => providerId
+            ? open({ section: "models", view: "providers", provider_id: providerId })
+            : selectSection("models")}
+          onConfigureService={(service, item) => open({ section: "model_defaults", service, editor: "service", item })}
         />,
       },
       model_defaults: {
         description: t("settingsPage.overview.modelsDesc"),
         rows: [
           <QuickModelSettings canConfigureEmbedding={isAdmin} key="quick-models" onSaved={syncOverview} />,
-          dashboardRow(t("settingsPage.controls.documentParsing.title"), t("settingsPage.overview.documentParsingDesc"), <Button className="settings-dashboard-quick-action" size="small" onClick={() => setSearchParams(settingsRouteParams(searchParams, { section: "model_defaults", service: "parsing" }))}>{t("settingsPage.quickConfig")}</Button>),
+          dashboardRow(t("settingsPage.controls.documentParsing.title"), t("settingsPage.overview.documentParsingDesc"), <Button className="settings-dashboard-quick-action" size="small" onClick={() => open({ section: "model_defaults", service: "parsing" })}>{t("settingsPage.quickConfig")}</Button>),
         ],
       },
       tasks: {
@@ -534,7 +545,7 @@ function SettingsPageContent() {
       knowledge: {
         description: t("settingsPage.overview.knowledgeDesc"),
         rows: <OverviewKnowledgeRows documentDirectoriesEnabled={overview?.controls.document_directories_enabled}
-          onConfigure={(group) => setSearchParams(settingsRouteParams(searchParams, { section: "knowledge", group }))} />,
+          onConfigure={(group) => open({ section: "knowledge", group }, `knowledge:${group}`)} />,
       },
       memory: {
         description: t("settingsPage.overview.memoryDesc"),
@@ -551,8 +562,8 @@ function SettingsPageContent() {
       system_tools: {
         description: t("settingsPage.overview.systemToolsDesc"),
         rows: [
-          dashboardRow(t("settingsPage.overview.builtinTools"), t("settingsPage.overview.builtinToolsDesc"), <Button className="settings-dashboard-quick-action" size="small" onClick={() => selectSection("system_tools")}>{t("settingsPage.manageTools")}</Button>),
-          dashboardRow(t("settingsPage.overview.localDeps"), t("settingsPage.overview.localDepsDesc"), <Button className="settings-dashboard-quick-action" size="small" onClick={() => selectSection("system_tools")}>{hasLocalDependencies ? t("settingsPage.checkDeps") : t("settingsPage.cloudHosted")}</Button>),
+          dashboardRow(t("settingsPage.overview.builtinTools"), t("settingsPage.overview.builtinToolsDesc"), <Button className="settings-dashboard-quick-action" size="small" onClick={() => open({ section: "system_tools" }, hasLocalDependencies ? "builtin-tools" : undefined)}>{t("settingsPage.manageTools")}</Button>),
+          dashboardRow(t("settingsPage.overview.localDeps"), t("settingsPage.overview.localDepsDesc"), <Button className="settings-dashboard-quick-action" size="small" onClick={() => open({ section: "system_tools" }, hasLocalDependencies ? "dependencies" : undefined)}>{hasLocalDependencies ? t("settingsPage.checkDeps") : t("settingsPage.cloudHosted")}</Button>),
         ],
       },
       mcp: {
@@ -578,8 +589,7 @@ function SettingsPageContent() {
       notifications: { description: t("notifications.subtitle"), rows: <SettingsOverviewModuleRows section="notifications" /> },
       organization: {
         description: t("settingsPage.organization.description"),
-        rows: (["users", "groups"] as const).map(view => {
-          const title = t(view === "users" ? "admin.userManagement" : "admin.groupManagement");
+        rows: organizationTabs.map(({ view, label: title }) => {
           return <SettingsOverviewRow key={view} title={title} control={
             <Button className="settings-dashboard-quick-action" size="small" onClick={() => setOrganizationView(view)}
               aria-label={t("settingsPage.goToDetailAria", { title })}>{t("settingsPage.view")}</Button>
@@ -600,7 +610,7 @@ function SettingsPageContent() {
         description: t("settingsPage.overview.diagnosticsDesc"),
         rows: [
           dashboardRow(t("settingsPage.checkAll"), t("settingsPage.overview.checkAllDesc"), <Button className="settings-dashboard-quick-action" size="small" loading={checking} onClick={() => { selectSection("diagnostics"); void handleCheckAll(); }}>{t("settingsPage.check")}</Button>),
-          dashboardRow(t("settingsPage.overview.recentResults"), checks ? t("settingsPage.overview.recentResultsReady", { count: checks.length }) : t("settingsPage.overview.recentResultsEmpty"), <Button className="settings-dashboard-quick-action" size="small" onClick={() => selectSection("diagnostics")}>{t("settingsPage.viewResults")}</Button>),
+          dashboardRow(t("settingsPage.overview.recentResults"), checks ? t("settingsPage.overview.recentResultsReady", { count: checks.length }) : t("settingsPage.overview.recentResultsEmpty"), <Button className="settings-dashboard-quick-action" size="small" onClick={() => open({ section: "diagnostics" }, checks ? "results" : undefined)}>{t("settingsPage.viewResults")}</Button>),
         ],
       },
       developer: {
@@ -755,6 +765,7 @@ function SettingsPageContent() {
         <span>{t("settingsPage.diagnostics.notice")}</span>
         <em>{t("settingsPage.diagnostics.lastChecked", { time: lastCheckedLabel })}</em>
       </div>
+      {checks && <CheckResults checks={checks} onLocate={selectSection} />}
       <section className="settings-diagnostics-section" aria-label={t("settingsPage.diagnostics.connectionStatus")}>
         <h2>{t("settingsPage.diagnostics.connectionStatus")}</h2>
         <div className="settings-diagnostics-list">
@@ -775,40 +786,45 @@ function SettingsPageContent() {
       content = <>
         {integratedHeader(t("settingsPage.organization.title"), t("settingsPage.organization.description"))}
         <nav className="settings-organization-tabs" aria-label={t("settingsPage.organization.tabsAria")}>
-          <button
-            className={organizationView === "users" ? "is-active" : ""}
-            type="button"
-            role="tab"
-            aria-selected={organizationView === "users"}
-            onClick={() => setOrganizationView("users")}
-          >
-            {t("admin.userManagement")}
-          </button>
-          <button
-            className={organizationView === "groups" ? "is-active" : ""}
-            type="button"
-            role="tab"
-            aria-selected={organizationView === "groups"}
-            onClick={() => setOrganizationView("groups")}
-          >
-            {t("admin.groupManagement")}
-          </button>
+          {organizationTabs.map(({ view, label }) => (
+            <button
+              key={view}
+              className={organizationView === view ? "is-active" : ""}
+              type="button"
+              role="tab"
+              aria-selected={organizationView === view}
+              onClick={() => setOrganizationView(view)}
+            >
+              {label}
+            </button>
+          ))}
         </nav>
         {integratedSurface(
-          organizationView === "users" ? <UserManagement /> : <GroupManagement embedded />,
+          organizationView === "sharing" ? <ModelSharingSettings />
+            : organizationView === "groups" ? <GroupManagement embedded /> : <UserManagement />,
           "is-organization",
         )}
       </>;
     } else if (section === "models") {
       content = <>
         <h1 className="settings-model-services-heading" ref={headingRef} tabIndex={-1}>{t("settingsPage.sections.models")}</h1>
-        {integratedSurface(<ModelProvidersPage onConfigurationChanged={syncOverview} highlightProviderId={modelProviderTarget} />, "is-models")}
+        {integratedSurface(<ModelProvidersPage
+          onConfigurationChanged={syncOverview}
+          highlightProviderId={modelProviderTarget}
+          highlightModelTypes={settingsSupplierModelTypes(searchParams.get("supplier_capability"))}
+        />, "is-models")}
       </>;
     } else if (section === "model_defaults") {
       content = <div className="provider-workspace model-defaults-workspace">
         <header className="provider-workspace-topbar">
           <h1 ref={headingRef} tabIndex={-1}>{t("settingsPage.sections.defaultModels")}</h1>
-          <Button onClick={() => selectSection("models")}>{t("modelProvider.defaults.addModels")}</Button>
+          <Button
+            icon={<ArrowUpOutlined rotate={45} aria-hidden="true" />}
+            iconPosition="end"
+            onClick={() => selectSection("models")}
+          >
+            {t("modelProvider.defaults.addModels")}
+          </Button>
         </header>
         {integratedSurface(<DefaultServicesPage
           onModelSelectionChanged={syncOverview}
@@ -829,7 +845,11 @@ function SettingsPageContent() {
             section: "model_defaults",
             service: service === "cloudParsing" ? "parsing" : "search",
           }))}
-          onConfigureProviders={() => selectSection("models")}
+          onConfigureProviders={(capability) => setSearchParams(settingsRouteParams(searchParams, {
+            section: "models",
+            view: "providers",
+            ...(settingsSupplierModelTypes(capability) ? { supplier_capability: capability } : {}),
+          }))}
         />, "is-default-models")}
       </div>;
     } else if (section === "tasks") {
@@ -1112,7 +1132,7 @@ function SettingsPageContent() {
       </div>
     </aside>
     <section className="settings-reference-content" aria-busy={loading}>
-      <div className="settings-reference-scroll">
+      <div className="settings-reference-scroll" {...overviewContent}>
         {loading ? (
           <div className="settings-reference-loading"><Skeleton active paragraph={{ rows: 12 }} /></div>
         ) : loadError ? (
@@ -1135,7 +1155,7 @@ function CheckResults({ checks, onLocate }: { checks: SettingsCheckResult[]; onL
   const { t } = useTranslation();
   return (
     <section className="settings-check-results" role="status" aria-live="polite">
-      <h2>{t("settingsPage.lastCheck")}</h2>
+      <h2 data-overview-anchor="results">{t("settingsPage.lastCheck")}</h2>
       {checks.map((result) => (
         <div className="settings-check-result" key={result.id}>
           <span>{result.status === "attention" ? <WarningFilled /> : <CheckCircleFilled />}</span>

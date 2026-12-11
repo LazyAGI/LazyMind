@@ -962,8 +962,7 @@ def test_publication_defects_reach_review_instead_of_blocking_entry(example, mon
     assert '## 检查范围与限制' not in output['document']
 
 
-@pytest.mark.parametrize('field', ['evidence', 'analysis', 'experiment', 'data', 'result_meta',
-                                   'writing_materials', 'constraints'])
+@pytest.mark.parametrize('field', ['evidence', 'analysis', 'experiment', 'constraints', 'outline', 'code_files'])
 def test_review_rejects_unrelated_workflow_inputs(field):
     with pytest.raises(ValueError, match='未知字段'):
         api.contracts.validate_input('peer_review', {'topic': 'T', 'manuscript': '# Paper', field: {}})

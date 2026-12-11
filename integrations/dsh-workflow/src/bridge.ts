@@ -21,6 +21,11 @@ export interface ChatEvent {
 }
 
 export class DshBridge extends HostBridge {
+  async conversationAccessRevision(signal: AbortSignal): Promise<string> {
+    const { revision } = await this.request<{ revision: string }>('/conversation', signal)
+    if (typeof revision !== 'string') throw new Error('Missing conversation access policy')
+    return revision
+  }
   claimChat(status: {ready: boolean; unavailable_reason?: string}, signal: AbortSignal) {
     return this.request<{run: ChatRun | null}>('/chat/claim', signal, status)
   }

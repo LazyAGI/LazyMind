@@ -300,6 +300,8 @@ func TestPaperHostSourceRegistrationKeepsPinnedBindingCompatibility(t *testing.T
 		allowed             bool
 	}{
 		{"current registration", string(builtin), "paper_import_sources", true},
+		{"previous registration", previousBinding, "paper_import_sources", true},
+		{"previous binding lacks section checkpoint", previousBinding, "paper_save_section", false},
 		{"legacy preparation", legacyBinding, "paper_prepare_inputs", true},
 		{"legacy cannot add registration", legacyBinding, "paper_import_sources", false},
 	} {

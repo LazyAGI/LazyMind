@@ -3,6 +3,7 @@
 EOT 1.0 follows https://www.w3.org/submissions/EOT/ . Only the font resources,
 presentation font list, relationships and content types are changed here.
 """
+import hashlib
 import io
 import posixpath
 import struct
@@ -34,8 +35,7 @@ def eot_data(record, text=None):
     raw = font_bytes(record)
     if text is not None:
         from fontTools import subset
-        # Validation regenerates this subset. Preserve the source timestamp so
-        # crossing a second cannot change the bytes or checksum adjustment.
+        # Preserve the source timestamp for reproducible embedded subsets.
         with TTFont(io.BytesIO(raw), recalcTimestamp=False) as font:
             if not font['OS/2'].fsType & 256:
                 options = subset.Options()
@@ -102,9 +102,11 @@ def embed_font_records(data, family, records):
         variants.setdefault(variant, record)
     ids = {r.get('Id') for r in relationships}
     report = []
+    expected_digests = {}
     for variant, record in variants.items():
         part = f'ppt/fonts/lazymind-{record["id"]}.fntdata'
         payload = eot_data(record, text)
+        expected_digests[variant] = hashlib.sha256(payload).digest()
         data[part] = payload
         relation = next((r for r in relationships if r.get('Type') == R + '/font'
                          and r.get('TargetMode') != 'External'
@@ -133,10 +135,10 @@ def embed_font_records(data, family, records):
     data['[Content_Types].xml'] = _dump(content_types)
     # Check the serialized relationships, not merely the number of attempted writes.
     rels = {r.get('Id'): r for r in _xml(data['ppt/_rels/presentation.xml.rels'])}
-    for variant, record in variants.items():
+    for variant, expected_digest in expected_digests.items():
         rid = entry.find(f'{{{P}}}{variant}').get(f'{{{R}}}id')
         target = posixpath.normpath(posixpath.join('ppt', rels[rid].get('Target')))
-        if data.get(target) != eot_data(record, text):
+        if target not in data or hashlib.sha256(data[target]).digest() != expected_digest:
             raise ValueError('Embedded font validation failed')
     return report
 

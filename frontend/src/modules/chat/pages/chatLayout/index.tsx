@@ -71,6 +71,7 @@ import ArtifactPreview from "@/modules/chat/components/ArtifactPreview";
 import { ArtifactPreviewContext, useArtifactPreviewController } from "@/modules/chat/components/ArtifactPreview/context";
 import ArtifactPanel from "@/modules/chat/components/ArtifactPanel";
 import TaskCenter from "@/modules/chat/components/TaskCenter";
+import { useTaskRunScope } from "@/modules/chat/components/TaskCenter/useTaskRunScope";
 import { taskCenterDisplayCount } from "@/modules/chat/components/TaskCenter/taskTimeline";
 import { useTaskCenterStore } from "@/modules/chat/store/taskCenter";
 import type { SubAgentTask } from "@/modules/chat/store/taskCenter";
@@ -413,7 +414,10 @@ const ChatLayout: FC<IChatLayoutProps> = (props) => {
       workflowUI.tab_visibility_ready_material,
       { steps: workflowSession?.steps, projection: workflowSession?.projection },
       workflowUI.hide_skipped_steps,
-    ).length;
+    ).filter(tab => {
+      const stepIds = tab.status_step_ids?.length ? tab.status_step_ids : [tab.step_id ?? tab.id];
+      return stepIds.some(id => !workflowUI.task_presentation?.hidden_steps?.includes(id));
+    }).length;
     return count > 0 ? count : undefined;
   }, [workflowSession?.slots, workflowSession?.steps, workflowSession?.status, workflowSession?.projection, workflowUI]);
   const hasWorkflowSession = workflowSession !== null;
@@ -425,40 +429,16 @@ const ChatLayout: FC<IChatLayoutProps> = (props) => {
   );
   const chatEnabled = canChat && !workflowDefinitionChanged && !isRestoringConversation && !savingForkThinkingDepthFor.includes(sessionId);
 
-  // When the user changes KB selection during an active workflow session, persist it on the
-  // conversation so analyze_subject KB prefetch inherits filters.kb_id.
-  const kbSyncInitializedRef = useRef(false);
-  useEffect(() => {
-    kbSyncInitializedRef.current = false;
-  }, [sessionId]);
-  useEffect(() => {
-    if (!sessionId || sessionId.startsWith('temp_')) {
-      return;
-    }
-    if (!kbSyncInitializedRef.current) {
-      kbSyncInitializedRef.current = true;
-      return;
-    }
+  const changeWorkflowKnowledgeSelection = (nextConfig: ChatConfig) => {
+    setChatConfig(nextConfig);
+    if (!sessionId || sessionId.startsWith("temp_")) return;
     const session = useWorkflowStore.getState().sessionByConversation[sessionId];
-    if (!session?.session_id) {
-      return;
+    if (session?.session_id && (session.status === "active" || session.status === "waiting")) {
+      void useWorkflowStore.getState().syncSessionSearchConfig(
+        sessionId, session.session_id, buildWorkflowSearchConfig(nextConfig),
+      );
     }
-    if (session.status !== 'active' && session.status !== 'waiting') {
-      return;
-    }
-    const searchConfig = buildWorkflowSearchConfig(chatConfig);
-    void useWorkflowStore.getState().syncSessionSearchConfig(
-      sessionId,
-      session.session_id,
-      searchConfig,
-    );
-  }, [
-    sessionId,
-    hasWorkflowSession,
-    chatConfig?.knowledgeBaseId,
-    chatConfig?.creators,
-    chatConfig?.tags,
-  ]);
+  };
 
   const tasks = useTaskCenterStore((s) =>
     sessionId ? s.tasksByConversation[sessionId] ?? EMPTY_TASKS : EMPTY_TASKS,
@@ -473,18 +453,10 @@ const ChatLayout: FC<IChatLayoutProps> = (props) => {
   // suitable for the ordinary conversation file list.
   const hasConversationWorkflow = hasWorkflowSession || hasDismissedWorkflow ||
     tasks.some((task) => task.agent_type === "workflow_step");
+  const { runTasks, runSteps } = useTaskRunScope(sessionId, tasks, workflowSession, workflowSession?.steps);
   const taskDisplayCount = useMemo(
-    () => {
-      const count = taskCenterDisplayCount(tasks, workflowSession?.steps, developerModeActive, workflowMilestoneCount);
-      return !developerModeActive && workflowUI?.task_presentation?.grouped ? Math.min(count, 1) : count;
-    },
-    [
-      developerModeActive,
-      tasks,
-      workflowMilestoneCount,
-      workflowSession?.steps,
-      workflowUI?.task_presentation?.grouped,
-    ],
+    () => taskCenterDisplayCount(developerModeActive ? tasks : runTasks, runSteps, developerModeActive, workflowMilestoneCount, workflowUI?.task_presentation?.hidden_steps),
+    [developerModeActive, tasks, runTasks, runSteps, workflowMilestoneCount, workflowUI?.task_presentation?.hidden_steps],
   );
   const hasActiveSideChat = Boolean(sessionId && sideChats[sessionId]);
   const overviewIsTask = isTaskConversation || hasConversationWorkflow;
@@ -1103,6 +1075,7 @@ const ChatLayout: FC<IChatLayoutProps> = (props) => {
         className={expandedRailTab === "chat" ? "active" : ""} onClick={() => setExpandedRailTab("chat")}>
         {railDisplay?.status === "running" ? <LoadingOutlined aria-label={railStatus} /> : <MessageOutlined aria-hidden />}
         <span>{t("chat.workflowRailConversation")}</span>
+        {railDisplay?.status === "waiting_input" && <span className="expanded-rail-tabs__count">{t("chat.workflowReplyNeeded")}</span>}
       </button>
       <button type="button" data-drag-handle role="tab" aria-selected={expandedRailTab === "tasks"} aria-controls="workflow-task-content"
         className={expandedRailTab === "tasks" ? "active" : ""} onClick={openTaskPanel}>
@@ -1213,7 +1186,7 @@ const ChatLayout: FC<IChatLayoutProps> = (props) => {
             onIntentChange={setConversationIntent}
             setIsChatContent={setIsChatContent}
             chatConfig={chatConfig}
-            setChatConfig={setChatConfig}
+            setChatConfig={changeWorkflowKnowledgeSelection}
             setChatConfigFn={setChatConfigFn}
             onConversationSettingsChange={(settings) => {
               if (!sessionId) {

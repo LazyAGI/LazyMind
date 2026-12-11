@@ -48,6 +48,7 @@ const mocks = vi.hoisted(() => ({
   workflowSessions: {} as Record<string, any>,
   workflowUIs: {} as Record<string, WorkflowUI>,
   fetchWorkflowUI: vi.fn(),
+  syncSessionSearchConfig: vi.fn(),
   refreshConversationExecution: vi.fn(),
   subscribeConvEvents: vi.fn(),
   unsubscribeConvEvents: vi.fn(),
@@ -258,10 +259,10 @@ vi.mock("@/modules/chat/store/workflowPanel", () => {
     focusedTabByConversation: {},
     focusedSortOrderByConversation: {},
     fetchWorkflowUI: mocks.fetchWorkflowUI,
-    syncSessionSearchConfig: vi.fn(),
+    syncSessionSearchConfig: mocks.syncSessionSearchConfig,
   };
   return {
-    buildWorkflowSearchConfig: () => ({}),
+    buildWorkflowSearchConfig: (config: unknown) => config,
     filterWorkflowTabs: (tabs: unknown[]) => tabs,
     draftStore: { flushAllDrafts: vi.fn() },
     useWorkflowStore: Object.assign(
@@ -325,6 +326,27 @@ describe("ChatLayout conversation loading", () => {
     mocks.getConversationHistory.mockImplementation(({ name }: { name: string }) =>
       Promise.resolve({ data: { history: [{ conversation: name }] } }),
     );
+  });
+
+  it("opens a stopped workflow without persisting its restored knowledge selection", async () => {
+    mocks.workflowSessions.source = {
+      session_id: "workflow-session", status: "waiting", phase: "interrupted",
+      runtime_error_code: "WORKFLOW_STOPPED", steps: [], slots: [],
+    };
+    mocks.getConversationDetail.mockResolvedValue({ data: { conversation: {
+      conversation_id: "source", search_config: { dataset_list: [{ id: "saved" }] },
+    } } });
+    const props = { conversationId: "source", setIsChatContent: vi.fn(), setChatConfigFn: vi.fn(), canChat: true };
+    const { rerender } = render(<ChatLayout {...props} initchatConfig={{}} />);
+    await waitFor(() => expect(mocks.latestChatContainerProps.chatConfig.knowledgeBaseId).toEqual(["saved"]));
+    rerender(<ChatLayout {...props} initchatConfig={{ knowledgeBaseId: ["saved"] }} />);
+    expect(mocks.syncSessionSearchConfig).not.toHaveBeenCalled();
+
+    act(() => mocks.latestChatContainerProps.setChatConfig({ knowledgeBaseId: ["selected"] }));
+    expect(mocks.syncSessionSearchConfig).toHaveBeenCalledOnce();
+    expect(mocks.syncSessionSearchConfig).toHaveBeenCalledWith("source", "workflow-session", {
+      knowledgeBaseId: ["selected"],
+    });
   });
 
   it("does not reset a newly mounted chat before it receives a real id", () => {
@@ -1213,11 +1235,11 @@ describe("ChatLayout conversation loading", () => {
     mocks.workflowUIs['smoke:zh-CN'] = { tabs: [] };
     const view = render(<ChatLayout {...sidebarProps} />);
     await waitFor(() => expect(mocks.fetchWorkflowUI).toHaveBeenLastCalledWith('smoke', 'v1'));
-    expect(mocks.taskCenterDisplayCount).toHaveBeenLastCalledWith([], [], false, 2);
+    expect(mocks.taskCenterDisplayCount).toHaveBeenLastCalledWith([], [], false, 2, undefined);
     mocks.workflowSessions.source = { ...mocks.workflowSessions.source, session_id: 'run-2', pinned_revision_id: 'v2' };
     view.rerender(<ChatLayout {...sidebarProps} />);
     await waitFor(() => expect(mocks.fetchWorkflowUI).toHaveBeenLastCalledWith('smoke', 'v2'));
-    expect(mocks.taskCenterDisplayCount).toHaveBeenLastCalledWith([], [], false, 3);
+    expect(mocks.taskCenterDisplayCount).toHaveBeenLastCalledWith([], [], false, 3, undefined);
   });
 
   async function openOverview() {
@@ -1272,6 +1294,55 @@ describe("ChatLayout conversation loading", () => {
     rerender(<ChatLayout {...sidebarProps} />);
     expect(screen.getByRole("button", { name: "chat.sidebar.open" })).toBeInTheDocument();
     expect(screen.queryByTestId("task-center")).not.toBeInTheDocument();
+  });
+
+  it("shows the subtask total on the tab when the workflow groups its execution records", async () => {
+    mocks.workflowSessions.source = { session_id: 'wf-1', workflow_id: 'smoke', status: 'active', steps: [] };
+    mocks.workflowUIs[workflowUICacheKey('smoke', undefined, 'zh-CN')] = { task_presentation: { grouped: true } };
+    mocks.tasksByConversation.source = [1, 2, 3, 4].map(id => ({ task_id: String(id) }));
+    render(<ChatLayout {...sidebarProps} />);
+    await screen.findByTestId('task-center');
+    act(() => window.dispatchEvent(new CustomEvent('lazymind:workflow-panel-expanded', {
+      detail: { conversationId: 'source', expanded: true },
+    })));
+    expect(screen.getByRole('tab', { name: /taskCenter.panelTitle/ })).toHaveTextContent('4');
+  });
+
+  it("excludes hidden workflow stages from the badge while counting visible planned tabs", async () => {
+    const ids = ['prepare', 'analyze', 'report'];
+    mocks.workflowSessions.source = { session_id: 'wf-1', workflow_id: 'smoke', status: 'active', steps: [
+      { id: 's1', session_id: 'wf-1', step_id: 'prepare', task_id: 't1', status: 'succeeded', attempt: 1 },
+    ] };
+    mocks.workflowUIs[workflowUICacheKey('smoke', undefined, 'zh-CN')] = {
+      tabs: ids.map(id => ({ id, label: id, step_id: id, slots: [] })),
+      task_presentation: { grouped: true, hidden_steps: ['prepare'] },
+    };
+    render(<ChatLayout {...sidebarProps} />);
+    await screen.findByTestId('task-center');
+    expect(mocks.taskCenterDisplayCount).toHaveBeenLastCalledWith(
+      [], mocks.workflowSessions.source.steps, false, 2, ['prepare'],
+    );
+  });
+
+  it("replays the subtask pending reply indicator", async () => {
+    const session = (status: "running" | "waiting_input") => ({
+      session_id: "wf-1", status: "active", steps: [],
+      projection: { display: { status, input_step_id: status === "waiting_input" ? "collect_materials" : "" } },
+    });
+    mocks.workflowSessions.source = session('running');
+    const view = render(<ChatLayout {...sidebarProps} />);
+    await screen.findByTestId('task-center');
+    act(() => window.dispatchEvent(new CustomEvent('lazymind:workflow-panel-expanded', { detail: {conversationId: 'source', expanded: true} })));
+    fireEvent.click(screen.getByRole('tab', {name: /taskCenter.panelTitle/}));
+    const chat = () => screen.getByRole('tab', {name: /chat.workflowRailConversation/});
+    expect(chat()).not.toHaveTextContent('chat.workflowReplyNeeded');
+    mocks.workflowSessions.source = session('waiting_input');
+    view.rerender(<ChatLayout {...sidebarProps} />);
+    expect(screen.getByRole('tab', {name: /taskCenter.panelTitle/})).toHaveAttribute('aria-selected', 'true');
+    expect(chat()).toHaveTextContent('chat.workflowReplyNeeded');
+    mocks.workflowSessions.source = session('running');
+    view.rerender(<ChatLayout {...sidebarProps} />);
+    expect(chat()).not.toHaveTextContent('chat.workflowReplyNeeded');
   });
 
   it("preserves the expanded workflow conversation and task views", async () => {

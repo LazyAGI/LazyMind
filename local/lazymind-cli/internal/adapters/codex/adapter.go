@@ -241,21 +241,45 @@ func (a *Adapter) Connect(ctx context.Context) (result agentintegration.Status) 
 	if err = os.MkdirAll(profile, 0700); err != nil {
 		return agentintegration.FailError(agentintegration.Status{Agent: "codex", DisplayName: "Codex"}, err)
 	}
-	bounded, cancel := context.WithTimeout(ctx, 500*time.Millisecond)
-	unlock, err := localfile.LockContext(bounded, filepath.Join(profile, ".lazymind-integration.lock"))
-	cancel()
+	unlock, err := lockCodexIntegration(ctx, profile)
 	if err != nil {
 		return agentintegration.FailError(agentintegration.Status{Agent: "codex", DisplayName: "Codex"}, err)
 	}
 	defer unlock()
 
-	if err := CleanupLegacyControl(); err != nil {
-		return agentintegration.Fail(a.currentStatus(ctx), "clean up legacy Codex control configuration: "+err.Error())
-	}
 	status := a.currentStatus(ctx)
 	operation.Before = a.inspectConfiguration(&status)
-	if status.Enabled == nil || agentintegration.MissingRequirement(status.Requirements) {
+	if status.Enabled == nil || !status.CanConnect {
 		return status
+	}
+	if status.State == agentintegration.Conflict {
+		backup, err := codexplugin.SaveSwitchBackup(profile)
+		if err != nil {
+			return agentintegration.FailError(status, err)
+		}
+		defer backup.Close()
+		defer func() {
+			if result.State == agentintegration.Enabled {
+				return
+			}
+			if err := backup.Restore(a.home); err != nil {
+				result.DiagnosticReason = "rollback_failed"
+				return
+			}
+			// Only these phases establish that native startup completed. A
+			// quit refusal must go back to the user without another quit attempt.
+			started := operation.Stage == "control" || operation.Stage == "verify"
+			if previous := backup.PreviousHome(); started && previous != "" {
+				reload, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+				defer cancel()
+				if err := prepareCodexDesktop(reload, previous); err != nil {
+					result.DiagnosticReason = "rollback_reload_failed"
+				}
+			}
+		}()
+	}
+	if err := CleanupLegacyControl(); err != nil {
+		return agentintegration.Fail(status, "clean up legacy Codex control configuration: "+err.Error())
 	}
 	status.Issue = nil
 
@@ -298,9 +322,12 @@ func (a *Adapter) Connect(ctx context.Context) (result agentintegration.Status) 
 		return agentintegration.FailError(status, err)
 	}
 	// Finish configuration before restarting so Codex loads the replacement only.
-	if _, exists, err := a.getConfig(); err != nil {
+	if config, exists, err := a.getConfig(); err != nil {
 		return agentintegration.FailError(status, err)
 	} else if exists {
+		if !a.recognizesLegacy(config, profile) {
+			return agentintegration.Fail(status, "Preserved an unmanaged Codex MCP entry.")
+		}
 		if _, err := a.run(ctx, "mcp", "remove", serverName); err != nil {
 			_, _ = a.run(ctx, "plugin", "remove", codexplugin.Name+"@"+record.Marketplace, "--json")
 			return agentintegration.Fail(status, "remove legacy MCP entry: "+err.Error())
@@ -342,13 +369,18 @@ func (a *Adapter) Refresh(ctx context.Context) (result agentintegration.Status) 
 		details := a.inspectConfiguration(&result)
 		agentintegration.RecordInspection(a.home, a.self, details, &result)
 	}()
-	status := a.status(ctx)
 	profile, err := codexHome()
 	if err != nil {
-		return agentintegration.Fail(status, err.Error())
+		return agentintegration.FailError(agentintegration.Status{Agent: "codex", DisplayName: "Codex"}, err)
 	}
+	unlock, err := lockCodexIntegration(ctx, profile)
+	if err != nil {
+		return agentintegration.FailError(agentintegration.Status{Agent: "codex", DisplayName: "Codex"}, err)
+	}
+	defer unlock()
+	status := a.status(ctx)
 	record, err := codexplugin.Read()
-	if err != nil || record.Home != a.home || record.Profile != profile {
+	if err != nil || !a.ownsPlugin(record, profile) {
 		return agentintegration.Fail(status, "Refresh requires an existing LazyMind Workflow plugin owned by this installation and Codex profile.")
 	}
 	if enabled, err := codexplugin.Enabled(profile, record.Marketplace); err != nil || !enabled {
@@ -426,33 +458,39 @@ func (a *Adapter) Disconnect(ctx context.Context) (result agentintegration.Statu
 	if err = os.MkdirAll(profile, 0700); err != nil {
 		return agentintegration.FailError(agentintegration.Status{Agent: "codex", DisplayName: "Codex"}, err)
 	}
-	bounded, cancel := context.WithTimeout(ctx, 500*time.Millisecond)
-	unlock, err := localfile.LockContext(bounded, filepath.Join(profile, ".lazymind-integration.lock"))
-	cancel()
+	unlock, err := lockCodexIntegration(ctx, profile)
 	if err != nil {
 		return agentintegration.FailError(agentintegration.Status{Agent: "codex", DisplayName: "Codex"}, err)
 	}
 	defer unlock()
 
-	if err := CleanupLegacyControl(); err != nil {
-		return agentintegration.Fail(a.currentStatus(ctx), "clean up legacy Codex control configuration: "+err.Error())
-	}
 	status := a.currentStatus(ctx)
 	operation.Before = a.inspectConfiguration(&status)
-	if status.Enabled == nil {
+	if status.Enabled == nil || status.Issue != nil && status.Issue.Code == "configuration_unreadable" {
 		return status
+	}
+	record, recordErr := codexplugin.Read()
+	ownPlugin := recordErr == nil && a.ownsPlugin(record, profile)
+	config, exists, err := a.getConfig()
+	if err != nil {
+		return agentintegration.FailError(status, err)
+	}
+	ownLegacy := exists && a.isOwned(config)
+	if !ownPlugin && !ownLegacy {
+		return status
+	}
+	if err := CleanupLegacyControl(); err != nil {
+		return agentintegration.Fail(status, "clean up legacy Codex control configuration: "+err.Error())
 	}
 	status.Issue = nil
 	status.State = agentintegration.Ready
-	if record, err := codexplugin.Read(); err == nil {
+	if ownPlugin {
 		installed, _, err := codexplugin.Registration(profile, record.Marketplace)
 		if err != nil {
 			return agentintegration.FailError(status, err)
 		}
-		if record.Home == a.home {
-			if err := workflowhost.Disable(a.home, record.ConnectorID); err != nil && !errors.Is(err, os.ErrNotExist) {
-				return agentintegration.FailError(status, err)
-			}
+		if err := workflowhost.Disable(a.home, record.ConnectorID); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return agentintegration.FailError(status, err)
 		}
 		if installed {
 			if _, err := a.run(ctx, "plugin", "remove", codexplugin.Name+"@"+record.Marketplace, "--json"); err != nil {
@@ -465,9 +503,9 @@ func (a *Adapter) Disconnect(ctx context.Context) (result agentintegration.Statu
 
 	}
 
-	if _, exists, err := a.getConfig(); err != nil {
+	if config, exists, err := a.getConfig(); err != nil {
 		return agentintegration.FailError(status, err)
-	} else if exists {
+	} else if exists && a.isOwned(config) {
 		if _, err := a.run(ctx, "mcp", "remove", serverName); err != nil {
 			return agentintegration.Fail(status, "remove Codex MCP configuration: "+err.Error())
 		}
@@ -550,15 +588,23 @@ func (a *Adapter) run(ctx context.Context, arguments ...string) (string, error) 
 }
 
 func (a *Adapter) isOwned(config mcpConfig) bool {
-	if reference := config.Transport.Env[connectorconfig.EnvironmentKey]; reference != "" {
-		record, err := connectorconfig.Load(reference)
-		if err != nil || record.Home != a.home || record.HostID != a.hostID || record.Provider != "codex" {
-			return false
-		}
+	if !a.ownedCommand(config.Transport.Command) || len(config.Transport.Args) != 2 ||
+		config.Transport.Args[0] != "mcp" || config.Transport.Args[1] != "proxy" {
+		return false
 	}
-	return a.ownedCommand(config.Transport.Command) &&
-		len(config.Transport.Args) == 2 &&
-		config.Transport.Args[0] == "mcp" && config.Transport.Args[1] == "proxy"
+	env := config.Transport.Env
+	if env[connectorconfig.EnvironmentKey] != "" || env["LAZYMIND_HOME"] != "" ||
+		env["LAZYMIND_AGENT_HOST_ID"] != "" || env["LAZYMIND_AGENT_PROVIDER"] != "" {
+		profile, err := codexHome()
+		return err == nil && a.ownedLegacyConnection(config, profile)
+	}
+	return true
+}
+
+func lockCodexIntegration(ctx context.Context, profile string) (func(), error) {
+	bounded, cancel := context.WithTimeout(ctx, 500*time.Millisecond)
+	defer cancel()
+	return localfile.LockContext(bounded, filepath.Join(profile, ".lazymind-integration.lock"))
 }
 
 func codexHome() (string, error) {
@@ -573,12 +619,12 @@ func codexHome() (string, error) {
 }
 
 func (a *Adapter) pluginEnabled() bool {
-	record, err := codexplugin.Read()
-	if err != nil || record.Home != a.home || !a.ownedCommand(record.Self) {
+	profile, err := codexHome()
+	if err != nil {
 		return false
 	}
-	profile, err := codexHome()
-	if err != nil || record.Profile != profile {
+	record, err := codexplugin.Read()
+	if err != nil || !a.ownsPlugin(record, profile) {
 		return false
 	}
 	enabled, err := codexplugin.Enabled(profile, record.Marketplace)

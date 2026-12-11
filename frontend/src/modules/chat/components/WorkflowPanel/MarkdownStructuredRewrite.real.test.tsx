@@ -1,4 +1,5 @@
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { renderMarkdownInEditMode } from '@/test/markdownEditMode';
+import { fireEvent, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import i18n from '@/i18n';
 import { MarkdownArtifactEditor } from './MarkdownArtifactEditor';
@@ -31,7 +32,7 @@ it.each([['heading', 'Heading'], ['list item', 'Child'], ['checked item', 'Done'
   const onRewrite = vi.fn<(selection: MarkdownSelection) => void>();
   const onSave = vi.fn(async (markdown: string, revision: number) => ({ markdown, revision: revision + 1 }));
   const props = { markdown: source, sourceRevision: 3, onSave, onRewriteSelection: onRewrite, allowMultipleParagraphs: true };
-  const view = render(<MarkdownArtifactEditor {...props} />);
+  const view = renderMarkdownInEditMode(<MarkdownArtifactEditor {...props} />);
   const editable = view.container.querySelector('.mdxeditor-root-contenteditable')!;
   const target = (kind === 'heading' ? editable.querySelector('h2')
     : Array.from(editable.querySelectorAll('li')).find(item => item.textContent === selectedText)) as HTMLElement;
@@ -52,7 +53,7 @@ it('submits and applies each heading/list block once while preserving Markdown s
   const onRewrite = vi.fn<(selection: MarkdownSelection) => void>();
   const onSave = vi.fn(async (markdown: string, revision: number) => ({ markdown, revision: revision + 1 }));
   const props = { markdown: source, sourceRevision: 3, onSave, onRewriteSelection: onRewrite, allowMultipleParagraphs: true };
-  const view = render(<MarkdownArtifactEditor {...props} />);
+  const view = renderMarkdownInEditMode(<MarkdownArtifactEditor {...props} />);
   const editable = view.container.querySelector('.mdxeditor-root-contenteditable')!;
   expect(editable.querySelector('ol')).toHaveAttribute('start', '3');
   expect(Array.from(editable.querySelectorAll('ol > li')).map(item => item.getAttribute('value'))).toEqual(['3', '4', '4']);

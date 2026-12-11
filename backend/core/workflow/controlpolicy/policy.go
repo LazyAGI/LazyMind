@@ -17,6 +17,7 @@ type Facts struct {
 	BindingRequired         bool
 	Bound                   bool
 	AutomaticRetryAvailable bool
+	AssessmentPending       bool
 }
 
 type Admission struct {
@@ -42,6 +43,9 @@ func Decide(f Facts) (continuation string, admission Admission) {
 			return "draining", Admission{Reason: "review_pending"}
 		}
 		return "awaiting_user", Admission{Reason: "review_pending"}
+	}
+	if f.AssessmentPending {
+		return "awaiting_assessment", Admission{Reason: "adaptive_assessment_pending"}
 	}
 	if f.Status == "completed" {
 		return "completed", Admission{Reason: "session_completed"}

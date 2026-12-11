@@ -276,12 +276,39 @@ describe("TaskCenter display modes", () => {
         [workflowUICacheKey('smoke', 'v2', 'en-US')]: { task_presentation: { grouped: false } },
       },
     });
-    const view = render(<TaskCenter sessionId='conversation-1' />);
-    expect(view.container.querySelector('.ordinary-task-count')).toHaveTextContent('1');
+    const view = render(<TaskCenter sessionId='conversation-1' plannedCount={5} />);
+    expect(view.container.querySelector('.ordinary-task-count')).toHaveTextContent('5');
+    expect(screen.getByText('Completed 2/5')).toBeInTheDocument();
+    const card = within(screen.getByRole('article', { name: 'Workflow task history' }));
+    expect(card.getAllByRole('listitem')).toHaveLength(4);
+    expect(card.getByRole('progressbar')).toHaveAttribute('max', '5');
+    expect(card.getByRole('progressbar')).toHaveAttribute('value', '2');
     act(() => useWorkflowStore.setState(state => ({ sessionByConversation: {
       'conversation-1': { ...state.sessionByConversation['conversation-1']!, session_id: 'run-2', pinned_revision_id: 'v2' },
     } })));
-    expect(view.container.querySelector('.ordinary-task-count')).toHaveTextContent('4');
+    expect(screen.queryByRole('article', { name: 'Workflow task history' })).not.toBeInTheDocument();
+    expect(view.container.querySelector('.ordinary-task-count')).toHaveTextContent('5');
+  });
+
+  it('counts only visible stages in grouped progress, including the next planned stage', () => {
+    const rows = [step('prep', 'prepare', 1, 'effective'), step('a', 'analyze', 1, 'effective')];
+    useTaskCenterStore.setState({ tasksByConversation: {} });
+    useWorkflowStore.setState({
+      sessionByConversation: { 'conversation-1': {
+        session_id: 'session-1', workflow_id: 'smoke', status: 'active', steps: rows,
+      } as WorkflowSession },
+      workflowUIByWorkflow: { [workflowUICacheKey('smoke', undefined, 'en-US')]: { task_presentation: { grouped: true, hidden_steps: ['prepare'] } } },
+    });
+    const page = (steps: WorkflowSessionStep[]) => <TaskCenter sessionId="conversation-1" workflowSteps={steps} plannedCount={2} />;
+    const view = render(page(rows));
+    const card = within(screen.getByRole('article', { name: 'Workflow task history' }));
+    expect(card.getAllByRole('listitem')).toHaveLength(1);
+    expect(card.getByRole('progressbar')).toHaveAttribute('value', '1');
+    expect(card.getByRole('progressbar')).toHaveAttribute('max', '2');
+    view.rerender(page([{ ...rows[0], status: 'running' }, rows[1], step('b', 'report', 1, 'effective')]));
+    expect(card.getAllByRole('listitem')).toHaveLength(2);
+    expect(card.getByRole('progressbar')).toHaveAttribute('value', '2');
+    expect(card.getByRole('progressbar')).toHaveAttribute('max', '2');
   });
 
   it("shows authoritative initialization timing before the first child exists", () => {
@@ -374,7 +401,7 @@ describe("TaskCenter display modes", () => {
       sessionByConversation: { 'conversation-1': {
         session_id: 'session-1', workflow_id: 'paper-writing', status: 'completed', steps: [visible],
       } as WorkflowSession },
-      workflowUIByWorkflow: { 'paper-writing:zh-CN': {
+      workflowUIByWorkflow: { [workflowUICacheKey('paper-writing', undefined, 'en-US')]: {
         task_presentation: { grouped: true, hidden_steps: ['prepare'] },
       } },
     });

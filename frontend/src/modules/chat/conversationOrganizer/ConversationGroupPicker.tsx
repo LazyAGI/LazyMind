@@ -12,7 +12,7 @@ export default function ConversationGroupPicker({ conversation, onCreate }: {
   onCreate: () => void;
 }) {
   const { t } = useTranslation();
-  const namesLocked = useOrganizerNameLock(!conversation.isTaskConv);
+  const namesLocked = useOrganizerNameLock(true, Boolean(conversation.isTaskConv));
   const [groups, setGroups] = useState<ConversationGroup[]>([]);
   const [keyword, setKeyword] = useState("");
   const [loading, setLoading] = useState(true);
