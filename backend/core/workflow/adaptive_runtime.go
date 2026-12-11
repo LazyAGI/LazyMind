@@ -12,7 +12,6 @@ import (
 	"lazymind/core/common"
 	"lazymind/core/common/orm"
 	"lazymind/core/modelconfig"
-	"lazymind/core/workflow/controlstore"
 )
 
 // The optimizer runs at a quiescent terminal boundary, before native advancement.
@@ -23,7 +22,10 @@ type adaptiveBoundaryTaskKey struct{}
 
 func optimizeAdaptiveBoundary(ctx context.Context, db *gorm.DB, sessionID, taskID, stepID, status, summary string, evaluate func(context.Context, adaptiveEvaluation) (adaptiveProposal, error)) (bool, error) {
 	ctx = context.WithValue(ctx, adaptiveBoundaryTaskKey{}, taskID)
-	changed := false
+	changed, err := coordinateAdaptiveReuse(ctx, db, sessionID, taskID, evaluate)
+	if err != nil {
+		return changed, err
+	}
 	for {
 		applied, err := optimizeAdaptiveOnce(ctx, db, sessionID, taskID, stepID, status, summary, evaluate)
 		changed = changed || applied
@@ -43,6 +45,11 @@ func optimizeAdaptiveBoundary(ctx context.Context, db *gorm.DB, sessionID, taskI
 		}
 		if !applied {
 			return changed, nil
+		}
+		reused, err := coordinateAdaptiveReuse(ctx, db, sessionID, taskID, evaluate)
+		changed = changed || reused
+		if err != nil {
+			return changed, err
 		}
 		var current orm.WorkflowSession
 		if err := db.First(&current, "id=?", sessionID).Error; err != nil {
@@ -125,8 +132,8 @@ func optimizeAdaptiveOnce(ctx context.Context, db *gorm.DB, sessionID, taskID, s
 	if !adaptiveAssessmentEnabled(s) || s.Dismissed || s.Status == "stopped" || s.Status == "pausing" || status == "interrupted" || status == "canceled" {
 		return false, nil
 	}
-	if controlstore.Controlled(s) {
-		return false, fmt.Errorf("automatic optimization requires native conversation execution")
+	if !adaptiveHostSupported(s) {
+		return false, fmt.Errorf("automatic optimization requires the current workflow control protocol")
 	}
 	var current orm.WorkflowConversationVersion
 	var files map[string]string
@@ -166,6 +173,9 @@ func optimizeAdaptiveOnce(ctx context.Context, db *gorm.DB, sessionID, taskID, s
 			return nil
 		}
 		if err := tx.First(&current, "id=? AND session_id=?", s.AdaptiveVersionID, s.ID).Error; err != nil {
+			return err
+		}
+		if waiting, err := adaptiveEvaluationWaiting(ctx, tx, s, stepID, status); err != nil || waiting {
 			return err
 		}
 		var claimErr error
@@ -233,15 +243,19 @@ func optimizeAdaptiveOnce(ctx context.Context, db *gorm.DB, sessionID, taskID, s
 	if err != nil {
 		return false, recordAdaptiveError(db, s, err)
 	}
-	proposal, err := evaluate(ctx, adaptiveEvaluation{MechanismVersion: 1, Experiments: memory, Execution: execution, References: references, Requirements: requirements, Criteria: criteria, WorkflowMode: s.WorkflowMode, Runtime: runtime, SessionID: s.ID, StepID: stepID, Result: status + ": " + summary, Intent: s.IntentContext, WorkflowYAML: files["workflow.yaml"], StateYAML: files["scenario/state.yml"], Artifacts: assessment.ArtifactsJSON, LLMConfig: config, History: history})
+	assessmentOnly := run.StopReason != ""
+	proposal, err := evaluate(ctx, adaptiveEvaluation{AssessmentOnly: assessmentOnly, EvaluationWaitSupported: !assessmentOnly, MechanismVersion: 1, Experiments: memory, Execution: execution, References: references, Requirements: requirements, Criteria: criteria, WorkflowMode: s.WorkflowMode, Runtime: runtime, SessionID: s.ID, StepID: stepID, Result: status + ": " + summary, Intent: s.IntentContext, WorkflowYAML: files["workflow.yaml"], StateYAML: files["scenario/state.yml"], Artifacts: assessment.ArtifactsJSON, LLMConfig: config, History: history})
 	if err != nil {
 		return false, recordAdaptiveError(db, s, err)
 	}
 	if proposal.Summary == "" {
 		return false, recordAdaptiveError(db, s, fmt.Errorf("optimizer returned an empty assessment"))
 	}
+	if assessmentOnly && (len(proposal.Operations) != 0 || proposal.Experiment != nil || proposal.Stop != nil || (proposal.Feedback != nil && proposal.Feedback.Wait != nil)) {
+		return false, recordAdaptiveError(db, s, fmt.Errorf("assessment-only response cannot plan or defer execution"))
+	}
 	planningReason := ""
-	if s.AdaptiveEnabled && len(proposal.Operations) == 0 && proposal.Feedback != nil && len(proposal.Feedback.Gaps) > 0 && (proposal.Assessment.Verdict == "needs_improvement" || proposal.Assessment.Verdict == "blocked") {
+	if s.AdaptiveEnabled && !assessmentOnly && len(proposal.Operations) == 0 && proposal.Feedback != nil && len(proposal.Feedback.Gaps) > 0 && (proposal.Assessment.Verdict == "needs_improvement" || proposal.Assessment.Verdict == "blocked") {
 		contextKey, contextErr := adaptiveExperimentContext(proposal.Feedback.Requirements, assessment.ArtifactsJSON)
 		if contextErr != nil {
 			return false, recordAdaptiveError(db, s, contextErr)

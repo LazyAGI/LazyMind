@@ -1,3 +1,4 @@
+import { enterMarkdownEditMode, renderMarkdownInEditMode } from '@/test/markdownEditMode';
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { beforeEach, expect, it, vi } from 'vitest';
 import { $getRoot, $getSelection, $isRangeSelection, UNDO_COMMAND, REDO_COMMAND, type LexicalEditor } from 'lexical';
@@ -27,7 +28,8 @@ function renderEditor(markdown: string, readOnly = false) {
   const view = (value = markdown, disabled = readOnly) => <SlotEditingContext.Provider value={context}>
     <MarkdownArtifactEditor contentKind='prompt' editingKey='colors' markdown={value} sourceRevision={1} readOnly={disabled} onSave={onSave} />
   </SlotEditingContext.Provider>;
-  return { ...render(view()), view, onSave, flush: async () => act(async () => { await flush!(); }) };
+  const result = readOnly ? render(view()) : renderMarkdownInEditMode(view());
+  return { ...result, view, onSave, flush: async () => act(async () => { await flush!(); }) };
 }
 
 it('shows inline colors without saving or treating links, invalid colors and code blocks as color controls', async () => {
@@ -106,6 +108,7 @@ it('shows read-only swatches and rejects an open picker after permission is revo
   await waitFor(() => expect(editor.container.querySelector('[data-writer-color]')).toBeInTheDocument());
   expect(screen.queryByRole('button', { name: '修改颜色 #123456' })).not.toBeInTheDocument();
   editor.rerender(editor.view('颜色 #123456。', false));
+  enterMarkdownEditMode(editor.container);
   fireEvent.click(await screen.findByRole('button', { name: '修改颜色 #123456' }));
   await screen.findByLabelText('选择颜色');
   editor.rerender(editor.view('颜色 #123456。', true));

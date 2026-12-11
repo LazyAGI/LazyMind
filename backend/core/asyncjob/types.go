@@ -78,6 +78,7 @@ type EnqueueRequest struct {
 }
 
 type Options struct {
+	BootstrapKey string
 	// RequireLiveLease prevents an expired attempt from renewing its own lease.
 	// Opt in for fenced workflows; existing jobs retain their heartbeat behavior.
 	RequireLiveLease   bool

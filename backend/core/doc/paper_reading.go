@@ -193,6 +193,9 @@ func (h paperReadingHandler) read(r *http.Request, request paperReadingRequest) 
 		return nil, "", formulaExplanationFailure{504, "Paper reading request timed out. Retry later."}
 	}
 	if err := savePaperReading(dir, path, result); err != nil {
+		if ctx.Value(readingCallCounterKey{}) != nil {
+			return nil, "", errStudyResultNotSaved
+		}
 		switch v := result.(type) {
 		case paperVisualExplanation:
 			v.Warnings = append(v.Warnings, "The response could not be cached; a later request may regenerate it.")

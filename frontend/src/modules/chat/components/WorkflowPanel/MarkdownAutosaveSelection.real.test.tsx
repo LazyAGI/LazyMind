@@ -1,4 +1,5 @@
-import { act, cleanup, render, waitFor } from '@testing-library/react';
+import { renderMarkdownInEditMode } from '@/test/markdownEditMode';
+import { act, cleanup, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { $getRoot, $getSelection, $isElementNode, $isRangeSelection, $isTextNode, type LexicalEditor } from 'lexical';
 import i18n from '@/i18n';
@@ -63,7 +64,7 @@ it.each([false, true])('keeps the actual caret and paragraph after autosave (emp
   const numberedSource = source.replace('Alpha beta', '## Section\n\nAlpha beta');
   const numberingDocument = numberedSource.replace('## Section', '<a id="block-sec-1"></a>\n## Section');
   const numbering = { ordered_style: 'hierarchical' as const, entries: { 'sec-1': { label: '1.', mode: 'ordered' as const, restart: false } } };
-  const view = render(<MarkdownArtifactEditor markdown={numberedSource} sourceRevision={3} onSave={onSave} numbering={numbering} numberingDocument={numberingDocument} />);
+  const view = renderMarkdownInEditMode(<MarkdownArtifactEditor markdown={numberedSource} sourceRevision={3} onSave={onSave} numbering={numbering} numberingDocument={numberingDocument} />);
   const heading = view.container.querySelector('h2');
   await waitFor(() => expect(heading).toHaveAttribute('data-writer-numbering-label', '1.'));
   capture.editor!.getRootElement()!.focus();
@@ -99,7 +100,7 @@ it('keeps newer input and the latest caret while an earlier save is pending', as
   let resolveSave!: (result: { markdown: string; revision: number }) => void;
   const onSave = vi.fn(async (markdown: string, revision: number) => ({ markdown, revision: revision + 1 }))
     .mockImplementationOnce(() => new Promise(resolve => { resolveSave = resolve; }));
-  const view = render(<MarkdownArtifactEditor markdown={source} sourceRevision={3} onSave={onSave} />);
+  const view = renderMarkdownInEditMode(<MarkdownArtifactEditor markdown={source} sourceRevision={3} onSave={onSave} />);
   capture.editor!.getRootElement()!.focus();
   await enterParagraph(false);
   await waitFor(() => expect(onSave).toHaveBeenCalledTimes(1), { timeout: 2500 });

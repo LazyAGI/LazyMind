@@ -82,7 +82,7 @@ func (m *CoreServiceManager) Run(ctx context.Context, cfg RuntimeConfig, paths R
 
 	waitErr := make(chan error, 1)
 	go func() {
-		waitErr <- cmd.Wait()
+		waitErr <- waitForServiceCommand(cmd)
 	}()
 
 	if err := waitForCoreServiceHealth(ctx, cfg.LocalProxy.CoreHostPort, coreServiceHealthTimeout, waitErr); err != nil {
@@ -274,7 +274,8 @@ func coreServiceEnv(cfg RuntimeConfig, paths RuntimePaths) ([]string, error) {
 		"LAZYMIND_MCP_SECRET_KEY=" + envText("LAZYMIND_MCP_SECRET_KEY", "lazymind-core-mcp-default-secret"),
 	}
 	environment = append(environment, pythonComponentEnvironment(paths, cfg.Algorithm.RAGDisabled)...)
-	return append(environment, feishuCLIRuntimeEnv(paths)...), nil
+	environment = append(environment, feishuCLIRuntimeEnv(paths)...)
+	return append(environment, bootstrapStateEnvironment(cfg, "core-state")...), nil
 }
 
 func feishuCLIRuntimeEnv(paths RuntimePaths) []string {
@@ -345,7 +346,7 @@ func waitForCoreServiceHealth(ctx context.Context, port int, timeout time.Durati
 		select {
 		case err := <-waitErr:
 			if err == nil {
-				return fmt.Errorf("core exited before becoming healthy")
+				return cleanPreReadyExit("core exited before becoming healthy")
 			}
 			return fmt.Errorf("core exited before becoming healthy: %w", err)
 		case <-ctx.Done():

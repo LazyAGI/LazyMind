@@ -18,10 +18,12 @@ const end = () => event('turn/end', { reason: { kind: 'completed' } })
 function fixture() {
   const lifetime = new AbortController()
   const events = [event('turn/start', {}), user('ordinary', 'native question'), answer('unrelated native turn'), end()]
-  const session = { id: managedThreadId(run.run_id, pair), header: { createdAt: 1 },
+  const id = managedThreadId(run.run_id, pair)
+  const session = { id, header: { id, createdAt: 1 },
     ownEvents: () => events.map((e, i) => ({ ...e, seq: i, time: i })) }
   const agent = { session, inbox: { nextTurn: [], nextStep: [] }, whenIdle: vi.fn(async () => {}) }
   const controller = {
+    list: vi.fn(async () => ({ items: [{ sessionId: session.id, origin: 'user', blank: false }] })),
     create: vi.fn(async (req: {sessionId: string}) => req),
     resolveAgent: vi.fn(async () => ({ agent })),
     prompt: vi.fn(async (req: {requestId: string; content: {text: string}[]}) => {
@@ -31,13 +33,14 @@ function fixture() {
       groups: [{id: 'dsh', models: [{id: 'default'}]}] })),
     cancel: vi.fn(), updateQueue: vi.fn(),
   }
-  const ctx = { sessionController: controller } as unknown as Context
+  const workspaceRegistry = { archivedSessionIds: [] as string[] }
+  const ctx = { workspaceRegistry, sessionController: controller } as unknown as Context
   const bridge = {
     claimChat: vi.fn(async (_status: unknown, _signal: AbortSignal) => ({run: null as ChatRun | null})),
     heartbeatChat: vi.fn(async () => ({ stop_requested: false })),
     publishChat: vi.fn(async (_r: ChatRun, _id: string, _e: ChatEvent) => {}),
   }
-  return { lifetime, events, session, agent, ctx, controller, bridge }
+  return { lifetime, events, session, agent, ctx, controller, workspaceRegistry, bridge }
 }
 
 it('binds before prompting, returns only real text, and resumes the same DSH session', async () => {
@@ -56,6 +59,36 @@ it('binds before prompting, returns only real text, and resumes the same DSH ses
   expect(f.controller.resolveAgent).toHaveBeenLastCalledWith(f.session.id)
   expect(f.bridge.publishChat.mock.calls[1][2]).toEqual({type: 'message', text: 'actual Follow up'})
 })
+
+it('continues an existing visible native root without creating a thread or replaying on recovery', async () => {
+  const f = fixture()
+  f.session.header.id = f.session.id = 'session-native'
+  const followUp: ChatRun = { ...run, action: 'resume', provider_thread_id: f.session.id }
+  await executeChat(f.ctx, f.bridge, pair, followUp, f.lifetime.signal)
+  await executeChat(f.ctx, f.bridge, pair, { ...followUp, action: 'recover' }, f.lifetime.signal)
+  expect(f.controller.create).not.toHaveBeenCalled()
+  expect(f.controller.prompt).toHaveBeenCalledOnce()
+  expect(f.controller.prompt).toHaveBeenCalledWith(expect.objectContaining({ sessionId: 'session-native' }), expect.anything())
+  expect(f.bridge.publishChat.mock.calls.at(-1)?.[2].type).toBe('completed')
+})
+
+it('rejects a still-persisted native session archived in DSH', async () => {
+  const f = fixture()
+  f.session.header.id = f.session.id = 'archived-native'
+  f.workspaceRegistry.archivedSessionIds.push(f.session.id)
+  await executeChat(f.ctx, f.bridge, pair, { ...run, action: 'resume', provider_thread_id: f.session.id }, f.lifetime.signal)
+  expect(f.controller.prompt).not.toHaveBeenCalled()
+  expect(f.bridge.publishChat.mock.calls.at(-1)?.[2].type).toBe('failed')
+})
+
+it('rejects native threads outside the visible root catalog', async () => {
+  const f = fixture()
+  await executeChat(f.ctx, f.bridge, pair, { ...run, action: 'resume', provider_thread_id: 'hidden-native' }, f.lifetime.signal)
+  expect(f.controller.resolveAgent).not.toHaveBeenCalled()
+  expect(f.controller.prompt).not.toHaveBeenCalled()
+  expect(f.bridge.publishChat.mock.calls.at(-1)?.[2].type).toBe('failed')
+})
+
 
 it('reconciles a completed native turn with the same receipts after losing the bridge response', async () => {
   const f = fixture()
@@ -147,7 +180,7 @@ it('identifies managed context from the paired native session, including after r
   expect(isManagedThread(f.session.id + '\n', pair)).toBe(false)
   const execute = vi.fn(async (_args: unknown, _exec: unknown) => ({}))
   const original = { name: 'mcp__lazymind__workflow_list', execute, output: {} } as unknown as ToolDefinition
-  const wrapped = nativeConversationTool(original, pair, new WeakSet())
+  const wrapped = nativeConversationTool(original, pair)
   await wrapped.execute({}, { agent: f.agent as unknown as Agent } as ToolRunContext)
   const sent = execute.mock.calls[0][0] as { __lazymind_dsh_source: { body: string } }
   expect(JSON.parse(sent.__lazymind_dsh_source.body)).toMatchObject({ thread_id: f.session.id, managed: true })

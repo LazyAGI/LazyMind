@@ -85,6 +85,7 @@ class AgentExecutionOptions:
     tool_configs: Optional[list[Any]] = None
     workspace_permission: Any = None
     tool_context: ToolResolutionContext | None = None
+    allow_tools: bool = True
 
 
 CompressionTrigger = Literal['pre_turn', 'mid_turn']

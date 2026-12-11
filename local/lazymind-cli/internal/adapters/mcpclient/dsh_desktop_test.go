@@ -785,6 +785,99 @@ func TestDesktopConnectionCanMoveBetweenLazyMindEnvironments(t *testing.T) {
 	if status := first.Status(t.Context()); status.State != agentintegration.Conflict || status.Enabled == nil || *status.Enabled || status.CanDisconnect {
 		t.Fatalf("first status: %+v", status)
 	}
+
+	for _, name := range dshDesktopProfiles {
+		profile := filepath.Dir(first.forDSHProfile(name, "").dshConfigPath())
+		if err := os.Remove(connectorconfig.Path(first.home, string(DeepSeekHarness), profile)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	second.dshRunning = func(ctx context.Context, _ string) (bool, error) {
+		if status := first.Connect(ctx); status.State != agentintegration.Enabled {
+			t.Fatalf("switch during the old deployment's disconnect: %+v", status)
+		}
+		return false, nil
+	}
+	second.Disconnect(t.Context())
+	for _, name := range dshDesktopProfiles {
+		path := first.forDSHProfile(name, "").dshConfigPath()
+		state, err := readDSHConfig(path, first.self, first.home, first.hostID)
+		if err != nil || !state.current || !state.workflowConfigured || state.workflowMismatch {
+			t.Fatalf("%s: the old deployment removed the new registration: %+v, %v", name, state, err)
+		}
+	}
+}
+
+func TestDesktopRepairsMissingMCPReferenceUsingItsWorkflowRegistration(t *testing.T) {
+	a := desktopAdapterFixture(t)
+	a.dshRunner = func(_ context.Context, name string, _ ...string) error { installDSHFixture(t, name); return nil }
+	if status := a.Connect(t.Context()); status.State != agentintegration.Enabled {
+		t.Fatalf("initial connect: %+v", status)
+	}
+	path := a.forDSHProfile("desktop", "").dshConfigPath()
+	document, err := readYAMLDocument(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	entry := mappingValue(findDSHEntry(document), "insert").Content[0]
+	config := mappingValue(entry, "config")
+	mappingValue(config, "env").Content = nil
+	writePatch := func() {
+		t.Helper()
+		body, err := encodeYAML(document)
+		if err != nil {
+			t.Fatal(err)
+		}
+		writeTestFile(t, path, string(body))
+	}
+	command := mappingValue(config, "command")
+	originalCommand := command.Value
+	command.Value = filepath.Join(t.TempDir(), "custom-command")
+	writePatch()
+	if status := a.Status(t.Context()); status.CanConnect {
+		t.Fatalf("a Workflow reference authorized an unrelated command: %+v", status)
+	}
+	command.Value = originalCommand
+	writePatch()
+	if status := a.Status(t.Context()); status.Enabled == nil || *status.Enabled || !status.CanConnect || status.CanDisconnect {
+		t.Fatalf("expected the incomplete registration to be switchable: %+v", status)
+	}
+	if status := a.Connect(t.Context()); status.State != agentintegration.Enabled {
+		t.Fatalf("repair connect: %+v", status)
+	}
+	state, err := readDSHConfig(path, a.self, a.home, a.hostID)
+	if err != nil || !state.current || state.reference == "" || state.reference != state.workflowReference {
+		t.Fatalf("repair did not restore a matching MCP reference: %+v, %v", state, err)
+	}
+}
+
+func TestDesktopReconnectPreservesManualMCPEnvironmentReferences(t *testing.T) {
+	a := desktopAdapterFixture(t)
+	a.dshRunner = func(_ context.Context, name string, _ ...string) error { installDSHFixture(t, name); return nil }
+	if status := a.Connect(t.Context()); status.State != agentintegration.Enabled {
+		t.Fatalf("initial connect: %+v", status)
+	}
+	path := a.forDSHProfile("desktop", "").dshConfigPath()
+	reference := connectorconfig.Path(a.home, string(DeepSeekHarness), filepath.Dir(path))
+	workflow := fmt.Sprintf("- id: %s\n  config:\n    connectorConfig: %q\n    command: %q\n", dshWorkflowRow, reference, a.self)
+	manual := fmt.Sprintf("%s: %q", connectorconfig.EnvironmentKey, filepath.Join(t.TempDir(), "manual.json"))
+	for _, tc := range []struct{ name, anchor, field string }{
+		{"alias", "    " + manual + "\n", "env: *manual"},
+		{"merge", "    env:\n      " + manual + "\n", "<<: *manual"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			mcp := strings.Replace(dshProfilePatch(a.self, nil), "        failOnStartupError:", "        "+tc.field+"\n        failOnStartupError:", 1)
+			patch := "- id: manual-config\n  disabled: true\n  config: &manual\n" + tc.anchor + mcp + workflow
+			writeTestFile(t, path, patch)
+			if status := a.Connect(t.Context()); status.CanConnect || status.State != agentintegration.Conflict {
+				t.Errorf("manual environment was treated as switchable: %+v", status)
+			}
+			body, err := os.ReadFile(path)
+			if err != nil || string(body) != patch {
+				t.Fatalf("reconnect changed the manual environment: %v", err)
+			}
+		})
+	}
 }
 
 func TestDesktopMalformedPatchReportsUnknownConfiguration(t *testing.T) {

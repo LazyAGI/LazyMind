@@ -318,12 +318,16 @@ func (h formulaExplanationHandler) explain(r *http.Request, request formulaReadi
 		result.Model = modelName
 		result.Warnings = formulaExplanationWarnings(request.Language)
 		if err := saveFormulaExplanation(cacheDir, cachePath, result); err != nil {
+			result.notSaved = true
 			result.Warnings = append(result.Warnings, "The explanation could not be cached; a later request may regenerate it.")
 		}
 		return result, nil
 	})
 	if flightErr != nil {
 		return formulaExplanation{}, "", flightErr
+	}
+	if ctx.Value(readingCallCounterKey{}) != nil && result.notSaved {
+		return formulaExplanation{}, "", errStudyResultNotSaved
 	}
 	if shared {
 		return result, "shared", nil

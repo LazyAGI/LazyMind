@@ -72,6 +72,7 @@ func AllModelsForDDL() []interface{} {
 		&WorkflowRouteDecision{},
 		&WorkflowTransitionCommand{},
 		&WorkflowOutbox{},
+		&PaperDraftSection{},
 		&WorkflowSlotOrder{},
 		&WorkflowStepIntent{},
 		&WorkflowHumanArtifact{},

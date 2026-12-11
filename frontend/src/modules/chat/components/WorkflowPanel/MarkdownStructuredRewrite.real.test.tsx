@@ -1,4 +1,5 @@
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { renderMarkdownInEditMode } from '@/test/markdownEditMode';
+import { fireEvent, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import i18n from '@/i18n';
 import { MarkdownArtifactEditor } from './MarkdownArtifactEditor';
@@ -31,14 +32,14 @@ it.each([['heading', 'Heading'], ['list item', 'Child'], ['checked item', 'Done'
   const onRewrite = vi.fn<(selection: MarkdownSelection) => void>();
   const onSave = vi.fn(async (markdown: string, revision: number) => ({ markdown, revision: revision + 1 }));
   const props = { markdown: source, sourceRevision: 3, onSave, onRewriteSelection: onRewrite, allowMultipleParagraphs: true };
-  const view = render(<MarkdownArtifactEditor {...props} />);
+  const view = renderMarkdownInEditMode(<MarkdownArtifactEditor {...props} />);
   const editable = view.container.querySelector('.mdxeditor-root-contenteditable')!;
   const target = (kind === 'heading' ? editable.querySelector('h2')
     : Array.from(editable.querySelectorAll('li')).find(item => item.textContent === selectedText)) as HTMLElement;
   const range = document.createRange(); range.selectNodeContents(target);
   window.getSelection()?.addRange(range);
   fireEvent.mouseUp(target);
-  const polish = await screen.findByRole('button', { name: 'AI 润色', exact: true });
+  const polish = await screen.findByRole('button', { name: 'AI 润色' });
   expect(polish).toBeEnabled();
   fireEvent.click(polish);
   await waitFor(() => expect(onRewrite).toHaveBeenCalledTimes(1));
@@ -52,14 +53,14 @@ it('submits and applies each heading/list block once while preserving Markdown s
   const onRewrite = vi.fn<(selection: MarkdownSelection) => void>();
   const onSave = vi.fn(async (markdown: string, revision: number) => ({ markdown, revision: revision + 1 }));
   const props = { markdown: source, sourceRevision: 3, onSave, onRewriteSelection: onRewrite, allowMultipleParagraphs: true };
-  const view = render(<MarkdownArtifactEditor {...props} />);
+  const view = renderMarkdownInEditMode(<MarkdownArtifactEditor {...props} />);
   const editable = view.container.querySelector('.mdxeditor-root-contenteditable')!;
   expect(editable.querySelector('ol')).toHaveAttribute('start', '3');
   expect(Array.from(editable.querySelectorAll('ol > li')).map(item => item.getAttribute('value'))).toEqual(['3', '4', '4']);
   const heading = editable.querySelector('h2')!, last = Array.from(editable.querySelectorAll('li')).find(item => item.textContent === 'Todo')!;
   const range = document.createRange(); range.setStartBefore(heading); range.setEndAfter(last);
   window.getSelection()?.addRange(range); fireEvent.mouseUp(last);
-  fireEvent.click(await screen.findByRole('button', { name: 'AI 润色', exact: true }));
+  fireEvent.click(await screen.findByRole('button', { name: 'AI 润色' }));
   await waitFor(() => expect(onRewrite).toHaveBeenCalledTimes(1));
   const ranges = onRewrite.mock.calls[0][0].sourceRanges!;
   expect(ranges.map(item => item.selected_text)).toEqual(['Heading', 'First', 'Child', 'Last', 'Done', 'Todo']);

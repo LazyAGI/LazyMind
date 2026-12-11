@@ -173,6 +173,18 @@ func TestParseCommandOptions(t *testing.T) {
 	}
 }
 
+func TestParseUninstallPurgeRequiresInstallDirectory(t *testing.T) {
+	const command = "purge-uninstall-data"
+	installDir := filepath.Join(t.TempDir(), "Programs", "LazyMind")
+	opts, err := parseCommandOptions([]string{command, "--install-dir", installDir})
+	if err != nil || opts.Command != command || opts.InstallDir != installDir {
+		t.Fatalf("explicit uninstall purge options = %#v, err = %v", opts, err)
+	}
+	if _, err := parseCommandOptions([]string{command}); err == nil {
+		t.Fatal("uninstall purge without an install directory was accepted")
+	}
+}
+
 func TestWindowsPathLengthCountsUTF16CodeUnits(t *testing.T) {
 	if got := windowsPathLength(`C:\用户\LazyMind`); got != 14 {
 		t.Fatalf("windowsPathLength = %d, want 14", got)

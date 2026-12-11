@@ -1,24 +1,28 @@
 import { act, fireEvent, render, waitFor } from '@testing-library/react';
 import { createRef, useState } from 'react';
-import { afterEach, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import {
   createRootEditorSubscription$, headingsPlugin, imagePlugin, linkPlugin, MDXEditor,
   realmPlugin, type MDXEditorMethods,
 } from '@mdxeditor/editor';
 import { REDO_COMMAND, UNDO_COMMAND, type LexicalEditor } from 'lexical';
 import i18n from '@/i18n';
+import { renderMarkdownInEditMode } from '@/test/markdownEditMode';
 import { WriterImageGroupContext, writerImageGroupPlugin } from './writerImageGroupPlugin';
-import type { WriterImageGroup } from './writerImageGroups';
+import { imageGroupMarkdown, markdownImageCandidates, type WriterImageGroup } from './writerImageGroups';
+import { MarkdownArtifactEditor } from './MarkdownArtifactEditor';
 
 const originalHitTest = Object.getOwnPropertyDescriptor(document, 'elementFromPoint');
-afterEach(() => {
-  fireEvent.keyDown(window, { key: 'Escape' }); vi.restoreAllMocks(); vi.unstubAllGlobals();
+afterEach(async () => {
+  fireEvent.keyDown(window, { key: 'Escape' });
+  // Drag cleanup suppresses the click following mouseup until the next event loop turn.
+  await new Promise(resolve => window.setTimeout(resolve, 0));
+  vi.restoreAllMocks(); vi.unstubAllGlobals();
   if (originalHitTest) Object.defineProperty(document, 'elementFromPoint', originalHitTest);
   else Reflect.deleteProperty(document, 'elementFromPoint');
 });
 
-it.each([null, '', 'Original text '])('reorders images, retaining links, dimensions and undo history (%s)', async prefix => {
-  await i18n.changeLanguage('en-US');
+beforeEach(() => {
   vi.stubGlobal('Image', function () {
     const image = document.createElement('img');
     Object.defineProperty(image, 'src', {
@@ -27,6 +31,10 @@ it.each([null, '', 'Original text '])('reorders images, retaining links, dimensi
     });
     return image;
   });
+});
+
+it.each([null, '', 'Original text '])('reorders images, retaining links, dimensions and undo history (%s)', async prefix => {
+  await i18n.changeLanguage('en-US');
   let editor!: LexicalEditor;
   const captureEditor = realmPlugin({ init(realm) {
     realm.pub(createRootEditorSubscription$, value => { editor = value; return () => {}; });
@@ -127,4 +135,52 @@ it.each([null, '', 'Original text '])('reorders images, retaining links, dimensi
   fireEvent.keyDown(window, { key: 'Escape' });
   await act(async () => fireEvent.mouseUp(window, { clientX: 100, clientY: 95 }));
   expect(methods.current!.getMarkdown()).toBe(unchanged);
+});
+
+it('labels insertion and merge zones on a scrolled image and clears feedback on cancel', async () => {
+  await i18n.changeLanguage('en-US');
+  const markdown = '![Source](https://example.com/a.png)\n\nBody\n\n![Target](https://example.com/b.png)';
+  const view = renderMarkdownInEditMode(<MarkdownArtifactEditor markdown={markdown} sourceRevision={1} onSave={async () => 2} />);
+  await waitFor(() => expect(view.getByAltText('Source').closest('[contenteditable]')).toHaveAttribute('contenteditable', 'true'));
+  const source = view.getByAltText('Source');
+  const target = await view.findByAltText('Target');
+  const host = target.closest<HTMLElement>('[data-editor-block-type="image"]')!;
+  vi.spyOn(target.closest('p')!, 'getBoundingClientRect').mockReturnValue(new DOMRect(10, -80, 300, 600));
+  vi.spyOn(target, 'getBoundingClientRect').mockReturnValue(new DOMRect(10, -80, 300, 600));
+  vi.spyOn(host, 'getBoundingClientRect').mockReturnValue(new DOMRect(10, -80, 300, 600));
+  Object.defineProperty(document, 'elementFromPoint', { configurable: true, value: () => target });
+  fireEvent.mouseDown(source, { button: 0, clientX: 20, clientY: 20 });
+  let nextFrame!: FrameRequestCallback;
+  vi.spyOn(window, 'requestAnimationFrame').mockImplementation(callback => { nextFrame = callback; return 1; });
+  fireEvent.mouseMove(window, { clientX: 250, clientY: 40 });
+  const hint = document.querySelector('.writer-image-drag-hint')!;
+  expect(hint).toHaveTextContent('Insert image before');
+  fireEvent.mouseMove(window, { clientX: 250, clientY: 200 });
+  nextFrame(16);
+  const marker = host.querySelector<HTMLElement>(':scope > .writer-image-drag-indicator')!;
+  expect(marker).toHaveAttribute('data-position', 'merge-after');
+  expect(marker.style.top).toBe('0px');
+  expect(hint).toHaveTextContent('Merge into sliding gallery');
+  fireEvent.mouseMove(window, { clientX: 250, clientY: 495 });
+  nextFrame(32);
+  expect(hint).toHaveTextContent('Insert image after');
+  fireEvent.keyDown(window, { key: 'Escape' });
+  expect(host).not.toHaveClass('writer-image-merge-host');
+  expect(marker).not.toBeInTheDocument();
+  expect(hint).not.toBeInTheDocument();
+});
+
+it('keeps the surviving images in their sliding gallery after deleting the middle image', async () => {
+  await i18n.changeLanguage('en-US');
+  const content = ['First', 'Second', 'Third'].map(name => `![${name}](https://example.com/${name}.png)`).join('\n\n');
+  const images = markdownImageCandidates(content)[0].images;
+  const markdown = imageGroupMarkdown(content, [{ images, layout: 'sliding' }]);
+  const view = renderMarkdownInEditMode(<MarkdownArtifactEditor markdown={markdown} sourceRevision={1} onSave={async () => 2} />);
+  const image = await view.findByAltText('Second');
+  const remove = image.closest('[data-editor-block-type="image"]')?.querySelector<HTMLButtonElement>('button[title="Delete image"]');
+  expect(remove).toBeTruthy();
+  await act(async () => fireEvent.click(remove!));
+  await waitFor(() => expect(view.container.querySelector('.writer-image-group')).toHaveAttribute('data-image-count', '2'));
+  expect(view.container.querySelector('.writer-image-group')).toHaveAttribute('data-layout', 'sliding');
+  expect(view.queryByAltText('Second')).toBeNull();
 });

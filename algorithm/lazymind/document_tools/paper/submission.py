@@ -1,7 +1,7 @@
 """Executable-step handoff directions kept beside the validators they describe."""
 
 
-def submission_contract(step, source_registration=False):
+def submission_contract(step, source_registration=False, *, checkpoints=False):
     output = {
         'research_topic': {'question': 'Markdown string'},
         'refine_topic': {'question': 'Markdown string'},
@@ -50,6 +50,14 @@ def submission_contract(step, source_registration=False):
         result['execution'] = ('Use the retrieval/read tools declared by this pinned step, then prepare the '
                                'synthesis with exact source receipts. Host registration requires a newer '
                                'revision declaring paper_import_sources; do not call undeclared tools.')
+    if checkpoints:
+        result['output'] = {}
+        result['execution'] = ('Read draft_sections and write only pending chapters in order. If needs_chapter_plan '
+                               'is true, supply the ordered chapter_headings from the outline on the first save. '
+                               'Call paper_save_section for each complete Markdown chapter and include any '
+                               'source_preparation needed for its citations. Read completed text by material_id. '
+                               'Once all chapters are saved, submit output={} and receipts=[] for assembly and '
+                               'validation.')
     if step == 'write_document':
         result['advisory'] = 'Word-target deviation, outline alignment and section coverage are quality warnings.'
     if step == 'write_outline':

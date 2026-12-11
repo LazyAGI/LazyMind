@@ -12,6 +12,8 @@ import (
 	"time"
 
 	"golang.org/x/sys/windows"
+
+	"github.com/mesotron7x/LazyMind/local/local-runtime-manager/internal/pythonpayload"
 )
 
 const (
@@ -32,38 +34,14 @@ func relocateDesktopPythonVenvs(cfg RuntimeConfig, paths RuntimePaths) error {
 		if err != nil {
 			return fmt.Errorf("read desktop Python venv config %s: %w", configPath, err)
 		}
-		lines := strings.Split(strings.ReplaceAll(string(raw), "\r\n", "\n"), "\n")
-		rewritten := false
-		var newHome string
-		for i, line := range lines {
-			if !strings.HasPrefix(strings.TrimSpace(line), "home =") {
-				continue
-			}
-			oldHome := strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(line), "home ="))
-			newHome = filepath.Join(paths.PythonRuntimeDir, filepath.Base(oldHome))
-			if info, statErr := os.Stat(filepath.Join(newHome, "python.exe")); statErr != nil || info.IsDir() {
-				return fmt.Errorf("bundled desktop Python runtime not found: %s", newHome)
-			}
-			lines[i] = "home = " + newHome
-			rewritten = true
-			break
+		rewritten, newHome, err := pythonpayload.RelocatedWindowsConfig(raw, paths.PythonRuntimeDir)
+		if err != nil {
+			return fmt.Errorf("read desktop Python venv config %s: %w", configPath, err)
 		}
-		if !rewritten {
-			return fmt.Errorf("desktop Python venv config has no home entry: %s", configPath)
+		if info, statErr := os.Stat(filepath.Join(newHome, "python.exe")); statErr != nil || info.IsDir() {
+			return fmt.Errorf("bundled desktop Python runtime not found: %s", newHome)
 		}
-		for i, line := range lines {
-			key, _, ok := strings.Cut(line, "=")
-			if !ok {
-				continue
-			}
-			switch strings.TrimSpace(key) {
-			case "executable", "base-executable":
-				lines[i] = strings.TrimSpace(key) + " = " + filepath.Join(newHome, "python.exe")
-			case "base-prefix", "base-exec-prefix":
-				lines[i] = strings.TrimSpace(key) + " = " + newHome
-			}
-		}
-		if err := replaceRelocatableFileIfChanged(configPath, []byte(strings.Join(lines, "\n")), 0o644, desktopPythonReplaceTimeout); err != nil {
+		if err := replaceRelocatableFileIfChanged(configPath, rewritten, 0o644, desktopPythonReplaceTimeout); err != nil {
 			return fmt.Errorf("rewrite desktop Python venv config %s: %w", configPath, err)
 		}
 		entries, err := os.ReadDir(newHome)

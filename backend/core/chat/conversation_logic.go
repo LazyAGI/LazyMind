@@ -607,29 +607,34 @@ func buildHistoryMessages(histories []orm.ChatHistory, askAnswersStructured map[
 			out = append(out, map[string]any{"role": "assistant", "canonical_messages": canonical, "history_seq": h.Seq})
 			continue
 		}
-		if timeline := steeringTimelineFromHistory(h); len(timeline.Items) > 0 {
-			start := 0
-			for _, boundary := range timeline.Items {
-				if boundary.Offset > start {
-					out = append(out, map[string]any{
-						"role": "assistant", "content": h.Result[start:boundary.Offset], "history_seq": h.Seq,
-					})
-				}
-				out = append(out, map[string]any{"role": "user", "content": boundary.Text, "history_seq": h.Seq})
-				start = boundary.Offset
-			}
-			// The pending ask belongs to the last segment. Preserve the existing
-			// ask-answer rewrite, whose changes occur after all steering boundaries.
-			if strings.HasPrefix(assistantContent, h.Result[:start]) {
-				assistantContent = assistantContent[start:]
-			} else {
-				assistantContent = h.Result[start:]
-			}
-		}
-		out = append(out, map[string]any{
-			"role": "assistant", "content": assistantContent, "history_seq": h.Seq,
-		})
+		out = appendVisibleAssistantHistory(out, h, assistantContent)
 	}
+	return out
+}
+
+func appendVisibleAssistantHistory(out []map[string]any, h orm.ChatHistory, assistantContent string) []map[string]any {
+	if timeline := steeringTimelineFromHistory(h); len(timeline.Items) > 0 {
+		start := 0
+		for _, boundary := range timeline.Items {
+			if boundary.Offset > start {
+				out = append(out, map[string]any{
+					"role": "assistant", "content": h.Result[start:boundary.Offset], "history_seq": h.Seq,
+				})
+			}
+			out = append(out, map[string]any{"role": "user", "content": boundary.Text, "history_seq": h.Seq})
+			start = boundary.Offset
+		}
+		// The pending ask belongs to the last segment. Preserve the existing
+		// ask-answer rewrite, whose changes occur after all steering boundaries.
+		if strings.HasPrefix(assistantContent, h.Result[:start]) {
+			assistantContent = assistantContent[start:]
+		} else {
+			assistantContent = h.Result[start:]
+		}
+	}
+	out = append(out, map[string]any{
+		"role": "assistant", "content": assistantContent, "history_seq": h.Seq,
+	})
 	return out
 }
 
@@ -1556,9 +1561,57 @@ func sanitizeMailDraftUploads(value any) []map[string]any {
 var AcademicConversationContext func(context.Context, *gorm.DB, string, string) string
 var AcademicConversationUpdated func(context.Context, *gorm.DB, string)
 
+// Regeneration reuses the selection the reader asked about, even if they have
+// since dismissed it or highlighted a different passage in the same PDF.
+func restorePaperSelectionForRegeneration(document map[string]any, target chatPersistTarget) {
+	if !target.IsRegeneration || target.Existing == nil {
+		return
+	}
+	var saved struct {
+		Document map[string]any `json:"document_context"`
+	}
+	if json.Unmarshal(target.Existing.Ext, &saved) != nil || saved.Document == nil ||
+		saved.Document["dataset_id"] != document["dataset_id"] || saved.Document["document_id"] != document["document_id"] {
+		return
+	}
+	for _, key := range []string{"selected_text", "paragraph_text", "page", "bbox", "segment_id", "segment_number", "segment_group", "expand_paper_context"} {
+		delete(document, key)
+		if value, ok := saved.Document[key]; ok {
+			document[key] = value
+		}
+	}
+	if enabled, ok := saved.Document["paper_assistant"].(bool); ok && !enabled {
+		document["paper_assistant"] = false
+	}
+}
+
+// isPaperAssistantTurn identifies the reader's document-only question path.
+func isPaperAssistantTurn(body map[string]any) bool {
+	context, _ := body["document_context"].(map[string]any)
+	paper, _ := context["paper_assistant"].(bool)
+	dataset, _ := context["dataset_id"].(string)
+	document, _ := context["document_id"].(string)
+	return body["surface"] == "knowledge_document_preview" && paper && strings.TrimSpace(dataset) != "" && strings.TrimSpace(document) != ""
+}
+
 func buildChatRequestBody(ctx context.Context, db *gorm.DB, convID, sessionID, query string, histories []orm.ChatHistory, raw map[string]any, resourceContext *evolution.ChatResourceContext, userID string, currentSeq int) map[string]any {
 	if strings.TrimSpace(sessionID) == "" {
 		sessionID = upstreamSessionID(convID)
+	}
+	if isPaperAssistantTurn(raw) {
+		// The reader has one source. Rehydrate visible turns (including steering)
+		// without replaying tools, workspace summaries or unrelated skill receipts.
+		history := make([]map[string]any, 0, 2*len(histories))
+		for _, h := range histories {
+			history = append(history, map[string]any{"role": "user", "content": h.RawContent, "history_seq": h.Seq})
+			history = appendVisibleAssistantHistory(history, h, h.Result)
+		}
+		return map[string]any{
+			"query": query, "user_query": query, "session_id": sessionID, "conversation_id": convID,
+			"user_id": strings.TrimSpace(userID), "current_turn_seq": currentSeq, "history": history,
+			"surface": raw["surface"], "document_context": raw["document_context"],
+			"thinking_depth": resolveThinkingDepth(ctx, db, convID, userID, raw), "use_memory": false,
+		}
 	}
 	useMemory := resolveUseMemory(raw, resourceContext)
 	mode := "auto"
@@ -4701,6 +4754,17 @@ func intentRevision(doc map[string]any) int {
 }
 
 func applyIntentOperations(doc map[string]any, operations []IntentOperation) (map[string]any, error) {
+	// Validate the complete batch on a copy: a later invalid operation must not
+	// mutate the caller's baseline or archive a requirement that never existed.
+	raw, err := json.Marshal(doc)
+	if err != nil {
+		return nil, err
+	}
+	var working map[string]any
+	if err := json.Unmarshal(raw, &working); err != nil {
+		return nil, err
+	}
+	doc = working
 	doc = normalizeIntentDocument(doc)
 	for _, operation := range operations {
 		op := strings.TrimSpace(operation.Op)
@@ -4728,11 +4792,18 @@ func applyIntentOperations(doc map[string]any, operations []IntentOperation) (ma
 		}
 		if op == "supersede" {
 			remaining := make([]any, 0, len(items))
+			matched := false
 			for _, item := range items {
 				text := strings.TrimSpace(fmt.Sprint(item))
+				if text == value {
+					matched = true
+				}
 				if text != "" && text != value {
 					remaining = append(remaining, text)
 				}
+			}
+			if !matched || field == "superseded" {
+				return nil, fmt.Errorf("supersede requires an existing active item in %q; add the replacement separately", field)
 			}
 			doc[field] = remaining
 			superseded, _ := doc["superseded"].([]any)

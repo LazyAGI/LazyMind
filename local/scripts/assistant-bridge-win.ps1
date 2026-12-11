@@ -28,7 +28,7 @@ $deployment = if ($env:LAZYMIND_WSL_BRIDGE_DEPLOYMENT) { $env:LAZYMIND_WSL_BRIDG
 if ($deployment -notin @('local', 'compose')) { throw 'Invalid LazyMind deployment type.' }
 $clientArguments = @('--client-id', "$deployment`:$SourcePath`:$bridgePort")
 if ($deployment -eq 'local') {
-    $env:LAZYMIND_RUNTIME_PROFILE = 'desktop'
+    $env:LAZYMIND_RUNTIME_PROFILE = 'local-bridge'
 } else {
     $env:LAZYMIND_RUNTIME_PROFILE = 'compose-bridge'
     $clientArguments += @('--server-url', "http://localhost:$bridgePort")

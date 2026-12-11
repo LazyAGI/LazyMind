@@ -324,26 +324,29 @@ describe("ChatInput model switch save lock", () => {
   });
 
   it.each(['remove', 'send'])('does not restore an attachment after %s when an old uploader finishes another file', async action => {
+    const sessionA = `review-removed-${action}-a`;
+    const sessionB = `review-removed-${action}-b`;
+    expect(useChatInputStore.getState().inputFiles[sessionA] ?? []).toEqual([]);
     uploadCompletion.deferred = true;
     onTestFinished(() => { uploadCompletion.deferred = false; uploadCompletion.finish = undefined; });
     const ref = createRef<ChatInputImperativeProps>();
     const props = { ref, onSend: vi.fn(), value: 'draft', onChange: vi.fn(), isChatContent: true,
       showConversationConfig: false, showHistoryButton: false, showPromptSuggestions: false };
-    const view = render(<ChatInput {...props} sessionId="review-removed-a" />);
+    const view = render(<ChatInput {...props} sessionId={sessionA} />);
     await act(async () => ref.current?.uploadFiles([new File(['first'], 'first.png', { type: 'image/png' })]));
     await act(async () => uploadCompletion.finish?.());
     await screen.findByRole('button', { name: 'first.png' });
     await act(async () => ref.current?.uploadFiles([new File(['late'], 'late.png', { type: 'image/png' })]));
     const finish = uploadCompletion.finish!;
-    view.rerender(<ChatInput {...props} sessionId="review-removed-b" />);
-    view.rerender(<ChatInput {...props} sessionId="review-removed-a" />);
+    view.rerender(<ChatInput {...props} sessionId={sessionB} />);
+    view.rerender(<ChatInput {...props} sessionId={sessionA} />);
     fireEvent.click(screen.getByRole('button', { name: action === 'remove' ? 'first.png' : 'chat.send' }));
-    await waitFor(() => expect(useChatInputStore.getState().inputFiles['review-removed-a'] ?? []).toEqual([]));
+    await waitFor(() => expect(useChatInputStore.getState().inputFiles[sessionA] ?? []).toEqual([]));
     await act(async () => finish());
     await screen.findByRole('button', { name: 'late.png' });
-    expect(useChatInputStore.getState().inputFiles['review-removed-a'].map(f => f.name)).toEqual(['late.png']);
-    view.rerender(<ChatInput {...props} sessionId="review-removed-b" />);
-    view.rerender(<ChatInput {...props} sessionId="review-removed-a" />);
+    expect(useChatInputStore.getState().inputFiles[sessionA].map(f => f.name)).toEqual(['late.png']);
+    view.rerender(<ChatInput {...props} sessionId={sessionB} />);
+    view.rerender(<ChatInput {...props} sessionId={sessionA} />);
     expect(screen.queryByRole('button', { name: 'first.png' })).not.toBeInTheDocument();
   });
 
@@ -1154,9 +1157,9 @@ describe("ChatInput model switch save lock", () => {
     expect(screen.getByTestId("local-workspace-control")).toHaveTextContent("conversation-1");
   });
 
-  it("reports whether the compact resource picker is open, aligns its action icons, and closes after choosing an action", async () => {
-    render(<ChatInput value="" onChange={vi.fn()} isChatContent
-      showConversationConfig={false} showHistoryButton={false} showPromptSuggestions={false} showSkillDeposit={false} />);
+  it.each([false, true])("prioritizes attachments and knowledge in the resource picker (existing chat: %s) and closes after selection", async (isChatContent) => {
+    render(<ChatInput value="" onChange={vi.fn()} isChatContent={isChatContent}
+      showConversationConfig={false} showHistoryButton={false} showPromptSuggestions={false} showSkillDeposit />);
 
     const trigger = screen.getByRole("button", { name: "chat.addResource" });
     expect(trigger).toHaveAttribute("aria-expanded", "false");
@@ -1167,7 +1170,10 @@ describe("ChatInput model switch save lock", () => {
     const menu = document.getElementById(trigger.getAttribute("aria-controls")!)!;
     expect(menu).toContainElement(attachment);
     const actions = within(menu).getAllByRole("button");
-    expect(actions).toHaveLength(4);
+    expect(actions.map(action => action.textContent?.trim())).toEqual([
+      "chat.addAttachment", "chat.knowledgeBase", ...(isChatContent ? ["chat.skillDeposit"] : []),
+      "recording.title", "chat.promptTemplate",
+    ]);
     for (const action of actions) {
       expect.soft(action.firstElementChild).toHaveClass("chat-add-resource-menu-icon");
     }

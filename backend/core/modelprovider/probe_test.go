@@ -282,6 +282,7 @@ func TestProbeBoundsFailuresAndRejectsPayloadOverrides(t *testing.T) {
 		{"invalid json", "secret-api-key", 200, "invalid_response"},
 		{"untrusted code", `{"status":"passed","code":"secret-api-key"}`, 200, "invalid_response"},
 		{"valid failure", `{"status":"failed","code":"authentication_failed","message":"secret-api-key"}`, 200, "authentication_failed"},
+		{"oversized image", `{"status":"failed","code":"response_too_large","http_status":200,"message":"secret-api-key"}`, 200, "response_too_large"},
 	} {
 		t.Run(fixture.name, func(t *testing.T) {
 			algorithm := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

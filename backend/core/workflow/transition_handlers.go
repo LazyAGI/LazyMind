@@ -744,6 +744,7 @@ func applyWorkflowTransition(ctx context.Context, tx *gorm.DB, sessionID string,
 				currentInputs[targets[0].TaskID] = targets[0].UserInput
 			}
 		}
+		var previousPaperDraft *executor.AttemptContext
 		var postStepCheckpoint *executor.PostStepCheckpoint
 		retryExistingOutputs := false
 		if req.Operation == "retry" || req.Operation == "rewind" {
@@ -751,6 +752,12 @@ func applyWorkflowTransition(ctx context.Context, tx *gorm.DB, sessionID string,
 			if err := tx.Where("session_id = ? AND step_id = ? AND validity = ?", session.ID,
 				targets[0].TargetStepID, "effective").Order("attempt DESC").First(&latest).Error; err != nil {
 				return err
+			}
+			if req.Operation == "retry" {
+				if err := inheritPartialRetryScope(tx, latest, &targets[0]); err != nil {
+					return rejectTransition(req.CommandID, &session, projection, http.StatusConflict,
+						"INVALID_PARTIAL_REPLACEMENT", err.Error(), false, nil)
+				}
 			}
 			// Bare retries and automatic retries with inherited input repeat this
 			// failed attempt's request, not the launch or an older successful input.
@@ -776,6 +783,21 @@ func applyWorkflowTransition(ctx context.Context, tx *gorm.DB, sessionID string,
 						retryExistingOutputs = false
 					}
 					currentInputs[targets[0].TaskID] = targets[0].UserInput
+				}
+			}
+			if req.Operation == "retry" && executor.UsesPaperSectionCheckpoints(latest.StepID, graph.Nodes[latest.StepID].Execution) {
+				var previous orm.WorkflowOutbox
+				result := tx.Where("attempt_id = ?", latest.ID).Limit(1).Find(&previous)
+				if result.Error != nil {
+					return result.Error
+				}
+				if result.RowsAffected > 0 {
+					var payload executor.AttemptContext
+					if err := json.Unmarshal(previous.PayloadJSON, &payload); err != nil {
+						return err
+					}
+					payload.AttemptID = latest.ID
+					previousPaperDraft = &payload
 				}
 			}
 			var failedResult struct {
@@ -836,6 +858,29 @@ func applyWorkflowTransition(ctx context.Context, tx *gorm.DB, sessionID string,
 			containsProjectionStep(projection.Continue, targets[0].TargetStepID)
 		if session.Status == SessionStatusCompleted && req.Operation != "retry" && req.Operation != "rewind" && !completedContinue {
 			return rejectTransition(req.CommandID, &session, projection, http.StatusConflict, "SESSION_TERMINAL", "plugin session is already completed", false, nil)
+		}
+		for _, target := range targets {
+			if len(target.PartialIndices) > 0 && ((req.Operation != "rewind" && req.Operation != "retry") || len(targets) != 1) {
+				return rejectTransition(req.CommandID, &session, projection, http.StatusConflict,
+					"INVALID_PARTIAL_REPLACEMENT", "partial replacement requires one rewind or retry target", false, nil)
+			}
+		}
+		// Keep the launch/current input distinction intact. Only explicit user
+		// recovery can amend the durable contract; automatic repair diagnostics and
+		// forward control messages never become acceptance requirements.
+		if req.RetryOrigin == "user" && (req.Operation == "retry" || req.Operation == "rewind") {
+			if err := persistTransitionAmendment(tx, &session, currentInputs[targets[0].TaskID]); err != nil {
+				return err
+			}
+		}
+		var preservedOutputs *partialOutputSnapshot
+		if len(targets[0].PartialIndices) > 0 {
+			var err error
+			preservedOutputs, err = capturePartialOutputs(tx, session.ID, graph, targets[0], req.Operation)
+			if err != nil {
+				return rejectTransition(req.CommandID, &session, projection, http.StatusConflict,
+					"INVALID_PARTIAL_REPLACEMENT", err.Error(), false, nil)
+			}
 		}
 		if req.Operation == "retry" || req.Operation == "rewind" {
 			if req.Operation == "rewind" {
@@ -915,7 +960,12 @@ func applyWorkflowTransition(ctx context.Context, tx *gorm.DB, sessionID string,
 		for _, target := range targets {
 			adaptiveTargets = append(adaptiveTargets, target.TargetStepID)
 		}
-		if req.RetryOrigin == "user" && (req.Operation == "retry" || req.Operation == "rewind") {
+		// A rejected adaptive trial can restore a checkpoint whose next step is
+		// Ready (not Retryable). Explicit recovery must reserve that unfinished
+		// work too, after the same admission/readiness checks and before charging
+		// execution. Active runs and automatic commands gain no extra allowance.
+		if req.RetryOrigin == "user" && (req.Operation == "retry" || req.Operation == "rewind" ||
+			(session.Status == SessionStatusFailed && req.Operation == "execute")) {
 			if err := beginAdaptiveUserRecovery(ctx, tx, session); err != nil {
 				return err
 			}
@@ -998,12 +1048,15 @@ func applyWorkflowTransition(ctx context.Context, tx *gorm.DB, sessionID string,
 			if err := tx.Where("task_id = ?", taskID).First(&attempt).Error; err != nil {
 				return err
 			}
-			if session.AdaptiveVersionID != "" && !controlstore.Controlled(session) {
+			if err := carryPartialOutputs(tx, attempt, preservedOutputs); err != nil {
+				return err
+			}
+			if session.AdaptiveVersionID != "" && adaptiveHostSupported(session) {
 				if err := tx.Model(&attempt).Update("adaptive_boundary_pending", true).Error; err != nil {
 					return err
 				}
 			}
-			if postStepCheckpoint != nil {
+			if postStepCheckpoint != nil || previousPaperDraft != nil {
 				var outbox orm.WorkflowOutbox
 				if err := tx.Where("attempt_id = ?", attempt.ID).First(&outbox).Error; err != nil {
 					return err
@@ -1013,6 +1066,19 @@ func applyWorkflowTransition(ctx context.Context, tx *gorm.DB, sessionID string,
 					return err
 				}
 				payload.PostStepCheckpoint = postStepCheckpoint
+				if previousPaperDraft != nil {
+					request := strings.TrimSpace(currentInputs[target.TaskID])
+					if isBareRetryInput(request) {
+						request = previousPaperDraft.UserRequest
+					}
+					payload.UserRequest = request
+					if request == previousPaperDraft.UserRequest && payload.LaunchRequest == previousPaperDraft.LaunchRequest {
+						payload.PaperDraftRoot = previousPaperDraft.PaperDraftRoot
+						if payload.PaperDraftRoot == "" {
+							payload.PaperDraftRoot = previousPaperDraft.AttemptID
+						}
+					}
+				}
 				encoded, err := json.Marshal(payload)
 				if err != nil {
 					return err
@@ -1108,6 +1174,9 @@ func sessionIntentText(value string) string {
 		if len(items) > 0 {
 			sections = append(sections, field.label+":\n"+strings.Join(items, "\n"))
 		}
+	}
+	if len(intent.Corrections) > 0 {
+		sections = append(sections, "Apply corrections in order: later corrections override conflicting earlier requirements; preserve all unaffected requirements.")
 	}
 	return strings.Join(sections, "\n\n")
 }

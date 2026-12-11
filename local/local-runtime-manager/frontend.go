@@ -91,7 +91,7 @@ func (m *FrontendManager) Run(ctx context.Context, cfg RuntimeConfig, paths Runt
 		unregisterLocalProcess(paths, frontendProcessName, os.Getpid())
 	}()
 	if res, err := m.runner.Run(ctx, run); err != nil {
-		return fmt.Errorf("frontend caddy exited: %w (%s)", err, commandResultDetail(res))
+		return fmt.Errorf("frontend caddy exited: %w (%s)", observedServiceCommandError(err), commandResultDetail(res))
 	}
 	return nil
 }

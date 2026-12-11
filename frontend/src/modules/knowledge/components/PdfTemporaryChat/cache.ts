@@ -33,3 +33,11 @@ export function touchCachedPdfChat(documentId: string, conversationId: string, n
     // Chat remains available from the server when browser storage is unavailable.
   }
 }
+
+export function clearCachedPdfChat(documentId: string) {
+  try {
+    window.localStorage.removeItem(cacheKey(documentId));
+  } catch {
+    // Browser storage is optional.
+  }
+}

@@ -173,7 +173,7 @@ class AgentExecutor:
 
         options = plan.execution_options
         from lazymind.model_features import feature_is_enabled
-        tools_enabled = feature_is_enabled('tool_calling', options.llm_config)
+        tools_enabled = options.allow_tools and feature_is_enabled('tool_calling', options.llm_config)
         llm = bounded_model_for_role(llm, options.llm_config)
         fallback_state = None
         if options.model_candidates and not options.context_preview:

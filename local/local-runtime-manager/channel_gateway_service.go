@@ -72,7 +72,7 @@ func (m *ChannelGatewayManager) Run(ctx context.Context, cfg RuntimeConfig, path
 
 	waitErr := make(chan error, 1)
 	go func() {
-		waitErr <- cmd.Wait()
+		waitErr <- waitForServiceCommand(cmd)
 	}()
 	if err := waitForHTTPHealth(
 		ctx,

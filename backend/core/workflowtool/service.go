@@ -339,7 +339,7 @@ func (s *Service) Call(ctx context.Context, owner, sessionID, attemptID string, 
 func (s *Service) deliver(ctx context.Context, owner, sessionID, attemptID string, input CallInput, result Result) (Result, error) {
 	// Check again at delivery, including replay, because the handle can be
 	// revoked while the provider is running or while a receipt is being read.
-	_, _, err := executor.AuthorizeExternalToolCall(ctx, s.DB, owner, sessionID, attemptID, input.ExecutionHandle, input.ToolName)
+	contract, declared, err := executor.AuthorizeExternalToolCall(ctx, s.DB, owner, sessionID, attemptID, input.ExecutionHandle, input.ToolName)
 	if err != nil {
 		var denied *controlstore.Error
 		if errors.As(err, &denied) || errors.Is(err, workflowstore.ErrPermissionDenied) || errors.Is(err, workflowstore.ErrNotFound) {
@@ -347,11 +347,22 @@ func (s *Service) deliver(ctx context.Context, owner, sessionID, attemptID strin
 		}
 		return Result{}, &ToolError{Code: "TOOL_DELIVERY_UNAVAILABLE", Message: "The tool outcome is saved. Retry the same command to check execution authorization and retrieve it.", Retryable: true}
 	}
+	if step, _ := imagePublisher(input.ToolName); step != "" && declared.Source == "package" && result.Error == nil {
+		contract.ExecutionHandle = input.ExecutionHandle
+		return s.publishImageResult(ctx, contract, input.ToolName, result)
+	}
 	return result, nil
 }
 
 func (s *Service) callPackage(ctx context.Context, owner string, contract executor.AttemptContext, name string, arguments map[string]any) (Result, error) {
 	var result Result
+	if step, _ := imagePublisher(name); step != "" {
+		trusted, err := imagePublisherContext(contract, name)
+		if err != nil {
+			return Result{}, err
+		}
+		ctx = context.WithValue(ctx, trustedContextKey{}, trusted)
+	}
 	arguments, err := s.resolveFileArguments(ctx, owner, contract, name, arguments)
 	if err != nil {
 		return result, err
@@ -369,34 +380,56 @@ func (s *Service) callPackage(ctx context.Context, owner string, contract execut
 	return result, nil
 }
 
-func (s *Service) packageRequest(ctx context.Context, contract executor.AttemptContext, operation, name string, arguments map[string]any, output any) error {
-	var revision orm.WorkflowRevision
-	if err := s.DB.WithContext(ctx).Where("id = ?", contract.WorkflowRevision).First(&revision).Error; err != nil {
-		return err
+func (s *Service) packageFiles(ctx context.Context, revisionID string) (map[string]string, error) {
+	// Read the pinned entries and their blobs in one query. A missing blob
+	// must still fail the request, so use a left join and check each row.
+	rows, err := s.DB.WithContext(ctx).Table("plugin_revision_entries AS entry").
+		Select("entry.path, entry.blob_hash, blob.hash, blob.content").
+		Joins("LEFT JOIN plugin_blobs AS blob ON blob.hash = entry.blob_hash").
+		Where("entry.revision_id = ? AND entry.entry_type = ?", revisionID, "file").
+		Order("entry.path").Rows()
+	if err != nil {
+		return nil, err
 	}
-	var entries []orm.WorkflowRevisionEntry
-	if err := s.DB.WithContext(ctx).Where("revision_id = ? AND entry_type = ?", revision.ID, "file").Order("path").Find(&entries).Error; err != nil {
-		return err
-	}
+	defer rows.Close()
+
 	files := map[string]string{}
 	size := 0
-	for _, entry := range entries {
-		if path.IsAbs(entry.Path) || path.Clean(entry.Path) != entry.Path || strings.HasPrefix(entry.Path, "../") || strings.Contains(entry.Path, "\\") || entry.BlobHash == nil {
-			return errors.New("invalid package entry")
+	for rows.Next() {
+		var name string
+		var expectedHash, foundHash *string
+		var content []byte
+		if err := rows.Scan(&name, &expectedHash, &foundHash, &content); err != nil {
+			return nil, err
 		}
-		var blob orm.WorkflowBlob
-		if err := s.DB.WithContext(ctx).Where("hash = ?", *entry.BlobHash).First(&blob).Error; err != nil {
-			return err
+		if path.IsAbs(name) || path.Clean(name) != name || strings.HasPrefix(name, "../") || strings.Contains(name, "\\") || expectedHash == nil {
+			return nil, errors.New("invalid package entry")
 		}
-		digest := sha256.Sum256(blob.Content)
-		if hex.EncodeToString(digest[:]) != *entry.BlobHash {
-			return errors.New("package blob hash mismatch")
+		if foundHash == nil {
+			return nil, gorm.ErrRecordNotFound
 		}
-		size += len(blob.Content)
+		digest := sha256.Sum256(content)
+		if hex.EncodeToString(digest[:]) != *expectedHash {
+			return nil, errors.New("package blob hash mismatch")
+		}
+		size += len(content)
 		if size > maxPackageBytes {
-			return errors.New("package code exceeds tool execution limit")
+			return nil, errors.New("package code exceeds tool execution limit")
 		}
-		files[entry.Path] = base64.StdEncoding.EncodeToString(blob.Content)
+		files[name] = base64.StdEncoding.EncodeToString(content)
+	}
+	return files, rows.Err()
+}
+
+func (s *Service) packageRequest(ctx context.Context, contract executor.AttemptContext, operation, name string, arguments map[string]any, output any) error {
+	var revision orm.WorkflowRevision
+	if err := s.DB.WithContext(ctx).Select("id", "plugin_resource_id", "tree_hash").
+		Where("id = ?", contract.WorkflowRevision).First(&revision).Error; err != nil {
+		return err
+	}
+	files, err := s.packageFiles(ctx, revision.ID)
+	if err != nil {
+		return err
 	}
 	payload := map[string]any{"workflow_id": revision.WorkflowResourceID, "revision_id": revision.ID, "tree_hash": revision.TreeHash,
 		"step_id": contract.StepID, "package": map[string]any{"files": files, "tree_hash": revision.TreeHash}}
@@ -447,6 +480,8 @@ func (s *Service) packageRequest(ctx context.Context, contract executor.AttemptC
 				switch failure.Code {
 				case "DEPENDENCY_MISSING", "TOOL_ADAPTER_UNAVAILABLE":
 					return &ToolError{Code: failure.Code, Message: "The workflow tool requires a configured capability or installed dependency in LazyMind; configure it, then retry the affected step"}
+				case "FONT_UNAVAILABLE":
+					return &ToolError{Code: failure.Code, Message: "Install an embeddable font in LazyMind or select an available font that meets the requested formatting."}
 				case "INVALID_ARGUMENT":
 					if message := strings.TrimSpace(failure.PublicMessage); message != "" && len(message) <= 1024 {
 						return &ToolError{Code: failure.Code, Message: message}

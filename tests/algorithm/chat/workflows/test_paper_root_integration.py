@@ -27,16 +27,21 @@ def test_outline_binds_explicit_requirements_before_default(monkeypatch, prompt,
     assert pool == original
 
 
-def test_review_excludes_upstream_research_materials():
+def test_review_includes_initial_research_materials_and_excludes_upstream_drafts():
     notes = 'PT0005→PT0007; MiniMax: 3647→2831 字。'
     pool = workflow.pool_from_business(dict(
-        topic='Paper', writing_materials=notes, manuscript='# Paper\n\n## 结果\n待核对。'))
+        topic='Paper', writing_materials=notes, evidence='Upstream synthesis draft',
+        outline='# Paper\n\n## 结果', manuscript='# Paper\n\n## 结果\n待核对。'))
     original = copy.deepcopy(pool)
     value = contracts.validate_input('peer_review', workflow.business_input('peer_review', pool))
-    assert value == {
-        'topic': 'Paper', 'request': '', 'manuscript': '# Paper\n\n## 结果\n待核对。',
-        'papers': [], 'charts': [],
-    }
+    assert set(value) == {'topic', 'request', 'manuscript', 'papers', 'charts', 'initial_materials'}
+    assert value['topic'] == 'Paper'
+    assert value['manuscript'] == '# Paper\n\n## 结果\n待核对。'
+    assert value['papers'] == [] and value['charts'] == []
+    assert len(value['initial_materials']) == 1
+    assert value['initial_materials'][0]['text'] == notes
+    assert value['initial_materials'][0]['kind'] == 'research_note'
+    assert 'evidence' not in value and 'outline' not in value
     assert workflow.material(pool, 'writing_materials')['content'] == notes
     assert pool == original
 

@@ -20,6 +20,7 @@ import (
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
+	"lazymind/agentconnector/internal/adapters/codex"
 	"lazymind/agentconnector/internal/agentcatalog"
 	"lazymind/agentconnector/internal/agentintegration"
 	"lazymind/agentconnector/internal/chatagent"
@@ -382,7 +383,7 @@ func TestRealNativeAgentSessionCatalogs(t *testing.T) {
 		name string
 		load func(context.Context) ([]chatagent.NativeSession, error)
 	}{
-		{name: "codex", load: agentcatalog.CodexSessions},
+		{name: "codex", load: func(ctx context.Context) ([]chatagent.NativeSession, error) { return codex.ListSessions(ctx, "") }},
 		{name: "cursor", load: agentcatalog.CursorSessions},
 		{name: "workbuddy", load: agentcatalog.WorkBuddySessions},
 	}

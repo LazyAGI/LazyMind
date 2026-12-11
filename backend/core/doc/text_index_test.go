@@ -6,10 +6,13 @@ import (
 	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/gorilla/mux"
 	"lazymind/core/common/orm"
+	"lazymind/core/common/readonlyorm"
 )
 
 func TestTextIndexInventoryUsesDocumentEvidenceAndPermissions(t *testing.T) {
@@ -94,5 +97,230 @@ func TestVectorCleanupPreservesObservedParsing(t *testing.T) {
 	state, _ := snapshot.observe(document)
 	if state.ParseStatus != "succeeded" || state.ChunkStatus != "succeeded" || state.IndexStatus != "pending" {
 		t.Fatalf("vector cleanup invalidated parsed content: %+v", state)
+	}
+}
+
+func TestTextIndexUsesAcceptedAttemptAndReportsMissingReceipt(t *testing.T) {
+	t.Setenv("LAZYMIND_RAG_ENABLED", "true")
+	t.Setenv("LAZYMIND_RUNTIME_MODE", "local")
+	db := newDocumentTestDB(t)
+	migrateTaskSubmissionSettings(t, db)
+	seedSelectedEmbeddingForDocTest(t, db, "owner")
+	now := time.Now().UTC()
+	seedDocumentServiceDatasetWithKBAndAlgo(t, db, "ds-kind", "kb", "general_algo", "owner", now)
+	for _, id := range []string{"accepted", "rejected", "retained"} {
+		document := orm.Document{ID: id, DatasetID: "ds-kind", DisplayName: id + ".png", LazyllmDocID: "lazy-" + id}
+		state := newDocumentProcessingState("ds-kind", id, now)
+		state.ParseStatus, state.ChunkStatus, state.IndexStatus = "succeeded", "succeeded", "failed"
+		state.EmbeddingVersion, state.IndexErrorMessage = embeddingVersionReembedManual, "previous failure"
+		if id == "retained" {
+			document.DisplayName, document.LazyllmDocID = "retained.pdf", ""
+			document.Ext = mustJSON(documentExt{StoredPath: "/fixtures/retained.pdf"})
+			state.ParseStatus, state.ChunkStatus, state.IndexStatus = "pending", "pending", "pending"
+			state.EmbeddingVersion, state.IndexErrorMessage = "", ""
+		}
+		for _, row := range []any{&document, &state} {
+			if err := db.Create(row).Error; err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	acceptedSubmissions := 0
+	installDocumentServiceTransport(t, func(r *http.Request) (int, string) {
+		switch r.URL.Path {
+		case "/v1/docs/add":
+			var req addRequest
+			if err := json.NewDecoder(r.Body).Decode(&req); err != nil || len(req.Items) != 1 || !strings.HasSuffix(req.Items[0].FilePath, "/retained.pdf") {
+				t.Fatalf("unexpected retained index request: %+v, %v", req, err)
+			}
+			return http.StatusUnprocessableEntity, `{"detail":"knowledge base has no algorithm binding"}`
+		case "/v1/docs/reparse":
+			var req reparseRequest
+			if err := json.NewDecoder(r.Body).Decode(&req); err != nil || len(req.DocIDs) != 1 || req.Strategy != "reembed" {
+				t.Fatalf("unexpected index request: %+v, %v", req, err)
+			}
+			if req.DocIDs[0] == "lazy-accepted" {
+				acceptedSubmissions++
+				if acceptedSubmissions == 1 {
+					return http.StatusOK, `{"task_ids":["new-index"]}`
+				}
+			}
+			return http.StatusOK, `{"task_ids":[]}`
+		default:
+			return http.StatusOK, `{"model_type":"embed","is_dynamic":false,"data":{"is_dynamic":false}}`
+		}
+	})
+	r := httptest.NewRequest(http.MethodPost, "/api/core/datasets/ds-kind/text-index", strings.NewReader(`{"document_ids":["accepted","rejected","retained"]}`))
+	r = mux.SetURLVars(r, map[string]string{"dataset": "ds-kind"})
+	r.Header.Set("X-User-Id", "owner")
+	w := httptest.NewRecorder()
+	ReindexText(w, r)
+	var result StartTasksResponse
+	if err := json.Unmarshal(w.Body.Bytes(), &result); err != nil || w.Code != http.StatusOK || len(result.Tasks) != 3 {
+		t.Fatalf("index submission: %d %s (%v)", w.Code, w.Body.String(), err)
+	}
+	outcomes := map[string]StartTaskResult{}
+	for _, task := range result.Tasks {
+		outcomes[task.DocumentID] = task
+	}
+	if outcomes["accepted"].Status != "STARTED" || outcomes["rejected"].Status != "FAILED" || !strings.Contains(outcomes["rejected"].Message, "未返回任务编号") {
+		t.Fatalf("submission outcomes: %+v", outcomes)
+	}
+	if outcomes["retained"].Status != "FAILED" || !strings.Contains(outcomes["retained"].Message, "缺少解析算法绑定") {
+		t.Fatalf("retained file lost its submission error: %+v", outcomes["retained"])
+	}
+
+	// A second client may still have this document selected from before the
+	// first response. Rejection of its request must leave the accepted job visible.
+	duplicate := httptest.NewRequest(http.MethodPost, "/api/core/datasets/ds-kind/text-index", strings.NewReader(`{"document_ids":["accepted"]}`))
+	duplicate = mux.SetURLVars(duplicate, map[string]string{"dataset": "ds-kind"})
+	duplicate.Header.Set("X-User-Id", "owner")
+	w = httptest.NewRecorder()
+	ReindexText(w, duplicate)
+	var duplicateResult StartTasksResponse
+	if err := json.Unmarshal(w.Body.Bytes(), &duplicateResult); err != nil || w.Code != http.StatusOK || len(duplicateResult.Tasks) != 1 ||
+		duplicateResult.Tasks[0].Status != "FAILED" || !strings.Contains(duplicateResult.Tasks[0].Message, "未返回任务编号") {
+		t.Fatalf("second submission: %d %s (%v)", w.Code, w.Body.String(), err)
+	}
+
+	for _, remoteStatus := range []string{"", "WAITING", "WORKING", "SUCCESS"} {
+		if remoteStatus == "WAITING" {
+			if err := db.Create(&readonlyorm.LazyLLMDocServiceTaskRow{TaskID: "new-index", DocID: "lazy-accepted", KbID: "kb", Status: remoteStatus}).Error; err != nil {
+				t.Fatal(err)
+			}
+		} else if remoteStatus != "" {
+			if err := db.Model(&readonlyorm.LazyLLMDocServiceTaskRow{}).Where("task_id = ?", "new-index").Update("status", remoteStatus).Error; err != nil {
+				t.Fatal(err)
+			}
+		}
+		w = httptest.NewRecorder()
+		GetTextIndex(w, r)
+		var inventory struct {
+			Documents []struct {
+				ID, Error string
+				Parse     string `json:"parse_status"`
+				Index     string `json:"index_status"`
+			}
+		}
+		if err := json.Unmarshal(w.Body.Bytes(), &inventory); w.Code != http.StatusOK || err != nil || len(inventory.Documents) != 3 {
+			t.Fatalf("index inventory: %d %s (%v)", w.Code, w.Body.String(), err)
+		}
+		want := map[string]string{"": "queued", "WAITING": "queued", "WORKING": "running", "SUCCESS": "succeeded"}[remoteStatus]
+		for _, row := range inventory.Documents {
+			if row.ID == "accepted" && (row.Parse != "succeeded" || row.Index != want || row.Error != "") {
+				t.Fatalf("accepted %q: %+v", remoteStatus, row)
+			}
+			if row.ID == "rejected" && (row.Parse != "succeeded" || row.Index != "failed" || !strings.Contains(row.Error, "未返回任务编号")) {
+				t.Fatalf("rejected %q: %+v", remoteStatus, row)
+			}
+			if row.ID == "retained" && (row.Parse != "pending" || row.Index != "failed" || !strings.Contains(row.Error, "缺少解析算法绑定")) {
+				t.Fatalf("retained %q: %+v", remoteStatus, row)
+			}
+		}
+	}
+}
+
+func TestAcceptedIndexInitializesHistoricalDocumentState(t *testing.T) {
+	t.Setenv("LAZYMIND_RAG_ENABLED", "true")
+	db := newDocumentTestDB(t)
+	now := time.Now().UTC()
+	seedDocumentServiceDatasetWithKBAndAlgo(t, db, "ds", "kb", "general_algo", "owner", now)
+	dataset := orm.Dataset{ID: "ds", ProcessingRevision: 1}
+	document := orm.Document{ID: "legacy", DatasetID: "ds", LazyllmDocID: "worker-legacy"}
+	task := orm.Task{ID: "explicit-index", DatasetID: "ds", DocID: document.ID, TaskType: string(TaskTypeReparse),
+		BaseModel: orm.BaseModel{CreatedAt: now},
+		Ext:       mustJSON(taskExt{IndexRequested: true, ProcessingLevel: ProcessingLevelIndexed, ProcessingRevision: 1})}
+	for _, row := range []any{&document, &task} {
+		if err := db.Create(row).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := publishReparseSubmission(t.Context(), db.DB, dataset, task, document, ProcessingLevelIndexed, "worker-index", now); err != nil {
+		t.Fatal(err)
+	}
+	var state orm.DocumentProcessingState
+	if err := db.Where("dataset_id = ? AND document_id = ?", "ds", document.ID).Take(&state).Error; err != nil ||
+		state.IndexStatus != "queued" || state.IndexArtifactRef != "core-task:"+task.ID {
+		t.Fatalf("accepted historical document has no queued receipt: %+v (%v)", state, err)
+	}
+	remote := readonlyorm.LazyLLMDocServiceTaskRow{TaskID: "worker-index", DocID: document.LazyllmDocID, KbID: "kb", Status: "SUCCESS"}
+	if err := db.Create(&remote).Error; err != nil {
+		t.Fatal(err)
+	}
+	syncProcessingTaskStates(httptest.NewRequest(http.MethodGet, "/", nil), dataset.ID)
+	if err := db.Where("dataset_id = ? AND document_id = ?", "ds", document.ID).Take(&state).Error; err != nil || state.IndexStatus != "succeeded" {
+		t.Fatalf("historical document did not reach its terminal state: %+v (%v)", state, err)
+	}
+	if err := publishReparseSubmission(t.Context(), db.DB, dataset, task, document, ProcessingLevelIndexed, "worker-index", now.Add(time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Where("dataset_id = ? AND document_id = ?", "ds", document.ID).Take(&state).Error; err != nil || state.IndexStatus != "succeeded" {
+		t.Fatalf("replaying the same receipt reset terminal state: %+v (%v)", state, err)
+	}
+}
+
+func TestTextIndexRejectsReceiptFromClearedEmbeddingGeneration(t *testing.T) {
+	t.Setenv("LAZYMIND_RAG_ENABLED", "true")
+	t.Setenv("LAZYMIND_RUNTIME_MODE", "local")
+	db := newDocumentTestDB(t)
+	migrateTaskSubmissionSettings(t, db)
+	seedSelectedEmbeddingForDocTest(t, db, "owner")
+	if err := db.AutoMigrate(&orm.EmbeddingIndexState{}); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UTC()
+	seedDocumentServiceDatasetWithKBAndAlgo(t, db, "ds", "kb", "general_algo", "owner", now)
+	document := orm.Document{ID: "doc", DatasetID: "ds", DisplayName: "doc.png", LazyllmDocID: "worker-doc"}
+	state := newDocumentProcessingState("ds", document.ID, now)
+	state.ParseStatus, state.ChunkStatus = "succeeded", "succeeded"
+	embedding := orm.EmbeddingIndexState{
+		Scope: "global", Generation: 8, Phase: "ready",
+		ActiveModelID: "embedding-model", ActiveSource: "own", ActiveModelName: "text-embedding-3-small", ActiveProviderName: "OpenAI",
+		Signature: "v1:3:" + strings.Repeat("a", 64) + ":" + strings.Repeat("b", 64),
+	}
+	for _, row := range []any{&document, &state, &embedding} {
+		if err := db.Create(row).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	var seen bool
+	installDocumentServiceTransport(t, func(r *http.Request) (int, string) {
+		if r.URL.Path != "/v1/docs/reparse" {
+			return http.StatusOK, `{"model_type":"embed","is_dynamic":false,"data":{"is_dynamic":false}}`
+		}
+		var req reparseRequest
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.ModelConfig["_embedding_generation"] != float64(8) {
+			t.Fatalf("request did not carry the admitted generation: %+v (%v)", req, err)
+		}
+		seen = true
+		// The worker completes, then a clear invalidates its result before
+		// this response is delivered to Core.
+		remote := readonlyorm.LazyLLMDocServiceTaskRow{TaskID: "old-vector-success", DocID: document.LazyllmDocID, KbID: "kb", Status: "SUCCESS"}
+		if err := db.Create(&remote).Error; err != nil {
+			t.Fatal(err)
+		}
+		if err := db.Model(&embedding).Updates(map[string]any{"generation": 9, "phase": "cleared"}).Error; err != nil {
+			t.Fatal(err)
+		}
+		if err := db.Model(&state).Updates(map[string]any{
+			"embedding_version": embeddingVersionReembedManual, "index_status": "pending", "index_artifact_ref": "",
+		}).Error; err != nil {
+			t.Fatal(err)
+		}
+		return http.StatusOK, `{"task_ids":["old-vector-success"]}`
+	})
+	r := httptest.NewRequest(http.MethodPost, "/api/core/datasets/ds/text-index", strings.NewReader(`{"document_ids":["doc"]}`))
+	r = mux.SetURLVars(r, map[string]string{"dataset": "ds"})
+	r.Header.Set("X-User-Id", "owner")
+	w := httptest.NewRecorder()
+	ReindexText(w, r)
+	var result StartTasksResponse
+	if err := json.Unmarshal(w.Body.Bytes(), &result); !seen || err != nil || len(result.Tasks) != 1 || result.Tasks[0].Status != "FAILED" {
+		t.Fatalf("stale receipt should be rejected: %d %s (%v)", w.Code, w.Body.String(), err)
+	}
+	syncProcessingTaskStates(r, "ds")
+	if err := db.Take(&state, "dataset_id = ? AND document_id = ?", "ds", document.ID).Error; err != nil ||
+		state.EmbeddingVersion != embeddingVersionReembedManual || state.IndexStatus != "pending" || state.IndexArtifactRef != "" {
+		t.Fatalf("stale receipt changed the cleared index: %+v (%v)", state, err)
 	}
 }

@@ -1,4 +1,6 @@
 import base64
+import json
+import subprocess
 from pathlib import Path
 from unittest.mock import MagicMock
 
@@ -12,6 +14,48 @@ from lazymind.workflow_toolkit import (
     workflow_skills_dir,
 )
 from lazymind.workflow_sdk import WorkflowClientError
+
+
+@pytest.mark.parametrize('matching', [True, False])
+def test_pinned_package_runs_only_matching_installed_dependencies(monkeypatch, tmp_path, matching):
+    monkeypatch.setattr('tempfile.gettempdir', lambda: str(tmp_path / 'cache'))
+    runtime = tmp_path / 'runtime'
+    monkeypatch.setenv('LAZYMIND_RUNTIME_ROOT', str(runtime))
+    bundle = runtime / 'deps' / 'generic-tool'
+    module = bundle / 'node_modules' / 'test-dependency'
+    module.mkdir(parents=True)
+    (module / 'package.json').write_text('{"name":"test-dependency","version":"1.0.0","main":"index.js"}')
+    (module / 'index.js').write_text('module.exports = "original";')
+    manifest = b'{"dependencies":{"test-dependency":"1.0.0"}}'
+    lock = b'{"packages":{"node_modules/test-dependency":{"version":"1.0.0"}}}'
+    (bundle / 'package.json').write_bytes(manifest)
+    (bundle / 'package-lock.json').write_bytes(lock if matching else b'{}')
+    files = {'runtime/package.json': manifest, 'runtime/package-lock.json': lock,
+             'runtime/main.cjs': b'console.log(require("test-dependency"));'}
+    root = materialize_workflow_package('generic', 'rev', 'tree', files)
+    if not matching:
+        assert not (root / 'runtime/node_modules').exists()
+        return
+    (module / 'index.js').write_text('module.exports = "upgraded";')
+    assert subprocess.check_output(['node', str(root / 'runtime/main.cjs')], text=True).strip() == 'original'
+    monkeypatch.setenv('LAZYMIND_RUNTIME_ROOT', str(tmp_path / 'other-runtime'))
+    other = materialize_workflow_package('generic', 'rev', 'tree', files)
+    assert other != root and not (other / 'runtime/node_modules').exists()
+
+
+def test_installed_dependency_version_is_verified(monkeypatch, tmp_path):
+    monkeypatch.setattr('tempfile.gettempdir', lambda: str(tmp_path / 'cache'))
+    monkeypatch.setenv('LAZYMIND_RUNTIME_ROOT', str(tmp_path))
+    bundle = tmp_path / 'deps' / 'tool'
+    module = bundle / 'node_modules' / 'dep'
+    module.mkdir(parents=True)
+    (module / 'package.json').write_text('{"version":"2.0.0"}')
+    files = {'package.json': json.dumps({'dependencies': {'dep': '1.0.0'}}).encode(),
+             'package-lock.json': json.dumps({'packages': {'node_modules/dep': {'version': '1.0.0'}}}).encode()}
+    for name, body in files.items():
+        (bundle / name).write_bytes(body)
+    with pytest.raises(RuntimeError, match='does not match'):
+        materialize_workflow_package('generic', 'rev', 'tree', files)
 
 
 def test_common_toolkit_exposes_complete_skill_capabilities():

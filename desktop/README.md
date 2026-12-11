@@ -14,6 +14,8 @@ Desktop mode wraps the existing host-process Local runtime in an Electron shell.
 
 Desktop packages bundle the Go services, process-compose, Caddy, Pandoc 3.11, the compiled frontend, Python 3.11 runtime, auth/algorithm venvs, LazyLLM, and shared Local dependencies. Default builds provide RAG/Milvus dependencies as a separately installable component and fetch published workflow examples during warmup. Model weights are not bundled.
 
+Local macOS builds generate and verify a RAG ZIP/catalog for the current resolved dependencies by default, matching CI. Publish that paired component before users download it. For an ad-hoc ARM64 build, `LAZYMIND_DESKTOP_REBUILD_PYTHON_COMPONENTS=false` explicitly reuses the pinned published bundle; its exact dependency and component-boundary checks must still pass. Developer ID builds always rebuild to retain matching signatures.
+
 F4 statistics and plotting run natively on Windows 10/11 using an AppContainer and a Job Object; Docker and WSL are not required. Each execution has its own private scratch directory and AppContainer profile, receives no service credentials or network capabilities, and is limited to one process, 1 GiB of committed memory, and the configured execution timeout. A custom read-only capability grants access to the bundled Python runtime and its installed libraries, including shared `.pth` dependencies; service data and source paths from `PYTHONPATH` are not granted. Runtime ACLs must permit AppContainer reads (user-owned installations are prepared automatically). Failure to set up isolation stops execution. Linux deployments continue to use the existing service-container sandbox. Run `python -m pytest tests/algorithm/chat/workflows/test_paper_execution.py` on native Windows to check computation, SVG/PNG/PDF exports, access restrictions and cleanup; these tests are collected by the Windows algorithm CI job.
 
 On Windows, the parent checks scratch and AppContainer private storage every 50 ms and once after exit: 16 MiB per file, 64 MiB combined, and at most 1024 directory entries. Exceeding a budget aborts the job and cleans up its private storage. These are monitored budgets that may briefly overshoot between checks, not filesystem-enforced quotas; Linux retains its existing file-size rlimit.
@@ -56,6 +58,202 @@ Platform-maintained Skill directories and installable Skill links are declared t
 The frontend dependency tree is installed while building, but raw `frontend/node_modules` is not distributed. Vite compiles browser dependencies into `frontend/dist`, and Desktop serves that static output through bundled Caddy.
 
 ## Outputs
+
+### Desktop update build and publication
+
+Update configuration is public JSON supplied at build time, either by the file path
+`LAZYMIND_DESKTOP_UPDATE_CONFIG` or by `LAZYMIND_DESKTOP_UPDATE_CONFIG_JSON`, never both.
+There is no built-in personal download source. The helper and native packaging metadata
+consume the same input. Builds without either input keep automatic updates disabled.
+`version`, `platform` and `arch` are derived from the build; supplied values must match.
+`releaseId` may be omitted to derive it from platform, architecture and version (a `+`
+in build metadata becomes `_`). Explicit release IDs remain supported.
+
+Example public configuration (replace the placeholders before building):
+
+```json
+{
+  "trustDomain": "your-desktop-release",
+  "audience": "official",
+  "channel": "stable",
+  "mode": "official",
+  "signingIdentity": "YOUR_APPLE_TEAM_ID_OR_WINDOWS_PUBLISHER",
+  "updaterProtocol": 1,
+  "policyURL": "https://modelscope.cn/datasets/OWNER/REPO/resolve/master/updates/stable.json",
+  "allowedOrigins": ["https://modelscope.cn"],
+  "publicKeys": {"release-key": "BASE64_RAW_32_BYTE_ED25519_PUBLIC_KEY"}
+}
+```
+
+`allowedOrigins` pins every download redirect as well as initial URLs. Verify real
+large-file downloads and add only the exact required HTTPS CDN origins before release.
+Existing installations retain their embedded source and keys until a compatible update
+replaces them. Keep private signing keys and upload tokens out of this JSON and bundles.
+
+### Desktop CI update channels
+
+Run the existing macOS or Windows installer workflow to build one platform. Leave
+`git_ref` empty to build the selected ref. Pushing a release tag still builds both
+installers and prepares the eligible GitHub draft. CI attaches update files to
+the same run. It reads the previous version from the selected signed policy.
+Manual builds with a published predecessor run the installed A-to-B upgrade test
+unless you check **Skip the installed A-to-B upgrade test after publishing**.
+On macOS, the build runner installs the uploaded DMG and verifies the upgrade paths.
+When A-to-B testing is enabled, that runner waits for the Ubuntu publisher to finish and tests the public release.
+The publication lock stays held until the installed-upgrade report is available.
+Automatic tag releases skip this final test on both platforms. If the build fails before publication, run the installer workflow again. If only the installed upgrade test fails, use **Re-run failed jobs** on the original run.
+
+Ordinary branch builds share one history per platform. Their package version is
+`0.<run_number / 65536 rounded down>.<run_number modulo 65536>`; rerunning the
+same Actions run keeps its version. Tags use their normalized release version.
+The branch and tag histories start independently. Old test installations can be
+replaced with a newly built installer.
+
+An existing fork can use its current CI configuration without creating the overrides
+below. The macOS installer derives branch trust and the minimum OS version from
+its existing unsigned-update template. Windows uses the existing test template's
+public Ed25519 key for the branch policy. Both builders and the publisher derive
+the same fixed branch URL, independently of the build artifact.
+
+In that setup the CI uses the original test environment for its signer and
+ModelScope upload token. Windows keeps the existing fork, source SHA and owner
+restrictions on those credentials. Repository secrets named `MODELSCOPE_UPDATE_TOKEN`
+or `MODELSCOPE_API_TOKEN` are passed explicitly to the reusable publisher.
+The settings below continue to support installations with dedicated identities.
+
+| Configure once | Value |
+| --- | --- |
+| Repository build variables | Set `LAZYMIND_MAC_UPDATE_CONFIG_JSON` and `LAZYMIND_WINDOWS_UPDATE_CONFIG_JSON` for tags, and `LAZYMIND_MAC_BRANCH_UPDATE_CONFIG_JSON` and `LAZYMIND_WINDOWS_BRANCH_UPDATE_CONFIG_JSON` for branches. Within each platform give the two tracks distinct policy directories and trust domains. |
+| OS minimum | `LAZYMIND_MAC_UPDATE_MINIMUM_SYSTEM_VERSION` and `LAZYMIND_WINDOWS_UPDATE_MINIMUM_SYSTEM_VERSION`, each as `major.minor.patch`. |
+| Publishing environments | Set `desktop_updates_branch` and `desktop_updates` (tag) with their own `MODELSCOPE_UPDATE_TOKEN`, `LAZYMIND_UPDATE_MODELSCOPE_REPO` and platform signing secrets. In each environment put its independently trusted public configurations in `LAZYMIND_PUBLISH_MAC_CONFIG_JSON` and `LAZYMIND_PUBLISH_WINDOWS_CONFIG_JSON`. Reserve these two names for environment variables; do not define them at repository or organization level. They must match the corresponding build variables. Restrict the tag environment and its credentials to release tags; scope branch write tokens to the branch dataset. |
+| Windows manifest signing | Configure `desktop_windows_branch_build` with `WINDOWS_BRANCH_UPDATE_POLICY_PRIVATE_KEY` and `LAZYMIND_WINDOWS_BRANCH_UPDATE_POLICY_KEY_ID`; use `WINDOWS_POLICY_UPDATE_PRIVATE_KEY` and `LAZYMIND_WINDOWS_POLICY_UPDATE_KEY_ID` in the protected `desktop_windows_tag_build` environment. Put the matching key pair in the corresponding publishing environment. Keep production secrets scoped to protected environments. |
+| macOS policy signing | Set `LAZYMIND_UPDATE_POLICY_PRIVATE_KEY` and `LAZYMIND_UPDATE_POLICY_KEY_ID` in each publishing environment. Developer ID and Apple notarization credentials stay in the existing `mac_dev` environment. |
+| Repository switches | Set `LAZYMIND_DESKTOP_UPDATE_PUBLICATION_ENABLED=false` to pause automatic policy publication, or `LAZYMIND_DESKTOP_UPDATES_ENABLED=false` to disable tag update artifact generation. |
+
+For Windows use `mode: "windows-policy"`, `audience: "official"`, Ed25519 keys
+and protocol 2. Configure `channel: "stable"` for numeric branch versions. The
+`"tag"` channel also accepts the alpha, beta and rc versions produced by the
+tag resolver. Production Windows tag signing runs on a protected tag push. Manual tag builds and unprotected tags produce the ordinary EXE and skip policy signing.
+
+macOS `signing_mode=auto` uses Developer ID for canonical LazyAGI release tags
+and ad-hoc signing for branches and fork tags, as on main. For an ad-hoc track
+use `mode: "unsigned-test"`, `audience: "development"`, `channel: "personal-test"`,
+`signingIdentity: "adhoc"` and protocol 2. A branch policy URL can end in
+`/updates/unsigned-test/in-place/branch/policy.json` with trust domain
+`inplace-branch-lazymind`; a fork tag uses `/in-place/tag/policy.json` and
+`inplace-tag-lazymind`. A Developer ID track uses its Apple Team ID and an
+official public configuration. All use the matching public Ed25519 keys and
+pinned HTTPS origins. CI derives the release artifact directory from the policy URL.
+
+Enabled builds export `desktop-update-macos-<run-id>` or
+`desktop-update-windows-<run-id>` containing one directory per release: the actual ZIP/EXE,
+`feed.json`, the exact built `components.json`, and `release.json` with identity, hashes,
+sizes and the runtime manifest digest. macOS ZIP metadata must match the built app.
+The build artifact is also the input to the ModelScope publication job. Publish the
+release-specific Python assets through the corresponding platform's RAG workflow.
+
+The normal Windows installer run performs installation and uninstall checks on
+both Windows runners. After policy publication, if a predecessor exists, CI
+installs that version and exercises its updater. The installed-upgrade report is
+attached to the publishing run.
+
+Each platform can publish its first A independently. When its previous release is
+already on ModelScope, CI verifies the public policy, downloads that release's
+package and component catalog and checks their hashes before extending its history.
+A public 404 permits the first channel publication. A transport or signature error
+stops the publication.
+CI checks every eligible historical source for direct upgrades. It builds file deltas for
+the five highest source versions on each platform and architecture. An older source
+with an authorized direct upgrade downloads the target's full installer.
+
+The Windows trial-1 branch verifies new upgrade paths from 0.0.61 onwards, retaining
+already published paths from older versions.
+
+The signed policy binds the measured source and target data profiles separately.
+For a forward upgrade, the target services run their packaged SQLite migrations while
+the update is in progress. The runtime verifies the target profile and service readiness
+before acknowledging completion. A failed migration leaves the transaction incomplete.
+Client-side component and index compatibility checks continue to apply.
+
+Use a dedicated policy URL for migration-capable clients. Existing v2 helpers reject
+an entire policy containing a `forward-v2` edge. Keep their policy readable and provide
+a same-format bridge to a migration-capable client before offering a cross-format upgrade.
+
+Offline commands are `go run ./cmd/update-publisher sign` / `verify` from the runtime
+manager module (use `--help` for flags). The signer checks its output using the existing
+client policy contract and against every selected release's embedded public configuration.
+The publisher needs only the signed policy and public config, never the private key.
+Historical policy verification allows expired policies solely to check sequence ordering;
+new policies must be current. Retries cannot overwrite different immutable files or
+replace a newer policy with an older/equivocal one.
+
+The upload script preflights the complete local file set and existing remote files,
+uploads missing artifacts, downloads and checks their SHA-256, then rechecks the old
+policy before publishing the new signed policy last and reading it back. A failed final
+readback is a failed publication, not proof of rollback. Reconcile remote state before
+retrying. The workflow serializes publishing; use one publishing repository/workflow per
+dataset/channel. The ModelScope API is not treated as a cross-publisher compare-and-swap
+transaction. Never overwrite an artifact referenced by a published policy.
+
+Unit checks (no real uploads/downloads):
+
+```bash
+node --test desktop/scripts/update-build-config.test.mjs desktop/scripts/prepare-update-release.test.mjs desktop/scripts/update-publication-workflow.test.mjs
+python3 -m unittest discover -s desktop/scripts -p test_publish_desktop_update.py
+python3 -m unittest discover -s desktop/scripts -p test_update_publication_transport.py
+# In local/local-runtime-manager:
+go test ./internal/desktopupdate ./cmd/update-publisher -run 'TestPublication|TestAssemble|TestSignCommand'
+```
+
+Real signing/notarization, ModelScope download redirects and A→B installation are release
+acceptance checks, not established by these unit tests.
+
+### Component compatibility during updates
+
+For v2 updates, Desktop carries the user's RAG and Cluster choices across the
+application replacement. The main app can open while a selected component is
+offline or needs a different Python build. Core retries each selected download
+in the background, checks the archive against the new release's catalog and
+tests imports with its packaged Python. Desktop waits for idle services before
+restarting the runtime to load the verified revision. A component the user
+never installed stays uninstalled. When a release has no matching component
+descriptor, Desktop remembers the choice for a later release.
+
+Automatic installation checks the target's immutable `components` catalog against
+the runtime's actual installed-component selection before native preparation and
+again after tasks drain, before stopping services. The artifact must be copied
+from the target bundle and its size/SHA pinned by the signed release policy.
+`same-v1` cannot replace or drop an installed component identity: compatible
+same-tag repacks can keep the selected revision, while unsupported tag/base/ABI
+changes are blocked with the current application still running. Component/data
+migration is not implemented by this check. Existing clients must first receive
+an updater with this check through a compatible same-tag bridge release; do not
+publish unsupported cross-tag edges to older clients.
+
+Starting with a source client that supports v1 component handoff, the last idle
+check is followed by a one-time receipt for the signed target and the installed
+component selections. Target startup checks that receipt before retaining those
+selections. For v1 targets, manual version changes and older source clients
+without a receipt use the v1 component cleanup path.
+
+If the source app closes during v1 preparation, reopen it to continue or
+postpone the update. The runtime checks the saved attempt and the previous
+process identity before allowing either action. Once it has authorized the
+native installer, reopening the source app cannot start another installation.
+
+When repairing an interrupted macOS v2 update, LazyMind can ask you to restart
+your computer if an older transaction has no conclusive installer-process
+information. Restart macOS, reopen the supported repair version, and select
+**Verify this version**. The app checks the boot session and signed repair
+permission again before resuming.
+
+If a different app version was copied over an update that had already reached
+activation, the startup message identifies the version awaiting verification.
+Use that target's supported installer to resume, or contact support. Keep the
+transaction record and the user data. Early recovery diagnostics are appended
+to `desktop-update-recovery.log` in the desktop logs directory, including the
+installed version, recovery step and reason. A later successful startup does
+not overwrite this log.
 
 macOS:
 
@@ -135,16 +333,12 @@ preserves unchanged signed artifacts; it cannot preserve identity after an ad-ho
 helper changes. Validate authorization continuity on a native Mac with two
 successive certificate-signed builds before shipping signing-related changes.
 
-Official tag builds in `LazyAGI/LazyMind` require CI signing and notarization
+Official tag builds require CI signing and notarization
 credentials. `.github/workflows/macos-installer.yml` maps them from
 `MAC_CSC_LINK`, `MAC_CSC_KEY_PASSWORD`, `APPLE_ID`,
 `APPLE_APP_SPECIFIC_PASSWORD`, and `APPLE_TEAM_ID` environment secrets. They
 submit a ZIP first, staple the accepted app ticket, then package, submit, and
 staple the DMG. Either notarization stage fails after its bounded timeout.
-
-Tag builds in forks do not read these secrets or use a Developer ID identity.
-They apply only the ad-hoc signature required by the packaged arm64 application,
-skip Apple notarization, and publish an explicitly unnotarized DMG for testing.
 
 Desktop release tags containing a prerelease suffix, such as `v0.3.0-a0` or
 `v0.3.0-rc.1`, run the complete platform build and installer test workflows but
@@ -202,7 +396,8 @@ down. Reopen Desktop to restore the connection after an exit.
 Desktop upgrades retain the connector home, pairings and native registrations.
 When a bundled connector changes, a healthy release can replace the selected
 release for that host. WorkBuddy has one registration per operating-system
-user. Disconnect it in the owning deployment before connecting it elsewhere.
+user. Turn on WorkBuddy in the target deployment to switch the registration.
+Approve the new MCP registration in WorkBuddy if prompted.
 
 For optional Docker development, run `make assistant-bridge-start` after
 starting Compose. The developer Bridge uses its own connector home and the
@@ -210,8 +405,12 @@ frontend port of that checkout. Use `make assistant-bridge-stop` from the
 matching checkout and port to stop it. Compose startup and shutdown leave the
 host integration independent. WSL runs the native Windows launcher.
 
-The Local source runtime can use its existing developer Bridge with a
-separate `LAZYMIND_HOME` if Desktop already owns the default connector home.
+The Local source runtime automatically uses a separate `local-bridge` connector
+directory when Desktop owns the default connector home, including after
+Desktop is uninstalled. Start and stop the Local Bridge from the same checkout.
+Local startup stages the Bridge from that checkout and automatically replaces
+an older Bridge registered solely for this Local deployment. A restart within
+the same connector directory retains its credentials and Agent registrations.
 Developer Bridge startup chooses an available loopback address when another
 listener is incompatible. Browser clients discover it on ports 19091–19100.
 

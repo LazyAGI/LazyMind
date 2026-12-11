@@ -64,6 +64,16 @@ it.each(["group", "project"])("opens task %s in task mode and starts a task ther
   expect(sessionStorage.getItem(CHAT_NEW_RUN_IN_BACKGROUND_KEY)).toBe("1");
   expect(sessionStorage.getItem(CHAT_PENDING_CONVERSATION_GROUP_KEY)).toBe("task");
 });
+it("leaves the deleted group without fetching its removed detail", async () => {
+  vi.mocked(api.getConversationGroup).mockResolvedValue(detail("chat", false));
+  view();
+  await screen.findByRole("heading", { name: "chat" });
+  vi.mocked(api.getConversationGroup).mockClear();
+  act(() => window.dispatchEvent(new CustomEvent(api.CONVERSATION_GROUPS_CHANGED_EVENT, { detail: { deletedGroupId: "chat" } })));
+  await screen.findByText("Home");
+  expect(api.getConversationGroup).not.toHaveBeenCalled();
+});
+
 it("ignores an old detail response after switching group routes", async () => {
   let finish!: (value: any) => void;
   vi.mocked(api.getConversationGroup).mockImplementation(id => id === "chat" ? new Promise(resolve => { finish = resolve; }) : Promise.resolve(detail("task", true)));

@@ -188,6 +188,25 @@ def test_openrouter_uses_its_dedicated_image_endpoint():
     assert requests[0].url.path == '/v1/images'
 
 
+@pytest.mark.parametrize(('ending', 'outcome'), [('AAAA', ('passed', 'ok')), ('AAA!', ('failed', 'empty_response'))])
+def test_sensenova_image_probe_validates_inline_media_larger_than_ordinary_json(ending, outcome):
+    encoded = 'A' * (2 * 1024 * 1024) + ending
+    result, requests = run_probe('text2image', 'SenseNova', model='sensenova-u1.6-lite',
+                                 url='https://token.sensenova.cn/v1/', response={'data': [{'b64_json': encoded}]})
+    assert (result['status'], result['code']) == outcome
+    assert result['http_status'] == 200
+    assert len(requests) == 1
+    assert requests[0].url.path == '/v1/images/generations'
+    assert 'b64_json' not in result
+
+
+def test_ordinary_json_cannot_use_the_larger_image_response_budget():
+    result, _ = run_probe(response={
+        'choices': [{'message': {'content': 'OK'}}], 'padding': 'x' * (2 * 1024 * 1024),
+    })
+    assert (result['status'], result['code']) == ('failed', 'invalid_response')
+
+
 def test_siliconflow_image_probe_uses_native_request_and_response():
     result, requests = run_probe('text2image', 'SiliconFlow', response={
         'images': [{'url': 'https://media.example/image?signature=test'}],
@@ -471,7 +490,8 @@ def test_total_deadline_cancels_actual_stream_and_closes_connection(monkeypatch)
     assert state == {'cancelled': True, 'closed': True}
 
 
-def test_response_cap_stops_reading_and_closes_connection(monkeypatch):
+@pytest.mark.parametrize(('kind', 'code'), [('llm', 'invalid_response'), ('text2image', 'response_too_large')])
+def test_response_cap_stops_reading_and_closes_connection(monkeypatch, kind, code):
     from lazymind.chat.model_probe import ProbeInput, probe_model, runner
 
     state = {'chunks': 0, 'closed': False}
@@ -490,10 +510,10 @@ def test_response_cap_stops_reading_and_closes_connection(monkeypatch):
         async with httpx.AsyncClient(transport=httpx.MockTransport(
             lambda request: httpx.Response(200, stream=OversizedStream()),
         )) as client:
-            return await probe_model(ProbeInput('model', 'llm', 'OpenAI', 'https://provider.example/v1/'), client=client)
+            return await probe_model(ProbeInput('model', kind, 'OpenAI', 'https://provider.example/v1/'), client=client)
 
     result = asyncio.run(invoke())
-    assert result['code'] == 'invalid_response'
+    assert (result['status'], result['code'], result['http_status']) == ('failed', code, 200)
     assert state == {'chunks': 2, 'closed': True}
 
 

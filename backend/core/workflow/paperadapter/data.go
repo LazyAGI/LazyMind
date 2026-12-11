@@ -19,8 +19,8 @@ import (
 	"lazymind/core/workflowtool"
 )
 
-// PaperData is an internal, model-free adapter to the existing selected-knowledge
-// service. Both native and external paper tools use this exact function.
+// Data serves lease-bound knowledge, liveness and chapter checkpoints for
+// both native and external paper tools.
 func (h *Adapter) Data(w http.ResponseWriter, r *http.Request) {
 	expected := os.Getenv("LAZYMIND_AUTH_SERVICE_INTERNAL_TOKEN")
 	supplied := r.Header.Get("X-LazyMind-Internal-Token")
@@ -33,9 +33,15 @@ func (h *Adapter) Data(w http.ResponseWriter, r *http.Request) {
 		Arguments map[string]any `json:"arguments"`
 		LeaseHash string         `json:"lease_hash"`
 	}
-	decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 8192))
+	limit := int64(8192)
+	sectionRequest := r.Header.Get("X-LazyMind-Paper-Data") == "draft_sections"
+	if sectionRequest {
+		limit = 16 << 20 // A complete Markdown chapter, including JSON escaping.
+	}
+	decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, limit))
 	decoder.DisallowUnknownFields()
-	if decoder.Decode(&input) != nil || decoder.Decode(&struct{}{}) != io.EOF || (input.ToolName != "knowledge_list_documents" && input.ToolName != "knowledge_read_document" && input.ToolName != "execution_status") {
+	if decoder.Decode(&input) != nil || decoder.Decode(&struct{}{}) != io.EOF || sectionRequest != (input.ToolName == "draft_sections") ||
+		(input.ToolName != "knowledge_list_documents" && input.ToolName != "knowledge_read_document" && input.ToolName != "execution_status" && input.ToolName != "draft_sections") {
 		reply(w, http.StatusUnprocessableEntity, nil, &workflowtool.ToolError{Code: "INVALID_ARGUMENT", Message: "Invalid paper data request"})
 		return
 	}
@@ -54,6 +60,15 @@ func (h *Adapter) Data(w http.ResponseWriter, r *http.Request) {
 	contract, err := (executor.DBContextLoader{DB: h.DB}).LoadAttemptContext(r.Context(), row.ID)
 	if err != nil || !executor.UsesPaperAgentContract(contract) {
 		reply(w, http.StatusForbidden, nil, &workflowtool.ToolError{Code: "PAPER_CONTRACT_REQUIRED", Message: "A pinned paper Agent contract is required"})
+		return
+	}
+	if input.ToolName == "draft_sections" {
+		result, err := h.draftSections(r.Context(), contract, row.LeaseToken, input.Arguments)
+		if err != nil {
+			serviceError(w, err)
+			return
+		}
+		reply(w, http.StatusOK, workflowtool.Result{Result: result}, nil)
 		return
 	}
 	if input.ToolName == "execution_status" {

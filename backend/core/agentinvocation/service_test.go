@@ -355,3 +355,66 @@ func invocationRequest(method, body, owner, id string) *http.Request {
 	}
 	return mux.SetURLVars(request, map[string]string{"invocation_id": id})
 }
+
+// Contention after source binding must retry the entire transaction, including
+// the rolled-back binding, rather than creating an invocation with a stale link.
+func TestLinkedInvocationRetriesSQLiteContentionAtomically(t *testing.T) {
+	service := newTestService(t)
+	input := testStartInput("busy-source", "workflow.step.begin")
+	input.Source = &externalcontext.Source{Provider: "codex", HostID: "host-1", ThreadID: "busy-thread", ThreadSource: "user", Message: "Create an image"}
+	attempts := 0
+	name := "test:invocation_busy"
+	if err := service.db.Callback().Create().Before("gorm:create").Register(name, func(tx *gorm.DB) {
+		if tx.Statement.Table == "agent_invocations" {
+			attempts++
+			if attempts == 1 {
+				tx.AddError(errors.New("database is locked (5) (SQLITE_BUSY)"))
+			}
+		}
+	}); err != nil {
+		t.Fatal(err)
+	}
+	defer service.db.Callback().Create().Remove(name)
+	result, err := service.StartLinked(t.Context(), "user-1", input)
+	if err != nil || !result.Created || result.Source == nil || attempts != 2 {
+		t.Fatalf("start did not retry atomically: attempts=%d err=%v", attempts, err)
+	}
+	for _, model := range []any{&orm.Conversation{}, &orm.ExternalAgentBinding{}, &orm.AgentInvocation{}} {
+		var count int64
+		if err := service.db.Model(model).Count(&count).Error; err != nil || count != 1 {
+			t.Fatalf("partial or duplicate %T: count=%d err=%v", model, count, err)
+		}
+	}
+	replay, err := service.StartLinked(t.Context(), "user-1", input)
+	if err != nil || replay.Created || replay.Source == nil || replay.Source.ConversationID != result.Source.ConversationID {
+		t.Fatalf("lost replay identity: %v", err)
+	}
+}
+
+func TestInvocationFinishRetriesSQLiteContentionWithoutDuplicatingResult(t *testing.T) {
+	service := newTestService(t)
+	input := testStartInput("busy-finish", "workflow.step.complete")
+	if _, _, err := service.Start(t.Context(), "user-1", input); err != nil {
+		t.Fatal(err)
+	}
+	attempts := 0
+	name := "test:finish_busy"
+	if err := service.db.Callback().Update().Before("gorm:update").Register(name, func(tx *gorm.DB) {
+		if tx.Statement.Table == "agent_invocations" {
+			attempts++
+			if attempts == 1 {
+				tx.AddError(errors.New("database is locked (517) (SQLITE_BUSY_SNAPSHOT)"))
+			}
+		}
+	}); err != nil {
+		t.Fatal(err)
+	}
+	defer service.db.Callback().Update().Remove(name)
+	result, err := service.Finish(t.Context(), "user-1", input.ID, FinishInput{Status: StatusSucceeded, SessionID: "run"})
+	if err != nil || result.Status != StatusSucceeded || attempts != 2 {
+		t.Fatalf("finish retry: attempts=%d err=%v", attempts, err)
+	}
+	if _, err := service.Finish(t.Context(), "user-1", input.ID, FinishInput{Status: StatusSucceeded, SessionID: "different"}); !errors.Is(err, ErrConflict) {
+		t.Fatalf("conflicting replay accepted: %v", err)
+	}
+}
