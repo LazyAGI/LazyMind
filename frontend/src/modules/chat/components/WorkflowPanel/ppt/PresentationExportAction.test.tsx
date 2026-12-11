@@ -62,3 +62,36 @@ it.each([true, false])('exports editable PPTX with font embedding set to %s', as
     expect.objectContaining({ responseType: 'blob' }),
   ));
 });
+
+it('hands the exported PPTX to the embedded host save window', async () => {
+  const originalParent = window.parent;
+  const originalURL = window.location.href;
+  const origin = 'http://127.0.0.1:54321';
+  const bridgeId = crypto.randomUUID();
+  const frame = { postMessage: vi.fn((request: { requestId: string }) => {
+    window.dispatchEvent(new MessageEvent('message', {
+      source: frame as unknown as Window, origin,
+      data: { type: 'lazymind.workflow.download.result', bridgeId, requestId: request.requestId, ok: true },
+    }));
+  }) };
+  Object.defineProperty(window, 'parent', { configurable: true, value: frame });
+  history.replaceState({}, '', `/workflow-runs/run/embed?downloadHostOrigin=${encodeURIComponent(origin)}&downloadBridgeId=${bridgeId}`);
+  try {
+    render(
+      <ConfigProvider theme={{ token: { motion: false } }}>
+        <MemoryRouter future={{ v7_startTransition: true, v7_relativeSplatPath: true }}>
+          <PresentationExportAction action={action} tab={tab} session={session} rows={[1]} />
+        </MemoryRouter>
+      </ConfigProvider>,
+    );
+    fireEvent.click(screen.getByRole('button', { name: '导出测试' }));
+    fireEvent.click(await screen.findByRole('button', { name: '可编辑 PPTX' }));
+    await waitFor(() => expect(frame.postMessage).toHaveBeenCalledWith(expect.objectContaining({
+      action: 'save', bridgeId, filename: expect.stringMatching(/\.pptx$/), blob: expect.any(Blob),
+    }), origin));
+    expect(HTMLAnchorElement.prototype.click).not.toHaveBeenCalled();
+  } finally {
+    Object.defineProperty(window, 'parent', { configurable: true, value: originalParent });
+    history.replaceState({}, '', originalURL);
+  }
+});

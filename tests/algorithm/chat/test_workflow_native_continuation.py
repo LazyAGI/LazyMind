@@ -97,7 +97,7 @@ async def test_ambiguous_frontier_requires_planning_not_guessed_branch(monkeypat
     toolkit.advance_step.assert_not_called()
 
 
-@pytest.mark.parametrize('control', [None, 'resume', 'approve'])
+@pytest.mark.parametrize('control', [None, 'resume', 'approve', 'continue'])
 def test_only_admitted_lifecycle_control_assembles_host_continuation(monkeypatch, control):
     client = MagicMock()
     client.get_state.return_value = {'session_id': 'session', 'status': 'active', 'state_version': 5}
@@ -106,4 +106,4 @@ def test_only_admitted_lifecycle_control_assembles_host_continuation(monkeypatch
         {'session_id': 'session', 'workflow_id': 'writer-workflow', 'native_continuation': control},
         current_query='继续',
     )
-    assert bool(contribution.continuation_tools) == (control in {'resume', 'approve'})
+    assert bool(contribution.continuation_tools) == (control is not None)
