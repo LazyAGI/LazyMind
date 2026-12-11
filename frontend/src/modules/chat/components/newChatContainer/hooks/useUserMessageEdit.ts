@@ -12,7 +12,7 @@ import { streamManager } from "@/modules/chat/utils/StreamManager";
 import { copyMessage } from "@/modules/chat/utils/copyMessage";
 import {
   buildCitedMessageText,
-  findLastUserMessageIndex,
+  findEditableUserMessageIndex,
   getCiteMessages,
 } from "../utils/citeMessage";
 
@@ -97,11 +97,7 @@ export function useUserMessageEdit({
     if (editingUserMessageIndex === null) {
       return;
     }
-    if (
-      editingUserMessageIndex < 0 ||
-      editingUserMessageIndex >= messageList.length ||
-      messageList[editingUserMessageIndex]?.role !== RoleTypes.USER
-    ) {
+    if (editingUserMessageIndex !== findEditableUserMessageIndex(messageList)) {
       resetEditState();
     }
   }, [editingUserMessageIndex, messageList]);
@@ -138,7 +134,7 @@ export function useUserMessageEdit({
     if (!draft) {
       return;
     }
-    const lastUserIndex = findLastUserMessageIndex(list);
+    const lastUserIndex = findEditableUserMessageIndex(list);
     if (lastUserIndex < 0) {
       return;
     }
@@ -197,11 +193,11 @@ export function useUserMessageEdit({
       return;
     }
 
-    const oldUserMessage = messageListRef.current[index];
-    if (!oldUserMessage || oldUserMessage.role !== RoleTypes.USER) {
+    if (index < 0 || index !== findEditableUserMessageIndex(messageListRef.current)) {
       return;
     }
 
+    const oldUserMessage = messageListRef.current[index];
     const oldInputs = Array.isArray(oldUserMessage.inputs)
       ? oldUserMessage.inputs
       : [];

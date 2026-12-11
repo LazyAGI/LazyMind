@@ -4551,6 +4551,8 @@ components:
                         properties: {}
                         type: object
                     type: array
+                synthetic_source:
+                    type: string
                 thinking_time_s:
                     format: int64
                     type: integer
