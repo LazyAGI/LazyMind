@@ -10,7 +10,7 @@ import (
 
 // The NSIS-generated uninstaller and its command belong to the installation.
 // Select its existing per-user registration by exact product name and executable.
-func WindowsDeltaRegistration(app, source, target string) (func() error, func(), error) {
+func windowsDeltaRegistration(app, source, target string) (func() error, func(), error) {
 	return windowsRegistrationHandles(app, source, target, true)
 }
 
