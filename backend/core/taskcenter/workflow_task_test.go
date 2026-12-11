@@ -83,6 +83,24 @@ func TestHistoricalBackgroundTaskResolvesWorkflowStepsAndStatus(t *testing.T) {
 	}
 }
 
+func TestNextStepHandoffBelongsToAttentionWithoutApproval(t *testing.T) {
+	db := orm.MigrateTestDB(t, &orm.TaskCenterTask{}, &orm.WorkflowSession{}, &orm.WorkflowSessionStep{}, &orm.SubAgentTask{})
+	now := time.Now().UTC()
+	session := orm.WorkflowSession{ID: "handoff", ConversationID: "chat", CreateUserID: "owner", ControllerHost: "lazymind", WorkflowMode: "dynamic", Status: "waiting", CreatedAt: now, UpdatedAt: now}
+	step := orm.WorkflowSessionStep{ID: "done", SessionID: session.ID, StepID: "analysis", TaskID: "step-task", Status: "succeeded", Validity: "effective", CreatedAt: now}
+	worker := orm.SubAgentTask{ID: "step-task", ConversationID: "chat", InputSlots: json.RawMessage(`[]`), OutputSlots: json.RawMessage(`[]`), Params: json.RawMessage(`{"hand_off":true,"workflow_mode":"dynamic","session_id":"handoff","step_id":"analysis"}`)}
+	for _, value := range []any{&session, &step, &worker} {
+		if err := db.Create(value).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	task := orm.TaskCenterTask{ID: "task", UserID: "owner", ConversationID: "chat", WorkflowSessionID: &session.ID, TaskType: "workflow_run", Status: "waiting", CreatedAt: now}
+	got, err := resolveTaskForResponse(t.Context(), db.DB, task)
+	if err != nil || got.Status != "pending" || workbenchCategory(got, now) != "attention" || !taskMatchesStatusFilter(got.Status, "attention") {
+		t.Fatalf("ordinary handoff mislabeled: %+v %v", got, err)
+	}
+}
+
 func TestHistoricalWorkflowMatchingDoesNotStealOtherRuns(t *testing.T) {
 	for _, scenario := range []string{"before", "after", "other_owner", "next_task", "already_linked", "ambiguous", "canceled"} {
 		t.Run(scenario, func(t *testing.T) {
@@ -277,6 +295,56 @@ func TestStoppedWorkflowIsPausedUntilExplicitRetry(t *testing.T) {
 	}
 	if got, err := resolveTaskForResponse(t.Context(), db.DB, task); err != nil || got.Status != "failed" {
 		t.Fatalf("waiting without an approval checkpoint status=%s error=%v", got.Status, err)
+	}
+}
+
+func TestRecoverExternalWorkflowTasksPreservesOwnerAndArchivedRecords(t *testing.T) {
+	db := orm.MigrateTestDB(t, &orm.TaskCenterTask{}, &orm.WorkflowSession{})
+	now := time.Now().UTC()
+	for _, session := range []orm.WorkflowSession{
+		{ID: "visible", CreateUserID: "owner", OriginHost: "external-agent", ControllerHost: "external-agent", IntentContext: `{"text":"四页论文总结\n参数"}`, Status: "completed", CreatedAt: now, UpdatedAt: now},
+		{ID: "other", CreateUserID: "other", OriginHost: "external-agent", ControllerHost: "external-agent", CreatedAt: now, UpdatedAt: now},
+		{ID: "dismissed", CreateUserID: "owner", OriginHost: "external-agent", ControllerHost: "external-agent", Dismissed: true, CreatedAt: now, UpdatedAt: now},
+		{ID: "archived", CreateUserID: "owner", OriginHost: "external-agent", ControllerHost: "external-agent", CreatedAt: now, UpdatedAt: now},
+	} {
+		if err := db.Create(&session).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	archived := "archived"
+	if err := db.Create(&orm.TaskCenterTask{ID: "old-task", UserID: "owner", WorkflowSessionID: &archived, TaskType: "workflow_run", Status: "succeeded", ArchivedAt: &now, CreatedAt: now, UpdatedAt: now}).Error; err != nil {
+		t.Fatal(err)
+	}
+	// An unrelated conversation-free trigger must not be claimed by recovery.
+	if err := db.Create(&orm.TaskCenterTask{ID: "trigger", UserID: "owner", TaskType: "scheduled", Status: "running", CreatedAt: now.Add(-time.Minute), UpdatedAt: now}).Error; err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		if err := RecoverExternalWorkflowTasks(t.Context(), db.DB, "owner"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var tasks []orm.TaskCenterTask
+	if err := db.Find(&tasks).Error; err != nil {
+		t.Fatal(err)
+	}
+	if len(tasks) != 3 {
+		t.Fatalf("unexpected task recovery: %#v", tasks)
+	}
+	var found bool
+	for _, task := range tasks {
+		if task.ID == "trigger" && task.WorkflowSessionID != nil {
+			t.Fatal("unrelated trigger was claimed")
+		}
+		if task.WorkflowSessionID != nil && *task.WorkflowSessionID == "visible" {
+			found = true
+			if task.ConversationID != "" || task.Title == nil || *task.Title != "四页论文总结" {
+				t.Fatalf("invalid recovered task: %#v", task)
+			}
+		}
+	}
+	if !found {
+		t.Fatal("historical external run was not recovered")
 	}
 }
 

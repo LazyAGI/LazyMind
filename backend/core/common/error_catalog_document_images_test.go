@@ -15,6 +15,7 @@ func TestResolveDocumentImageErrors(t *testing.T) {
 		{"Unable to prepare document images", http.StatusInternalServerError, 2000000, "Internal server error"},
 		{"Unable to prepare document images", http.StatusForbidden, 2000000, "Internal server error"},
 		{"image export unavailable", http.StatusInternalServerError, 2000000, "Internal server error"},
+		{"invalid paper bibliography boundaries", http.StatusInternalServerError, 2000000, "Internal server error"},
 		{"image unavailable", http.StatusNotFound, 2000106, "Resource not found"},
 		{"document nesting limit", http.StatusBadRequest, 2000103, "Invalid request"},
 		{"too many images", http.StatusBadRequest, 2000103, "Invalid request"},

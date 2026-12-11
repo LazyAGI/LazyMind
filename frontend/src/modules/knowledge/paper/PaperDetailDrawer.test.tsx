@@ -3,10 +3,44 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testi
 import { ConfigProvider } from 'antd';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import PaperDetailDrawer from './PaperDetailDrawer';
+import { recognizeAttachment } from './attachmentPdf';
+import { getBibliographyCompletion, retryBibliographyCompletion } from '../api/academicReferences';
+vi.mock('./attachmentPdf', () => ({ recognizeAttachment: vi.fn() }));
+vi.mock('../api/academicReferences', () => ({ getBibliographyCompletion: vi.fn().mockResolvedValue({status:'idle',task_name:'补充完整题录'}), retryBibliographyCompletion: vi.fn() }));
 vi.mock('./PaperAttachmentPreview', () => ({ default: ({ attachment }: { attachment: { name: string } }) => <div aria-label="附件预览">{attachment.name}</div> }));
 const fixture=()=>libraryFixture({papers:[paperFixture({metadata:{year:2026}})]});
 afterEach(cleanup);
 describe('durable paper notes', () => {
+    it('offers PDF association from the paper details', () => {
+        const data = fixture(), onAddPdf = vi.fn();
+        render(<PaperDetailDrawer datasetId="library" paper={data.papers[0]} data={data} onAddPdf={onAddPdf} onClose={vi.fn()} onAddNote={vi.fn()}/>);
+        const actions = screen.getByRole('dialog', {name:'文献详情'}).querySelector('.paper-detail-actions')!;
+        fireEvent.click(within(actions).getByRole('button', {name:'添加 PDF'}));
+        expect(onAddPdf).toHaveBeenCalledOnce();
+    });
+    it('shows bibliography failure separately and refreshes the record after retry completes', async () => {
+        const data = fixture(), onBibliographyUpdated = vi.fn();
+        data.attachments[0].contentRef = 'stored';
+        vi.mocked(getBibliographyCompletion).mockResolvedValueOnce({status:'failed',task_name:'补充完整题录',error:'检索超时'});
+        vi.mocked(retryBibliographyCompletion).mockResolvedValueOnce({status:'succeeded',task_name:'补充完整题录'});
+        render(<PaperDetailDrawer datasetId="library" paper={data.papers[0]} data={data} onBibliographyUpdated={onBibliographyUpdated} onClose={vi.fn()} onAddNote={vi.fn()}/>);
+        expect(await screen.findByRole('status', {name:'补充完整题录'})).toHaveTextContent('补全未完成');
+        expect(screen.getByRole('status', {name:'补充完整题录'})).toHaveTextContent('检索超时');
+        expect(screen.getByRole('heading', {name:'论文信息'})).toBeVisible();
+        fireEvent.click(screen.getByRole('button', {name:'重新补全题录'}));
+        await waitFor(() => expect(onBibliographyUpdated).toHaveBeenCalledOnce());
+    });
+    it('reviews PDF recognition before saving corrections to an existing record', async () => {
+        const data = fixture(), current = data.papers[0], onSave = vi.fn().mockResolvedValue(true);
+        data.attachments[0].contentRef = 'stored';
+        vi.mocked(recognizeAttachment).mockResolvedValue(paperFixture({metadata:{title:'正文题名',authors:['张华'],venue:'',year:0,abstract:'正文摘要'}}));
+        render(<PaperDetailDrawer datasetId="library" paper={current} data={data} onSave={onSave} onClose={vi.fn()} onAddNote={vi.fn()}/>);
+        fireEvent.click(screen.getByRole('button',{name:'从 PDF 重新识别'}));
+        expect(await screen.findByRole('textbox',{name:'题名'})).toHaveValue('正文题名');
+        expect(onSave).not.toHaveBeenCalled();
+        fireEvent.click(screen.getByRole('button',{name:'保存'}));
+        await waitFor(() => expect(onSave).toHaveBeenCalledWith(expect.objectContaining({title:'正文题名',authors:'张华',venue:current.metadata.venue,abstract:'正文摘要'})));
+    });
     it('keeps the paper import separate from a later PDF and from the selected primary version', () => {
         const data = fixture();
         Object.assign(data.papers[0], { importMethod: 'bibliography', source: 'local', sourceUrl: 'https://publisher.example/record' });
@@ -145,7 +179,7 @@ describe('durable paper notes', () => {
         const retry = vi.fn(() => new Promise<void>(resolve => { finish = resolve; }));
         render(<ConfigProvider theme={{ token: { motion: false } }}><PaperDetailDrawer datasetId="library" paper={data.papers[0]} data={data} academic={{ state: { document_id: 'pdf', kind: 'unknown', status: 'failed', paper_id: '', manual: false, error: 'Model unavailable' }, is_important: false }} onClose={() => { }} onAddNote={vi.fn()} onRetryIdentification={retry} onSave={vi.fn().mockResolvedValue(true)}/></ConfigProvider>);
         expect(screen.getByRole('status', { name: '论文信息自动识别' })).toHaveTextContent('识别失败');
-        expect(screen.getByRole('status', { name: '正文解析状态' })).toHaveTextContent('正文解析失败');
+        expect(screen.queryByRole('status', { name: '正文解析状态' })).not.toBeInTheDocument();
         expect(screen.getByRole('button', { name: '编辑文献信息' })).toBeEnabled();
         expect(screen.queryByRole('button', { name: '写笔记' })).not.toBeInTheDocument();
         expect(screen.queryByRole('combobox', { name: '论文阅读状态' })).not.toBeInTheDocument();
@@ -168,4 +202,12 @@ it('opens the selected stored attachment in the current tab without waiting for 
  const link=screen.getByRole('link',{name:'阅读此附件'});
  expect(link).toHaveAttribute('href','/lib/knowledge/knowledge/library/saved-document');
  expect(link).not.toHaveAttribute('target','_blank');
+});
+
+it.each(['unknown', 'not_requested', 'ready'] as const)('shows %s beside the PDF attachment', state => {
+ const data = fixture(); data.attachments[0].contentRef = 'pdf'; data.attachments[0].parse = state;
+ render(<PaperDetailDrawer datasetId="library" paper={data.papers[0]} data={data} initialTab="attachments" onClose={vi.fn()} onAddNote={vi.fn()} />);
+ const label = { unknown: '状态未知', not_requested: '尚未解析', ready: '已解析' }[state];
+ expect(screen.getByRole('button', { name: `PDF 解析：${label}` })).toBeInTheDocument();
+ expect(screen.getByRole('link', { name: '阅读 PDF' })).toHaveAttribute('href', '/lib/knowledge/knowledge/library/pdf');
 });

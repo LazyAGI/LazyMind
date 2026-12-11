@@ -17,6 +17,7 @@ import (
 	"github.com/gorilla/mux"
 	"gorm.io/gorm"
 
+	"lazymind/core/acl"
 	"lazymind/core/common/orm"
 	"lazymind/core/doc"
 	"lazymind/core/state"
@@ -502,7 +503,7 @@ func TestSidechatSourceAttachmentRevalidationRejectsUnauthorizedReferences(t *te
 		}
 
 		resolved, err := doc.ValidateChatSourceAttachments(
-			context.Background(), db, doc.DatasetCatalogCaller{UserID: "user-1"},
+			context.Background(), db, doc.DatasetCatalogCaller{UserID: "user-1", TenantID: "tenant-1"},
 			[]doc.ChatSourceAttachmentReference{{Path: path}},
 		)
 		if err != nil || len(resolved) != 1 || resolved[0].DatasetID != "dataset-legacy" ||
@@ -541,25 +542,33 @@ func TestSidechatSourceAttachmentRevalidationRejectsUnauthorizedReferences(t *te
 		}
 	})
 
-	t.Run("revoked dataset source access", func(t *testing.T) {
+	t.Run("revoked Core dataset read access", func(t *testing.T) {
 		db := newSidechatTestDB(t)
 		uploadRoot := t.TempDir()
 		t.Setenv("LAZYMIND_UPLOAD_ROOT", uploadRoot)
+		var scanCalls atomic.Int64
 		scanServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			if got := r.Header.Get("X-User-ID"); got != "user-1" {
-				t.Errorf("scan caller user=%q", got)
-			}
 			w.Header().Set("Content-Type", "application/json")
+			if strings.HasSuffix(r.URL.Path, "/groups/internal") {
+				_, _ = w.Write([]byte(`{"groups":[]}`))
+				return
+			}
+			scanCalls.Add(1)
 			_, _ = w.Write([]byte(`{"items":[{"dataset_id":"dataset-source","exists":true,"allowed":false}]}`))
 		}))
 		defer scanServer.Close()
 		t.Setenv("LAZYMIND_SCAN_CONTROL_PLANE_URL", scanServer.URL)
+		t.Setenv("LAZYMIND_AUTH_SERVICE_URL", scanServer.URL)
+		if err := db.AutoMigrate(&orm.ACLModel{}, &orm.UserGroupModel{}, &orm.ACLGroupModel{}); err != nil {
+			t.Fatal(err)
+		}
+		acl.InitStore(&orm.DB{DB: db})
 
 		now := time.Now().UTC()
 		if err := db.Create(&orm.Dataset{
 			ID: "dataset-source", TenantID: "tenant-1",
 			BaseModel: orm.BaseModel{
-				CreateUserID: "user-1", CreateUserName: "user-1", CreatedAt: now, UpdatedAt: now,
+				CreateUserID: "dataset-owner", CreateUserName: "dataset-owner", CreatedAt: now, UpdatedAt: now,
 			},
 		}).Error; err != nil {
 			t.Fatalf("create dataset: %v", err)
@@ -582,14 +591,30 @@ func TestSidechatSourceAttachmentRevalidationRejectsUnauthorizedReferences(t *te
 			t.Fatalf("configure child: %v", err)
 		}
 
+		grant := orm.ACLModel{ResourceType: acl.ResourceTypeDB, ResourceID: "dataset-source", GranteeType: acl.GranteeUser, TargetID: "user-1", Permission: acl.PermissionDatasetRead}
+		if err := db.Create(&grant).Error; err != nil {
+			t.Fatal(err)
+		}
+		if refs, err := doc.ValidateChatSourceAttachments(context.Background(), db, doc.DatasetCatalogCaller{UserID: "user-1", TenantID: "tenant-1"}, []doc.ChatSourceAttachmentReference{{Path: path}}); err != nil || len(refs) != 1 {
+			t.Fatalf("initial Core read grant did not authorize attachment: refs=%v err=%v", refs, err)
+		}
+		removed := db.Delete(&orm.ACLModel{}, grant.ID)
+		if removed.Error != nil || removed.RowsAffected != 1 {
+			t.Fatalf("revoke Core read grant: %v rows=%d", removed.Error, removed.RowsAffected)
+		}
+
 		request := sidechatRequest(http.MethodPost, "/api/core/conversations:chat", "user-1", `{
 			"conversation_id":"`+child.ID+`","stream":true,
 			"input":[{"input_type":"text","text":"continue"}]
 		}`, nil)
+		request.Header.Set("X-Tenant-ID", "tenant-1")
 		recorder := httptest.NewRecorder()
 		ChatConversations(recorder, request)
 		if recorder.Code != http.StatusForbidden || strings.Contains(recorder.Body.String(), path) {
-			t.Fatalf("revoked dataset source status=%d body=%s", recorder.Code, recorder.Body.String())
+			t.Fatalf("revoked Core dataset read status=%d body=%s", recorder.Code, recorder.Body.String())
+		}
+		if scanCalls.Load() != 0 {
+			t.Errorf("knowledge authorization queried Scan %d times", scanCalls.Load())
 		}
 	})
 }
@@ -1353,3 +1378,120 @@ func TestSidechatRetainAndDiscardRejectActiveRequestGuard(t *testing.T) {
 }
 
 func intPtr(value int) *int { return &value }
+
+func TestForkSidechatTrashRestoresOnlyCurrentFamily(t *testing.T) {
+	for _, operation := range []string{"single", "batch"} {
+		t.Run(operation, func(t *testing.T) {
+			db := newSidechatTestDB(t)
+			root := sidechatTestConversation(t, db, "root", "user-1", "Root")
+			branch := sidechatTestConversation(t, db, "branch", "user-1", "Branch")
+			sibling := sidechatTestConversation(t, db, "sibling", "user-1", "Sibling")
+			if err := db.Model(&orm.Conversation{}).Where("id IN ?", []string{branch.ID, sibling.ID}).
+				Updates(map[string]any{"parent_conversation_id": root.ID, "relation_type": conversationRelationFork}).Error; err != nil {
+				t.Fatal(err)
+			}
+			start := func(id string) (*orm.Conversation, error) {
+				child, _, err := createSidechatConversation(t.Context(), db, "user-1", "user-1", branch.ID, createSidechatRequest{SourceHistoryID: id})
+				return child, err
+			}
+			sidechatTestHistory(t, db, "foreign", sibling.ID, 1, "foreign", "answer", "completed")
+			if _, err := start("foreign"); !errors.Is(err, errSidechatSourceMissing) {
+				t.Fatalf("sibling history accepted: %v", err)
+			}
+			newChild := func(id string, seq int) string {
+				sidechatTestHistory(t, db, id, branch.ID, seq, id, "answer", "completed")
+				child, err := start(id)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if *child.ParentConversationID != branch.ID || *child.SourceHistoryID != id || !strings.Contains(string(child.SourceContext), id) {
+					t.Fatalf("wrong sidechat source: %s", child.SourceContext)
+				}
+				return child.ID
+			}
+			earlier := newChild("copied-message", 1)
+			live := newChild("branch-message", 2)
+			if err := archiveConversation(t.Context(), db, earlier, "user-1"); err != nil {
+				t.Fatal(err)
+			}
+			if operation == "single" {
+				if err := archiveConversation(t.Context(), db, branch.ID, "user-1"); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				w := httptest.NewRecorder()
+				BatchDeleteConversations(w, sidechatRequest(http.MethodPost, "/", "user-1", `{"conversation_ids":["branch"]}`, nil))
+				if w.Code != http.StatusOK || strings.Contains(w.Body.String(), earlier) {
+					t.Fatalf("batch: %d %s", w.Code, w.Body.String())
+				}
+			}
+			check := func(id string, trashed bool) {
+				t.Helper()
+				var c orm.Conversation
+				if err := db.Where("id=?", id).Take(&c).Error; err != nil || (c.DeletedAt != nil) != trashed {
+					t.Fatalf("%s: deleted_at=%v err=%v", id, c.DeletedAt, err)
+				}
+			}
+			check(live, true)
+			check(root.ID, false)
+			check(sibling.ID, false)
+			w := httptest.NewRecorder()
+			RestoreConversation(w, sidechatRequest(http.MethodPost, "/", "user-1", "", map[string]string{"conversation_id": branch.ID}))
+			if w.Code != http.StatusOK {
+				t.Fatalf("restore: %d %s", w.Code, w.Body.String())
+			}
+			check(branch.ID, false)
+			check(live, false)
+			check(earlier, true)
+		})
+	}
+}
+
+func TestForkSidechatUsesCopiedHistoryIDs(t *testing.T) {
+	db, root, original, request := forkFixture(t, 1)
+	fork, err := createConversationFork(t.Context(), db, doc.DatasetCatalogCaller{UserID: "u1"}, root.ID, "with-sidechat", request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := fork.Conversation["conversation_id"].(string)
+	var copied orm.ChatHistory
+	if err := db.Where("conversation_id=?", id).Take(&copied).Error; err != nil {
+		t.Fatal(err)
+	}
+	start := func(h string) (*orm.Conversation, error) {
+		child, _, err := createSidechatConversation(t.Context(), db, "u1", "u1", id, createSidechatRequest{SourceHistoryID: h})
+		return child, err
+	}
+	if _, err := start(original[0].ID); !errors.Is(err, errSidechatSourceMissing) {
+		t.Fatalf("original history was accepted: %v", err)
+	}
+	added := sidechatTestHistory(t, db, "after-fork", id, 2, "new", "answer", "completed")
+	for _, h := range []orm.ChatHistory{copied, added} {
+		child, err := start(h.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if *child.ParentConversationID != id || *child.SourceHistoryID != h.ID || !strings.Contains(string(child.SourceContext), h.Content) {
+			t.Fatalf("unexpected source %s", child.SourceContext)
+		}
+	}
+}
+
+func TestTopicExplainerParentRejectsSidechatCreation(t *testing.T) {
+	db := newSidechatTestDB(t)
+	parent := sidechatTestConversation(t, db, "explainer-parent", "user-1", "Parent")
+	parent.Ext = json.RawMessage(`{"agent_profile":"topic_explainer"}`)
+	if err := db.Model(&parent).Update("ext", parent.Ext).Error; err != nil {
+		t.Fatal(err)
+	}
+	w := httptest.NewRecorder()
+	r := sidechatRequest(http.MethodPost, "/api/core/conversations/"+parent.ID+"/sidechat", "user-1", "{}", map[string]string{"parent_id": parent.ID})
+	CreateSidechat(w, r)
+	if w.Code != http.StatusConflict {
+		t.Fatalf("create sidechat returned %d %s", w.Code, w.Body.String())
+	}
+	var count int64
+	if err := db.Model(&orm.Conversation{}).Where("parent_conversation_id = ?", parent.ID).Count(&count).Error; err != nil || count != 0 {
+		t.Fatalf("sidechat child count = %d, error = %v", count, err)
+	}
+}

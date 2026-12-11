@@ -1,6 +1,7 @@
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
+import ModelSharingSettings from "@/modules/settings/ModelSharingSettings";
 import DefaultModelConfigPanel from "./DefaultModelConfigPanel";
 
 const mocks = vi.hoisted(() => ({
@@ -9,20 +10,14 @@ const mocks = vi.hoisted(() => ({
   },
   getProviders: vi.fn(),
   saveModels: vi.fn(),
-  translate: (key: string) => key,
+  shareModel: vi.fn(),
+  shareProvider: vi.fn(),
+  translate: (key: string, options?: { title?: string }) => options?.title ? `${key}: ${options.title}` : key,
   getSelectedModels: vi.fn(),
   getSelectedProviders: vi.fn(),
 }));
 
-vi.mock("antd", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("antd")>();
-  const Select = ({ id, onChange }: { id?: string; onChange: (value: string) => void }) => (
-    <button aria-label={id} onClick={() => onChange("own:provider:group:model")}>Select</button>
-  );
-  Select.Option = actual.Select.Option;
-  Select.OptGroup = actual.Select.OptGroup;
-  return { ...actual, Select };
-});
+vi.mock("@/modules/knowledge/components/TextIndexManager", () => ({ default: () => null }));
 
 vi.mock("react-i18next", () => ({
   useTranslation: () => ({
@@ -56,6 +51,7 @@ vi.mock("@/runtime/cloud/session", () => ({
 
 vi.mock("../api", () => ({
   modelProvidersApi: {
+    apiCoreModelProvidersModelProviderIdGroupsGroupIdModelsModelIdProbePost: async () => ({ data: { status: "passed", code: "ok", elapsed_ms: 1 } }),
     apiCoreModelProvidersGet: mocks.getProviders,
     apiCoreModelProvidersSelectedModelsPut: mocks.saveModels,
     apiCoreModelProvidersModelsGet: vi.fn().mockResolvedValue({ data: { models: [{
@@ -64,8 +60,9 @@ vi.mock("../api", () => ({
     }] } }),
     apiCoreModelProvidersSelectedModelsGet: mocks.getSelectedModels,
     apiCoreModelProvidersSelectedProvidersGet: mocks.getSelectedProviders,
+    apiCoreModelProvidersSelectedProvidersSharePut: mocks.shareProvider,
   },
-  modelProvidersDefaultApi: {},
+  modelProvidersDefaultApi: { apiCoreModelProvidersSelectedModelsSharePut: mocks.shareModel },
   unwrapModelProviderData: (data: unknown) => data,
   withModelProviderJsonOptions: (options: unknown) => options,
 }));
@@ -108,7 +105,7 @@ describe("DefaultModelConfigPanel collaboration visibility", () => {
     await waitFor(() => expect(mocks.getSelectedModels).toHaveBeenCalled());
   });
 
-  it("keeps model sharing controls for cloud administrators", async () => {
+  it("keeps model sharing out of defaults for cloud administrators", async () => {
     mocks.runtimeFeatures.hideUserGroupSurfaces = false;
     mocks.getSelectedModels.mockResolvedValue({ data: { selections: [{
       model_key: "llm", model_id: "model", name: "Demo model", provider_name: "SiliconFlow",
@@ -116,8 +113,46 @@ describe("DefaultModelConfigPanel collaboration visibility", () => {
     }] } });
     renderPanel();
 
-    expect(await screen.findByRole("switch")).toBeInTheDocument();
+    await screen.findByRole("group", { name: "modelProvider.module.llmChatTitle" });
+    expect(screen.queryByRole("switch")).not.toBeInTheDocument();
     await waitFor(() => expect(mocks.getSelectedModels).toHaveBeenCalled());
+  });
+
+  it("changes saved model and search sharing in organization settings", async () => {
+    mocks.shareModel.mockReset().mockResolvedValue({});
+    mocks.shareProvider.mockReset().mockResolvedValue({});
+    const own = {
+      model_key: "llm", model_id: "model", name: "Demo model", provider_name: "SiliconFlow",
+      user_model_provider_id: "provider", user_model_provider_group_id: "group", group_name: "Demo group",
+      share: true,
+    };
+    mocks.getSelectedModels.mockResolvedValue({ data: { selections: [
+      own,
+      { ...own, model_key: "embed_main", model_id: "embedding", name: "Demo embedding" },
+      { ...own, model_key: "vlm", model_id: "cloud", name: "Cloud vision", source: "cloud" },
+    ] } });
+    mocks.getSelectedProviders.mockResolvedValue({ data: { selections: [
+      { category: "search", group_id: "search-group", provider_name: "Demo search", share: false },
+    ] } });
+    render(<ModelSharingSettings />);
+
+    const model = await screen.findByRole("switch", { name: "modelProvider.shareToggleAria: modelProvider.module.llmChatTitle" });
+    const search = await screen.findByRole("switch", { name: "modelProvider.shareToggleAria: modelProvider.module.searchEngineServiceTitle" });
+    expect(model).toBeChecked();
+    expect(search).not.toBeChecked();
+    expect(screen.queryByText("Demo embedding")).not.toBeInTheDocument();
+    expect(screen.getAllByRole("switch")).toHaveLength(2);
+
+    fireEvent.click(model);
+    fireEvent.click(search);
+    await waitFor(() => {
+      expect(model).not.toBeChecked();
+      expect(search).toBeChecked();
+    });
+    expect(mocks.shareModel).toHaveBeenCalledWith({ data: { model_id: "model", model_key: "llm", share: false } });
+    expect(mocks.shareProvider).toHaveBeenCalledWith({
+      setSharedProviderOpenAPIRequest: { group_id: "search-group", share: true },
+    });
   });
 
   it("highlights the requested model capability", async () => {
@@ -137,7 +172,9 @@ describe("DefaultModelConfigPanel collaboration visibility", () => {
     const resolved = vi.fn();
     renderPanel("image_generator", resolved);
     await waitFor(() => expect(mocks.getSelectedModels).toHaveBeenCalled());
-    fireEvent.click(await screen.findByRole("button", { name: "model-provider-image_generator" }));
+    fireEvent.mouseDown(await screen.findByRole("combobox", { name: "modelProvider.module.textToImageTitle" }));
+    fireEvent.click(await screen.findByText("Demo model", { selector: "strong" }));
+    await waitFor(() => expect(mocks.saveModels).toHaveBeenCalled());
     expect(resolved).not.toHaveBeenCalled();
     finishSave({ data: { selections: [{ model_key: "text2image", model_id: "model", availability: "available" }] } });
     await waitFor(() => expect(resolved).toHaveBeenCalledTimes(1));
@@ -148,7 +185,8 @@ describe("DefaultModelConfigPanel collaboration visibility", () => {
     const resolved = vi.fn();
     renderPanel("image_generator", resolved);
     await waitFor(() => expect(mocks.getSelectedModels).toHaveBeenCalled());
-    fireEvent.click(await screen.findByRole("button", { name: "model-provider-image_generator" }));
+    fireEvent.mouseDown(await screen.findByRole("combobox", { name: "modelProvider.module.textToImageTitle" }));
+    fireEvent.click(await screen.findByText("Demo model", { selector: "strong" }));
     await waitFor(() => expect(mocks.saveModels).toHaveBeenCalled());
     expect(resolved).not.toHaveBeenCalled();
   });

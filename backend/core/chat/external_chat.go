@@ -20,6 +20,7 @@ const (
 	ChatExecutorCodex     = "codex"
 	ChatExecutorCursor    = "cursor"
 	ChatExecutorWorkBuddy = "workbuddy"
+	ChatExecutorDSH       = "deepseek-harness"
 	externalHostTTL       = 15 * time.Second
 	externalRunLeaseTTL   = 2 * externalHostTTL
 )
@@ -32,9 +33,10 @@ type chatExecutorDefinition struct {
 
 var chatExecutorDefinitions = []chatExecutorDefinition{
 	{ID: ChatExecutorLazyMind, DisplayName: "LazyMind", Kind: "internal"},
-	{ID: ChatExecutorCodex, DisplayName: "Codex CLI", Kind: "external"},
-	{ID: ChatExecutorCursor, DisplayName: "Cursor Agent CLI", Kind: "external"},
+	{ID: ChatExecutorCodex, DisplayName: "Codex", Kind: "external"},
+	{ID: ChatExecutorCursor, DisplayName: "Cursor", Kind: "external"},
 	{ID: ChatExecutorWorkBuddy, DisplayName: "WorkBuddy", Kind: "external"},
+	{ID: ChatExecutorDSH, DisplayName: "DeepSeek Harness", Kind: "external"},
 }
 
 type externalChatJob struct {
@@ -59,14 +61,15 @@ type externalChatEvent struct {
 }
 
 type chatExecutorStatus struct {
-	ID                string `json:"id"`
-	DisplayName       string `json:"display_name"`
-	Kind              string `json:"kind"`
-	Installed         bool   `json:"installed"`
-	HostOnline        bool   `json:"host_online"`
-	Available         bool   `json:"available"`
-	Connected         bool   `json:"connected"`
-	UnavailableReason string `json:"unavailable_reason,omitempty"`
+	ID                    string `json:"id"`
+	DisplayName           string `json:"display_name"`
+	Kind                  string `json:"kind"`
+	Installed             bool   `json:"installed"`
+	HostOnline            bool   `json:"host_online"`
+	Available             bool   `json:"available"`
+	Connected             bool   `json:"connected"`
+	UnavailableReason     string `json:"unavailable_reason,omitempty"`
+	UnavailableReasonCode string `json:"unavailable_reason_code,omitempty"`
 }
 
 // externalExecutionProjection is a read model assembled from existing Chat,
@@ -76,6 +79,7 @@ type externalExecutionProjection struct {
 	RunID                 string                       `json:"run_id"`
 	HistoryID             string                       `json:"history_id"`
 	Provider              string                       `json:"provider"`
+	Model                 string                       `json:"model,omitempty"`
 	Status                string                       `json:"status"`
 	HostID                string                       `json:"host_id,omitempty"`
 	HostOnline            bool                         `json:"host_online"`
@@ -197,8 +201,25 @@ func externalChatUnavailableError(ctx context.Context, owner, provider string) e
 	return fmt.Errorf("%s is unavailable: %s", provider, reason)
 }
 
-func externalAgentPrompt(query string) string {
-	return strings.TrimSpace(query)
+func externalAgentPrompt(query string, body map[string]any) string {
+	prompt := strings.TrimSpace(query)
+	if enabled, _ := body["enable_workflow"].(bool); !enabled {
+		return prompt
+	}
+	workflowContext, _ := body["workflow_context"].(map[string]any)
+	sessionID, _ := workflowContext["session_id"].(string)
+	if sessionID != "" {
+		encoded, _ := json.Marshal(sessionID)
+		return prompt + "\n\nLazyMind workflow selection: continue the existing session " + string(encoded) +
+			". Call workflow.state first and follow its current control/admission state. Do not create a new workflow or replace it with standalone generation. Publish step outputs with workflow.artifact.publish and use its returned file references in the reply."
+	}
+	refs := stringSlice(body["allowed_workflow_refs"])
+	if len(refs) == 0 {
+		return prompt
+	}
+	encoded, _ := json.Marshal(refs[0])
+	return prompt + "\n\nLazyMind workflow selection: the user explicitly selected " + string(encoded) +
+		". Use the LazyMind MCP tools to call workflow.start for this workflow, passing the user's request as request_context. Resolve the selected reference with workflow.list/workflow.get if needed. Follow the startup contract, ask for missing inputs, and execute the returned step contracts; do not replace this workflow with standalone generation. Publish step outputs with workflow.artifact.publish and use its returned file references in the reply. Stop for human review when requested by the workflow."
 }
 
 func streamChatOutput(
@@ -285,7 +306,7 @@ func streamExternalChat(
 	record := orm.ExternalChatRun{
 		ID: runID, RequestID: requestKey, ConversationID: conversationID, HistoryID: historyID,
 		Provider: provider, HostID: hostID, ProviderThreadID: threadID, ActorUserID: owner, Action: action,
-		Prompt: externalAgentPrompt(query), Query: query,
+		Prompt: externalAgentPrompt(query, reqBody), Query: query,
 		Sequence: sequence, HistoryExt: historyExt,
 	}
 	app := newExternalChatApplication(db)
@@ -315,7 +336,21 @@ func externalConversationThread(
 		Take(&binding).Error
 	if err == nil {
 		threadID := strings.TrimSpace(binding.ProviderThreadID)
-		return threadID, strings.TrimSpace(binding.HostID), threadID != "", nil
+		if provider == ChatExecutorDSH && !binding.ManagedByLazyMind {
+			if binding.ExecutionHostID == "" {
+				return "", "", false, errors.New("DSH connector must sync this conversation before it can resume")
+			}
+			var active int64
+			if err := db.WithContext(ctx).Model(&orm.ExternalAgentSession{}).
+				Where("owner_user_id = ? AND provider = ? AND host_id = ? AND provider_thread_id = ? AND active = ?", owner, provider, binding.HostID, threadID, true).
+				Count(&active).Error; err != nil {
+				return "", "", false, err
+			}
+			if active == 0 {
+				return "", "", false, errors.New("DSH thread is no longer available")
+			}
+		}
+		return threadID, binding.ExecutionHost(), threadID != "", nil
 	}
 	if !errors.Is(err, gorm.ErrRecordNotFound) {
 		return "", "", false, err
@@ -349,6 +384,7 @@ func streamExistingExternalChat(
 		ticker := time.NewTicker(200 * time.Millisecond)
 		defer ticker.Stop()
 		var cursor int64
+		var model string
 		hasSemanticOutput := false
 		lastHeartbeat := time.Time{}
 		for {
@@ -363,7 +399,16 @@ func streamExistingExternalChat(
 			for _, event := range events {
 				cursor = event.Sequence
 				projection := basicExternalExecutionProjection(current, time.Now().UTC())
+				projection.Model = model
 				switch event.Type {
+				case "model":
+					model = event.Text
+					projection.Model = model
+					select {
+					case out <- UpstreamStreamChunk{Heartbeat: true, Execution: &projection}:
+					case <-ctx.Done():
+						return
+					}
 				case "message":
 					if event.Text != "" {
 						hasSemanticOutput = true
@@ -436,6 +481,7 @@ func streamExistingExternalChat(
 			if lastHeartbeat.IsZero() || now.Sub(lastHeartbeat) >= time.Second {
 				lastHeartbeat = now
 				projection := basicExternalExecutionProjection(current, now.UTC())
+				projection.Model = model
 				select {
 				case out <- UpstreamStreamChunk{Heartbeat: true, Execution: &projection}:
 				case <-ctx.Done():

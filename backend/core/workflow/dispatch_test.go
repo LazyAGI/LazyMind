@@ -23,11 +23,14 @@ func dispatchDB(t *testing.T, expanded bool) *gorm.DB {
 	if err != nil {
 		t.Fatal(err)
 	}
-	models := []any{&orm.WorkflowSessionStep{}, &orm.SubAgentTask{}}
+	models := []any{&orm.WorkflowSession{}, &orm.WorkflowSessionStep{}, &orm.SubAgentTask{}}
 	if expanded {
 		models = append(models, &orm.WorkflowOutbox{}, &orm.WorkflowEvent{})
 	}
 	if err := db.AutoMigrate(models...); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Create(&orm.WorkflowSession{ID: "session", ConversationID: "conversation", CreateUserID: "owner", Status: "active"}).Error; err != nil {
 		t.Fatal(err)
 	}
 	return db
@@ -92,5 +95,40 @@ func TestAlgorithmOutageLeavesQueuedAndRestartCanClaim(t *testing.T) {
 	}
 	if claim.AttemptID != "a2" || claim.FencingGeneration != 1 {
 		t.Fatalf("claim=%#v", claim)
+	}
+}
+
+func TestCanonicalQueuePreservesLaunchAndCurrentRequirements(t *testing.T) {
+	for _, validator := range []string{"paper-agent-v1", ""} {
+		t.Run(validator, func(t *testing.T) {
+			db := dispatchDB(t, true)
+			seedDispatchStep(t, db, "paper-context")
+			params := map[string]any{"launch_user_input": "Only supplied sources; no simulation", "current_user_input": "Continue in English", "partial_indices": map[string][]int{"pages": {3}, "notes": {}},
+				"workflow_runtime": map[string]any{"execution": map[string]any{"version": "1", "steps": map[string]any{"step": map[string]any{"output_validator": validator}}}}}
+			raw, err := json.Marshal(params)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := db.Model(&orm.SubAgentTask{}).Where("id = ?", "task-paper-context").Update("params", raw).Error; err != nil {
+				t.Fatal(err)
+			}
+			if err := enqueueCanonicalAttempt(context.Background(), db, requestFor("paper-context")); err != nil {
+				t.Fatal(err)
+			}
+			var outbox orm.WorkflowOutbox
+			if err := db.First(&outbox, "attempt_id = ?", "paper-context").Error; err != nil {
+				t.Fatal(err)
+			}
+			var value executor.AttemptContext
+			if err := json.Unmarshal(outbox.PayloadJSON, &value); err != nil {
+				t.Fatal(err)
+			}
+			if len(value.PartialSelector["pages"]) != 1 || value.PartialSelector["pages"][0] != 3 || value.PartialSelector["notes"] == nil {
+				t.Fatalf("partial scope lost: %+v", value.PartialSelector)
+			}
+			if value.LaunchRequest != params["launch_user_input"] || value.UserRequest != params["current_user_input"] {
+				t.Fatalf("requirements lost: %+v", value)
+			}
+		})
 	}
 }

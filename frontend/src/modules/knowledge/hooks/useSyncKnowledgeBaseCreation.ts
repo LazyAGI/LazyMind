@@ -57,10 +57,11 @@ import { loadNotionAppSetup } from "@/modules/dataSource/utils/notionSetup";
 
 interface UseSyncKnowledgeBaseCreationOptions {
   onSuccess?: () => void | Promise<void>;
+  localOnly?: boolean;
 }
 
 export function useSyncKnowledgeBaseCreation(options: UseSyncKnowledgeBaseCreationOptions = {}) {
-  const { onSuccess } = options;
+  const { onSuccess, localOnly = false } = options;
   const { t } = useTranslation();
   const navigate = useNavigate();
   const [form] = Form.useForm<SourceFormValues>();
@@ -162,7 +163,8 @@ export function useSyncKnowledgeBaseCreation(options: UseSyncKnowledgeBaseCreati
     form,
     getPreferredLocalAgentId,
     recommendationsEnabled: wizardOpen && selectedType === "local",
-    autoPromptDiscovery: wizardMode === "create",
+    autoPromptDiscovery: false,
+    includeDiscoveryRoots: wizardMode === "create",
   });
 
   const getActiveFeishuAuthConnectionId = () => {
@@ -302,6 +304,7 @@ export function useSyncKnowledgeBaseCreation(options: UseSyncKnowledgeBaseCreati
     resetFeishuTargetBrowseOptions,
     seedFeishuTargetTree,
     createSuccessMessageKey: "knowledge.createFromCloudDocumentsSuccess",
+    showSavedLocalDirectoryOnSyncFailure: localOnly,
     refreshSources: refreshSourcesAfterCreate,
     handleToggleLocalScanChat: async () => undefined,
     openEditWizard: () => undefined,
@@ -312,6 +315,7 @@ export function useSyncKnowledgeBaseCreation(options: UseSyncKnowledgeBaseCreati
   Object.assign(ctx, createSaveActions(ctx));
 
   useEffect(() => {
+    if (localOnly) return;
     bootstrapOAuthSession({
       form,
       setAuthSelectModalOpen,
@@ -369,9 +373,10 @@ export function useSyncKnowledgeBaseCreation(options: UseSyncKnowledgeBaseCreati
       ctx.clearOauthAttempt();
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [form]);
+  }, [form, localOnly]);
 
   useEffect(() => {
+    if (localOnly) return;
     let active = true;
 	const refreshConnections = async () => {
 	  let managedAvailable = false;
@@ -396,7 +401,7 @@ export function useSyncKnowledgeBaseCreation(options: UseSyncKnowledgeBaseCreati
 	  window.removeEventListener(LAZYMIND_CLOUD_SESSION_CHANGED_EVENT, refreshConnections);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  }, [localOnly]);
 
   const handleCreateFromCloudDocuments = (
     type: Extract<SourceType, "local" | "feishu" | "notion">,

@@ -1,0 +1,1 @@
+ALTER TABLE plugin_session_steps DROP COLUMN adaptive_boundary_pending;

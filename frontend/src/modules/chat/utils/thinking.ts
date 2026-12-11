@@ -8,7 +8,7 @@ const UNFINISHED_TOOL_PAYLOAD_RE = /<(?:tool_call|tool_result)>[\s\S]*$/g;
 const ORPHAN_TAG_RE = /<\/?(?:tp|trp)\b[^>]*>/g;
 const ORPHAN_TOOL_PAYLOAD_TAG_RE = /<\/?(?:tool_call|tool_result)>/g;
 const MULTIPLE_BLANK_LINES_RE = /\n{3,}/g;
-const THINKING_BLOCK_BREAK_RE = /<\/(?:tp|trp)>\s*<(?:tp|trp)\b[^>]*>/g;
+const THINKING_BLOCK_BREAK_RE = /(<\/(?:tp|trp)>)\s*(?=<(?:tp|trp)\b)/g;
 const TOOL_CALL_JSON_RE = /<tool_call>([\s\S]*?)<\/tool_call>/g;
 
 const SEARCH_QUERY_KEYS = [
@@ -130,7 +130,11 @@ export function splitThinkingContent(
   };
 }
 
-export function splitModelOutputContent(rawText?: string, rawReasoningContent?: string): ThinkingSplitResult {
+export function splitModelOutputContent(
+  rawText?: string,
+  rawReasoningContent?: string,
+  { includePendingPreview = true } = {},
+): ThinkingSplitResult {
   // A run may contain answer text before a later tool round. Only tagged
   // previews are reasoning; moving the entire prefix hides earlier answers.
   const previews: string[] = [];
@@ -140,7 +144,7 @@ export function splitModelOutputContent(rawText?: string, rawReasoningContent?: 
       return "";
     })
     .replace(/<(?:tp|trp)\b[^>]*>[\s\S]*$/, (block) => {
-      previews.push(block);
+      if (includePendingPreview) previews.push(block);
       return "";
     });
   return {
@@ -173,11 +177,15 @@ export function formatThinkingForDisplay(rawText?: string): string {
 
   // Make adjacent thinking blocks explicit before stripping tags so
   // markdown does not merge "...content</tp><trp>Found..." into one line.
-  result = result.replace(THINKING_BLOCK_BREAK_RE, "\n\n");
+  result = result.replace(THINKING_BLOCK_BREAK_RE, "$1\n\n");
 
   // Closed <tp>/<trp> pairs -> extract inner content.
   result = result.replace(TP_PAIR_RE, (_match, content: string) => content.trim());
-  result = result.replace(TRP_PAIR_RE, (_match, content: string) => content.trim());
+  result = result.replace(TRP_PAIR_RE, (_match, content: string) =>
+    content.trim().replace(/ (\+\d+) (−\d+)$/, (_suffix, added, removed) =>
+      ` <span class="tool-lines-added">${added}</span> <span class="tool-lines-removed">${removed}</span>`,
+    ),
+  );
 
   // Any leftover opening/closing tag (typical during streaming when the
   // closing tag has not arrived yet) becomes a paragraph break.

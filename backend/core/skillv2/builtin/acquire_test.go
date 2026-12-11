@@ -14,6 +14,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -120,67 +121,209 @@ func TestAcquirePackageRejectsChangedLockedVersionAndDoesNotCache(t *testing.T) 
 	}
 }
 
-func TestAcquirePackageAppliesOnlyLockedPatchSet(t *testing.T) {
-	root := t.TempDir()
-	cacheRoot := filepath.Join(root, "user-cache")
-	origin := map[string]string{"SKILL.md": "# Upstream\n", "script.py": "print('upstream')\n"}
-	originPath := filepath.Join(root, "origin.zip")
-	writeCatalogZip(t, originPath, origin)
-	originBody, err := os.ReadFile(originPath)
+func TestAcquireLockedPackageSourceFallback(t *testing.T) {
+	files := map[string]string{
+		"SKILL.md":        "---\nname: demo\ndescription: demo\n---\n# Demo\n",
+		"references/x.md": "verified content",
+	}
+	archivePath := filepath.Join(t.TempDir(), "source.zip")
+	writeCatalogZip(t, archivePath, files)
+	archive, err := os.ReadFile(archivePath)
 	if err != nil {
 		t.Fatal(err)
 	}
-	originFiles := map[string][]byte{"SKILL.md": []byte(origin["SKILL.md"]), "script.py": []byte(origin["script.py"])}
-	newSkill := "---\nname: demo\ndescription: patched\n---\n# Upstream\n"
-	patchRoot := filepath.Join(root, "patches")
-	patchDir := filepath.Join(patchRoot, "demo", "add-frontmatter")
-	if err := os.MkdirAll(filepath.Join(patchDir, "files"), 0o755); err != nil {
-		t.Fatal(err)
+	invalid := append(append([]byte(nil), archive...), 'x')
+	const corrupt = -1
+	const stall = -2
+	for _, tc := range []struct {
+		name     string
+		results  []int
+		want     []string
+		failures []SourceFailure
+	}{
+		{name: "origin succeeds", results: []int{http.StatusOK}, want: []string{"/origin"}},
+		{name: "origin missing", results: []int{http.StatusNotFound, http.StatusOK}, want: []string{"/origin", "/ms"}},
+		{name: "origin times out", results: []int{stall, http.StatusOK}, want: []string{"/origin", "/ms"}},
+		{name: "origin changed and ModelScope missing", results: []int{corrupt, http.StatusGone, http.StatusOK}, want: []string{"/origin", "/ms", "/hf"}},
+		{name: "ModelScope invalid", results: []int{http.StatusNotFound, corrupt, http.StatusOK}, want: []string{"/origin", "/ms", "/hf"}},
+		{
+			name:    "all fail",
+			results: []int{stall, http.StatusNotFound, corrupt},
+			want:    []string{"/origin", "/ms", "/hf"},
+			failures: []SourceFailure{
+				{Source: originSource, Reason: "timeout"},
+				{Source: modelScopeSource, Reason: "missing"},
+				{Source: huggingFaceSource, Reason: "invalid_package"},
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var mu sync.Mutex
+			var requested []string
+			server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				mu.Lock()
+				index := len(requested)
+				requested = append(requested, r.URL.Path)
+				mu.Unlock()
+				if index >= len(tc.results) {
+					w.WriteHeader(http.StatusInternalServerError)
+					return
+				}
+				switch status := tc.results[index]; status {
+				case stall:
+					<-r.Context().Done()
+				case corrupt:
+					_, _ = w.Write(invalid)
+				case http.StatusOK:
+					_, _ = w.Write(archive)
+				default:
+					w.WriteHeader(status)
+				}
+			}))
+			defer server.Close()
+			cache := t.TempDir()
+			entry := testRemoteEntry(server.URL+"/origin", archive, files)
+			sources := []packageSource{
+				{name: originSource},
+				{name: modelScopeSource, url: server.URL + "/ms"},
+				{name: huggingFaceSource, url: server.URL + "/hf"},
+			}
+			pkg, _, err := acquireFromSources(context.Background(), "", entry, cache, server.Client(), sources, 500*time.Millisecond)
+			mu.Lock()
+			got := slices.Clone(requested)
+			mu.Unlock()
+			if !slices.Equal(got, tc.want) {
+				t.Fatalf("requests = %v, want %v", got, tc.want)
+			}
+			if tc.failures != nil {
+				var download *PackageDownloadError
+				if !errors.As(err, &download) || !slices.Equal(download.Failures, tc.failures) {
+					t.Fatalf("failure = %#v (%v), want %v", download, err, tc.failures)
+				}
+				if cached, err := os.ReadDir(cache); err != nil || len(cached) != 0 {
+					t.Fatalf("failed sources left cache entries: %v, err=%v", cached, err)
+				}
+				return
+			}
+			if err != nil || pkg.SHA256 != entry.ArchiveSHA256 || string(pkg.Files["references/x.md"]) != files["references/x.md"] {
+				t.Fatalf("incomplete package: %+v, err=%v", pkg, err)
+			}
+			if _, err := verifiedPackage(entry, cachePathForEntry(cache, entry)); err != nil {
+				t.Fatalf("cache did not contain verified final package: %v", err)
+			}
+		})
 	}
-	writeTestFile(t, filepath.Join(patchRoot, "catalog.yaml"), "schema_version: 1\npatches:\n  - demo/add-frontmatter/patch.yaml\n")
-	writeTestFile(t, filepath.Join(patchDir, "files", "SKILL.md"), newSkill)
-	before := sha256.Sum256(originFiles["SKILL.md"])
-	writeTestFile(t, filepath.Join(patchDir, "patch.yaml"), fmt.Sprintf("schema_version: 1\nid: demo/add-frontmatter\ntarget:\n  uid: bsk_demo\n  version: 1.0.0\n  origin_tree_sha256: %s\noperations:\n  - op: upsert\n    path: SKILL.md\n    file: files/SKILL.md\n    before_sha256: %s\n", skillpackage.TreeHash(originFiles), hex.EncodeToString(before[:])))
-	patchCatalog, err := skillpatch.LoadCatalog(filepath.Join(patchRoot, "catalog.yaml"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	patched, err := skillpatch.Apply(skillpatch.Target{UID: "bsk_demo", Version: "1.0.0", OriginTreeHash: skillpackage.TreeHash(originFiles)}, originFiles, patchCatalog)
-	if err != nil {
-		t.Fatal(err)
-	}
-	finalPath, err := skillpackage.WriteZip(patched.Files, root)
-	if err != nil {
-		t.Fatal(err)
-	}
-	finalBody, err := os.ReadFile(finalPath)
-	if err != nil {
-		t.Fatal(err)
-	}
-	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		_, _ = w.Write(originBody)
-	}))
-	defer server.Close()
-	entry := testRemoteEntry(server.URL+"/skill.zip", finalBody, map[string]string{"SKILL.md": newSkill, "script.py": origin["script.py"]})
-	entry.OriginArchiveSHA256 = digestHex(originBody)
-	entry.OriginArchiveSize = int64(len(originBody))
-	entry.OriginTreeSHA256 = skillpackage.TreeHash(originFiles)
-	entry.PatchSetSHA256 = patched.PatchSetSHA256
-	entry.AppliedPatches = []CatalogPatch{{ID: patched.AppliedPatches[0].ID, SHA256: patched.AppliedPatches[0].SHA256}}
-	catalogPath := filepath.Join(root, "catalog.json")
-	writeCatalog(t, catalogPath, entry)
-	pkg, err := catalogAcquirePackageByUID(context.Background(), catalogPath, entry.UID, cacheRoot, server.Client())
-	if err != nil || string(pkg.Files["SKILL.md"]) != newSkill {
-		t.Fatalf("patched package = %#v, err=%v", pkg, err)
-	}
+}
 
-	if err := os.Remove(cachePathForEntry(cacheRoot, entry)); err != nil {
-		t.Fatal(err)
+func TestPackageSourcesRequireMatchingLockedArtifact(t *testing.T) {
+	snapshot, err := loadMirrorSnapshot()
+	if err != nil || len(snapshot.Packages) == 0 {
+		t.Fatalf("mirror snapshot missing: %v", err)
 	}
-	writeTestFile(t, filepath.Join(patchDir, "files", "SKILL.md"), newSkill+"changed")
-	_, err = catalogAcquirePackageByUID(context.Background(), catalogPath, entry.UID, cacheRoot, server.Client())
-	if err == nil || !strings.Contains(err.Error(), "patch") {
-		t.Fatalf("changed patch error = %v", err)
+	const uid = "bsk_CB52793C6701B3920A4A73357411"
+	entry := CatalogSkill{UID: uid, ArchiveSHA256: snapshot.Packages[uid].ArchiveSHA256}
+	const filename = "/Skills/project-tender-lead-discovery__" + uid + ".zip"
+	sources, timeout := packageSources(entry)
+	if timeout != mirroredSourceTimeout || sources[0].name != originSource ||
+		sources[1].url != modelScopeMirrorBase+snapshot.ModelScopeRevision+filename ||
+		sources[2].url != huggingFaceMirrorBase+snapshot.HuggingFaceRevision+filename {
+		t.Fatalf("unexpected pinned sources: %+v", sources)
+	}
+	entry.ArchiveSHA256 = strings.Repeat("0", 64)
+	sources, timeout = packageSources(entry)
+	if timeout != originDownloadTimeout || sources[1].url != "" || sources[2].url != "" {
+		t.Fatalf("a changed locked artifact must not use stale mirror paths: %+v", sources)
+	}
+}
+
+func TestAcquirePackageAppliesOnlyLockedPatchSet(t *testing.T) {
+	for _, versionKind := range []string{"unchanged", "explicit-change", "tree-derived"} {
+		t.Run(versionKind, func(t *testing.T) {
+			root := t.TempDir()
+			cacheRoot := filepath.Join(root, "user-cache")
+			origin := map[string]string{"SKILL.md": "# Upstream\n", "script.py": "print('upstream')\n"}
+			originPath := filepath.Join(root, "origin.zip")
+			writeCatalogZip(t, originPath, origin)
+			originBody, err := os.ReadFile(originPath)
+			if err != nil {
+				t.Fatal(err)
+			}
+			originFiles := map[string][]byte{"SKILL.md": []byte(origin["SKILL.md"]), "script.py": []byte(origin["script.py"])}
+			originVersion := "1.0.0"
+			if versionKind == "tree-derived" {
+				originVersion = "0.0.0+" + skillpackage.TreeHash(originFiles)[:12]
+			}
+			newSkill := "---\nname: demo\ndescription: patched\n---\n# Upstream\n"
+			patchRoot := filepath.Join(root, "patches")
+			patchDir := filepath.Join(patchRoot, "demo", "add-frontmatter")
+			if err := os.MkdirAll(filepath.Join(patchDir, "files"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			writeTestFile(t, filepath.Join(patchRoot, "catalog.yaml"), "schema_version: 1\npatches:\n  - demo/add-frontmatter/patch.yaml\n")
+			writeTestFile(t, filepath.Join(patchDir, "files", "SKILL.md"), newSkill)
+			before := sha256.Sum256(originFiles["SKILL.md"])
+			writeTestFile(t, filepath.Join(patchDir, "patch.yaml"), fmt.Sprintf("schema_version: 1\nid: demo/add-frontmatter\ntarget:\n  uid: bsk_demo\n  version: %s\n  origin_tree_sha256: %s\noperations:\n  - op: upsert\n    path: SKILL.md\n    file: files/SKILL.md\n    before_sha256: %s\n", originVersion, skillpackage.TreeHash(originFiles), hex.EncodeToString(before[:])))
+			patchCatalog, err := skillpatch.LoadCatalog(filepath.Join(patchRoot, "catalog.yaml"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			patched, err := skillpatch.Apply(skillpatch.Target{UID: "bsk_demo", Version: originVersion, OriginTreeHash: skillpackage.TreeHash(originFiles)}, originFiles, patchCatalog)
+			if err != nil {
+				t.Fatal(err)
+			}
+			finalPath, err := skillpackage.WriteZip(patched.Files, root)
+			if err != nil {
+				t.Fatal(err)
+			}
+			finalBody, err := os.ReadFile(finalPath)
+			if err != nil {
+				t.Fatal(err)
+			}
+			server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				_, _ = w.Write(originBody)
+			}))
+			defer server.Close()
+			entry := testRemoteEntry(server.URL+"/skill.zip", finalBody, map[string]string{"SKILL.md": newSkill, "script.py": origin["script.py"]})
+			entry.OriginVersion = originVersion
+			if versionKind == "explicit-change" {
+				entry.Version = "2.0.0"
+			}
+			if versionKind == "tree-derived" {
+				entry.Version = "0.0.0+" + skillpackage.TreeHash(patched.Files)[:12]
+			}
+			entry.OriginArchiveSHA256 = digestHex(originBody)
+			entry.OriginArchiveSize = int64(len(originBody))
+			entry.OriginTreeSHA256 = skillpackage.TreeHash(originFiles)
+			entry.PatchSetSHA256 = patched.PatchSetSHA256
+			entry.AppliedPatches = []CatalogPatch{{ID: patched.AppliedPatches[0].ID, SHA256: patched.AppliedPatches[0].SHA256}}
+			catalogPath := filepath.Join(root, "catalog.json")
+			writeCatalog(t, catalogPath, entry)
+			pkg, err := catalogAcquirePackageByUID(context.Background(), catalogPath, entry.UID, cacheRoot, server.Client())
+			if err != nil || string(pkg.Files["SKILL.md"]) != newSkill {
+				t.Fatalf("patched package = %#v, err=%v", pkg, err)
+			}
+
+			if err := os.Remove(cachePathForEntry(cacheRoot, entry)); err != nil {
+				t.Fatal(err)
+			}
+			for _, invalidVersion := range []string{"", "wrong-version"} {
+				entry.OriginVersion = invalidVersion
+				writeCatalog(t, catalogPath, entry)
+				if _, err := catalogAcquirePackageByUID(context.Background(), catalogPath, entry.UID, cacheRoot, server.Client()); err == nil {
+					t.Fatalf("invalid origin version %q was accepted", invalidVersion)
+				}
+				if _, err := os.Stat(cachePathForEntry(cacheRoot, entry)); !os.IsNotExist(err) {
+					t.Fatalf("invalid origin version was cached: %v", err)
+				}
+			}
+			entry.OriginVersion = originVersion
+			writeCatalog(t, catalogPath, entry)
+			writeTestFile(t, filepath.Join(patchDir, "files", "SKILL.md"), newSkill+"changed")
+			_, err = catalogAcquirePackageByUID(context.Background(), catalogPath, entry.UID, cacheRoot, server.Client())
+			if err == nil || !strings.Contains(err.Error(), "patch") {
+				t.Fatalf("changed patch error = %v", err)
+			}
+		})
 	}
 }
 

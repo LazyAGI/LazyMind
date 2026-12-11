@@ -1,7 +1,24 @@
 import { describe, expect, it, vi } from "vitest";
-import { isPreferenceOrganizing } from "./currentMemoryApi";
+import { isPreferenceOrganizing, patchProfileMemory, USER_PROFILE_CHANGED_EVENT } from "./currentMemoryApi";
 
-vi.mock("@/components/request", () => ({ axiosInstance: {}, BASE_URL: "" }));
+const request = vi.hoisted(() => vi.fn());
+vi.mock("@/components/request", () => ({ axiosInstance: { defaults: {}, request }, BASE_URL: "" }));
+
+it("notifies the home page only after a profile change is saved", async () => {
+  const changed = vi.fn();
+  window.addEventListener(USER_PROFILE_CHANGED_EVENT, changed);
+  try {
+    const patch = { operations: [{ op: "clear" as const, path: "identity.preferred_name" }] };
+    request.mockRejectedValueOnce(new Error("offline"));
+    await expect(patchProfileMemory(patch)).rejects.toThrow("offline");
+    expect(changed).not.toHaveBeenCalled();
+    request.mockResolvedValueOnce({ data: { data: { document: {}, updated_at: 1 } } });
+    await patchProfileMemory(patch);
+    expect(changed).toHaveBeenCalledTimes(1);
+  } finally {
+    window.removeEventListener(USER_PROFILE_CHANGED_EVENT, changed);
+  }
+});
 
 describe("isPreferenceOrganizing", () => {
   it("recognizes the reassigned maintenance code", () => {

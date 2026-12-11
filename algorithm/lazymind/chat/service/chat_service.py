@@ -43,7 +43,8 @@ from lazymind.common.memory import (
     get_episode_store,
     load_memory_context,
 )
-from lazymind.chat.service.chat_request import ChatRequest
+from lazymind.chat.service.chat_request import TOPIC_EXPLAINER_PROFILE, ChatRequest
+from lazymind.chat.service.paper_answer import PAPER_ANSWER_PROMPT, is_paper_answer, prepare_paper_answer
 from lazymind.chat.request_scope import request_configuration_scope
 from lazymind.chat.service.multimodal_input import prepare_direct_image_history
 from lazymind.vision_model import main_model_supports_vision
@@ -52,6 +53,7 @@ from lazymind.chat.service.document_selection import (
     resolve_document_selection_context,
 )
 from lazymind.chat.service.component.tool_policy import build_sidechat_tool_configs
+from lazymind.chat.service.component.tool_rendering import _preview_language
 from lazymind.chat.service.component import (
     AgentEventFrameTranslator,
     ASK_USER_TOOL_CONFIG,
@@ -105,6 +107,8 @@ from lazymind.chat.engine.tools.file_resources.tools import build_resource_read_
 from lazymind.chat.engine.tools.intent_writer import (
     append_intentwrite_guidance,
     build_intentwrite_tool,
+    intent_tools_for_query,
+    intent_query_is_user_input,
     render_intent_section,
 )
 from lazymind.chat.engine.tools.browser_vision import build_browser_visual_inspect_tool
@@ -681,18 +685,22 @@ def _build_ask_user_tool(
     from lazymind.chat.engine.tools.ask_user import ask_user
     from lazymind.chat.workflow.workflow_manager import enforce_startup_clarification_policy
 
-    if not runtime_policy and not (discovery_mode and workflow_catalog):
-        return [ask_user]
-
     @wraps(ask_user)
     def governed_ask_user(questions, title=None, description=None):
-        return ask_user(
-            enforce_startup_clarification_policy(
-                questions, runtime_policy, workflow_catalog, discovery_mode=discovery_mode,
-            ),
-            title=title,
-            description=description,
+        questions = enforce_startup_clarification_policy(
+            questions, runtime_policy, workflow_catalog, discovery_mode=discovery_mode,
         )
+        if (discovery_mode or not runtime_policy) and isinstance(questions, list):
+            # A discoverable workflow is not an active workflow. Generic chat
+            # questions are skippable; host-issued workflow cards retain their
+            # required fields. Preserve malformed values for schema validation.
+            questions = [
+                {**question, 'required': False}
+                if isinstance(question, dict) and isinstance(question.get('required'), bool)
+                else question
+                for question in questions
+            ]
+        return ask_user(questions, title=title, description=description)
 
     return [governed_ask_user]
 
@@ -772,6 +780,16 @@ def _has_document_preview_input(request: ChatRequest) -> bool:
     )
 
 
+def _allow_library_document_lookup(request: ChatRequest) -> bool:
+    # A library is a search scope, not a replacement for broken preview identity.
+    filters = request.retrieval.filters or {}
+    preview_requested = (
+        request.conversation.surface == 'knowledge_document_preview'
+        or request.document_context or filters.get('docid') or filters.get('doc_id')
+    )
+    return not preview_requested or _has_document_preview_input(request)
+
+
 def _task_profile_inputs(request: ChatRequest) -> dict[str, Any]:
     query, _ = _normalize_cite_message_query_for_agent(request.message.query)
     user_input, _ = _normalize_cite_message_query_for_agent(request.message.user_query or query)
@@ -801,6 +819,7 @@ def _task_profile_inputs(request: ChatRequest) -> dict[str, Any]:
         ),
         'intent': request.conversation.intent_context,
         'has_attachments': bool(request.message.files) or _has_document_preview_input(request),
+        'allow_library_document_lookup': _allow_library_document_lookup(request),
         'explicit_resources': explicit_resources,
         'thinking_depth': thinking_depth,
     }
@@ -993,7 +1012,7 @@ async def _run_chat_with_parse_status(
     if not names or inspect:
         return await _handle_chat_impl(request, **kwargs)
 
-    query = str(request.message.query or '')
+    query = str(request.message.user_query or request.message.query or '')
     session_id = request.conversation.session_id
     started = time.time()
     translator = AgentEventFrameTranslator(query=query, run_id='parse-uploads')
@@ -1039,6 +1058,22 @@ async def _run_chat_with_parse_status(
 
 
 async def handle_chat(request: ChatRequest) -> Union[Dict[str, Any], StreamingResponse]:
+    if is_paper_answer(request):
+        return await _handle_chat_impl(request)
+    if request.conversation.agent_profile == TOPIC_EXPLAINER_PROFILE:
+        from lazymind.chat.service.topic_explainer import service as topic_explainer
+
+        raw_query = request.message.user_query or request.message.query
+        query, cited_text = _normalize_cite_message_query_for_agent(raw_query)
+        if request.runtime.context_usage_preview or request.runtime.context_prompt_export:
+            return await topic_explainer.preview(request, query, cited_text)
+        if not request.runtime.skip_sensitive_filter and check_sensitive_content(query) is not None:
+            return single_event_stream_response(response_payload(
+                200, 'success', {'text': SENSITIVE_FILTER_RESPONSE_TEXT, 'think': None, 'sources': []}, 0,
+            ), run_id=request.conversation.run_id or uuid4().hex, error_code='sensitive_content_blocked')
+        return topic_explainer.stream(request, query, cited_text, rag_sem, _active_sessions, _active_turn_sessions,
+                                      _unregister_active_session)
+
     if not _cfg['dynamic_prompt_modules']:
         return await _run_chat_with_parse_status(request)
 
@@ -1086,7 +1121,10 @@ async def handle_chat(request: ChatRequest) -> Union[Dict[str, Any], StreamingRe
             routing_task = asyncio.create_task(
                 _resolve_task_profile_in_request_scope(request, inputs)
             )
-            for status_delta in ('正在', '分析', '用户意图', '，请稍后'):
+            status_deltas = (('正在', '分析', '用户意图', '，请稍后')
+                             if _preview_language(filter_query) == 'zh'
+                             else ('Analyzing ', 'your request', ', please wait…'))
+            for status_delta in status_deltas:
                 yield log_and_emit_frame(
                     {'think': status_delta, 'text': None, 'sources': []},
                     round(time.time() - started, 3),
@@ -1184,12 +1222,6 @@ async def _handle_chat_impl(
     agent = request.agent
     workflow = request.workflow
     explicit_resources = request.explicit_resource_bindings
-    from lazymind.chat.workflow.workflow_manager import (
-        _build_chat_agent_task_context,
-        guard_workflow_agent_stream,
-        resolve_workflow_injection_async,
-        update_intentwriter,
-    )
 
     conversation_id = (conversation.conversation_id or '').strip()
     user_id = (conversation.user_id or '').strip()
@@ -1219,7 +1251,8 @@ async def _handle_chat_impl(
     document_context = request.document_context or {}
     is_document_preview_chat = conversation.surface == 'knowledge_document_preview'
     has_document_selection = bool(cited_message_context and document_context)
-    if has_document_selection:
+    paper_answer = is_paper_answer(request)
+    if has_document_selection and not paper_answer:
         selected_text = str(document_context.get('selected_text') or cited_message_context).strip()
         resolved_context = resolve_document_selection_context(
             document_context,
@@ -1329,11 +1362,16 @@ async def _handle_chat_impl(
         meta['kind'] = AUTHORITATIVE_TASK_KIND
         history_message['_lazymind_meta'] = meta
         break
-    agent_history = append_loaded_skill_invocations(
-        agent_history, agent.loaded_skills, excluded=agent.excluded_skills,
-    )
-    translator = AgentEventFrameTranslator(
-        query=query,
+    if not paper_answer:
+        agent_history = append_loaded_skill_invocations(
+            agent_history, agent.loaded_skills, excluded=agent.excluded_skills,
+        )
+    translator_type = AgentEventFrameTranslator
+    if paper_answer:
+        from lazymind.chat.service.paper_citations import PaperAnswerTranslator
+        translator_type = PaperAnswerTranslator
+    translator = translator_type(
+        query=user_input,
         run_id=run_id,
         started_at=metrics_started_at,
     )
@@ -1370,6 +1408,7 @@ async def _handle_chat_impl(
         'mode': conversation.mode if conversation.mode in ('auto', 'manual') else 'auto',
         'has_subagents': bool(agent.has_subagents),
         'document_preview_chat': is_document_preview_chat,
+        'document_context': document_context,
         'document_selection_context_available': has_document_selection,
         'conversation_id': conversation_id,
         'query': query or '',
@@ -1410,12 +1449,11 @@ async def _handle_chat_impl(
             register_image_url(translator.citation_state, path)
 
     # Register the active session so the cancel endpoint can find it by conversation_id.
-    _conv_id_key = conversation_id  # already stripped above
     is_context_inspection = runtime.context_usage_preview or runtime.context_prompt_export
-    if _conv_id_key and not is_context_inspection:
-        _active_sessions[_conv_id_key] = conversation.session_id
-        steering_registry.register(run_id, _conv_id_key, conversation.session_id)
-        _active_turn_sessions[(_conv_id_key, conversation.history_id)] = conversation.session_id
+    if conversation_id and not is_context_inspection:
+        _active_sessions[conversation_id] = conversation.session_id
+        steering_registry.register(run_id, conversation_id, conversation.session_id)
+        _active_turn_sessions[(conversation_id, conversation.history_id)] = conversation.session_id
     lazyllm_session_id = conversation.session_id
     if is_context_inspection:
         lazyllm_session_id = (
@@ -1431,6 +1469,60 @@ async def _handle_chat_impl(
         lazyllm.locals._init_sid(sid=lazyllm_session_id)
     inject_model_config(runtime.llm_config)
     inject_tool_config(runtime.tool_config)
+    if paper_answer:
+        agentic_config['enable_tool_retrieval'] = False
+        lazyllm.globals['agentic_config'] = agentic_config
+        try:
+            evidence, paper_tools = await asyncio.to_thread(
+                prepare_paper_answer, document_context, language_query, user_id, agent_history, translator.passages,
+            )
+            prompt = (PromptBuilder.for_role(AgentRole.CHAT)
+                      .system('paper_answer', 'Paper reader', PAPER_ANSWER_PROMPT, 'paper.reader')
+                      .runtime('paper_passages', 'Paper excerpts', evidence, 'paper.document',
+                               content_kind='reference')
+                      .input(content=language_query, source='user').build())
+            plan = AgentRunPlan(
+                role=AgentRole.CHAT, prompt=prompt, history=agent_history, tools=paper_tools,
+                execution_options=AgentExecutionOptions(
+                    allow_tools=bool(paper_tools), enable_builtin_tools=False, skills=False,
+                    context_preview=is_context_inspection, max_retries=4,
+                    llm_config=runtime.llm_config or {},
+                    current_model_candidate_id=runtime.model_fallback_current_id,
+                    model_candidates=tuple(runtime.model_fallback_candidates),
+                    initial_model_switch=runtime.model_fallback_initial_switch,
+                    extra_stop_condition=make_cancel_stop_condition(),
+                ),
+            )
+            executor = AgentExecutor()
+            react_agent = executor.create_agent(AutoModel(model='llm'), plan)
+            if is_context_inspection:
+                context = await asyncio.to_thread(react_agent.describe_context, agent_history, language_query)
+                catalog = _mcp_preview_catalog_status([], [])
+                if runtime.context_prompt_export:
+                    return {'prompt_markdown': render_context_markdown(plan, context), 'mcp_catalog': catalog}
+                report = await estimate_context_usage(plan, context)
+                result = attach_window_budget(report_to_dict(report), runtime.llm_config or {})
+                result.update(_context_preview_status(request.model_context or {}, llm_enhanced=False))
+                return {**result, 'mcp_catalog': catalog}
+            return _chat_stream_response(
+                request, plan, executor, react_agent, translator, run_id, query, start_time,
+            )
+        except BaseException:
+            if conversation_id and not is_context_inspection:
+                _unregister_active_session(conversation_id, conversation.session_id)
+                steering_registry.unregister(run_id)
+            raise
+        finally:
+            if is_context_inspection:
+                lazyllm.globals.clear()
+                lazyllm.locals.clear()
+
+    from lazymind.chat.workflow.workflow_manager import (
+        _build_chat_agent_task_context,
+        resolve_workflow_injection_async,
+        update_intentwriter,
+    )
+
     env_scope_key = conversation_id or conversation.session_id
     conversation_env_vars, conversation_env_lease = _conversation_env_store.snapshot(env_scope_key)
     inject_runtime_env(runtime.user_env_vars, conversation_env_vars)
@@ -1482,6 +1574,7 @@ async def _handle_chat_impl(
                 enable_llm_fallback=False,
                 thinking_depth=thinking_depth,
                 has_attachments=bool(files_map) or _has_document_preview_input(request),
+                allow_library_document_lookup=_allow_library_document_lookup(request),
                 explicit_resources=explicit_resource_payload,
             )
         profile_latency_ms = int((time.monotonic() - profile_started) * 1000)
@@ -1518,6 +1611,8 @@ async def _handle_chat_impl(
     effective_workflow_context = workflow.workflow_context
     if str((effective_workflow_context or {}).get('workflow_ref') or '') in excluded_workflow_refs:
         effective_workflow_context = None
+    from lazymind.chat.workflow.ppt_runtime import is_ppt_workflow
+    translator.include_reasoning = not is_ppt_workflow(effective_workflow_context or {})
     effective_workflow_catalog = [
         item for item in workflow.catalog
         if str(item.get('workflow_ref') or '') not in excluded_workflow_refs
@@ -1558,6 +1653,7 @@ async def _handle_chat_impl(
         conversation_id=conversation_id,
         current_query=query,
         current_intent=conversation.intent_context,
+        query_is_user_input=intent_query_is_user_input(effective_workflow_context),
     )
     intentwriter = update_intentwriter(intentwriter, workflow.workflow_context)
 
@@ -1789,7 +1885,9 @@ async def _handle_chat_impl(
                 host_filesystem_enabled=bool(_cfg['trusted_local_mode']) or bound_local_workspace,
             )
         )
-        intent_tools = [] if workflow_turn_is_bound else [intentwriter]
+        intent_tools = [] if workflow_turn_is_bound else intent_tools_for_query(
+            intentwriter, language_query, has_selected_library=bool(selected_kb_ids),
+        )
         all_tools = (intent_tools + agent_tools + artifact_tools + subagent_tools + attachment_tools
                      + session_env_tools + user_env_tools + ask_user_tools
                      + vocabulary_review_tools + workflow_tools + mcp_tools)
@@ -2094,7 +2192,10 @@ async def _handle_chat_impl(
             'the actual source passage or table values, and page/table labels when available.'
         ),
         'backend.document_preview', priority=38, authoritative=True,
-        content_kind='instruction', skip_if=lambda: not is_document_preview_chat,
+        content_kind='instruction', skip_if=lambda: not is_document_preview_chat or not all(
+            isinstance(document_context.get(key), str) and document_context[key].strip()
+            for key in ('dataset_id', 'document_id')
+        ),
     )
     prompt_builder.runtime(
         'chat_quoted_message', 'Quoted Message', cited_message_context,
@@ -2285,6 +2386,12 @@ async def _handle_chat_impl(
             ),
             required_tool_names=() if sidechat_readonly else (
                 *workflow_contribution.required_tool_names,
+                *(('KBToolkit_read_document',) if (
+                    any(cfg.name == 'kb' for cfg in active_configs)
+                    and (is_document_preview_chat or (
+                        has_document_selection and document_context.get('expand_paper_context') is True
+                    ))
+                ) else ()),
                 *(getattr(tool, '__name__', '') for tool in [
                     *attachment_tools,
                     *([directory_runtime.list_document_directories, directory_runtime.open_document_directory,
@@ -2408,6 +2515,27 @@ async def _handle_chat_impl(
             lazyllm.globals.clear()
             lazyllm.locals.clear()
 
+    return _chat_stream_response(
+        request, plan, executor, react_agent, translator, run_id, query, start_time,
+        pending_ask_card=workflow_contribution.pending_ask, intentwriter=intentwriter,
+        episode_results=episode_results, workflow_contribution=workflow_contribution,
+        all_tools=all_tools, prompt_bundle=prompt_bundle, agent=agent, stop_tools=stop_tools,
+    )
+
+
+def _chat_stream_response(
+    request, plan, executor, react_agent, translator, run_id, query, start_time, *,
+    pending_ask_card=None, intentwriter=None, episode_results=(), workflow_contribution=None,
+    all_tools=None, prompt_bundle=None, agent=None, stop_tools=None,
+):
+    from lazymind.chat.workflow.workflow_manager import guard_workflow_agent_stream
+    conversation = request.conversation
+    conversation_id = (conversation.conversation_id or '').strip()
+    user_id = (conversation.user_id or '').strip()
+    runtime = request.runtime
+    message = request.message
+    knowledge_management = plan.execution_options.knowledge_management
+
     async def event_stream() -> Any:
         final_result: Any = None
         from lazymind.chat.runtime_events import RunOutcome
@@ -2418,7 +2546,9 @@ async def _handle_chat_impl(
             async with rag_sem:
                 current_plan = plan
                 current_query = query
-                pending_ask = workflow_contribution.pending_ask
+                pending_ask = pending_ask_card
+                continuation_tools = (workflow_contribution.continuation_tools
+                                      if workflow_contribution is not None else None)
                 while True:
                     invocation_result: Any = None
                     response_text: list[str] = []
@@ -2429,27 +2559,34 @@ async def _handle_chat_impl(
                             yield 'final', None
                         guarded_agent_stream = pending_question_stream()
                     else:
-                        # runtime_llm builds ReactAgent's FunctionCall first, then
-                        # returns the configured model copy carrying this agent's
-                        # prompt, formatter, tools, and complete chat history.
-                        install_stream_interrupt_hook(executor.runtime_llm(react_agent))
-                        initial_agent_stream = AgentInvocation(executor, react_agent, current_plan).stream(
-                            # Turns and their workflow tasks share the conversation trace.
-                            trace_id=conversation_id or conversation.session_id,
-                            session_id=conversation_id or conversation.session_id,
-                            request_tags=['handle_chat', 'agent'],
-                        )
-                        guarded_agent_stream = guard_workflow_agent_stream(
-                            initial_agent_stream,
-                            all_tools=all_tools,
-                            query=current_query,
-                            runtime_prompt=prompt_bundle.system_prompt,
-                            agent=agent,
-                            runtime_config=_cfg,
-                            fs=FS,
-                            stop_tools=stop_tools,
-                            history=current_plan.history,
-                        )
+                        def model_stream(current_plan=current_plan, current_query=current_query):
+                            # runtime_llm builds ReactAgent's FunctionCall first, then
+                            # returns the configured model copy carrying this agent's
+                            # prompt, formatter, tools, and complete chat history.
+                            install_stream_interrupt_hook(executor.runtime_llm(react_agent))
+                            initial_agent_stream = AgentInvocation(executor, react_agent, current_plan).stream(
+                                # Turns and their workflow tasks share the conversation trace.
+                                trace_id=conversation_id or conversation.session_id,
+                                session_id=conversation_id or conversation.session_id,
+                                request_tags=['handle_chat', 'agent'],
+                            )
+                            return guard_workflow_agent_stream(
+                                initial_agent_stream,
+                                all_tools=all_tools or (),
+                                query=current_query,
+                                runtime_prompt=prompt_bundle.system_prompt if prompt_bundle else '',
+                                agent=agent,
+                                runtime_config=_cfg,
+                                fs=FS,
+                                stop_tools=stop_tools or (),
+                                history=current_plan.history,
+                            )
+                        if continuation_tools is not None:
+                            from lazymind.chat.workflow.native_continuation import continue_workflow
+                            guarded_agent_stream = continue_workflow(continuation_tools, model_stream)
+                            continuation_tools = None
+                        else:
+                            guarded_agent_stream = model_stream()
                     try:
                         async with aclosing(guarded_agent_stream):
                             async for kind, payload in guarded_agent_stream:
@@ -2522,8 +2659,8 @@ async def _handle_chat_impl(
                     # intentwrite validates evidence against user input, not the
                     # model's reply. Accepted guidance is additional user input
                     # for this run and must be available to the same tool.
-                    append_intentwrite_guidance(intentwriter, [item.content for item in late_guidance])
-                    current_query = current_plan.prompt.current_input
+                    if intentwriter is not None:
+                        append_intentwrite_guidance(intentwriter, [item.content for item in late_guidance])
                     if knowledge_management is not None:
                         knowledge_management.steering_segment += len(late_guidance)
                     for frame in translator.begin_steering_segment():
@@ -2579,8 +2716,8 @@ async def _handle_chat_impl(
             LOG.exception('[ChatServer] agent failed')
         finally:
             # Unregister the active session so the cancel endpoint no longer targets it.
-            if _conv_id_key:
-                _unregister_active_session(_conv_id_key, conversation.session_id)
+            if conversation_id:
+                _unregister_active_session(conversation_id, conversation.session_id)
                 steering_registry.unregister(run_id)
 
         cost = round(time.time() - start_time, 3)
@@ -2623,11 +2760,9 @@ async def _handle_chat_impl(
                 LOG.warning(f'[ChatServer] local performance observation failed: {exc}')
         yield log_and_emit_frame(terminal_frame, cost, query, conversation.session_id, tag='RUN_FINISH')
 
-        databases_str = json.dumps(retrieval.databases, ensure_ascii=False) if retrieval.databases else []
         LOG.info(
-            f'[ChatServer] [KB_CHAT_STREAM_FINISH] [query_length={len(query)}] [session_id={conversation.session_id}] '
-            f'[filters={filters}] [files={resolved_files}] '
-            f'[databases={databases_str}] [cost={cost}] [response=None]'
+            f'[ChatServer] [KB_CHAT_STREAM_FINISH] [query_length={len(query)}] '
+            f'[session_id={conversation.session_id}] [cost={cost}]'
         )
 
     return StreamingResponse(

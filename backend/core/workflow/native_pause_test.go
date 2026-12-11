@@ -113,7 +113,7 @@ func TestNativePauseRetriesSQLiteContentionWithoutDuplicateCancellation(t *testi
 func TestNativeResumeWithConcurrentSQLiteWrite(t *testing.T) {
 	for _, changedID := range []string{"other", "paused"} {
 		t.Run(changedID, func(t *testing.T) {
-			db := orm.MigrateTestDB(t, &orm.WorkflowSession{}, &orm.WorkflowSessionStep{}, &orm.WorkflowEvent{})
+			db := orm.MigrateTestDB(t, &orm.WorkflowSession{}, &orm.WorkflowSessionStep{}, &orm.WorkflowEvent{}, &orm.ChatHistory{})
 			if db.Dialector.Name() != orm.DriverSQLite {
 				t.Skip("SQLite snapshot contention regression")
 			}
@@ -228,6 +228,14 @@ func TestNativeSessionPauseIsScopedAndWaitsForExecutor(t *testing.T) {
 			paused, _ := GetSession(t.Context(), db.DB, target)
 			if paused.Status != "pausing" {
 				t.Fatalf("premature pause: %s", paused.Status)
+			}
+			var event orm.WorkflowEvent
+			if err := db.Where("session_id = ? AND event_type = ?", target, "attempt.patch").Last(&event).Error; err != nil {
+				t.Fatal(err)
+			}
+			var patch map[string]any
+			if err := json.Unmarshal(event.PayloadJSON, &patch); err != nil || patch["status"] != "interrupted" || patch["terminal_code"] != "WORKFLOW_STOP_REQUESTED" {
+				t.Fatalf("pause event must include its reason: %s %v", event.PayloadJSON, err)
 			}
 			otherID := "foreground"
 			if target == otherID {
@@ -463,6 +471,8 @@ func TestNativeRewindRejectsInvalidControlWithoutMutation(t *testing.T) {
 			case "paused":
 				session.Status = "stopped"
 			case "approval":
+				createExplicitFinalReview(t, db)
+				session.ApprovalMode = "dynamic"
 				var revision orm.WorkflowRevision
 				if err := db.First(&revision, "id = ?", "batch-revision").Error; err != nil {
 					t.Fatal(err)

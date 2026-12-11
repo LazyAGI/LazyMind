@@ -12,6 +12,7 @@ import type {
 } from "@/api/generated/core-client";
 import { RoleTypes } from "@/modules/chat/constants/common";
 import { splitModelOutputContent, splitThinkingContent } from "@/modules/chat/utils/thinking";
+import type { ChatMessage } from "@/modules/chat/components/newChatContainer/types";
 import type { ChatMention } from "@/modules/chat/components/ChatInput/MentionEditor";
 import type { ChatSourceCollection } from "@/modules/chat/utils/sourceAdapter";
 import { mailConfirmationMetadata, mailConfirmationTurnSignature, type MailConfirmationMetadata } from "./mailConfirmationReplay";
@@ -186,6 +187,9 @@ export type ConversationHistoryRecord = Omit<
     second_thinking_time_s?: number | string;
     tool_call_turns?: number | string;
     mentions?: ChatMention[] | null;
+    ask_pending?: ChatMessage["ask_pending"];
+    ask_answered?: ChatMessage["ask_answered"];
+    ask_saved_answers?: ChatMessage["ask_saved_answers"];
     mail_confirmation?: MailConfirmationMetadata;
     execution?: ExternalExecutionProjection;
     external_user_only?: boolean;
@@ -220,6 +224,7 @@ export interface ExternalExecutionProjection {
   run_id: string;
   history_id: string;
   provider: string;
+  model?: string;
   status: "pending" | "running" | "completed" | "failed" | "stopped";
   host_id?: string;
   host_online: boolean;
@@ -379,6 +384,7 @@ export function buildChatMessageListFromHistory(
           name: file.filename || file?.uri?.split("/").pop(),
           ...(file.fork_unavailable ? { unavailable: true } : {}),
           uid: file.file_id,
+          uri: file.fork_unavailable ? undefined : file.uri,
         })),
       finish_reason: ChatConversationsResponseFinishReasonEnum.FinishReasonStop,
       inputs: normalizedInputs,
@@ -557,6 +563,7 @@ export function buildChatMessageListFromHistory(
       execution: record.execution,
       run_id: record.run_id,
       run_status: isActuallyGenerating ? undefined : record.run_status,
+      prompt_questions: (record as any).prompt_questions,
       run_terminal: isActuallyGenerating ? undefined : record.run_terminal,
       performance_metrics: (record as any).performance_metrics,
       model_route: record.model_route,

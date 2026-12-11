@@ -43,7 +43,7 @@ def run_probe(kind='llm', source='OpenAI', response=None, status=200, **values):
 ])
 def test_each_type_sends_one_minimal_inference_request(kind, suffix, response):
     source = {
-        'multimodal_embedding': 'SiliconFlow', 'text2image': 'SenseNova',
+        'multimodal_embedding': 'SiliconFlow',
         'image_editing': 'SenseNova', 'stt': 'GLM', 'tts': 'SiliconFlow',
     }.get(kind, 'OpenAI')
     values = {'model': 'FunAudioLLM/CosyVoice2-0.5B'} if kind == 'tts' else {}
@@ -93,9 +93,9 @@ def test_embedding_probe_rejects_inconsistent_vector_dimensions():
 
 
 def test_embedding_probe_uses_saved_query_prefix_without_leaking_it():
-    result, requests = run_probe('embed', embedding={'query_prefix': 'query: ', 'passage_prefix': 'passage: ',
-                                                   'batch_size': 2},
-                                 response={'data': [{'embedding': [0.1, 0.2]}]})
+    result, requests = run_probe(
+        'embed', embedding={'query_prefix': 'query: ', 'passage_prefix': 'passage: ', 'batch_size': 2},
+        response={'data': [{'embedding': [0.1, 0.2]}]})
     assert result['status'] == 'passed'
     assert json.loads(requests[0].content)['input'] == 'query: test'
     assert 'query: ' not in json.dumps(result)
@@ -186,6 +186,25 @@ def test_openrouter_uses_its_dedicated_image_endpoint():
                                  response={'data': [{'url': 'https://result.example/image'}]})
     assert result['status'] == 'passed'
     assert requests[0].url.path == '/v1/images'
+
+
+@pytest.mark.parametrize(('ending', 'outcome'), [('AAAA', ('passed', 'ok')), ('AAA!', ('failed', 'empty_response'))])
+def test_sensenova_image_probe_validates_inline_media_larger_than_ordinary_json(ending, outcome):
+    encoded = 'A' * (2 * 1024 * 1024) + ending
+    result, requests = run_probe('text2image', 'SenseNova', model='sensenova-u1.6-lite',
+                                 url='https://token.sensenova.cn/v1/', response={'data': [{'b64_json': encoded}]})
+    assert (result['status'], result['code']) == outcome
+    assert result['http_status'] == 200
+    assert len(requests) == 1
+    assert requests[0].url.path == '/v1/images/generations'
+    assert 'b64_json' not in result
+
+
+def test_ordinary_json_cannot_use_the_larger_image_response_budget():
+    result, _ = run_probe(response={
+        'choices': [{'message': {'content': 'OK'}}], 'padding': 'x' * (2 * 1024 * 1024),
+    })
+    assert (result['status'], result['code']) == ('failed', 'invalid_response')
 
 
 def test_siliconflow_image_probe_uses_native_request_and_response():
@@ -313,13 +332,28 @@ def test_missing_runtime_adapters_never_produce_false_positive_probes(source, ki
     assert requests == []
 
 
-@pytest.mark.parametrize('source', ['OpenAI', 'VLLM', 'LMDeploy'])
-@pytest.mark.parametrize('kind', ['text2image', 'text2video', 'image_editing', 'tts', 'stt'])
+@pytest.mark.parametrize(('source', 'kind'), [
+    (source, kind)
+    for source in ('OpenAI', 'VLLM', 'LMDeploy')
+    for kind in ('text2image', 'text2video', 'image_editing', 'tts', 'stt')
+    if (source, kind) != ('OpenAI', 'text2image')
+])
 def test_compatible_protocol_does_not_imply_missing_runtime_media_support(source, kind):
     result, requests = run_probe(kind, source, response={'id': 'task-id'})
     assert result['status'] == 'unsupported'
     assert result['code'] == 'unsupported_provider'
     assert requests == []
+
+
+def test_openai_image_probe_accepts_base64_image_response():
+    result, requests = run_probe('text2image', model='gpt-image-2.5-flare',
+                                 response={'data': [{'b64_json': 'iVBORw0KGgo='}]})
+    assert result['status'] == 'passed'
+    assert len(requests) == 1
+    assert requests[0].url.path == '/v1/images/generations'
+    assert json.loads(requests[0].content) == {
+        'model': 'gpt-image-2.5-flare', 'prompt': 'A blue square.', 'n': 1,
+    }
 
 
 @pytest.mark.parametrize(('status', 'body', 'code'), [
@@ -456,7 +490,8 @@ def test_total_deadline_cancels_actual_stream_and_closes_connection(monkeypatch)
     assert state == {'cancelled': True, 'closed': True}
 
 
-def test_response_cap_stops_reading_and_closes_connection(monkeypatch):
+@pytest.mark.parametrize(('kind', 'code'), [('llm', 'invalid_response'), ('text2image', 'response_too_large')])
+def test_response_cap_stops_reading_and_closes_connection(monkeypatch, kind, code):
     from lazymind.chat.model_probe import ProbeInput, probe_model, runner
 
     state = {'chunks': 0, 'closed': False}
@@ -475,10 +510,10 @@ def test_response_cap_stops_reading_and_closes_connection(monkeypatch):
         async with httpx.AsyncClient(transport=httpx.MockTransport(
             lambda request: httpx.Response(200, stream=OversizedStream()),
         )) as client:
-            return await probe_model(ProbeInput('model', 'llm', 'OpenAI', 'https://provider.example/v1/'), client=client)
+            return await probe_model(ProbeInput('model', kind, 'OpenAI', 'https://provider.example/v1/'), client=client)
 
     result = asyncio.run(invoke())
-    assert result['code'] == 'invalid_response'
+    assert (result['status'], result['code'], result['http_status']) == ('failed', code, 200)
     assert state == {'chunks': 2, 'closed': True}
 
 

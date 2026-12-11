@@ -145,7 +145,7 @@ func TestListDatasetsKeywordMatchesTags(t *testing.T) {
 	}
 }
 
-func TestListDatasetsFiltersScanDeniedSourceDatasets(t *testing.T) {
+func TestListDatasetsUsesCoreACLForSourceDatasets(t *testing.T) {
 	db := newDocumentTestDB(t)
 	seedDocumentListDataset(t, db, "ds-local", "user-1")
 	seedDocumentListDataset(t, db, "ds-manual", "user-1")
@@ -191,8 +191,8 @@ func TestListDatasetsFiltersScanDeniedSourceDatasets(t *testing.T) {
 	if err := json.NewDecoder(rec.Body).Decode(&resp); err != nil {
 		t.Fatalf("decode response: %v", err)
 	}
-	if resp.TotalSize != 1 || len(resp.Datasets) != 1 || resp.Datasets[0].DatasetID != "ds-manual" {
-		t.Fatalf("expected only manual dataset to remain, got total=%d datasets=%+v", resp.TotalSize, resp.Datasets)
+	if resp.TotalSize != 2 || len(resp.Datasets) != 2 {
+		t.Fatalf("expected both Core-authorized datasets, got total=%d datasets=%+v", resp.TotalSize, resp.Datasets)
 	}
 }
 
@@ -244,12 +244,15 @@ func TestListDatasetsPaperReadingFiltersBeforePaginationAndChecksAccess(t *testi
 	}
 }
 
-func TestGetDatasetRejectsScanDeniedSourceDataset(t *testing.T) {
+func TestGetDatasetAllowsCoreOwnerDespiteScanSourcePolicy(t *testing.T) {
 	db := newDocumentTestDB(t)
 	seedDocumentListDataset(t, db, "ds-local", "user-1")
 
 	prevTransport := http.DefaultTransport
 	http.DefaultTransport = roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		if r.URL.Path == "/api/scan/internal/sources/by-dataset/ds-local" {
+			return testJSONResponse(http.StatusOK, `{"source":{"source_id":"source-local"}}`), nil
+		}
 		if r.Method != http.MethodPost || r.URL.Path != "/api/scan/internal/source-access/by-dataset:batch" {
 			t.Errorf("unexpected scan request %s %q", r.Method, r.URL.Path)
 			return testJSONResponse(http.StatusNotFound, `{"message":"not found"}`), nil
@@ -267,8 +270,73 @@ func TestGetDatasetRejectsScanDeniedSourceDataset(t *testing.T) {
 
 	GetDataset(rec, req)
 
-	if rec.Code != http.StatusForbidden {
-		t.Fatalf("expected forbidden, got %d: %s", rec.Code, rec.Body.String())
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected Core-authorized detail, got %d: %s", rec.Code, rec.Body.String())
+	}
+}
+
+func TestGetDatasetLegacyDeletionReceipt(t *testing.T) {
+	db := newDocumentTestDB(t)
+	seedDocumentListDataset(t, db, "reused", "user-1")
+	for _, tc := range []struct{ id, ref, status string }{
+		{"purged", "purged", "deleted"},
+		{"reused", "reused", "deleted"},
+		{"failed", "failed", "failed"},
+		{"unrelated", "other", "deleted"},
+	} {
+		raw, err := json.Marshal(ResourceOperationResult{Items: []ResourceOperationItem{{
+			ResourceRef: ResourceRef{Kind: "knowledge_base", KnowledgeBaseID: tc.ref}, ResourceStatus: tc.status,
+		}}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := db.Create(&orm.ResourceOperationReceipt{TenantID: "default", UserID: "user-1",
+			OperationKey: "dataset-delete:" + tc.id, Action: "knowledge.resource.delete", Result: raw}).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, tc := range []struct {
+		id, user, tenant string
+		status           int
+	}{
+		{"purged", "user-1", "default", 410}, {"purged", "user-2", "default", 404}, {"purged", "user-1", "other", 404},
+		{"missing", "user-1", "default", 404}, {"failed", "user-1", "default", 404}, {"unrelated", "user-1", "default", 404},
+		{"reused", "user-1", "default", 200},
+	} {
+		req := mux.SetURLVars(httptest.NewRequest(http.MethodGet, "/api/core/datasets/"+tc.id, nil), map[string]string{"dataset": tc.id})
+		req.Header.Set("X-User-Id", tc.user)
+		req.Header.Set("X-Tenant-Id", tc.tenant)
+		rec := httptest.NewRecorder()
+		GetDataset(rec, req)
+		if rec.Code != tc.status {
+			t.Errorf("%+v: got %d %s", tc, rec.Code, rec.Body.String())
+		}
+	}
+}
+
+func TestGetDatasetGoneOnlyForOriginalOwner(t *testing.T) {
+	db := newDocumentTestDB(t)
+	seedDocumentListDataset(t, db, "deleted", "user-1")
+	if err := db.Model(&orm.Dataset{}).Where("id = ?", "deleted").Update("deleted_at", time.Now()).Error; err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		user, tenant string
+		status       int
+	}{
+		{"user-1", "default", http.StatusGone},
+		{"user-2", "default", http.StatusNotFound},
+		{"user-1", "different-tenant", http.StatusNotFound},
+	} {
+		req := httptest.NewRequest(http.MethodGet, "/api/core/datasets/deleted", nil)
+		req = mux.SetURLVars(req, map[string]string{"dataset": "deleted"})
+		req.Header.Set("X-User-Id", tc.user)
+		req.Header.Set("X-Tenant-Id", tc.tenant)
+		rec := httptest.NewRecorder()
+		GetDataset(rec, req)
+		if rec.Code != tc.status {
+			t.Errorf("%s/%s: status=%d want=%d body=%s", tc.tenant, tc.user, rec.Code, tc.status, rec.Body.String())
+		}
 	}
 }
 

@@ -714,6 +714,31 @@ func TestApplyIntentOperationsRejectsInvalidBatch(t *testing.T) {
 	}
 }
 
+func TestApplyIntentReplacementRequiresOldItemAndIsAtomic(t *testing.T) {
+	doc := map[string]any{"revision": 2, "constraints": []string{"English", "Three paragraphs"}}
+	before, _ := json.Marshal(doc)
+	_, err := applyIntentOperations(doc, []IntentOperation{
+		{Op: "add", Field: "corrections", Value: "New detail"},
+		{Op: "supersede", Field: "constraints", Value: "Chinese"},
+	})
+	after, _ := json.Marshal(doc)
+	if err == nil || string(before) != string(after) {
+		t.Fatalf("invalid replacement mutated baseline: %s, %v", after, err)
+	}
+	updated, err := applyIntentOperations(doc, []IntentOperation{
+		{Op: "supersede", Field: "constraints", Value: "English"},
+		{Op: "add", Field: "constraints", Value: "Chinese"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	constraints, _ := json.Marshal(updated["constraints"])
+	superseded, _ := json.Marshal(updated["superseded"])
+	if string(constraints) != `["Three paragraphs","Chinese"]` || string(superseded) != `["English"]` {
+		t.Fatalf("replacement reversed or lost constraints: %#v", updated)
+	}
+}
+
 func TestMergeIntentUpdatedIntoExtPreservesExistingFields(t *testing.T) {
 	ext := json.RawMessage(`{"mentions":[{"id":"m1"}]}`)
 	intent := &IntentUpdatedEvent{
@@ -947,13 +972,21 @@ func TestBuildChatRequestBodyDropsKnowledgeFiltersWhenRAGIsInactive(t *testing.T
 
 	body := buildChatRequestBody(t.Context(), db.DB, "conv-with-kb", "", "hello", nil, map[string]any{
 		"filters":          map[string]any{"kb_id": []string{"ds-request"}},
-		"document_context": map[string]any{"document_id": "doc-old"},
+		"document_context": map[string]any{"dataset_id": "ds-request", "document_id": "doc-old", "file_name": "LISA.pdf"},
 	}, nil, "u1", 2)
 	if body["filters"] != nil {
 		t.Fatalf("filters = %#v, want nil without RAG", body["filters"])
 	}
-	if _, ok := body["document_context"]; ok {
-		t.Fatalf("document_context = %#v, want it omitted without RAG", body["document_context"])
+	documentContext, ok := body["document_context"].(map[string]any)
+	if !ok || documentContext["document_id"] != "doc-old" || documentContext["dataset_id"] != "ds-request" {
+		t.Fatalf("document_context = %#v, want current document available for non-RAG read_document", body["document_context"])
+	}
+	body["surface"] = "knowledge_document_preview"
+	req := buildLazyChatRequest(body)
+	if req.DocumentContext["document_id"] != "doc-old" || req.DocumentContext["dataset_id"] != "ds-request" ||
+		req.Conversation.Surface != "knowledge_document_preview" || req.Retrieval.Filters != nil {
+		t.Fatalf("non-RAG preview lost its exact source binding or enabled retrieval: context=%#v surface=%q filters=%#v",
+			req.DocumentContext, req.Conversation.Surface, req.Retrieval.Filters)
 	}
 }
 
@@ -2447,12 +2480,12 @@ func TestResolveWorkflowModeWithFallback(t *testing.T) {
 }
 
 func TestUserExplicitlyRequestedWorkflowRetry(t *testing.T) {
-	for _, query := range []string{"重试", "帮我重试这个失败步骤", "retry the failed step", "try again"} {
+	for _, query := range []string{"重试", "帮我重试这个失败步骤", "retry the failed step", "try again", "请重新执行步骤 Enhance Image", "Please re-run step Enhance Image"} {
 		if !userExplicitlyRequestedWorkflowRetry(query) {
 			t.Errorf("expected explicit retry for %q", query)
 		}
 	}
-	for _, query := range []string{"继续", "不要重试", "do not retry", "分析为什么重试失败"} {
+	for _, query := range []string{"继续", "不要重试", "do not retry", "分析为什么重试失败", "说明按钮“请重新执行步骤 Enhance Image”的含义", "不要执行 Please re-run step Enhance Image"} {
 		if userExplicitlyRequestedWorkflowRetry(query) {
 			t.Errorf("unexpected retry authorization for %q", query)
 		}
@@ -2476,5 +2509,45 @@ func TestDirectoryFeatureControlOverridesClientAndReachesChat(t *testing.T) {
 		if req.Agent.DocumentDirectoriesGeneration != 3 || req.Agent.DocumentDirectoriesEnabled == nil || *req.Agent.DocumentDirectoriesEnabled != enabled {
 			t.Fatalf("wrong directory control: %+v", req.Agent)
 		}
+	}
+}
+
+func TestPaperAssistantLoadsOnlyTheVisibleConversationAndPaper(t *testing.T) {
+	raw := map[string]any{
+		"surface": "knowledge_document_preview", "thinking_depth": "low",
+		"document_context": map[string]any{"dataset_id": "kb", "document_id": "paper", "paper_assistant": true},
+		"use_memory":       true, "workspace_id": "unrelated", "environment_context": map[string]any{"host": "unrelated"},
+	}
+	history := []orm.ChatHistory{{RawContent: "What changes?", Result: "The authors adapt the encoder.", Seq: 1}}
+	body := buildChatRequestBody(context.Background(), nil, "c", "s", "Why?", history, raw, nil, "u", 2)
+	if body["query"] != "Why?" || body["use_memory"] != false || !isPaperAssistantTurn(body) {
+		t.Fatalf("paper request = %#v", body)
+	}
+	for _, key := range []string{"environment_context", "workspace_id", "tool_config", "intent_context", "model_context", "available_skills", "files", "workflow_catalog"} {
+		if _, ok := body[key]; ok {
+			t.Fatalf("unexpected %s in paper request", key)
+		}
+	}
+	messages := body["history"].([]map[string]any)
+	if len(messages) != 2 || messages[1]["content"] != history[0].Result {
+		t.Fatalf("history = %#v", messages)
+	}
+}
+
+func TestRegeneratingPaperAnswerUsesOriginalPassage(t *testing.T) {
+	document := map[string]any{"document_id": "p", "dataset_id": "d", "selected_text": "different text", "expand_paper_context": true}
+	turn := orm.ChatHistory{Ext: json.RawMessage(`{"document_context":{"document_id":"p","dataset_id":"d","page":3,"selected_text":"original quote"}}`)}
+	restorePaperSelectionForRegeneration(document, chatPersistTarget{IsRegeneration: true, Existing: &turn})
+	if document["selected_text"] != "original quote" || document["page"] != float64(3) || document["expand_paper_context"] != nil {
+		t.Fatalf("restored = %#v", document)
+	}
+}
+
+func TestClientCannotGrantNativeWorkflowContinuation(t *testing.T) {
+	body := buildChatRequestBody(context.Background(), nil, "conv-1", "", "修改内容后继续", nil,
+		map[string]any{"workflow_context": map[string]any{"session_id": "session-1", "native_continuation": "resume"}}, nil, "user-1", 1)
+	context := body["workflow_context"].(map[string]any)
+	if _, exists := context["native_continuation"]; exists {
+		t.Fatal("client supplied execution shortcut survived")
 	}
 }

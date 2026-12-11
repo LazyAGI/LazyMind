@@ -1,8 +1,15 @@
 from __future__ import annotations
 
+import json
+
+import pytest
+from lazyllm.tools.agent.base import TOOL_OBSERVATION_KEY, attachable_tool_observation
+
 from lazymind.chat.engine.agent_runtime.workflow_compactor import (
     make_workflow_history_compactor,
 )
+from lazymind.chat.engine.subagent.context import SubAgentContext
+from lazymind.chat.engine.subagent.runner import _build_subagent_plan
 
 
 def _tool_turn(call_id: str, result: str, *, assistant_content: str = '') -> list[dict]:
@@ -24,11 +31,14 @@ def _tool_turn(call_id: str, result: str, *, assistant_content: str = '') -> lis
     ]
 
 
-def _compact(history: list[dict], *, workspace: str, keep_recent: int = 0):
+def _compact(
+    history: list[dict], *, workspace: str, keep_recent: int = 0, release_context_slots: bool = False,
+):
     return make_workflow_history_compactor(
         max_input_tokens='32K',
         workspace=workspace,
         keep_recent=keep_recent,
+        release_context_slots=release_context_slots,
     )(
         history,
         prefix={'system_prompt': 'workflow system'},
@@ -137,3 +147,66 @@ def test_workflow_spill_locator_uses_workspace_uri(tmp_path):
     prior, _ = _compact(_tool_turn('call-1', 'x' * 120_000), workspace=str(tmp_path))
     spill = next((tmp_path / 'tool_spills').glob('read_file_*.txt'))
     assert f'File path: workspace://tool_spills/{spill.name}' in prior[1]['content']
+
+
+def test_workflow_releases_previous_batch_and_preserves_unrelated_results(tmp_path):
+    prefix = _tool_turn('prefix', 'manuscript')
+    schema = {'material_id': 'contract:schema', 'text': 'review schema'}
+    first_slot = {'name': 'review_batch', 'key': 'batch-1'}
+    first = _tool_turn('first', json.dumps({'ok': True, 'value': {
+        'result': {'materials': [schema, {'_context_slot': first_slot, 'text': 'first page'}]},
+        'total': 2,
+    }, 'trace_id': 'first'}))
+    second_payload = {'result': {'_context_slot': first_slot, 'text': 'second page'}, 'trace_id': 'second'}
+    second = _tool_turn('second', str(second_payload))
+    second[1][TOOL_OBSERVATION_KEY] = attachable_tool_observation({'ok': True, 'value': second_payload})
+    latest = _tool_turn('latest', json.dumps({
+        '_context_slot': {'name': 'review_batch', 'key': 'batch-2'}, 'text': 'new batch',
+    }))
+    current_batch = prefix + first + second
+
+    prior, _ = _compact(current_batch, workspace=str(tmp_path), release_context_slots=True)
+    assert prior == current_batch
+
+    prior, _ = _compact(current_batch + latest, workspace=str(tmp_path), release_context_slots=True)
+    assert prior[:2] == prefix and prior[-2:] == latest
+    first_result = json.loads(prior[3]['content'])
+    second_result = json.loads(prior[5]['content'])
+    assert first_result['ok'] is True and first_result['trace_id'] == 'first'
+    assert first_result['value']['total'] == 2
+    assert second_result['trace_id'] == 'second'
+    materials = first_result['value']['result']['materials']
+    assert materials[0] == schema
+    for record in (materials[1], second_result['result']):
+        assert record['key'] == 'batch-1' and record['cleared'] is True
+    assert json.loads(first[1]['content'])['value']['result']['materials'][1]['text'] == 'first page'
+    assert second[1]['content'] == str(second_payload)
+
+
+@pytest.mark.parametrize(('params', 'releases_slots'), [
+    ({'workflow_id': 'paper-writing', 'step_id': 'peer_review'}, True),
+    ({'workflow_ref': 'builtin:paper-writing', 'step_id': 'peer_review'}, True),
+    ({'workflow_id': 'paper-writing', 'step_id': 'write_document'}, False),
+    ({'workflow_id': 'ppt-workflow', 'step_id': 'generate_ppt'}, False),
+    ({'workflow_id': 'another-workflow', 'step_id': 'peer_review'}, False),
+])
+def test_context_slot_release_is_scoped_to_paper_review(tmp_path, params, releases_slots):
+    history = []
+    for key in ('batch-1', 'batch-2'):
+        history += _tool_turn(key, json.dumps({'_context_slot': {'name': 'review_batch', 'key': key}, 'text': key}))
+
+    ctx = SubAgentContext(
+        task_id='slot-release', conversation_id='conversation', agent_type='workflow_step',
+        objective='process tool results', params=params, workspace_path=str(tmp_path),
+        input_slots=[], output_slots=[], db=None, emit=lambda _: None,
+    )
+    plan = _build_subagent_plan(ctx, None, tools=[], tool_prompt_appendices={})
+    prior, current = plan.execution_options.history_compactor(
+        history[:-1], current_round_messages=history[-1:],
+    )
+
+    assert current == history[-1:]
+    if releases_slots:
+        assert json.loads(prior[1]['content'])['cleared'] is True
+    else:
+        assert prior == history[:-1]

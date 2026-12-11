@@ -26,24 +26,26 @@ type InputBinding = orm.WorkflowInputBinding
 // published Workflow revision. Files are addressed by package-relative paths;
 // callers never receive a filesystem root or Host-private path.
 type WorkflowPackage struct {
-	ResourceID      string            `json:"resource_id"`
-	WorkflowRef     string            `json:"workflow_ref"`
-	WorkflowID      string            `json:"workflow_id"`
-	Name            string            `json:"name"`
-	Description     string            `json:"description"`
-	WhenToUse       string            `json:"when_to_use"`
-	SourceType      string            `json:"source_type"`
-	RevisionID      string            `json:"revision_id"`
-	RevisionNo      int64             `json:"revision_no"`
-	TreeHash        string            `json:"tree_hash"`
-	GraphHash       string            `json:"graph_hash"`
-	GraphVersion    string            `json:"graph_schema_version"`
-	CompiledGraph   json.RawMessage   `json:"compiled_graph,omitempty"`
-	ContainsScripts bool              `json:"contains_scripts"`
-	Files           map[string][]byte `json:"files,omitempty"`
+	ConversationSessionID string            `json:"-"`
+	ResourceID            string            `json:"resource_id"`
+	WorkflowRef           string            `json:"workflow_ref"`
+	WorkflowID            string            `json:"workflow_id"`
+	Name                  string            `json:"name"`
+	Description           string            `json:"description"`
+	WhenToUse             string            `json:"when_to_use"`
+	SourceType            string            `json:"source_type"`
+	RevisionID            string            `json:"revision_id"`
+	RevisionNo            int64             `json:"revision_no"`
+	TreeHash              string            `json:"tree_hash"`
+	GraphHash             string            `json:"graph_hash"`
+	GraphVersion          string            `json:"graph_schema_version"`
+	CompiledGraph         json.RawMessage   `json:"compiled_graph,omitempty"`
+	ContainsScripts       bool              `json:"contains_scripts"`
+	Files                 map[string][]byte `json:"files,omitempty"`
 }
 
 type Artifact struct {
+	SelectionVersion  int64                     `json:"selection_version,omitempty"`
 	DraftVersion      int64                     `json:"draft_version,omitempty"`
 	Document          *document.Descriptor      `json:"document,omitempty"`
 	DocumentError     *document.ProjectionError `json:"document_error,omitempty"`

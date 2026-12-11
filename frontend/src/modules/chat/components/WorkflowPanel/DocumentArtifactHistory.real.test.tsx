@@ -2,6 +2,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testi
 import { afterEach, expect, it, vi } from 'vitest';
 import type { MDXEditorMethods, MDXEditorProps } from '@mdxeditor/editor';
 import i18n from '@/i18n';
+import { enterMarkdownEditMode } from '@/test/markdownEditMode';
 import { SlotRenderer } from './SlotComponents';
 import { SlotEditingContext } from './slotEditingContext';
 import type { SlotRevision } from '@/modules/chat/store/workflowPanel';
@@ -41,6 +42,7 @@ it.each(['source_document', 'draft_document'])('binds delayed numbering to %s wi
   await waitFor(() => expect(view.container.querySelector('h2')).toHaveAttribute('data-writer-numbering-label', '1'));
   expect(api.saveDocumentArtifact).not.toHaveBeenCalled();
   // A new draft version starts a new metadata request while the editor stays editable.
+  enterMarkdownEditMode(view.container);
   view.rerender(<SlotRenderer slot={{ ...slot, draft_version: 2 }} sessionId='numbering' slotId={slotId} />);
   await waitFor(() => expect(api.previewDocumentAction).toHaveBeenCalledTimes(2));
   await act(async () => capture.editor!.setMarkdown(markdown.replace('Original', 'Locally edited')));
@@ -76,9 +78,11 @@ it.each(['markdown', 'ir', 'ir-to-markdown'] as const)('preserves edits and resu
   const view = render(<SlotEditingContext.Provider value={{ onBrowse, setEditing: vi.fn(),
     registerFlush: () => () => {}, registerFooterAction: () => () => {},
   }}><SlotRenderer slot={slot(3)} sessionId='real-history' slotId='flat_draft_document' revisionCount={3} /></SlotEditingContext.Provider>);
-  await screen.findByRole('button', { name: '版本历史', exact: true });
+  await screen.findByRole('button', { name: '版本历史' });
   const typeTitle = async (text: string, markdown: boolean) => {
     if (markdown) {
+      if (screen.queryByRole('button', { name: '编辑文本' })) enterMarkdownEditMode(view.container);
+      expect(screen.getByRole('button', { name: '退出编辑' })).toBeEnabled();
       await act(async () => capture.editor!.setMarkdown(`# ${text}\n\nExisting paragraph.`));
       await act(async () => capture.change?.(capture.editor!.getMarkdown(), false));
     } else {
@@ -88,11 +92,13 @@ it.each(['markdown', 'ir', 'ir-to-markdown'] as const)('preserves edits and resu
     }
   };
   await typeTitle('Saved before rollback', mode === 'markdown');
-  fireEvent.click(screen.getByRole('button', { name: '版本历史', exact: true }));
+  onBrowse.mockClear();
+  fireEvent.click(screen.getByRole('button', { name: '版本历史' }));
   expect(onBrowse).toHaveBeenCalledOnce();
   const dialog = await screen.findByRole('dialog');
   fireEvent.click(within(dialog).getAllByRole('option').at(-1)!);
-  fireEvent.click(within(dialog).getByRole('button', { name: /应用.*1/ }));
+  await act(async () => { fireEvent.click(within(dialog).getByRole('button', { name: /应用.*1/ })); });
+  await waitFor(() => expect(dialog).not.toBeInTheDocument());
   await waitFor(() => expect(view.container.querySelector('h1')).toHaveTextContent('Version 1'));
   expect(api.saveDocumentArtifact.mock.invocationCallOrder[0]).toBeLessThan(api.rollbackSlotItem.mock.invocationCallOrder[0]);
   expect(JSON.stringify(api.saveDocumentArtifact.mock.calls[0][1].value)).toContain('Saved before rollback');
@@ -131,4 +137,49 @@ it('saves a cleared heading with canonical styles and preserves its placeholder 
   expect(view.container.querySelector('[data-node-id="section"] > h1')).toHaveAttribute('data-writer-heading-placeholder');
   expect(view.container).toHaveTextContent('Keep this paragraph.');
   expect(view.container.querySelector('[role="alert"]')).toBeNull();
+});
+
+
+it.each([false, true])('normalizes historical paper headings only in the paper workflow (paper=%s)', async paper => {
+  vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} });
+  const source = '# Review\n\n## 1. Prior work\n\nOriginal evidence.';
+  api.previewDocumentAction.mockResolvedValue({ data: { data: { representation: 'markdown',
+    document: source.replace('## 1.', '<a id="block-sec-1"></a>\n## 1.'),
+    numbering: { entries: { 'sec-1': { label: '1.', mode: 'ordered' } } } } } });
+  const slot = { artifact_id: 'review', slot_id: 'literature_review_document', revision: 1, draft_version: 1,
+    selected: true, artifact_value: { data: source },
+    document: { representation: 'markdown', editable: true, capabilities: ['save', 'numbering'] } } as SlotRevision;
+  const view = render(<SlotRenderer slot={slot} sessionId='review'
+    workflowSession={{ workflow_id: paper ? 'paper-writing' : 'other' } as never} />);
+  await waitFor(() => expect(view.container.querySelector('h2')).toHaveAttribute('data-writer-numbering-label', '1.'));
+  expect(view.container.querySelector('h2')).toHaveTextContent(paper ? /^Prior work$/ : /^1\. Prior work$/);
+  expect(view.container.querySelector('.workflow-slot--paper-document') !== null).toBe(paper);
+  expect(api.saveDocumentArtifact).not.toHaveBeenCalled();
+});
+
+
+it('opens the resolved paper outline image directly from the editor', async () => {
+  // jsdom does not load image resources; let the real editor finish its image preload.
+  vi.stubGlobal('Image', class {
+    onload?: () => void;
+    set src(_value: string) { queueMicrotask(() => this.onload?.()); }
+  });
+  vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} });
+  await i18n.changeLanguage('zh-CN');
+  const signed = '/static-files/means.svg?expires=4102444800&sig=test';
+  const slot = { artifact_id: 'paper-outline', slot_id: 'write_outline_document', revision: 1, draft_version: 1,
+    selected: true, artifact_value: { data: '# Outline\n\n![Observed scores](media-placeholder://means)' },
+    document: { representation: 'markdown', editable: true, capabilities: ['save'] } } as SlotRevision;
+  render(<SlotRenderer slot={slot} sessionId='paper-preview' workflowSession={{ workflow_id: 'paper-writing',
+    slots: [{ slot_id: 'analysis_chart', slot: 'analysis_chart', selected: true, revision: 1,
+      created_at: '', artifact_value: { filename: 'means.svg', url: signed } }],
+  } as never} />);
+  const image = await screen.findByRole('img', { name: 'Observed scores' });
+  await waitFor(() => expect(image.getAttribute('src')).toContain('/api/core/static-files/means.svg?'));
+  fireEvent.click(image);
+  const dialog = await screen.findByRole('dialog');
+  const preview = await within(dialog).findByRole('img', { name: 'Observed scores' });
+  expect(preview).toHaveAttribute('src', image.getAttribute('src'));
+  expect(screen.queryByRole('dialog', { name: '文章图片' })).not.toBeInTheDocument();
+  expect(api.saveDocumentArtifact).not.toHaveBeenCalled();
 });

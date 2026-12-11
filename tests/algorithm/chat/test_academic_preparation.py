@@ -1,3 +1,4 @@
+import asyncio
 import copy
 import json
 from types import SimpleNamespace
@@ -113,7 +114,8 @@ def test_preparation_isolates_model_config_after_an_incomplete_run(monkeypatch, 
     }}
     with request_configuration_scope() as caller_sid:
         lazyllm.locals.curr_key['caller'] = 'caller-key'
-        with pytest.raises(ValueError, match='Preparation did not publish a structured result'):
+        with pytest.raises(preparation.PreparationResultMissing,
+                           match='Preparation did not publish a structured result'):
             preparation.run_preparation(configured)
         assert preparation.run_preparation(payload)['summary'] == 'Preparation completed'
         assert lazyllm.globals._sid == lazyllm.locals._sid == caller_sid
@@ -364,3 +366,16 @@ def test_preparation_accepts_continuous_cross_block_excerpt_but_rejects_skipped_
     monkeypatch.setattr(preparation.AgentExecutor, 'run', execute)
     result = preparation.run_preparation(payload)
     assert result['named_clues'][0]['positions'] == [2, 1]
+
+
+def test_missing_finish_submission_returns_typed_failure(monkeypatch, preparation_session):
+    from fastapi import HTTPException
+    from lazymind.chat.api import academic_routes as routes
+
+    payload, _ = preparation_session
+    monkeypatch.setattr(routes, 'require_internal_token', lambda token: token)
+    monkeypatch.setattr(preparation.AgentExecutor, 'run', lambda self, llm, plan: 'plain text answer')
+    with pytest.raises(HTTPException) as caught:
+        asyncio.run(routes.prepare_expansion(routes.PreparationRequest(**payload), 'token'))
+    assert caught.value.status_code == 502
+    assert caught.value.detail == {'code': 'preparation_result_missing'}

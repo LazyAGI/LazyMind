@@ -1,4 +1,7 @@
+import gzip
 import importlib
+import json
+from pathlib import Path
 from unittest.mock import Mock
 
 import lazyllm
@@ -13,6 +16,20 @@ from lazymind.chat.engine.tools import kb
 from lazymind.chat.request_scope import request_configuration_scope
 from lazymind.chat.service import knowledge_search_service as svc
 from lazymind.router.api import proxy_routes
+
+
+@pytest.fixture(autouse=True)
+def configured_embedding(monkeypatch):
+    monkeypatch.setattr(svc, 'is_model_role_available', lambda role: True)
+
+
+def test_missing_embedding_fails_before_loading_vector_runtime(monkeypatch):
+    monkeypatch.setattr(svc, 'is_model_role_available', lambda role: False)
+    monkeypatch.setattr(svc, '_ensure_kb_search_runtime', lambda: pytest.fail('loaded vector runtime'))
+    with pytest.raises(svc.KnowledgeSearchError) as exc:
+        svc.search('user', 'query', ['kb'], 3)
+    assert exc.value.code == 'CAPABILITY_REQUIRED'
+    assert '默认向量模型' in str(exc.value)
 
 
 class Node:
@@ -141,7 +158,49 @@ def test_search_filters_image_only_and_unsafe_fields(monkeypatch, static_embeddi
     assert hits[0].source_url == ''
 
 
-def test_search_validation_and_backend_error(monkeypatch, static_embedding):
+@pytest.mark.parametrize('group', ['block', 'line'])
+def test_prebuilt_markdown_provenance_preserves_search_hit(group, monkeypatch, tmp_path):
+    monkeypatch.setenv('LAZYMIND_UPLOAD_ROOT', str(tmp_path))
+    monkeypatch.setenv('LAZYMIND_FILE_URL_SIGN_SECRET', 'fixture-signing-key')
+    fixture = Path(__file__).resolve().parents[3] / 'backend/core/knowledge_market/testdata/local_prebuilt_demo'
+    manifest = json.loads((fixture / 'releases/v1/manifest.json').read_text(encoding='utf-8'))
+    doc = next(item for item in manifest['documents'] if item['id'] == 'reading-room')
+    with gzip.open(fixture / doc['object_path'], 'rt', encoding='utf-8') as stream:
+        row = next(item for item in map(json.loads, stream) if item['group'] == group and '蓝羽书签' in item['text'])
+    node = Node(uid=row['id'], group=group, text=row['text'], metadata=row['metadata'],
+                global_metadata={'kb_id': 'kb', 'docid': 'room'})
+
+    serialized = svc._serialize_kb_result([node])
+    result = serialized['items'][0]
+    assert result['text'] == row['text']
+    assert result['metadata']['source_path'] == 'reading-room.md'
+    assert 'image_markdown' not in result and 'local_path' not in result
+    assert 'image_url' not in result['metadata'] and 'local_path' not in result['metadata']
+    hits = svc._hits_from_serialized(serialized, ['kb'], 10)
+    assert [(hit.doc_id, hit.text) for hit in hits] == [('room', row['text'].strip())]
+
+
+@pytest.mark.parametrize(('group', 'metadata', 'asset'), [
+    ('image', {'source_path': 'scan-without-extension'}, 'scan-without-extension'),
+    ('block', {'source_path': 'ocr/legacy.JPEG'}, 'ocr/legacy.JPEG'),
+    ('block', {'source_path': 'ocr/legacy.png', 'normalized_source_path': 'normalized/scan.jpg'},
+     'normalized/scan.jpg'),
+])
+def test_search_serialization_preserves_existing_image_preview(group, metadata, asset, monkeypatch, tmp_path):
+    monkeypatch.setenv('LAZYMIND_UPLOAD_ROOT', str(tmp_path))
+    monkeypatch.setenv('LAZYMIND_FILE_URL_SIGN_SECRET', 'fixture-signing-key')
+    node = Node(uid='image-node', group=group, text='image', metadata=metadata,
+                global_metadata={'kb_id': 'kb', 'docid': 'image-doc', 'file_name': 'scan'})
+
+    serialized = svc._serialize_kb_result([node])
+    result = serialized['items'][0]
+    assert result['text'].startswith(f'/static-files/{asset}?')
+    assert result['image_markdown'] == f'![scan]({result["text"]})'
+    assert result['local_path'] == asset
+    assert svc._hits_from_serialized(serialized, ['kb'], 10) == []
+
+
+def test_search_validation_and_backend_error(monkeypatch):
     with pytest.raises(svc.KnowledgeSearchError) as invalid:
         svc.search('user-1', '', ['kb'], 10)
     assert invalid.value.code == 'INVALID_ARGUMENT'
@@ -204,6 +263,8 @@ def test_search_does_not_share_default_user_context(monkeypatch, static_embeddin
 
 
 def test_search_rejects_missing_dynamic_embedding_before_building_retrievers(monkeypatch, dynamic_embedding):
+    from lazymind.model_config import is_model_role_available
+    monkeypatch.setattr(svc, 'is_model_role_available', is_model_role_available)
     build_runtime = Mock(return_value=([], None, None))
     monkeypatch.setattr(svc, '_ensure_kb_search_runtime', build_runtime)
     monkeypatch.setattr(svc, 'search_kb', lambda *_args, **_kwargs: [])
@@ -211,7 +272,7 @@ def test_search_rejects_missing_dynamic_embedding_before_building_retrievers(mon
     with pytest.raises(svc.KnowledgeSearchError) as unavailable:
         svc.search('user-1', 'q', ['kb'], 10, llm_config={'llm': {'source': 'openai', 'model': 'chat-only'}})
 
-    assert unavailable.value.code == 'EMBEDDING_NOT_READY'
+    assert unavailable.value.code == 'CAPABILITY_REQUIRED'
     assert unavailable.value.cause is None
     build_runtime.assert_not_called()
 
@@ -264,7 +325,7 @@ def test_internal_route_returns_structured_hits(monkeypatch):
 @pytest.mark.parametrize(('code', 'status'), [
     ('BACKEND_UNAVAILABLE', 503),
     ('INVALID_ARGUMENT', 400),
-    ('EMBEDDING_NOT_READY', 422),
+    ('CAPABILITY_REQUIRED', 422),
 ])
 def test_internal_route_maps_service_errors(monkeypatch, code, status):
     monkeypatch.setattr(routes, 'expected_internal_token', lambda: 'secret-token')
@@ -476,3 +537,16 @@ def test_router_internal_proxy_requires_and_replaces_service_token(monkeypatch):
     assert captured['headers'][routes.INTERNAL_TOKEN_HEADER] == 'server-token'
     assert captured['url'] == 'http://child.test/internal/knowledge:search'
     assert captured['client_kwargs']['timeout'] == 30.0
+
+
+def test_internal_route_reports_missing_embedding_as_dependency_error(monkeypatch):
+    monkeypatch.setattr(routes, 'expected_internal_token', lambda: 'secret-token')
+    monkeypatch.setattr(svc, 'is_model_role_available', lambda role: False)
+    monkeypatch.setattr(svc, '_ensure_kb_search_runtime', lambda: pytest.fail('loaded vector runtime'))
+    response = TestClient(create_search_app()).post(
+        '/internal/knowledge:search', headers={routes.INTERNAL_TOKEN_HEADER: 'secret-token'},
+        json={'user_id': 'user', 'query': 'q', 'kb_ids': ['kb'], 'top_k': 2},
+    )
+    assert response.status_code == 422
+    assert response.json()['detail']['code'] == 'CAPABILITY_REQUIRED'
+    assert '默认向量模型' in response.json()['detail']['message']

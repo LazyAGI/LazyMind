@@ -43,6 +43,16 @@ func TestResolveWorkflowControlErrors(t *testing.T) {
 		{"stream unavailable", http.StatusInternalServerError, 2004904},
 		{"workflow state unavailable", http.StatusInternalServerError, 2004905},
 		{"task cancellation rejected: HTTP 503", http.StatusInternalServerError, 2004906},
+		{"workflow recovery requires a single Chat run", http.StatusConflict, 2004907},
+		{"workflow recovery requires a fresh single chat run", http.StatusConflict, 2004907},
+		{"failed to acquire native controller lease", http.StatusServiceUnavailable, 2004908},
+		{"native controller no longer owns this run", http.StatusConflict, 2000107},
+		{"native controller run has ended", http.StatusConflict, 2000107},
+		{"native controller lease expired", http.StatusConflict, 2000107},
+		{"native controller run changed during recovery", http.StatusConflict, 2000107},
+		{"native controller lease store unavailable", http.StatusInternalServerError, 2000000},
+		{"native controller lease evidence: cache unavailable", http.StatusInternalServerError, 2000000},
+		{"deliver native workflow recovery for session session-123: cache unavailable", http.StatusInternalServerError, 2000000},
 	} {
 		t.Run(sample.message, func(t *testing.T) {
 			appErr := ResolveAppError(sample.message, sample.status)

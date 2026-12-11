@@ -130,6 +130,10 @@ summary 只用简短的话概括拟研究的范围与目标，说明将研究什
 同时给出简洁的研究标题 title，概括研究问题，不抄写整段任务要求。'''
 
 
+class PreparationResultMissing(RuntimeError):
+    """The executor finished without an accepted finish_preparation submission."""
+
+
 def run_preparation(payload: dict) -> dict:
     with request_configuration_scope(model_config=payload['llm_config']):
         started = time.monotonic()
@@ -338,7 +342,7 @@ def run_preparation(payload: dict) -> dict:
         llm = AutoModel(source='dynamic', type='llm', name='llm', dynamic_auth=True)
         AgentExecutor().run(llm, plan)
         if result is None:
-            raise ValueError('Preparation did not publish a structured result')
+            raise PreparationResultMissing('Preparation did not publish a structured result')
         result['metrics'] = {
             'elapsed_ms': round((time.monotonic() - started) * 1000), 'tool_calls': calls,
             'provider_usage_records': list((lazyllm.globals.get('usage') or {}).values()), 'currency_cost': None,
@@ -380,6 +384,10 @@ def search_registry(payload: dict) -> dict:
             if 'date_restrict' in parameters:
                 arguments['date_restrict'] = ''
             items = provider.search(**arguments)
+            if isinstance(items, dict):
+                if items.get('status') == 'unavailable' and items.get('reason') != 'no_results':
+                    raise ValueError(items.get('reason') or 'temporarily_unavailable')
+                return {**items, 'items': items.get('items', [])[:payload['limit']]}
         else:
             raise ValueError('unsupported academic source')
         return {'items': items[:payload['limit']]}

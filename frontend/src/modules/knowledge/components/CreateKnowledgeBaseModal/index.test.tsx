@@ -79,20 +79,49 @@ async function fillRequiredFields() {
   fireEvent.change(await screen.findByLabelText(/knowledge.knowledgeBaseName/), {
     target: { value: "test-knowledge" },
   });
-  const tags = screen.getByRole("combobox", { name: "" });
-  fireEvent.mouseDown(tags);
-  fireEvent.keyDown(tags, { key: "ArrowDown", keyCode: 40 });
-  fireEvent.keyDown(tags, { key: "Enter", keyCode: 13 });
+
 }
 
 async function selectEnglishProfile() {
-  const profiles = screen.getByRole("combobox", { name: "learning.capabilityProfile" });
-  fireEvent.mouseDown(profiles);
-  fireEvent.keyDown(profiles, { key: "ArrowDown", keyCode: 40 });
-  fireEvent.keyDown(profiles, { key: "Enter", keyCode: 13 });
+  fireEvent.click(screen.getByRole("radio", { name: /English learning/ }));
 }
 
 describe("knowledge creation capability submission", () => {
+  it("shows all scenes directly and exposes optional fields under advanced options", async () => {
+    const { onCreate } = await mountModal();
+    expect(screen.getByRole("radio", { name: /General reading/ })).toBeChecked();
+    await waitFor(() => expect(screen.getByText("English learning", { exact: true })).toBeVisible());
+    expect(screen.queryByLabelText("knowledge.knowledgeDesc")).not.toBeInTheDocument();
+    fireEvent.click(screen.getByText("knowledge.advancedOptions"));
+    expect(await screen.findByLabelText("knowledge.knowledgeDesc")).toBeVisible();
+    expect(screen.getByText("knowledge.knowledgeTags")).toBeVisible();
+    expect(screen.getByRole("combobox", { name: /knowledge.processingLevel/ })).toBeEnabled();
+    await fillRequiredFields();
+    fireEvent.click(screen.getByRole("button", { name: "common.confirm" }));
+    await waitFor(() => expect(onCreate).toHaveBeenCalledWith(expect.objectContaining({ tags: [] })));
+  });
+  it("initializes a configured paper default with the paper capabilities and a parseable processing level", async () => {
+    vi.mocked(getKnowledgeOptions).mockResolvedValue({ ...options, default_scene: "academic_papers", processing_levels: ["stored", "parsed"],
+      scenes: [...catalog.profiles, { ...catalog.profiles[0], key: "academic_papers", name_i18n_key: "Papers", capabilities: englishKeys }] });
+    const { onCreate } = await mountModal();
+    expect(screen.getByRole("radio", { name: /Papers$/ })).toBeChecked();
+    await fillRequiredFields();
+    fireEvent.click(screen.getByRole("button", { name: "common.confirm" }));
+    await waitFor(() => expect(onCreate).toHaveBeenCalledWith(expect.objectContaining({
+      scene: "academic_papers", processing_level: "parsed", tags: [],
+      reading_capabilities: englishKeys.map((key, i) => ({ key, version: 1, enabled: true, display_order: i + 1, settings: {} })),
+    })));
+  });
+
+  it("requires an explicit alternative when the paper preset is unavailable", async () => {
+    vi.mocked(getKnowledgeOptions).mockResolvedValue({ ...options, default_scene: "academic_papers" });
+    await mountModal();
+    const confirm = screen.getByRole("button", { name: "common.confirm" });
+    expect(confirm).toBeDisabled();
+    await selectEnglishProfile();
+    expect(confirm).toBeEnabled();
+  });
+
   it("keeps the settings of a selected custom preset", async () => {
     vi.mocked(getKnowledgeOptions).mockResolvedValue({
       ...options,
@@ -102,9 +131,7 @@ describe("knowledge creation capability submission", () => {
     });
     const { onCreate } = await mountModal();
     await fillRequiredFields();
-    const profiles = screen.getByRole("combobox", { name: "learning.capabilityProfile" });
-    fireEvent.mouseDown(profiles);
-    fireEvent.click(await screen.findByText("Translation preset"));
+    fireEvent.click(screen.getByRole("radio", { name: /Translation preset/ }));
     fireEvent.click(screen.getByRole("button", { name: "common.confirm" }));
     await waitFor(() => expect(onCreate).toHaveBeenCalledWith(expect.objectContaining({
       scene: "custom", profile_id: "preset-translation",
@@ -129,7 +156,7 @@ describe("knowledge creation capability submission", () => {
     vi.mocked(isDeveloperModeActive).mockReturnValue(developer);
     const { onCreate } = await mountModal();
     await fillRequiredFields();
-    if (!developer) expect(screen.queryByText("learning.advancedSettings")).not.toBeInTheDocument();
+    expect(screen.getByText("knowledge.advancedOptions")).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "common.confirm" }));
     await waitFor(() => expect(onCreate).toHaveBeenCalledWith(expect.objectContaining({ scene: "general", reading_capabilities: generalKeys.map((key, index) => ({ key, version: 1, enabled: true, display_order: index + 1, settings: {} })) })));
     expect(onCreate).toHaveBeenCalledWith(expect.objectContaining({ processing_level: "stored" }));
@@ -148,11 +175,11 @@ describe("knowledge creation capability submission", () => {
     vi.mocked(isDeveloperModeActive).mockReturnValue(true);
     const { onCreate } = await mountModal();
     await fillRequiredFields();
-    fireEvent.click(screen.getByText("learning.advancedSettings"));
+    fireEvent.click(screen.getByText("knowledge.advancedOptions"));
     fireEvent.change(await screen.findByRole("spinbutton", { name: /learning.maxSelectionLength/ }), {
       target: { value: "321" },
     });
-    fireEvent.click(screen.getByText("learning.advancedSettings"));
+    fireEvent.click(screen.getByText("knowledge.advancedOptions"));
     fireEvent.click(screen.getByRole("button", { name: "common.confirm" }));
     await waitFor(() => expect(onCreate).toHaveBeenCalledWith(expect.objectContaining({ reading_capabilities: [
       expect.objectContaining({ key: "chinese_definition", settings: expect.objectContaining({ max_selection_length: 321 }) }),

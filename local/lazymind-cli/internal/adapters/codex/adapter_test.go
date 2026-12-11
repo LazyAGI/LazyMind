@@ -20,7 +20,7 @@ func TestConfiguredCodexDiscoveryDoesNotExecuteBinary(t *testing.T) {
 	marker := filepath.Join(root, "executed")
 	binary := writeExecutable(t, root, "codex", "#!/bin/sh\ntouch "+marker+"\n")
 
-	resolved, err := findBinary(binary)
+	resolved, err := findBinary(t.Context(), binary)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -50,7 +50,7 @@ func TestCodexDiscoveryFindsCLIInsideWindowsDesktopInstallation(t *testing.T) {
 			if _, err := agentexec.SetExecutableBinding(agentexec.CodexDesktop, desktop); err != nil {
 				t.Fatal(err)
 			}
-			resolved, err := findBinary("")
+			resolved, err := findBinary(t.Context(), "")
 			if err != nil || !agentexec.SameExecutable(resolved, cli) {
 				t.Fatalf("resolved=%q err=%v, want bundled CLI %q", resolved, err, cli)
 			}
@@ -85,7 +85,7 @@ func TestCodexDiscoveryPreservesExplicitCLIOverride(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			resolved, err := findBinary(argument)
+			resolved, err := findBinary(t.Context(), argument)
 			if err != nil || !agentexec.SameExecutable(resolved, cli) {
 				t.Fatalf("resolved=%q err=%v, want configured CLI %q", resolved, err, cli)
 			}
@@ -108,7 +108,7 @@ func TestCodexDiscoveryDoesNotUseDesktopLauncherAsCLI(t *testing.T) {
 	if _, err := agentexec.SetExecutableBinding(agentexec.CodexDesktop, desktop); err != nil {
 		t.Fatal(err)
 	}
-	if resolved, err := findBinary(""); err == nil && agentexec.SameExecutable(resolved, desktop) {
+	if resolved, err := findBinary(t.Context(), ""); err == nil && agentexec.SameExecutable(resolved, desktop) {
 		t.Fatalf("desktop launcher was accepted as CLI: %q", resolved)
 	}
 }
@@ -129,7 +129,7 @@ func TestCodexDiscoveryContinuesAfterDesktopLauncher(t *testing.T) {
 	if _, err := agentexec.SetExecutableBinding(agentexec.CodexDesktop, desktop); err != nil {
 		t.Fatal(err)
 	}
-	resolved, err := findBinary("")
+	resolved, err := findBinary(t.Context(), "")
 	if err != nil || !agentexec.SameExecutable(resolved, cli) {
 		t.Fatalf("resolved=%q err=%v, want CLI after desktop launcher %q", resolved, err, cli)
 	}

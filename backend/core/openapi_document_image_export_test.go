@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"slices"
 	"testing"
 
 	"github.com/gorilla/mux"
@@ -27,9 +28,14 @@ func TestDocumentImageExportOpenAPIContract(t *testing.T) {
 		openAPIOperationForTest(t, spec, route.method, "/api/core"+route.path)
 	}
 	schemas := spec["components"].(map[string]any)["schemas"].(map[string]any)
-	request := schemas["DocumentImageExportRequest"].(map[string]any)["properties"].(map[string]any)
+	requestSchema := schemas["DocumentImageExportRequest"].(map[string]any)
+	request := requestSchema["properties"].(map[string]any)
 	if request["document"] == nil || request["base_revision"] == nil || request["base_draft_version"] == nil {
 		t.Fatal("missing snapshot preconditions")
+	}
+	packageMode, ok := request["paper_package"].(map[string]any)
+	if !ok || packageMode["type"] != "boolean" || slices.Contains(requestSchema["required"].([]any), "paper_package") {
+		t.Fatal("paper_package must be an optional boolean")
 	}
 	result := schemas["DocumentImageExportState"].(map[string]any)["properties"].(map[string]any)
 	for _, field := range []string{"items", "status", "completed", "total", "ready", "expires_at"} {
@@ -37,7 +43,7 @@ func TestDocumentImageExportOpenAPIContract(t *testing.T) {
 			t.Fatalf("missing %s", field)
 		}
 	}
-	for _, private := range []string{"source", "local_path", "cache_key", "payload_json"} {
+	for _, private := range []string{"source", "local_path", "cache_key", "payload_json", "paper_markdown"} {
 		if result[private] != nil {
 			t.Fatalf("private field leaked: %s", private)
 		}

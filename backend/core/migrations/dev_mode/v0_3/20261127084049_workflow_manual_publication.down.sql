@@ -1,0 +1,2 @@
+ALTER TABLE workflow_conversation_versions DROP COLUMN source_edit_version;
+ALTER TABLE workflow_conversation_versions DROP COLUMN source_version_id;

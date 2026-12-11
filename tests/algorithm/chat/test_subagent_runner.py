@@ -109,6 +109,40 @@ def test_workflow_terminal_error_can_recover_but_cannot_replace_outputs(completi
     model.share.assert_not_called()
 
 
+@pytest.mark.parametrize('retryable', [False, True])
+def test_workflow_preserves_image_error_instead_of_missing_artifacts(completion_case, retryable):
+    reason = 'image_generator failed (HTTP 400): param=size; size is invalid'
+    events = [{'tag': 'tool_results', 'tool_results': [{
+        'name': 'image_generator', 'result': {'ok': False, 'value': reason, 'retryable': retryable},
+    }]}]
+    result, _, _ = completion_case(
+        agent_type='workflow_step', output_slots=['image'],
+        params={'required_output_artifact_keys': ['image'], 'output_slot_types': {'image': 'image'}},
+        events=events,
+    )
+    terminal = _terminal(result)
+    assert terminal['status'] == 'failed'
+    assert reason in terminal['summary']
+    assert 'No saved artifact' not in terminal['summary']
+    if not retryable:
+        assert terminal['error_code'] == 'WORKFLOW_TOOL_NON_RETRYABLE'
+
+
+def test_workflow_clears_recovered_tool_failure(completion_case):
+    events = [{'tag': 'tool_results', 'tool_results': [{'name': 'image_generator', 'result': payload}]}
+              for payload in [{'ok': False, 'value': 'HTTP 500', 'retryable': True},
+                              {'ok': True, 'value': {'images': ['image.png']}}]]
+    result, _, _ = completion_case(
+        agent_type='workflow_step', output_slots=['image'],
+        params={'required_output_artifact_keys': ['image'], 'output_slot_types': {'image': 'image'}},
+        events=events,
+    )
+    terminal = _terminal(result)
+    assert terminal['status'] == 'failed'
+    assert 'HTTP 500' not in terminal['summary']
+    assert 'No saved artifact' in terminal['summary']
+
+
 def test_workflow_script_tool_is_loaded_from_pinned_revision():
     source = 'def create_list_fixtures():\n    return ["one", "two"]\n'
     response = MagicMock()
@@ -601,7 +635,7 @@ def completion_case(monkeypatch, tmp_path):
     def run(*, params=None, output_slots=None, save=None, verdict=None,
             final='Delivered the requested result.', agent_type='document_generation',
             objective='Generate a PDF document and deliver the signed file.', events=(), stopped=None,
-            previous_content_type=None, draft=None):
+            previous_content_type=None, draft=None, drafts=(), publication_barrier=None, sink=None):
         model.share.return_value.return_value = json.dumps(verdict or {
             'completed': True, 'requires_artifact': True, 'artifact_keys': ['document'],
             'reason': 'The requested document was delivered.',
@@ -625,6 +659,8 @@ def completion_case(monkeypatch, tmp_path):
                     yield 'event', event
                 if draft:
                     contexts[-1].write_draft('document', 'text', draft)
+                for key, index, content in drafts:
+                    contexts[-1].write_draft(key, 'text', content, index)
                 if save:
                     key, content_type = save
                     value = 'Useful analysis.'
@@ -635,9 +671,11 @@ def completion_case(monkeypatch, tmp_path):
                 yield 'final', final
 
         monkeypatch.setattr(runner_mod, 'AgentExecutor', Executor)
-        raw = asyncio.run(_collect(runner_mod.run_subagent_stream(
+        stream = runner_mod.run_subagent_stream(
             task['id'], task_spec=task, resume=bool(previous_content_type),
-        )))
+            publication_barrier=publication_barrier,
+        )
+        raw = asyncio.run(_collect(sink(stream) if sink else stream))
         result = _sse_to_events(raw)
         assert raw.endswith('data: [DONE]\n\n')
         return result, model, task
@@ -649,6 +687,78 @@ def _terminal(events):
     terminal = [event for event in events if event['type'] in {'done', 'error'}]
     assert len(terminal) == 1
     return terminal[0]
+
+
+def test_list_draft_boundary_commits_without_waiting_on_its_consumer(completion_case, monkeypatch):
+    import lazyllm
+    from lazymind.chat.workflow.publication_barrier import PublicationBarrier
+    from lazymind.chat.workflow.remote_executor import RemoteWorkflowExecutor
+
+    fence = PublicationBarrier(threading.Event())
+    original_wait = fence.wait
+
+    def wait(flush, timeout=120):
+        # The step-boundary path runs in the consumer's event loop. Any pending
+        # publication here is a self-deadlock, not something to wait 120s for.
+        assert not fence._pending
+        original_wait(flush, timeout)
+
+    monkeypatch.setattr(fence, 'wait', wait)
+    monkeypatch.setattr(runner_mod.subagent_tools, 'get_context', runner_mod.subagent_tools.require_context)
+    client = MagicMock()
+    client.get_slot_order.return_value.result = {'order_list': [7, 3]}
+    monkeypatch.setattr('lazymind.workflow_sdk.WorkflowClient', lambda *a, **kw: client)
+    batches = []
+    monkeypatch.setattr('lazymind.chat.workflow.publication_verification.verify_publication',
+                        lambda ctx, inputs, artifacts, *args: batches.append(artifacts) or {})
+    executor = RemoteWorkflowExecutor()
+
+    async def sink(stream):
+        async for frame in executor._verified_publications(
+            stream, {'attempt_id': 'attempt', 'required_outputs': ['document']}, {}, '', {}, threading.Event(),
+        ):
+            event = executor._parse_frame(frame)
+            if event and event.get('type') == 'artifact':
+                fence.committed(event['slot'], event['seq'])
+            yield frame
+
+    previous_config = lazyllm.globals.get('agentic_config') or {}
+    lazyllm.globals['agentic_config'] = {'workflow_session_id': 'session'}
+    try:
+        result, _, _ = completion_case(
+            agent_type='workflow_step', output_slots=['document'],
+            params={'session_id': 'session', 'required_output_artifact_keys': ['document'],
+                    'output_slot_types': {'document': 'text'}},
+            drafts=[('document', 7, 'first revised item'), ('document', 3, 'second revised item')],
+            publication_barrier=fence, sink=sink,
+        )
+    finally:
+        lazyllm.globals['agentic_config'] = previous_config
+    assert _terminal(result)['status'] == 'succeeded'
+    assert not fence._pending
+    assert len(batches) == 1 and len(batches[0]) == 2
+    assert sorted(item['value']['list_index'] for item in batches[0]) == [3, 7]
+    client.get_slot_order.assert_not_called()
+
+
+def test_reported_input_conflict_cannot_pass_with_an_already_saved_final_output(completion_case):
+    events, model, _ = completion_case(
+        agent_type='workflow_step', output_slots=['document'], previous_content_type='text',
+        params={'required_output_artifact_keys': ['document'], 'output_slot_types': {'document': 'text'}},
+        final='Corrected downstream copy; verification passed.',
+        events=[{'tag': 'tool_results', 'tool_results': [{
+            'name': 'report_workflow_input_conflict',
+            'result': {'ok': True, 'value': {'status': 'input_conflict', 'conflict': {
+                'input_key': 'ledger', 'binding': {'source_revision_id': 'r1'},
+                'evidence': 'Source 7 + 5; upstream says 13', 'correction': 'Recompute as 12',
+            }}},
+        }]}],
+    )
+    terminal = _terminal(events)
+    assert terminal['status'] == 'failed'
+    assert terminal['current_phase'] == 'input_conflict'
+    assert 'WORKFLOW_INPUT_CONFLICT' in terminal['summary']
+    model.share.assert_not_called()
 
 
 @pytest.mark.parametrize('declared', [True, False])
@@ -855,12 +965,15 @@ async def test_missing_resumed_file_is_not_completion_evidence(monkeypatch, tmp_
 @pytest.mark.parametrize('agent_type', ['research'])
 async def test_cancel_during_completion_review_discards_late_success(monkeypatch, tmp_path, agent_type):
     evaluation_started = threading.Event()
+    release_evaluation = threading.Event()
+    evaluation_finished = threading.Event()
 
     class SlowModel:
         def share(self, **_kwargs):
             def call(_prompt):
                 evaluation_started.set()
-                time.sleep(0.2)
+                assert release_evaluation.wait(5), "test did not release the independent evaluator"
+                evaluation_finished.set()
                 return json.dumps({
                     'completed': True,
                     'requires_artifact': False,
@@ -876,19 +989,16 @@ async def test_cancel_during_completion_review_discards_late_success(monkeypatch
         return False
 
     monkeypatch.setattr(runner_mod, 'make_cancel_stop_condition', lambda: cancel_check)
-    evaluation_boundary = 0.0
-
-    async def before_final():
-        nonlocal evaluation_boundary
-        evaluation_boundary = asyncio.get_running_loop().time()
-
-    raw, events = await _run_completion_review_scenario(
-        monkeypatch, tmp_path, SlowModel(), before_final=before_final, agent_type=agent_type,
-    )
-
-    assert asyncio.get_running_loop().time() - evaluation_boundary < 0.15
+    try:
+        raw, events = await asyncio.wait_for(_run_completion_review_scenario(
+            monkeypatch, tmp_path, SlowModel(), agent_type=agent_type,
+        ), timeout=2)
+        assert not evaluation_finished.is_set(), 'cancellation waited for the late evaluator result'
+    finally:
+        release_evaluation.set()
+        if evaluation_started.is_set():
+            assert await asyncio.to_thread(evaluation_finished.wait, 2)
     assert _terminal(events)['status'] == 'interrupted'
-    await asyncio.sleep(0.25)
     assert not any(event['status'] == 'succeeded' for event in events if 'status' in event)
     assert 'Late success must be ignored.' not in raw
 
@@ -1346,18 +1456,36 @@ async def test_workflow_acceptance_checks_prior_records_and_reports_lookup_failu
 
 
 def test_cancel_after_draft_publication_cannot_emit_success(monkeypatch, completion_case):
-    calls = 0
+    published = threading.Event()
+    publish = runner_mod.subagent_tools._publish_artifact
+
+    def publish_then_stop(*args, **kwargs):
+        result = publish(*args, **kwargs)
+        published.set()
+        return result
 
     def check(_):
-        nonlocal calls
-        calls += 1
-        if calls == 2:
+        if published.is_set():
             raise runner_mod.UserCancelledError('stopped after artifact publication')
 
+    monkeypatch.setattr(runner_mod.subagent_tools, '_publish_artifact', publish_then_stop)
     monkeypatch.setattr(runner_mod, 'make_cancel_stop_condition', lambda: check)
     events, model, _ = completion_case(output_slots=['document'], draft='Completed analysis.')
     assert any(event['type'] == 'artifact' for event in events)
     assert _terminal(events)['status'] == 'interrupted'
+    model.share.assert_not_called()
+
+
+def test_draft_commit_failure_cannot_report_old_output_as_success(monkeypatch, completion_case):
+    def fail_commit(*args, **kwargs):
+        raise RuntimeError('draft storage unavailable')
+
+    monkeypatch.setattr(runner_mod.subagent_tools, '_publish_artifact', fail_commit)
+    events, model, _ = completion_case(output_slots=['document'], draft='Corrected analysis.')
+    terminal = _terminal(events)
+    assert terminal['status'] == 'failed'
+    assert 'draft storage unavailable' in str(terminal)
+    assert not any(e.get('status') == 'succeeded' for e in events if e['type'] == 'done')
     model.share.assert_not_called()
 
 
@@ -1763,8 +1891,12 @@ def test_run_subagent_stream_task_not_found(monkeypatch):
 # ---------------------------------------------------------------------------
 
 @pytest.mark.parametrize("display_plan", [["Read inputs", "Analyze data", "Write result"], None])
-def test_run_subagent_stream_happy_path(monkeypatch, display_plan):
-    db = _install_fake_db(monkeypatch)
+@pytest.mark.parametrize('workflow', [None, 'paper-writing', 'ppt-workflow', 'writer-workflow'])
+def test_run_subagent_stream_happy_path(monkeypatch, display_plan, workflow):
+    task = {**_DEFAULT_TASK, 'agent_type': 'workflow_step' if workflow else 'test'}
+    if workflow:
+        task['params'] = {**task.get('params', {}), 'workflow_ref': 'builtin:' + workflow}
+    db = _install_fake_db(monkeypatch, task)
     _install_fake_lazyllm(monkeypatch)
     _install_fake_build(monkeypatch)
     _install_fake_translator(monkeypatch)
@@ -1802,7 +1934,7 @@ def test_run_subagent_stream_happy_path(monkeypatch, display_plan):
 
     async def run():
         return await _collect(runner_mod.run_subagent_stream(
-            _DEFAULT_TASK_ID, task_spec={**_DEFAULT_TASK},
+            _DEFAULT_TASK_ID, task_spec=task,
         ))
 
     raw = asyncio.run(run())
@@ -1820,7 +1952,8 @@ def test_run_subagent_stream_happy_path(monkeypatch, display_plan):
         assert 'plan' not in types_out
 
     assert 'text' in types_out
-    assert 'progress' in types_out   # tool_results progress bump
+    progress = [event['progress'] for event in events_out if event['type'] == 'progress']
+    assert progress == [5, 20]
     assert 'done' in types_out
     assert raw.endswith('data: [DONE]\n\n')
 
@@ -1983,8 +2116,13 @@ def test_run_subagent_stream_agent_exception_emits_error(monkeypatch, argument_f
 # Test: text/think frames from AgentEventFrameTranslator appear in SSE
 # ---------------------------------------------------------------------------
 
-def test_run_subagent_stream_text_think_events(monkeypatch):
-    db = _install_fake_db(monkeypatch)
+@pytest.mark.parametrize('ppt', [False, True])
+def test_run_subagent_stream_text_think_events(monkeypatch, ppt):
+    task = {**_DEFAULT_TASK}
+    if ppt:
+        task['agent_type'] = 'workflow_step'
+        task['params'] = {**task['params'], 'workflow_ref': 'builtin:ppt-workflow'}
+    db = _install_fake_db(monkeypatch, task)
     _install_fake_lazyllm(monkeypatch)
     _install_fake_build(monkeypatch)
     _install_fake_translator(monkeypatch)
@@ -1993,7 +2131,7 @@ def test_run_subagent_stream_text_think_events(monkeypatch):
         {'tag': 'think', 'delta': 'reasoning...'},
         {'tag': 'text', 'delta': 'answer'},
     ]
-    _install_fake_drive(monkeypatch, events)
+    _install_fake_drive(monkeypatch, events, final_value='<think>final reasoning</think>answer')
 
     # Pre-populate saved key.
     def pre_save_ctx(ctx):
@@ -2002,14 +2140,17 @@ def test_run_subagent_stream_text_think_events(monkeypatch):
 
     async def run():
         return await _collect(runner_mod.run_subagent_stream(
-            _DEFAULT_TASK_ID, task_spec={**_DEFAULT_TASK},
+            _DEFAULT_TASK_ID, task_spec=task,
         ))
 
     raw = asyncio.run(run())
     events_out = _sse_to_events(raw)
     types_out = [e['type'] for e in events_out]
-    assert 'think' in types_out
+    assert ('think' in types_out) is not ppt
+    assert any(step['role'] == 'think' for step in db.steps) is not ppt
     assert 'text' in types_out
+    if ppt:
+        assert next(event['summary'] for event in events_out if event['type'] == 'done') == 'answer'
 
 
 def test_run_subagent_stream_coalesces_tiny_text_deltas(monkeypatch):
@@ -2237,6 +2378,32 @@ def test_rebuild_history_skips_observation_for_string_tool_results():
     assert runner_mod.TOOL_OBSERVATION_KEY not in history[1]
 
 
+def test_rebuild_history_keeps_publisher_pair_across_host_verification():
+    db = FakeDB()
+    db.steps = [
+        {'role': 'assistant', 'content': {'tool_calls': [
+            {'id': 'publisher', 'name': 'publish_document', 'args': {}},
+        ]}},
+        {'role': 'assistant', 'content': {'tool_calls': [
+            {'id': 'publication-' + 'x' * 80, 'name': 'workflow_verify_publication', 'args': {}},
+        ]}},
+        {'role': 'tool', 'content': {'tool_results': [
+            {'tool_call_id': 'publication-' + 'x' * 80, 'name': 'workflow_verify_publication', 'result': 'checked'},
+        ]}},
+        {'role': 'tool', 'content': {'tool_results': [
+            {'tool_call_id': 'publisher', 'name': 'publish_document', 'result': 'saved'},
+        ]}},
+    ]
+    for step in db.steps:
+        step['task_id'] = 't1'
+    history = runner_mod._rebuild_history_from_steps(db, 't1')
+    assert len(history) == 2
+    assert history[0]['tool_calls'][0]['id'] == history[1]['tool_call_id'] == 'publisher'
+    assert history[1]['content'] == 'saved'
+    # Evidence remains persisted for the independent acceptance reader.
+    assert len(db.steps) == 4
+
+
 def test_rebuild_history_orphan_tool_result_dropped():
     db = FakeDB()
     db.steps = [
@@ -2402,7 +2569,7 @@ def test_display_plan_preserves_current_step_contract_before_overall_request():
     assert len(steps) == 3
 
 
-def test_unconfigured_retrieval_is_not_exposed_by_subagent(monkeypatch):
+def test_default_search_is_exposed_without_exposing_unconfigured_kb(monkeypatch):
     import lazyllm
     original = lazyllm.globals.get('agentic_config')
     lazyllm.globals['agentic_config'] = {}
@@ -2411,8 +2578,14 @@ def test_unconfigured_retrieval_is_not_exposed_by_subagent(monkeypatch):
         lazyllm.globals.config['dynamic_tool_auth'] = {}
         try:
             monkeypatch.setattr(runner_mod, 'load_workflow_tools', lambda *_: {})
-            assert runner_mod._resolve_runtime_tools(['kb', 'web_search']) == []
+            resolved = runner_mod._resolve_runtime_tools(['kb', 'web_search'])
+            assert len(resolved) == 1
+            assert resolved[0]['name'] == 'WebSearchToolkit'
+            active = [provider.source_name for provider in resolved[0]['tools'] if provider.__key_source__()]
+            assert active == ['keenable']
             assert runner_mod.subagent_tools.list_knowledge_bases not in runner_mod._build_subagent_tools([])
+            lazyllm.globals['agentic_config'] = {'disabled_tools': ['web_search']}
+            assert runner_mod._resolve_runtime_tools(['kb', 'web_search']) == []
         finally:
             lazyllm.globals.config['dynamic_tool_auth'] = old_auth
     finally:
@@ -2529,7 +2702,8 @@ async def test_subagent_forwards_knowledge_confirmation_during_tool_execution(mo
     assert [event['ask_pending'] for event in events if event.get('type') == 'ask_pending'] == [card]
 
 
-def test_old_pinned_workflow_kb_retains_query_shims_but_new_group_uses_five_reads(monkeypatch):
+@pytest.mark.parametrize('rag_enabled', ['1', '0'])
+def test_old_pinned_workflow_kb_retains_query_shims_but_new_group_uses_five_reads(monkeypatch, rag_enabled):
     from types import SimpleNamespace
     from lazymind.chat.engine.tools.lazy_kb import KBToolkit
     monkeypatch.setattr(runner_mod, 'DEFAULT_TOOLS', [SimpleNamespace(name='kb', tool=KBToolkit())])
@@ -2537,15 +2711,22 @@ def test_old_pinned_workflow_kb_retains_query_shims_but_new_group_uses_five_read
     validated = []
     monkeypatch.setattr(runner_mod, 'load_workflow_tools', lambda params, names: validated.append(
         (params.get('revision_id'), tuple(names))) or {})
+    monkeypatch.setenv('LAZYMIND_RAG_ENABLED', rag_enabled)
     params = {'workflow_id': 'ppt-workflow', 'revision_id': 'fixed-old-revision'}
     old = runner_mod._resolve_runtime_tools(['kb'], params)[0]
-    assert 'list_knowledge_bases' in old.__tool_public_apis__
+    if rag_enabled == '1':
+        assert old.__tool_public_apis__ == [
+            'list_knowledge_bases', 'list_knowledge_base_documents',
+            'aggregate_knowledge_base_documents', *old.__public_apis__,
+        ]
+    else:
+        assert old.__tool_public_apis__ == ['read_document']
     assert validated == [('fixed-old-revision', ('kb',))]
     new = runner_mod._resolve_runtime_tools(['kb', 'knowledge_management'], params)[0]
     assert len(new.__public_apis__) == 5
-    assert not hasattr(new, '__tool_public_apis__')
+    assert new.__tool_public_apis__ == (new.__public_apis__ if rag_enabled == '1' else ['read_document'])
     normal = runner_mod._resolve_runtime_tools(['kb'], {})[0]
-    assert not hasattr(normal, '__tool_public_apis__')
+    assert normal.__tool_public_apis__ == (normal.__public_apis__ if rag_enabled == '1' else ['read_document'])
 
 
 def test_new_ppt_revision_uses_shared_management_discovery():
@@ -2685,11 +2866,12 @@ async def test_issue869_material_collection_does_not_require_skip_marker(monkeyp
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize('terminal, saved, tool_failed', [
-    (True, True, False), (False, True, False), (True, False, False), (True, True, True),
+@pytest.mark.parametrize('terminal, saved, tool_error', [
+    (True, True, None), (False, True, None), (True, False, None), (True, True, 'Publisher failed'),
+    (True, True, {'ok': False, 'value': 'Publisher failed: HTTP 429'}),
 ])
 async def test_workflow_terminal_delivery_uses_saved_result_summary(
-    monkeypatch, tmp_path, terminal, saved, tool_failed,
+    monkeypatch, tmp_path, terminal, saved, tool_error,
 ):
     model = MagicMock()
     result = {'status': 'ok', 'paper_count': 53, 'artifact': {'key': 'result'}}
@@ -2704,12 +2886,12 @@ async def test_workflow_terminal_delivery_uses_saved_result_summary(
                     'value': {'data': {'findings': ['Actual saved finding.']}}}] if saved else [],
         tool_events=[{'tag': 'tool_results', 'tool_results': [
             {'name': 'publish_result' if terminal else 'read_paper',
-             'result': 'Publisher failed' if tool_failed else result},
+             'result': tool_error or result},
         ]}],
         final=final,
     )
     completion = _terminal(events)
-    if tool_failed:
+    if tool_error:
         assert completion['status'] == 'failed'
         assert 'Publisher failed' in completion['summary']
     elif not saved:
@@ -2719,6 +2901,113 @@ async def test_workflow_terminal_delivery_uses_saved_result_summary(
         assert completion['status'] == 'succeeded'
         assert completion['summary'] == ('本步骤结果已保存。' if terminal else final)
     model.share.assert_not_called()
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(('tool_name', 'args', 'failure', 'retry_args', 'expected_status'), [
+    ('ppt_generate_pages', {},
+     {'ok': False, 'value': '第 2 页失败：fluent-3d:clock 不存在'}, None, 'failed'),
+    ('ppt_generate_pages', {},
+     {'ok': True, 'value': {'status': 'partial', 'failed': 1, 'failed_detail': '第 2 页失败'}}, None, 'failed'),
+    ('ppt_generate_pages', {},
+     {'ok': False, 'value': '第 2 页失败'}, {}, 'succeeded'),
+    ('ppt_run_stage', {'stage': 'page-html', 'page': 2},
+     {'ok': False, 'value': '第 2 页失败'}, None, 'failed'),
+    ('ppt_run_stage', {'stage': 'page-html', 'page': 2},
+     {'ok': False, 'value': '第 2 页失败'}, {'stage': 'page-html', 'page': 3}, 'failed'),
+    ('ppt_run_stage', {'stage': 'page-html', 'page': 2},
+     {'ok': False, 'value': '第 2 页失败'}, {'stage': 'page-html', 'page': 2}, 'succeeded'),
+    ('ppt_run_stage', {'stage': 'asset-plan'},
+     {'ok': False, 'value': 'Optional asset plan unavailable'}, None, 'succeeded'),
+])
+async def test_ppt_completion_preserves_page_generation_failure(
+    monkeypatch, tmp_path, tool_name, args, failure, retry_args, expected_status,
+):
+    def tool_events(call_id, name, arguments, result):
+        return [
+            {'tag': 'tool_calls', 'tool_calls': [{'id': call_id, 'name': name, 'args': arguments}]},
+            {'tag': 'tool_results', 'tool_results': [
+                {'id': call_id, 'name': name, 'result': json.dumps(result, ensure_ascii=False)},
+            ]},
+        ]
+
+    events = tool_events('initial', tool_name, json.dumps(args), failure)
+    if retry_args is not None:
+        events += tool_events('retry', tool_name, retry_args, {
+            'ok': True, 'value': {'status': 'ok', 'failed': 0},
+        })
+    # Successful reads and a confident final summary do not repair a failed render.
+    events += tool_events('find', 'ppt_find_deck', {}, {'ok': True, 'value': {'found': True}})
+    artifacts = [
+        {'slot': slot, 'content_type': 'text', 'seq': page,
+         'value': {'text': '<!-- lazymind-ppt-placeholder -->第 2 页尚未生成或发布成功'
+                   if page == 2 else f'Page {page}'}}
+        for slot in ('preview_html', 'preview_notes') for page in (1, 2, 3)
+    ]
+    model = MagicMock()
+    required_slots = [] if tool_name == 'ppt_generate_pages' else ['preview_html', 'preview_notes']
+    _, output = await _run_completion_review_scenario(
+        monkeypatch, tmp_path, model, agent_type='workflow_step',
+        params={'workflow_id': 'ppt-workflow', 'step_id': 'generate_ppt',
+                'required_output_artifact_keys': required_slots,
+                'output_slot_types': {'preview_html': 'text', 'preview_notes': 'text'}},
+        output_slots=['preview_html', 'preview_notes'],
+        artifacts=artifacts, tool_events=events, final='所有页面都已生成。',
+    )
+    terminal = _terminal(output)
+    assert terminal['status'] == expected_status
+    if expected_status == 'failed':
+        assert terminal['current_phase'] == 'ppt_generation_incomplete'
+        assert '第 2 页失败' in terminal['summary']
+    model.share.assert_not_called()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('recovered', [True, False])
+async def test_ppt_prompt_planning_preserves_provider_error_before_delivery_checks(monkeypatch, tmp_path, recovered):
+    reason = 'Page 2 prompt failed: 模型供应商响应超时，连续 90 秒未收到新的响应内容。'
+    events = [{'tag': 'tool_results', 'tool_results': [
+        {'name': 'ppt_plan_page_prompts', 'result': {'error': reason}},
+    ]}]
+    if recovered:
+        events.append({'tag': 'tool_results', 'tool_results': [
+            {'name': 'ppt_plan_page_prompts', 'result': {'page_count': 4, 'published_count': 3}},
+        ]})
+    _, output = await _run_completion_review_scenario(
+        monkeypatch, tmp_path, MagicMock(), agent_type='workflow_step',
+        params={'workflow_id': 'ppt-workflow', 'step_id': 'plan_page_prompts',
+                'required_output_artifact_keys': ['slide_outline'] if not recovered else [],
+                'output_slot_types': {'slide_outline': 'text'}},
+        output_slots=['slide_outline'], artifacts=[], tool_events=events, final='本步骤已完成。',
+    )
+    terminal = _terminal(output)
+    assert terminal['status'] == ('succeeded' if recovered else 'failed')
+    if not recovered:
+        assert reason in terminal['summary']
+        assert terminal['current_phase'] == 'ppt_generation_incomplete'
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('retry', [None, 'formatting', 'font'])
+async def test_missing_ppt_font_is_reported_before_delivery_check(monkeypatch, tmp_path, retry):
+    reason = '请求的字体不可用：微软雅黑'
+    tool_name = 'ppt_replace_deck_fonts'
+    events = [{'tag': 'tool_results', 'tool_results': [{'name': tool_name, 'result': {'ok': False, 'value': reason}}]}]
+    if retry:
+        events.append({'tag': 'tool_results', 'tool_results': [{'name': tool_name, 'result': {
+            'ok': True, 'value': {'target_font': 'PingFang SC' if retry == 'font' else None, 'published_count': 4},
+        }}]})
+    _, output = await _run_completion_review_scenario(
+        monkeypatch, tmp_path, MagicMock(), agent_type='workflow_step',
+        params={'workflow_id': 'ppt-workflow', 'step_id': 'generate_ppt',
+                'required_output_artifact_keys': ['preview_html'] if retry != 'font' else []},
+        output_slots=['preview_html'], artifacts=[], tool_events=events, final='完成处理。',
+    )
+    terminal = _terminal(output)
+    assert terminal['status'] == ('succeeded' if retry == 'font' else 'failed')
+    if retry != 'font':
+        assert terminal['current_phase'] == 'ppt_font_edit_failed'
+        assert reason in terminal['summary'] and '安装或导入' in terminal['summary']
+
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize('saved', [True, False])
@@ -2745,3 +3034,44 @@ async def test_workflow_refinements_preserve_record_acceptance(monkeypatch, tmp_
     if not saved:
         assert _terminal(events)['current_phase'] == 'missing_required_artifacts'
     model.share.assert_not_called()
+
+
+
+def test_paper_candidate_preview_is_forwarded_before_tool_call_completes(monkeypatch):
+    task = {**_DEFAULT_TASK, 'agent_type': 'workflow_step', 'params': {
+        'workflow_id': 'paper-writing', 'step_id': 'write_outline',
+        'required_output_artifact_keys': ['write_outline_document']}}
+    _install_fake_db(monkeypatch, task)
+    _install_fake_lazyllm(monkeypatch)
+    _install_fake_build(monkeypatch)
+    _install_fake_translator(monkeypatch)
+    monkeypatch.setattr(runner_mod, 'set_context', lambda ctx: ctx.record_local_artifact(
+        'write_outline_document', 'text', {'text': '# Live outline'}, 1))
+    delivered = asyncio.Event()
+
+    class CandidateExecutor:
+        async def stream(self, llm, plan):
+            yield 'event', {'tag': 'tool_call_delta', 'delta': json.dumps([{
+                'index': 0, 'function': {'name': 'paper_submit_candidate',
+                    'arguments': '{"output":{"outline":"# Live outline'}}])}
+            await asyncio.wait_for(delivered.wait(), timeout=3)
+            yield 'event', {'tag': 'tool_call_delta', 'delta': json.dumps([{
+                'index': 0, 'function': {'arguments': '"},"receipts":[]}'}}])}
+            yield 'event', {'tag': 'tool_calls', 'tool_calls': [{
+                'id': 'candidate', 'name': 'paper_submit_candidate',
+                'args': {'output': {'outline': '# Live outline'}, 'receipts': []}}]}
+            yield 'event', {'tag': 'tool_results', 'tool_results': [{
+                'id': 'candidate', 'name': 'paper_submit_candidate', 'result': 'ok'}]}
+            yield 'final', 'done'
+
+    monkeypatch.setattr(runner_mod, 'AgentExecutor', CandidateExecutor)
+    def on_chunk(chunk):
+        if any(event.get('type') == 'artifact_stream' for event in _sse_to_events(chunk)):
+            delivered.set()
+    async def run():
+        return await _collect(runner_mod.run_subagent_stream(_DEFAULT_TASK_ID, task_spec=task), on_chunk=on_chunk)
+    events = _sse_to_events(asyncio.run(run()))
+    types = [event.get('type') for event in events]
+    assert types.index('artifact_stream') < types.index('tool_calls')
+    assert ''.join(event.get('delta', '') for event in events if event.get('type') == 'artifact_stream') == '# Live outline'
+    assert all(event['task_id'] == _DEFAULT_TASK_ID for event in events if event.get('type', '').startswith('artifact_stream'))

@@ -1,24 +1,25 @@
 import { ReferenceSourcesButton } from "../SourceImports/ReferenceSources";
 import { SourceImportProvider } from "../SourceImports";
 import MarkdownViewer from '../MarkdownViewer';
-import { mergeRun } from "../../utils/ordinaryTaskState";
+import { useTaskRunScope } from "./useTaskRunScope";
 import i18n from "i18next";
 import { formatTaskDuration, useRunTiming } from "./runTiming";
 import { WorkflowTaskProgress } from "../WorkflowPanel/WorkflowTaskProgress";
-import { useWorkflowStore } from "@/modules/chat/store/workflowPanel";
+import { useWorkflowStore, workflowStageLabels } from "@/modules/chat/store/workflowPanel";
 import { workflowUICacheKey } from '@/modules/chat/utils/workflowUIIdentity';
 import { reconcileWorkflowTasks, workflowTaskDisplayStatus, taskBelongsToWorkflow } from "@/modules/chat/utils/workflowTaskStatus";
 import { workflowDisplayLabel } from "@/modules/chat/store/workflowStatus";
-import { useMemo, useState, useRef, useCallback, useEffect } from "react";
+import { useId, useMemo, useState, useRef, useCallback, useEffect } from "react";
 import { useTranslation } from "react-i18next";
 import type { TFunction } from "i18next";
-import { Image, Progress, Tooltip } from "antd";
+import { Button, Image, Progress, Tooltip } from "antd";
 import {
   CheckCircleFilled,
   CloseCircleFilled,
   LoadingOutlined,
   FileTextOutlined,
   DownOutlined,
+  UpOutlined,
   RightOutlined,
   ApiOutlined,
   CheckOutlined,
@@ -70,6 +71,8 @@ interface Props {
   developerMode?: boolean;
   workflowSteps?: WorkflowSessionStep[];
   plannedCount?: number;
+  /** External runs are refreshed by their workflow snapshot subscription. */
+  onRefreshSnapshot?: () => Promise<void>;
 }
 
 const EMPTY_TASKS: SubAgentTask[] = [];
@@ -329,6 +332,8 @@ function WritingSubtaskList({ subtasks }: { subtasks?: WritingSubtask[] }) {
 
 function ArtifactGrid({ artifacts, sources }: { artifacts: TaskArtifact[]; sources?: ChatSource[] }) {
   const { t } = useTranslation();
+  const listId = useId();
+  const [showAll, setShowAll] = useState(false);
   if (!artifacts || artifacts.length === 0) {
     return null;
   }
@@ -374,13 +379,16 @@ function ArtifactGrid({ artifacts, sources }: { artifacts: TaskArtifact[]; sourc
   const total =
     previewImages.length + fileListFiles.length + files.length + texts.length;
 
+  const visible = <T,>(items: T[], offset: number) =>
+    showAll ? items : items.slice(0, Math.max(0, 3 - offset));
+
   return (
     <CollapsibleSection title={`${t("taskCenter.artifacts")} (${total})`}>
-      <div className="task-artifacts-inner">
+      <div className="task-artifacts-inner" id={listId}>
         {previewImages.length > 0 && (
           <div className="task-artifacts-grid">
             <Image.PreviewGroup>
-              {previewImages.map((img) => (
+              {visible(previewImages, 0).map((img) => (
                 <div className="task-artifact-preview" key={img.key}>
                   <Image
                     src={img.src}
@@ -402,7 +410,7 @@ function ArtifactGrid({ artifacts, sources }: { artifacts: TaskArtifact[]; sourc
             </Image.PreviewGroup>
           </div>
         )}
-        {fileListFiles.map((file) => (
+        {visible(fileListFiles, previewImages.length).map((file) => (
           <div className="task-artifact-file" key={file.key}>
             <FileTextOutlined />
             <a
@@ -416,7 +424,7 @@ function ArtifactGrid({ artifacts, sources }: { artifacts: TaskArtifact[]; sourc
             </a>
           </div>
         ))}
-        {files.map((a) => {
+        {visible(files, previewImages.length + fileListFiles.length).map((a) => {
           const downloadUrl = resolveCoreAssetUrl(a.value?.url || "");
           const fileName: string =
             a.value?.filename || a.slot || "download";
@@ -445,7 +453,7 @@ function ArtifactGrid({ artifacts, sources }: { artifacts: TaskArtifact[]; sourc
             </div>
           );
         })}
-        {texts.map((a) => {
+        {visible(texts, previewImages.length + fileListFiles.length + files.length).map((a) => {
           const textContent = extractTextContent(a);
           const textFileName =
             a.slot && a.slot.includes(".")
@@ -481,12 +489,20 @@ function ArtifactGrid({ artifacts, sources }: { artifacts: TaskArtifact[]; sourc
           );
         })}
       </div>
+      {total > 3 && (
+        <Button type="link" size="small" className="task-artifacts-toggle"
+          aria-controls={listId} aria-expanded={showAll}
+          icon={showAll ? <UpOutlined /> : <DownOutlined />}
+          onClick={() => setShowAll(value => !value)}>
+          {showAll ? t("taskCenter.collapseStageArtifacts") : t("taskCenter.showRemainingArtifacts", { count: total - 3 })}
+        </Button>
+      )}
     </CollapsibleSection>
   );
 }
 
 function ReferenceSources({ sources }: { sources: ChatSource[] }) {
-  return <div className="chat-assistant-msg-tool-actions"><ReferenceSourcesButton sources={sources} /></div>;
+  return <ReferenceSourcesButton sources={sources} inline />;
 }
 
 function StatusBadge({ status: rawStatus, workflowPaused }: { status: TaskStatus; workflowPaused: boolean }) {
@@ -658,6 +674,7 @@ function StateMarker({
 }
 
 function publicTaskTitle(item: OrdinaryTaskItem, t: TFunction): string {
+  if (item.stageLabel) return item.stageLabel;
   if (item.ordinary?.title.trim()) return item.ordinary.title;
   const title = item.task?.title?.trim();
   return title && !/^[\w-]+-workflow:|^[\w-]+:[\w_]+$/.test(title)
@@ -696,6 +713,32 @@ function OrdinaryTaskDetails({ item }: { item: OrdinaryTaskItem }) {
         onClick={() => void reload(collection, view.pages[collection]?.next_cursor ?? undefined).catch(() => undefined)}>
         {t("taskCenter.ordinaryLoadMore")}
       </button> : null;
+  const loadStageArtifacts = async (active: () => boolean) => {
+    if (!view) return;
+    const conversationId = view.conversation_id ?? item.task?.conversation_id ?? "";
+    const taskKey = view.session_id ? view.display_key : view.task_id ?? view.display_key;
+    let page = view.pages.stage_artifacts;
+    let restarted = false;
+    const seen = new Set<string>();
+    while (active() && page.next_cursor) {
+      const cursor = page.next_cursor;
+      if (seen.has(cursor)) throw new Error("Repeated stage artifact cursor");
+      seen.add(cursor);
+      await loadOrdinaryTask(conversationId, taskKey, "stage_artifacts", cursor);
+      if (!active()) return;
+      const latest = view.session_id
+        ? useWorkflowStore.getState().sessionByConversation[conversationId]?.ordinary_tasks?.find(task => task.display_key === view.display_key && task.session_id === view.session_id)
+        : useTaskCenterStore.getState().getTasks(conversationId).find(task => task.task_id === taskKey)?.ordinary;
+      if (!latest) throw new Error("Task unavailable");
+      const next = latest.pages.stage_artifacts;
+      if (next.revision !== page.revision) {
+        if (restarted) throw new Error("Stage artifacts changed again");
+        seen.clear();
+        restarted = true;
+      }
+      page = next;
+    }
+  };
   const sourceContext = artifactSourceContext(item);
   const { sources, context } = sourceContext;
   return <SourceImportProvider context={context} sources={sources}><div className="ordinary-task-details" aria-busy={loadingCollection !== null}>
@@ -721,9 +764,8 @@ function OrdinaryTaskDetails({ item }: { item: OrdinaryTaskItem }) {
     </div>
     <ReferenceSources sources={sources} />
     {more("sources")}
-    <TaskArtifactList artifacts={view?.stage_artifacts ?? []} sourceContexts={view ? { [view.display_key]: sourceContext } : undefined} onReload={() => reload()}
+    <TaskArtifactList key={view?.display_key ?? item.task?.task_id} total={view?.pages.stage_artifacts.total} loadAll={loadStageArtifacts} artifacts={view?.stage_artifacts ?? []} sourceContexts={view ? { [view.display_key]: sourceContext } : undefined} onReload={() => reload()}
       workflow={view?.session_id ? { sessionId: view.session_id, stepId: view.workflow_step_id || item.step?.step_id || '' } : undefined} />
-    {more("stage_artifacts")}
     {loadError && <div role="alert" className="ordinary-stale-warning">{t("taskCenter.ordinaryLoadError")}<button type="button" onClick={() => void reload().catch(() => undefined)}>{t("taskCenter.ordinaryReload")}</button></div>}
   </div></SourceImportProvider>;
 }
@@ -932,13 +974,11 @@ function OrdinaryTaskCenter({
   onReloadArtifacts,
   runs,
   groupedStatus,
-  hiddenSteps,
   hideGroupedArtifacts,
   workflowPaused = false,
 }: {
   hideFinalArtifacts?: boolean;
   groupedStatus?: string;
-  hiddenSteps?: string[];
   hideGroupedArtifacts?: boolean;
   workflowPaused?: boolean;
   runs: OrdinaryRunView[];
@@ -988,7 +1028,7 @@ function OrdinaryTaskCenter({
         <div className="task-center-header">
           <span className="task-center-title">
             {t("taskCenter.panelTitle")}
-            <span className="ordinary-task-count">{groupedStatus ? 1 : timeline.totalCount}</span>
+            <span className="ordinary-task-count">{timeline.totalCount}</span>
           </span>
           {onClose && (
             <button
@@ -1073,7 +1113,7 @@ function OrdinaryTaskCenter({
             <progress className={`ordinary-workflow-progress${workflowPaused ? ' is-paused' : ''}`} aria-label={t("taskCenter.ordinaryCompletedSummary", { completed: timeline.completedCount, total: timeline.totalCount })}
               max={Math.max(1, timeline.totalCount)} value={timeline.totalCount > 0 ? timeline.completedCount : undefined} />
           )}
-          {groupedStatus ? <WorkflowTaskProgress hiddenSteps={hiddenSteps} timeline={timeline} status={groupedStatus} paused={workflowPaused}
+          {groupedStatus ? <WorkflowTaskProgress timeline={timeline} status={groupedStatus} paused={workflowPaused}
             title={item => publicTaskTitle(item, t)} label={item => stateLabel(item.state, t)}
             details={item => <OrdinaryTaskDetails key={item.id} item={item} />} /> : <ol className="ordinary-task-list" aria-label={t("taskCenter.ordinaryTimelineLabel")}>
             {timeline.groups.map((group) => {
@@ -1134,6 +1174,7 @@ const TaskCenter = (props: Props) => {
     developerMode = false,
     workflowSteps = [],
     plannedCount,
+    onRefreshSnapshot,
   } = props;
   const { t } = useTranslation();
   const now = Date.now();
@@ -1145,7 +1186,10 @@ const TaskCenter = (props: Props) => {
   const workflowSession = useWorkflowStore((s) => sessionId ? s.sessionByConversation[sessionId] : undefined);
   const workflowPaused = workflowSession?.projection?.display?.status === 'paused';
   const { i18n } = useTranslation();
-  const taskPresentation = useWorkflowStore(s => workflowSession ? s.workflowUIByWorkflow[workflowUICacheKey(workflowSession.workflow_id, workflowSession.pinned_revision_id, i18n.language || "")]?.task_presentation : undefined);
+  const workflowUI = useWorkflowStore(s => workflowSession ? s.workflowUIByWorkflow[workflowUICacheKey(workflowSession.workflow_id, workflowSession.pinned_revision_id, i18n.language || "")] : undefined);
+  const taskPresentation = workflowUI?.task_presentation;
+  const stageLabels = useMemo(() => workflowSession?.workflow_id === 'ppt-workflow' && workflowUI
+    ? workflowStageLabels(workflowUI) : undefined, [workflowSession?.workflow_id, workflowUI]);
   const tasks = useMemo(() => reconcileWorkflowTasks(storedTasks, workflowSession?.steps), [storedTasks, workflowSession?.steps]);
   const loading = useTaskCenterStore((s) =>
     sessionId ? Boolean(s._loadingTasks[sessionId]) : false,
@@ -1154,23 +1198,10 @@ const TaskCenter = (props: Props) => {
     sessionId ? Boolean(s._taskLoadErrors[sessionId]) : false,
   );
   const loadConversationTasks = useTaskCenterStore((s) => s.loadConversationTasks);
-  const runs = useTaskCenterStore(s => s.runsByConversation?.[sessionId]);
-  const currentRun = useMemo(() => {
-    const candidates = [...(runs ?? []), ...(workflowSession?.ordinary_runs ?? [])];
-    const byRun = new Map<string, OrdinaryRunView>();
-    for (const run of candidates) byRun.set(run.run_id, mergeRun(byRun.get(run.run_id), run));
-    const latest = [...byRun.values()].filter(run => run.timing).sort((a, b) =>
-      Date.parse(b.timing!.requested_at) - Date.parse(a.timing!.requested_at))[0];
-    // A continuation/approval Chat round does not own the Workflow clock.
-    // After the Workflow ends, new ordinary tasks can own the panel again.
-    const workflowFinished = ['completed', 'failed'].includes(workflowSession?.projection?.display?.status ?? '');
-    const hasNewChatTasks = latest && workflowFinished && tasks.some(task => task.agent_type !== 'workflow_step'
-      && (task.ordinary?.run_id === latest.run_id || task.trigger_history_id === latest.run_id));
-    return workflowSession && !hasNewChatTasks ? byRun.get(workflowSession.session_id) : latest;
-  }, [runs, tasks, workflowSession?.session_id, workflowSession?.projection?.display?.status, workflowSession?.ordinary_runs]);
+  const { runs, currentRun, runTasks, runSteps } = useTaskRunScope(sessionId, tasks, workflowSession, workflowSteps);
   const runTiming = useRunTiming(currentRun);
   useEffect(() => {
-    if (!sessionId) return;
+    if (!sessionId || onRefreshSnapshot) return;
     const refresh = () => {
       if (document.hidden) return;
       void loadConversationTasks(sessionId);
@@ -1182,18 +1213,16 @@ const TaskCenter = (props: Props) => {
     document.addEventListener("visibilitychange", refresh);
     window.addEventListener("online", refresh);
     return () => { window.clearInterval(timer); document.removeEventListener("visibilitychange", refresh); window.removeEventListener("online", refresh); };
-  }, [currentRun?.timing?.finished_at, loadConversationTasks, sessionId, workflowSession?.session_id]);
+  }, [currentRun?.timing?.finished_at, loadConversationTasks, sessionId, workflowSession?.session_id, onRefreshSnapshot]);
   const ordinaryTimeline = useMemo(() => ({
     ...buildOrdinaryTaskTimeline(
-      currentRun ? tasks.filter(task => task.ordinary?.run_id === currentRun.run_id
-        || task.ordinary?.session_id === currentRun.run_id || task.trigger_history_id === currentRun.run_id
-        || workflowSteps.some(step => step.session_id === currentRun.run_id && step.task_id === task.task_id)) : tasks,
-      currentRun && workflowSession?.session_id !== currentRun.run_id ? [] : workflowSteps,
+      runTasks, runSteps,
       now, plannedCount,
       workflowPaused ? workflowSession?.session_id : undefined,
+      { sessionId: workflowSession?.session_id, labels: stageLabels, hiddenSteps: taskPresentation?.hidden_steps },
     ),
     ...runTiming,
-  }), [currentRun, now, plannedCount, tasks, workflowPaused, workflowSession?.session_id, workflowSteps, runTiming.elapsedSeconds, runTiming.cumulativeExecutionSeconds]);
+  }), [now, plannedCount, runTasks, runSteps, stageLabels, taskPresentation?.hidden_steps, workflowPaused, workflowSession?.session_id, runTiming.elapsedSeconds, runTiming.cumulativeExecutionSeconds]);
 
   const filteredTasks = useMemo(() => {
     if (filter === "all") return tasks;
@@ -1213,6 +1242,7 @@ const TaskCenter = (props: Props) => {
   ];
 
   const reloadOrdinary = async () => {
+    if (onRefreshSnapshot) return onRefreshSnapshot();
     if (!sessionId) return;
     await Promise.all([
       loadConversationTasks(sessionId),
@@ -1230,7 +1260,6 @@ const TaskCenter = (props: Props) => {
         key={sessionId}
         runs={[...(runs ?? []), ...(workflowSession?.ordinary_runs ?? [])]}
         timeline={ordinaryTimeline}
-        hiddenSteps={taskPresentation?.hidden_steps}
         hideGroupedArtifacts={taskPresentation?.hide_final_artifacts}
         groupedStatus={taskPresentation?.grouped && workflowSession
           ? t(workflowDisplayLabel(workflowSession.projection?.display?.status, workflowSession.projection?.display?.reason))

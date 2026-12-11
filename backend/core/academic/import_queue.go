@@ -118,7 +118,7 @@ func paperProcessingStatus(ctx context.Context, db *gorm.DB, d orm.Document) (st
 		return "", "", err
 	}
 	status := doc.DocumentBodyProcessingStatus(current.ObservedProcessingLevel, current.ProcessingState)
-	if current.ProcessingLevel == doc.ProcessingLevelStored || status == "not_requested" {
+	if status == "not_requested" {
 		return "ready", "", nil
 	}
 	if status == "failed" {

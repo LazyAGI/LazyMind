@@ -3,6 +3,7 @@ package paperlibrary
 import (
 	"encoding/json"
 	"lazymind/core/common/orm"
+	"lazymind/core/pdfir"
 	"strings"
 	"time"
 	"unicode"
@@ -16,9 +17,19 @@ type Identifiers struct {
 	DOI   string `json:"doi,omitempty"`
 	Arxiv string `json:"arxiv,omitempty"`
 }
+
+const (
+	MetadataSourceFilename = "filename"
+	MetadataSourceMissing  = "missing"
+	MetadataSourcePDF      = "pdf"
+	MetadataSourceManual   = "manual"
+)
+
 type Metadata struct {
 	Title         string      `json:"title"`
 	Authors       []string    `json:"authors"`
+	TitleSource   string      `json:"titleSource,omitempty"`
+	AuthorsSource string      `json:"authorsSource,omitempty"`
 	Venue         string      `json:"venue"`
 	Year          int         `json:"year"`
 	Abstract      string      `json:"abstract,omitempty"`
@@ -63,23 +74,26 @@ type AcademicState struct {
 	Error      string `json:"error,omitempty"`
 }
 type Attachment struct {
-	AcademicState    *AcademicState `json:"academicState,omitempty"`
-	ID               string         `json:"id"`
-	PaperID          string         `json:"paperId"`
-	Name             string         `json:"name"`
-	Kind             string         `json:"kind"`
-	ContentRef       string         `json:"contentRef,omitempty"`
-	Source           string         `json:"source"`
-	ImportMethod     string         `json:"importMethod,omitempty"`
-	SourceProvider   string         `json:"sourceProvider,omitempty"`
-	SourceVersion    string         `json:"sourceVersion,omitempty"`
-	SourceURL        string         `json:"sourceUrl,omitempty"`
-	ContentHash      string         `json:"contentHash,omitempty"`
-	ExpansionID      string         `json:"expansionId,omitempty"`
-	ExpansionVersion int64          `json:"expansionVersion,omitempty"`
-	IsPrimary        bool           `json:"isPrimary"`
-	Available        bool           `json:"available"`
-	AddedAt          time.Time      `json:"addedAt"`
+	PDFStructure     *pdfir.StructureStatus `json:"pdf_structure,omitempty"`
+	Parse            string                 `json:"parse,omitempty"`
+	ProcessingError  string                 `json:"processingError,omitempty"`
+	AcademicState    *AcademicState         `json:"academicState,omitempty"`
+	ID               string                 `json:"id"`
+	PaperID          string                 `json:"paperId"`
+	Name             string                 `json:"name"`
+	Kind             string                 `json:"kind"`
+	ContentRef       string                 `json:"contentRef,omitempty"`
+	Source           string                 `json:"source"`
+	ImportMethod     string                 `json:"importMethod,omitempty"`
+	SourceProvider   string                 `json:"sourceProvider,omitempty"`
+	SourceVersion    string                 `json:"sourceVersion,omitempty"`
+	SourceURL        string                 `json:"sourceUrl,omitempty"`
+	ContentHash      string                 `json:"contentHash,omitempty"`
+	ExpansionID      string                 `json:"expansionId,omitempty"`
+	ExpansionVersion int64                  `json:"expansionVersion,omitempty"`
+	IsPrimary        bool                   `json:"isPrimary"`
+	Available        bool                   `json:"available"`
+	AddedAt          time.Time              `json:"addedAt"`
 }
 type Note struct {
 	ID        string      `json:"id"`
@@ -172,8 +186,22 @@ func mergeMetadata(entry orm.PaperLibraryEntry, work orm.AcademicWork, source js
 	if work.ArxivIDBase != "" {
 		m.Identifiers.Arxiv = work.ArxivIDBase
 	}
-	if m.Authors == nil {
-		m.Authors = []string{}
+	// Old uploads and bibliography forms stored platform names and missing-field
+	// labels as actual metadata. Keep them out of the effective view and exports.
+	authors := make([]string, 0, len(m.Authors))
+	for _, author := range m.Authors {
+		name := strings.TrimSpace(author)
+		if name == "" || name == "佚名" || name == "待补全" {
+			continue
+		}
+		if entry.ImportMethod == "upload" && (strings.EqualFold(name, "CNKI") || name == "中国知网") {
+			continue
+		}
+		authors = append(authors, name)
+	}
+	m.Authors = authors
+	if m.Venue == "未标注" || m.Venue == "待补全" {
+		m.Venue = ""
 	}
 	return m, nil
 }

@@ -26,6 +26,7 @@ import (
 	"lazymind/core/workflow"
 	workflowcore "lazymind/core/workflow"
 	"lazymind/core/workflow/artifactfile"
+	"lazymind/core/workflow/controlpolicy"
 	"lazymind/core/workflow/controlstore"
 	workflowexecutor "lazymind/core/workflow/executor"
 	"lazymind/core/workflow/graphengine"
@@ -195,6 +196,7 @@ func identityAndVersion(w http.ResponseWriter, r *http.Request) (string, bool) {
 }
 
 type prepareRequest struct {
+	AdaptiveEnabled     bool           `json:"adaptive_enabled,omitempty"`
 	ClarificationValues map[string]any `json:"clarification_values,omitempty"`
 	RevisionID          string         `json:"revision_id,omitempty"`
 	ControlProtocol     string         `json:"control_protocol,omitempty"`
@@ -474,6 +476,7 @@ func (h Handler) PatchArtifact(w http.ResponseWriter, r *http.Request) {
 			fail(w, 500, "ARTIFACT_PATCH_FAILED", "artifact read failed", false)
 			return
 		}
+		artifact.SelectionVersion = revision.SelectionVersion
 		writeJSON(w, 200, envelope{Data: artifact})
 		return
 	}
@@ -557,7 +560,10 @@ func (h Handler) GetCommand(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	command, err := h.Store.CommandByID(r.Context(), owner, mux.Vars(r)["command_id"])
-	if errors.Is(err, workflowstore.ErrNotFound) {
+	// Tool and claim receipts require current execution authorization and can
+	// only be replayed through their own endpoints.
+	if errors.Is(err, workflowstore.ErrNotFound) ||
+		(err == nil && command.ContractVersion != ContractVersion && command.ContractVersion != controlpolicy.Protocol) {
 		fail(w, http.StatusNotFound, "COMMAND_NOT_FOUND", "workflow command was not found", false)
 		return
 	}
@@ -778,7 +784,8 @@ func (h Handler) Prepare(w http.ResponseWriter, r *http.Request) {
 	}
 	plan := json.RawMessage(`{"status":"ready"}`)
 	if workflow, packageErr := h.Store.GetWorkflowPackage(r.Context(), owner, req.WorkflowID, req.RevisionID); packageErr == nil {
-		if _, err := h.Store.ResolveInputBindings(r.Context(), owner, req.InputBindings, "prepare"); err != nil {
+		bindings, err := h.Store.ResolveInputBindings(r.Context(), owner, req.InputBindings, "prepare")
+		if err != nil {
 			fail(w, http.StatusUnprocessableEntity, "INVALID_INPUT_BINDINGS", err.Error(), false)
 			return
 		}
@@ -807,6 +814,31 @@ func (h Handler) Prepare(w http.ResponseWriter, r *http.Request) {
 			}
 			if items, list := raw.([]any); list && len(items) > 1 && graph.MaterialCardinalities[material] != "list" {
 				fail(w, http.StatusUnprocessableEntity, "INVALID_INPUT_BINDINGS", "multiple resources require a list material: "+material, false)
+				return
+			}
+		}
+		for _, binding := range bindings {
+			contract := graph.Runtime.InputContracts[binding.MaterialID]
+			schema, err := contract.ResolveSchema()
+			if err != nil {
+				fail(w, http.StatusUnprocessableEntity, "INVALID_WORKFLOW_GRAPH", err.Error(), false)
+				return
+			}
+			if schema == nil {
+				continue
+			}
+			resource, err := h.Store.GetInputResource(r.Context(), owner, binding.ResourceID)
+			if err != nil {
+				fail(w, http.StatusUnprocessableEntity, "INVALID_INPUT_BINDINGS", err.Error(), false)
+				return
+			}
+			var value any
+			if err := json.Unmarshal(bytes.TrimPrefix(resource.Content, []byte{0xef, 0xbb, 0xbf}), &value); err != nil {
+				fail(w, http.StatusUnprocessableEntity, "WORKFLOW_INPUT_INVALID", binding.MaterialID+": "+err.Error(), false)
+				return
+			}
+			if err := schema.Validate(value); err != nil {
+				fail(w, http.StatusUnprocessableEntity, "WORKFLOW_INPUT_INVALID", binding.MaterialID+": "+err.Error(), false)
 				return
 			}
 		}
@@ -966,11 +998,19 @@ func (h Handler) Consume(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 		}
-		session, _, createErr := h.Store.CreateInitializedHostSessionWithTrigger(
-			r.Context(), owner, sessionID, conversationID, original.OriginHost, original.OriginRef,
-			original.ControllerHost, workflowPackage, original.WorkflowMode, original.TriggerHistoryID, intentContext, bindings,
-			workflowstore.ControlSettings{Protocol: original.ControlProtocol, BindingRequired: original.HostBindingRequired, Provider: original.HostProvider},
-		)
+		var session orm.WorkflowSession
+		createErr := common.TransactionWithSQLiteBusyRetry(r.Context(), h.Store.Database(), func(tx *gorm.DB) error {
+			var created bool
+			var err error
+			session, created, err = workflowstore.New(tx).CreateInitializedHostSessionWithTrigger(
+				r.Context(), owner, sessionID, conversationID, original.OriginHost, original.OriginRef,
+				original.ControllerHost, workflowPackage, original.WorkflowMode, original.TriggerHistoryID, intentContext, bindings,
+				workflowstore.ControlSettings{Protocol: original.ControlProtocol, BindingRequired: original.HostBindingRequired, Provider: original.HostProvider})
+			if err != nil || !created {
+				return err
+			}
+			return workflowcore.ConfigureAdaptiveSession(r.Context(), tx, &session, original.AdaptiveEnabled)
+		})
 		if createErr != nil {
 			code := "SESSION_CREATE_FAILED"
 			if errors.Is(createErr, workflowstore.ErrSessionConflict) {
@@ -1057,6 +1097,12 @@ func (h Handler) Command(delegate http.Handler) http.HandlerFunc {
 			delegate.ServeHTTP(recorder, clone)
 			return recorder.status, unwrapLegacyTransitionResponse(recorder.body.Bytes()), nil
 		})
+		var command toolCommandRequest
+		_ = json.Unmarshal(body, &command)
+		if errors.Is(err, workflowstore.ErrIdempotencyConflict) && command.Tool == "advance_step_and_hand_off" &&
+			len(command.Steps) == 1 && command.CommandID == commandID {
+			result, err = h.Store.ReplayHandOff(r.Context(), owner, sessionID, commandID, ContractVersion, body)
+		}
 		if errors.Is(err, workflowstore.ErrIdempotencyConflict) {
 			fail(w, 409, "IDEMPOTENCY_CONFLICT", "command id was used with another payload", false)
 			return
@@ -1069,10 +1115,10 @@ func (h Handler) Command(delegate http.Handler) http.HandlerFunc {
 			fail(w, 503, "COMMAND_FAILED", err.Error(), true)
 			return
 		}
-		var command toolCommandRequest
-		_ = json.Unmarshal(body, &command)
 		response := append(json.RawMessage(nil), result.ResponseJSON...)
-		if result.HTTPStatus < 400 && command.Tool == "advance_step" {
+		// Handoff changes the post-execution approval boundary, not the completion
+		// of this call. Both tools wait for execution and any pending stop receipts.
+		if result.HTTPStatus < 400 && (command.Tool == "advance_step" || command.Tool == "advance_step_and_hand_off") {
 			var value map[string]any
 			_ = json.Unmarshal(response, &value)
 			taskIDs := []string{}

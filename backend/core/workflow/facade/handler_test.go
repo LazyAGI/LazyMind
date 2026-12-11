@@ -277,6 +277,9 @@ func testHandler(t *testing.T) (Handler, *gorm.DB) {
 	if err := repo.AutoMigrate(); err != nil {
 		t.Fatal(err)
 	}
+	if err := db.AutoMigrate(&orm.WorkflowApprovalPreference{}); err != nil {
+		t.Fatal(err)
+	}
 	if err := db.Exec(`CREATE TABLE plugin_sessions (id TEXT PRIMARY KEY, create_user_id TEXT NOT NULL, conversation_id TEXT NOT NULL DEFAULT '')`).Error; err != nil {
 		t.Fatal(err)
 	}
@@ -608,9 +611,16 @@ func TestConsumeRetriesSessionEventWithPreparedSessionAndIdempotentBindings(t *t
 	if err := db.Model(&orm.ChatHistory{}).Where("id = ?", "trigger-history").Update("conversation_id", "conversation-1").Error; err != nil {
 		t.Fatal(err)
 	}
+	pref := orm.WorkflowApprovalPreference{UserID: "owner", WorkflowID: "writer", StepID: "*", ApprovalRequired: false}
+	if err := db.Create(&pref).Error; err != nil {
+		t.Fatal(err)
+	}
 	first := consume("session-1")
 	if first.Code != http.StatusServiceUnavailable || decodeEnvelope(t, first).Error.Code != "WORKFLOW_SESSION_EVENT_FAILED" {
 		t.Fatalf("first consume: status=%d body=%s", first.Code, first.Body.String())
+	}
+	if err := db.Model(&pref).Update("approval_required", true).Error; err != nil {
+		t.Fatal(err)
 	}
 	second := consume("different-session-id")
 	if second.Code != http.StatusOK {
@@ -619,6 +629,9 @@ func TestConsumeRetriesSessionEventWithPreparedSessionAndIdempotentBindings(t *t
 	var bound orm.WorkflowSession
 	if err := db.First(&bound, "id = ?", "session-1").Error; err != nil || bound.TriggerHistoryID != "trigger-history" {
 		t.Fatalf("initial Chat turn binding lost: %+v %v", bound, err)
+	}
+	if bound.WorkflowMode != "auto" || bound.ApprovalMode != "auto" {
+		t.Fatalf("saved mode was not inherited or changed on replay: %+v", bound)
 	}
 	encodedResponse, _ := json.Marshal(decodeEnvelope(t, second).Data)
 	if !bytes.Contains(encodedResponse, []byte(`"session_id":"session-1"`)) {
@@ -634,7 +647,7 @@ func TestConsumeRetriesSessionEventWithPreparedSessionAndIdempotentBindings(t *t
 		"conversation_id": "conversation-1",
 		"session_id":      "session-1",
 		"workflow_id":     "writer",
-		"workflow_mode":   "dynamic",
+		"workflow_mode":   "auto",
 		"status":          "active",
 		"state_version":   int64(1),
 	}
@@ -726,6 +739,78 @@ func TestCommandHTTPReportsMissingSessionInsteadOfPermissionDenied(t *testing.T)
 	command(w, r)
 	if w.Code != http.StatusNotFound || decodeEnvelope(t, w).Error.Code != "WORKFLOW_SESSION_NOT_FOUND" {
 		t.Fatalf("status=%d body=%s", w.Code, w.Body.String())
+	}
+}
+
+func TestLegacyHandOffReplaysWithRefreshedStateVersion(t *testing.T) {
+	h, db := testHandler(t)
+	if err := db.AutoMigrate(&orm.WorkflowTransitionCommand{}, &orm.WorkflowSessionStep{}, &orm.SubAgentTask{}, &orm.SubAgentStep{}); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Exec(`INSERT INTO plugin_sessions(id, create_user_id) VALUES ('s1','owner')`).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Create(&orm.WorkflowSessionStep{ID: "original-attempt", SessionID: "s1", StepID: "draft", TaskID: "original", Attempt: 1, Status: "succeeded", Validity: "effective"}).Error; err != nil {
+		t.Fatal(err)
+	}
+	var calls int
+	handler := h.Command(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		calls++
+		_, _ = w.Write([]byte(`{"accepted":true,"task_id":"original","state_version":2}`))
+	}))
+	call := func(version int, objective string) *httptest.ResponseRecorder {
+		t.Helper()
+		payload, err := json.Marshal(map[string]any{
+			"command_id": "hand-off", "contract_version": "workflow.v1", "session_id": "s1",
+			"tool": "advance_step_and_hand_off", "expected_state_version": version,
+			"steps": []map[string]string{{"step_id": "draft", "objective": objective}},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		r := request(http.MethodPost, "/workflow-sessions/s1:advance-step-and-hand-off", "owner", payload)
+		r = mux.SetURLVars(r, map[string]string{"session_id": "s1"})
+		w := httptest.NewRecorder()
+		handler(w, r)
+		return w
+	}
+	if first := call(1, "write"); first.Code != http.StatusOK {
+		t.Fatalf("first begin: %d %s", first.Code, first.Body)
+	}
+	if err := db.Create(&orm.WorkflowTransitionCommand{CommandID: "hand-off", SessionID: "s1", Status: "accepted",
+		ExpectedStateVersion: 1, ResponseJSON: json.RawMessage(`{}`)}).Error; err != nil {
+		t.Fatal(err)
+	}
+	if replay := call(2, "write"); replay.Code != http.StatusOK || !bytes.Contains(replay.Body.Bytes(), []byte(`"task_id":"original"`)) || calls != 1 {
+		t.Fatalf("legacy begin did not replay: %d %s calls=%d", replay.Code, replay.Body, calls)
+	}
+	if changed := call(2, "different objective"); changed.Code != http.StatusConflict || calls != 1 {
+		t.Fatalf("changed request did not conflict: %d %s", changed.Code, changed.Body)
+	}
+}
+
+func TestGetCommandKeepsExecutionReceiptsPrivate(t *testing.T) {
+	h, db := testHandler(t)
+	for _, test := range []struct {
+		version string
+		status  int
+	}{
+		{"workflow.v1", http.StatusOK},
+		{"workflow.control.v1", http.StatusOK},
+		{"workflow.tool.v1", http.StatusNotFound},
+		{"workflow.claim.v1", http.StatusNotFound},
+	} {
+		if err := db.Create(&orm.WorkflowCommand{CommandID: test.version, OwnerUserID: "owner", SessionID: "run",
+			ContractVersion: test.version, HTTPStatus: http.StatusOK, ResponseJSON: json.RawMessage(`{"result":"receipt"}`)}).Error; err != nil {
+			t.Fatal(err)
+		}
+		r := request(http.MethodGet, "/workflow-commands/"+test.version, "owner", nil)
+		r = mux.SetURLVars(r, map[string]string{"command_id": test.version})
+		w := httptest.NewRecorder()
+		h.GetCommand(w, r)
+		if w.Code != test.status {
+			t.Fatalf("receipt type %q got HTTP %d, want %d", test.version, w.Code, test.status)
+		}
 	}
 }
 

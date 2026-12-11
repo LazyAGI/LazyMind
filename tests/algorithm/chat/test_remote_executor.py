@@ -16,6 +16,83 @@ class StopReceiptRuntime:
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize('prior_outputs', [False, True])
+@pytest.mark.parametrize('compact_objective', [False, True])
+@pytest.mark.parametrize('paper_contract', [False, True])
+@pytest.mark.parametrize('adaptive', [False, True])
+async def test_native_executor_consumes_pinned_shared_skills_and_constraints(
+        monkeypatch, tmp_path, compact_objective, paper_contract, prior_outputs, adaptive):
+    from unittest.mock import AsyncMock
+    from lazymind.chat.engine.subagent import runner
+
+    worker = RemoteWorkflowExecutor()
+    runtime = AsyncMock()
+    runtime.context.return_value = {
+        'metadata': {'task_id': 'shared-task', 'adaptive_enabled': str(adaptive).lower()}, 'inputs': {},
+        'instruction': 'User confirmed East. Use this answer once; do not ask again.',
+        'execution': {
+            'version': '1', 'constraints': ['Keep the exact requested page count.'],
+            'skill_files': [{'path': 'scenario/execution.md', 'content': 'Inspect the actual output.'}],
+        },
+    }
+    runtime.execution_spec.return_value = {
+        'task': {'objective': 'Create one slide.', 'input_slots': [], 'output_slots': []},
+        'workspace_path': str(tmp_path), 'params': {'tools_only': True},
+        'steps': [], 'llm_config': {},
+    }
+    if compact_objective:
+        runtime.context.return_value.update({
+            'prompt': 'Create one slide.', 'objective_ref': '#/prompt',
+            'objective': 'Preserve the supplied source facts.',
+        })
+        runtime.execution_spec.return_value['task']['objective'] = ''
+    if paper_contract:
+        runtime.context.return_value.update({
+            'session_id': 'shared-session', 'attempt_id': 'shared-attempt', 'workflow_revision': 'frozen',
+            'step_id': 'write_outline', 'launch_request': 'Original paper request',
+            'user_request': 'Current paper request', 'knowledge_scope': {'dataset_ids': ['selected']},
+        })
+        runtime.context.return_value['execution']['output_validator'] = 'paper-agent-v1'
+    if prior_outputs:
+        runtime.context.return_value['prior_outputs'] = {'adaptive_source__image': 'image'}
+    worker.runtime = runtime
+
+    async def stream(**kwargs):
+        task = kwargs['task_spec']
+        assert 'Create one slide.' in task['objective']
+        if compact_objective:
+            assert 'Runtime objective:\nPreserve the supplied source facts.' in task['objective']
+        assert 'Keep the exact requested page count.' in task['objective']
+        from lazymind.chat.workflow.acceptance_policy import REQUIREMENT_INTERPRETATION
+        assert (REQUIREMENT_INTERPRETATION in task['objective']) is adaptive
+        assert task['objective'].count('User confirmed East. Use this answer once; do not ask again.') == 1
+        assert 'Pinned workflow Skill (scenario/execution.md):\nInspect the actual output.' in task['objective']
+        assert task['params']['tools_only'] is True
+        if prior_outputs:
+            assert 'adaptive_source__image' in task['input_slots']
+            assert task['params']['remote_prior_outputs'] == {'adaptive_source__image': 'image'}
+            assert 'Read-only sources from BEFORE' in task['objective']
+            assert 'get_artifact' in task['objective']
+            assert 'adaptive_source__image' not in task['output_slots']
+        if paper_contract:
+            import hashlib
+            identity = task['params']['_paper_execution']
+            assert identity['revision'] == 'frozen' and identity['attempt_id'] == 'shared-attempt'
+            assert identity['launch_request'] == 'Original paper request'
+            assert identity['request'] == 'Current paper request'
+            assert identity['knowledge_scope'] == {'dataset_ids': ['selected']}
+            assert identity['lease_hash'] == hashlib.sha256(b'lease').hexdigest()
+        else:
+            assert '_paper_execution' not in task['params']
+        yield 'data: ' + json.dumps({'type': 'done', 'status': 'interrupted'}) + '\n\n'
+
+    monkeypatch.setattr(runner, 'run_subagent_stream', stream)
+    await worker._run_claim(object(), {'attempt_id': 'shared-attempt', 'lease_token': 'lease'})
+    runtime.cancel.assert_awaited_once()
+    runtime.fail.assert_not_awaited()
+
+
+@pytest.mark.asyncio
 async def test_stop_receipt_retries_transport_and_service_errors_without_rerunning_tools(monkeypatch):
     from unittest.mock import AsyncMock
     from lazymind.chat.workflow.client import RemoteExecutorClient
@@ -885,7 +962,8 @@ async def test_remote_executor_materializes_scalar_artifacts_when_transport_is_p
 
 
 @pytest.mark.asyncio
-async def test_remote_executor_materializes_binary_image_inputs(tmp_path):
+@pytest.mark.parametrize('prior_output', [False, True])
+async def test_remote_executor_materializes_binary_image_inputs(tmp_path, prior_output):
     worker = RemoteWorkflowExecutor()
 
     class Runtime(StopReceiptRuntime):
@@ -901,6 +979,10 @@ async def test_remote_executor_materializes_binary_image_inputs(tmp_path):
         'declared_input_types': {'source_image': 'image'},
         'inputs': {'source_image': {'source_type': 'input_resource'}},
     }
+    if prior_output:
+        context['inputs']['source_image'] = {'source_type': 'artifact', 'source_revision_id': 'frozen-before-trial'}
+        context['declared_input_transports'] = {'source_image': 'path'}
+        context['prior_outputs'] = {'source_image': 'image'}
     values = await worker._resolve_inputs(
         object(), 'attempt-1', 'lease-1', context, str(tmp_path),
     )
@@ -959,7 +1041,7 @@ async def test_remote_executor_keeps_workflow_inputs_out_of_user_attachments(
             return {
                 'metadata': {'task_id': 'task-1'},
                 'declared_input_types': {'brief': 'text'},
-                'inputs': {'brief': {'source_type': 'input_resource'}},
+                'inputs': {'brief': {'source_type': 'input_resource', 'source_revision': '3'}},
             }
 
         async def input(self, *_):
@@ -999,6 +1081,9 @@ async def test_remote_executor_keeps_workflow_inputs_out_of_user_attachments(
     assert captured['remote_input_types'] == {'brief': 'text'}
     assert captured['remote_input_transports'] == {'brief': 'value'}
     assert captured['remote_input_value_slots'] == ['brief']
+    assert captured['remote_input_bindings'] == {
+        'brief': {'source_type': 'input_resource', 'source_revision': '3'},
+    }
     assert '_attachment_context' not in captured
     agentic = runner._build_agentic_config(
         {
@@ -1033,6 +1118,10 @@ def test_workflow_material_bindings_keep_values_paths_and_references_distinct():
             'topic': 'value', 'outline_document': 'path', 'source_image': 'reference',
         },
         'remote_input_value_slots': ['source_image', 'topic'],
+        'remote_input_bindings': {
+            'outline_document': {'source_type': 'artifact', 'source_revision': '2',
+                                 'source_revision_id': 'saved-revision-2'},
+        },
     }
     prompt = _workflow_material_bindings_section(params)
 
@@ -1040,6 +1129,8 @@ def test_workflow_material_bindings_keep_values_paths_and_references_distinct():
     assert '"path": "/workspace/inputs/outline_document.md"' in prompt
     assert '"kind": "reference"' in prompt
     assert '"reference": {"path": "https://images.example.test/source.png"}' in prompt
+    binding = json.loads(prompt.splitlines()[-1])['outline_document']
+    assert binding['revision_binding'] == params['remote_input_bindings']['outline_document']
     assert _resolve_attachment_configs({}, 'workflow_step', params) == []
     assert _resolve_attachment_configs(
         {'history_files_per_turn': {'1': ['/uploads/real-user-file.txt']}},
@@ -1344,8 +1435,9 @@ def test_optional_public_stages_reach_core_before_terminal(monkeypatch, tmp_path
     if with_display:
         expected['public_display'] = display
     assert ('progress', expected) in calls
-    assert calls.index(('complete', None)) < next(i for i, (kind, value) in enumerate(calls)
-                                                if kind == 'event' and value['type'] == 'done')
+    done_index = next(i for i, (kind, value) in enumerate(calls)
+                      if kind == 'event' and value['type'] == 'done')
+    assert calls.index(('complete', None)) < done_index
 
 
 @pytest.mark.asyncio

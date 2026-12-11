@@ -699,3 +699,58 @@ func containsAll(value string, parts ...string) bool {
 	}
 	return true
 }
+
+func TestAdaptiveContinuationBindsPublishedWorkflowWithoutExposingPrivateVersion(t *testing.T) {
+	db := orm.MigrateTestDB(t, &orm.Conversation{}, &orm.WorkflowSession{}, &orm.WorkflowConversationVersion{}, &orm.WorkflowResource{}, &orm.WorkflowRevision{}, &orm.UserWorkflowSetting{})
+	ctx := context.Background()
+	base := orm.WorkflowResource{ID: "base", WorkflowID: "notice", WorkflowRef: "user:user-1:notice", OwnerUserID: "user-1", OwnerScope: "user-1", RelativeRoot: "workflows/user-1/notice", Status: "active", HeadRevisionID: "base-revision"}
+	private := orm.WorkflowResource{ID: "private", WorkflowID: "notice", WorkflowRef: "conversation:session", OwnerUserID: "user-1", OwnerScope: "user-1", RelativeRoot: "conversations/session/workflow", Status: "conversation", HeadRevisionID: "trial-revision"}
+	session := orm.WorkflowSession{ID: "session", ConversationID: "conversation", CreateUserID: "user-1", WorkflowRef: private.WorkflowRef, WorkflowRevisionID: "trial-revision", AdaptiveVersionID: "trial", Status: workflow.SessionStatusActive}
+	for _, row := range []any{
+		&orm.Conversation{ID: "conversation", BaseModel: orm.BaseModel{CreateUserID: "user-1"}}, &base, &private,
+		&orm.WorkflowRevision{ID: "base-revision", WorkflowResourceID: "base", RevisionNo: 1, CompiledGraph: json.RawMessage(`{}`)},
+		&orm.WorkflowRevision{ID: "trial-revision", WorkflowResourceID: "private", RevisionNo: 1, CompiledGraph: json.RawMessage(`{}`)}, &session,
+		&orm.WorkflowConversationVersion{ID: "baseline", SessionID: session.ID, Ordinal: 0, BaseResourceID: base.ID, RevisionID: "base-revision"},
+		&orm.UserWorkflowSetting{UserID: "user-1", WorkflowRef: base.WorkflowRef, Enabled: true, CallMode: workflow.WorkflowCallModeAuto},
+		&orm.UserWorkflowSetting{UserID: "other-user", WorkflowRef: base.WorkflowRef, Enabled: true, CallMode: workflow.WorkflowCallModeAuto},
+	} {
+		if err := db.Create(row).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	// Repair the reference persisted by the old continuation path as well.
+	if err := writeConversationWorkflowBinding(ctx, db.DB, session.ConversationID, private.WorkflowRef); err != nil {
+		t.Fatal(err)
+	}
+	refs, err := resolveConversationWorkflowBinding(ctx, db.DB, session.ConversationID, nil, nil, true, true)
+	if err != nil || len(refs) != 1 || refs[0] != base.WorkflowRef {
+		t.Fatalf("continuation binding refs=%v err=%v", refs, err)
+	}
+	selected, _, err := mergeMentionedWorkflows(ctx, db.DB, "user-1", refs, nil)
+	if err != nil || len(selected) != 1 || selected[0]["workflow_ref"] != base.WorkflowRef {
+		t.Fatalf("continuation catalog=%v err=%v", selected, err)
+	}
+	bound, err := readConversationWorkflowBinding(ctx, db.DB, session.ConversationID)
+	if err != nil || bound != base.WorkflowRef {
+		t.Fatalf("persisted binding=%q err=%v", bound, err)
+	}
+	var pinned orm.WorkflowSession
+	if err := db.First(&pinned, "id=?", session.ID).Error; err != nil {
+		t.Fatal(err)
+	}
+	if pinned.WorkflowRevisionID != "trial-revision" || pinned.WorkflowRef != private.WorkflowRef {
+		t.Fatal("catalog binding changed the executing version")
+	}
+	if _, _, err := mergeMentionedWorkflows(ctx, db.DB, "user-1", []string{private.WorkflowRef}, nil); err == nil {
+		t.Fatal("private version became independently selectable")
+	}
+	if _, _, err := mergeMentionedWorkflows(ctx, db.DB, "other-user", refs, nil); err == nil || !strings.Contains(err.Error(), "not accessible") {
+		t.Fatal("another user gained access")
+	}
+	if err := db.Model(&orm.UserWorkflowSetting{}).Where("user_id=? AND plugin_ref=?", "user-1", base.WorkflowRef).Update("call_mode", workflow.WorkflowCallModeDisabled).Error; err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := mergeMentionedWorkflows(ctx, db.DB, "user-1", refs, nil); err == nil {
+		t.Fatal("disabled workflow was allowed")
+	}
+}

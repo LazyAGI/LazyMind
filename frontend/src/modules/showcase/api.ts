@@ -1,6 +1,7 @@
 import {
   Configuration,
   ShowcaseApiFactory,
+  type ShowcaseCaseAttachment,
   type ShowcaseCase as ApiShowcaseCase,
   type ShowcaseCaseListResponse as ApiShowcaseCaseListResponse,
   type ShowcaseCaseResult,
@@ -28,6 +29,7 @@ export type ShowcaseCaseListResponse = Omit<ApiShowcaseCaseListResponse, "cases"
 const normalizeCase = (item: ApiShowcaseCase): ShowcaseCase => ({ ...item, tasks: item.tasks ?? [] });
 
 export type {
+  ShowcaseCaseAttachment,
   ShowcaseCaseResult,
   ShowcaseCaseTask,
 };

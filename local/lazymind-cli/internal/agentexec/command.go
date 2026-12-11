@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"lazymind/agentconnector/internal/connectorconfig"
+	"lazymind/agentconnector/internal/connectorlauncher"
 )
 
 type cappedBuffer struct {
@@ -287,12 +288,22 @@ type commandError struct {
 func (e *commandError) Error() string { return e.message }
 func (e *commandError) Unwrap() error { return e.cause }
 
-func Run(ctx context.Context, binary string, arguments ...string) (string, error) {
+// Command creates a provider command with the same platform launcher and
+// environment as Run, for callers that exchange messages over its pipes.
+func Command(ctx context.Context, binary string, arguments ...string) (*exec.Cmd, error) {
 	command, invocationEnvironment, err := commandContext(ctx, binary, arguments...)
+	if err != nil {
+		return nil, err
+	}
+	command.Env = SafeEnvironment(invocationEnvironment...)
+	return command, nil
+}
+
+func Run(ctx context.Context, binary string, arguments ...string) (string, error) {
+	command, err := Command(ctx, binary, arguments...)
 	if err != nil {
 		return "", err
 	}
-	command.Env = SafeEnvironment(invocationEnvironment...)
 	var stdout, stderr bytes.Buffer
 	command.Stdout = &stdout
 	command.Stderr = &stderr
@@ -340,7 +351,11 @@ func ConnectorRuntime() (string, string, error) {
 	if err != nil {
 		return "", "", err
 	}
-	return self, home, nil
+	launcher, err := connectorlauncher.Ensure(context.Background(), home, self)
+	if err != nil {
+		return "", "", err
+	}
+	return launcher, home, nil
 }
 
 func LazyMindHome() (string, error) { return lazyMindHome() }
@@ -443,21 +458,4 @@ func EnsureConversationWorkspace(conversationID string) (string, error) {
 	return workspace, nil
 }
 
-func lazyMindHome() (string, error) {
-	if _, err := connectorconfig.Current(); err != nil {
-		return "", err
-	}
-	home := strings.TrimSpace(connectorconfig.Value("LAZYMIND_HOME"))
-	if home == "" {
-		userHome, err := os.UserHomeDir()
-		if err != nil {
-			return "", fmt.Errorf("resolve LazyMind home: %w", err)
-		}
-		home = filepath.Join(userHome, ".lazymind")
-	}
-	home, err := filepath.Abs(home)
-	if err != nil {
-		return "", fmt.Errorf("resolve LazyMind home: %w", err)
-	}
-	return filepath.Clean(home), nil
-}
+func lazyMindHome() (string, error) { return connectorconfig.Home() }

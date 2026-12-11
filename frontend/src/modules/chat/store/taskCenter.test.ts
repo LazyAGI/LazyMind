@@ -1112,6 +1112,22 @@ describe("task center workflow events", () => {
     dispatchSpy.mockRestore();
   });
 
+  it("refreshes workflow display when Chat timing settles without a child event", async () => {
+    workflowState.sessionByConversation["conversation-1"] = { session_id: "waiting-workflow" };
+    useTaskCenterStore.getState().subscribeConvEvents("conversation-1");
+    emitConversationEvent({ type: "task_run_updated", payload: {} });
+    await vi.advanceTimersByTimeAsync(100);
+    expect(requestHarness.listConversationTasks).toHaveBeenCalled();
+    expect(workflowState.loadActiveSession).toHaveBeenCalledWith("conversation-1", { silentError: true });
+  });
+
+  it("does not load a workflow for an ordinary Chat timing event", async () => {
+    useTaskCenterStore.getState().subscribeConvEvents("conversation-1");
+    emitConversationEvent({ type: "task_run_updated", payload: {} });
+    await vi.advanceTimersByTimeAsync(100);
+    expect(workflowState.loadActiveSession).not.toHaveBeenCalled();
+  });
+
   it("does not run a delayed workflow refresh after switching conversations", async () => {
     useTaskCenterStore.getState().subscribeConvEvents("conversation-1");
     emitConversationEvent({
@@ -1142,6 +1158,7 @@ describe("task center workflow events", () => {
 
     useTaskCenterStore.getState().upsertConversationArtifact("conversation-1", {
       artifact_id: "live-1",
+      slot: "live-1",
       conversation_id: "conversation-1",
       history_id: "h1",
       producer_type: "main_agent",
@@ -1166,6 +1183,7 @@ describe("task center workflow events", () => {
       data: {
         artifacts: [{
           artifact_id: "live-1",
+      slot: "live-1",
           conversation_id: "conversation-1",
           history_id: "h1",
           producer_type: "main_agent",
@@ -1179,7 +1197,8 @@ describe("task center workflow events", () => {
     await loadPromise;
 
     expect(useTaskCenterStore.getState().artifactsByConversation["conversation-1"]).toEqual([
-      expect.objectContaining({ artifact_id: "live-1", value: { text: "persisted" } }),
+      expect.objectContaining({ artifact_id: "live-1",
+      slot: "live-1", value: { text: "persisted" } }),
     ]);
     expect(useTaskCenterStore.getState()._loadingArtifacts["conversation-1"]).toBe(false);
   });
@@ -1191,6 +1210,7 @@ describe("task center workflow events", () => {
     const loadPromise = useTaskCenterStore.getState().loadConversationArtifacts("conversation-1");
     useTaskCenterStore.getState().upsertConversationArtifact("conversation-1", {
       artifact_id: "live-1",
+      slot: "live-1",
       conversation_id: "conversation-1",
       history_id: "h1",
       producer_type: "main_agent",
@@ -1204,6 +1224,7 @@ describe("task center workflow events", () => {
       data: {
         artifacts: [{
           artifact_id: "live-1",
+      slot: "live-1",
           conversation_id: "conversation-1",
           history_id: "h1",
           producer_type: "main_agent",
@@ -1217,7 +1238,8 @@ describe("task center workflow events", () => {
     await loadPromise;
 
     expect(useTaskCenterStore.getState().artifactsByConversation["conversation-1"]).toEqual([
-      expect.objectContaining({ artifact_id: "live-1", value: { text: "v2" } }),
+      expect.objectContaining({ artifact_id: "live-1",
+      slot: "live-1", value: { text: "v2" } }),
     ]);
     expect(requestHarness.listConversationArtifacts).toHaveBeenCalledTimes(1);
   });

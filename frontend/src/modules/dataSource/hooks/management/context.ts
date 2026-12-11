@@ -168,6 +168,7 @@ export interface ManagementContext {
 
   /** i18n key override for create success toast (defaults to admin.dataSourceCreated) */
   createSuccessMessageKey?: string;
+  showSavedLocalDirectoryOnSyncFailure?: boolean;
 
   refreshSources: (showSuccessMessage?: boolean, options?: RefreshSourcesOptions) => Promise<void>;
   handleToggleLocalScanChat: (chatEnabled: boolean) => Promise<void>;

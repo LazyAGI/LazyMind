@@ -9,6 +9,7 @@ import (
 	"io"
 	"os"
 
+	"lazymind/agentconnector/internal/assistantbridge"
 	"lazymind/agentconnector/internal/connectorconfig"
 	"lazymind/agentconnector/internal/coreapi"
 	"lazymind/agentconnector/internal/credentials"
@@ -29,7 +30,7 @@ func resolveConnection(ctx context.Context, stdout io.Writer) error {
 	if err != nil {
 		return err
 	}
-	scope, err := store.AccountScope()
+	scope, err := store.AccountScopeSnapshot()
 	if err != nil {
 		return err
 	}
@@ -56,5 +57,13 @@ func resolveConnection(ctx context.Context, stdout io.Writer) error {
 	if err != nil {
 		return err
 	}
-	return printJSON(stdout, map[string]string{"provider": c.Provider, "webUrl": web, "bridgeUrl": bridge, "pairingFile": c.PairingFile, "serverName": "lazymind", "revision": fmt.Sprintf("%x", sha256.Sum256(body))})
+	if endpoint, err := connectorconfig.ReadDesktopBridgeEndpoint(c.Home); err == nil && endpoint.URL == bridge {
+		if _, err := assistantbridge.DesktopHealth(ctx, c.Home, endpoint); err != nil {
+			return err
+		}
+	}
+	return printJSON(stdout, map[string]string{
+		"provider": c.Provider, "webUrl": web, "bridgeUrl": bridge, "pairingFile": c.PairingFile, "serverName": "lazymind",
+		"revision": fmt.Sprintf("%x", sha256.Sum256(body)), "configRevision": c.Revision(),
+	})
 }

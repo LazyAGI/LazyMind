@@ -1,0 +1,50 @@
+name: Knowledge Market Refresh Datasets
+
+on:
+  schedule:
+    # 03:17 China Standard Time. Scheduled publishing requires explicit opt-in.
+    - cron: '17 19 * * *'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: knowledge-market-prebuilt-${{ vars.LAZYMIND_MARKET_PREBUILT_UPSTREAM_TARGET_REPO }}-${{ vars.LAZYMIND_MARKET_PREBUILT_UPSTREAM_TARGET_PREFIX || 'knowledge-market' }}
+  cancel-in-progress: false
+
+env:
+  TARGET_REPO: ${{ vars.LAZYMIND_MARKET_PREBUILT_UPSTREAM_TARGET_REPO }}
+  TARGET_PREFIX: ${{ vars.LAZYMIND_MARKET_PREBUILT_UPSTREAM_TARGET_PREFIX || 'knowledge-market' }}
+  GIT_TERMINAL_PROMPT: '0'
+  PYTHONPATH: ${{ github.workspace }}/algorithm
+  CMAKE_POLICY_VERSION_MINIMUM: '3.5'
+
+jobs:
+  refresh:
+    if: >-
+      github.ref == format('refs/heads/{0}', github.event.repository.default_branch) &&
+      vars.LAZYMIND_MARKET_PREBUILT_UPSTREAM_SCHEDULE == 'true'
+    environment: knowledge-market-prebuilt-upstream
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: true
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Install the checked-out algorithm runtime
+        run: |
+          python -m pip install ./algorithm/lazyllm -r algorithm/requirements.txt
+          python -c "from importlib.util import find_spec; from pathlib import Path; from shutil import copy2; copy2('algorithm/lazyllm/pyproject.toml', Path(find_spec('lazyllm').origin).parent / 'pyproject.toml')"
+      - name: Refresh registered datasets
+        env:
+          MODELSCOPE_API_TOKEN: ${{ secrets.MODELSCOPE_API_TOKEN }}
+        run: |
+          if [[ -z "$MODELSCOPE_API_TOKEN" ]]; then
+            echo '::error::Set MODELSCOPE_API_TOKEN in the knowledge-market-prebuilt-upstream environment.'
+            exit 1
+          fi
+          python scripts/run_market_prebuilt_datasets.py --repo "$TARGET_REPO" --prefix "$TARGET_PREFIX" refresh

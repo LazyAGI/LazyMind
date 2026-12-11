@@ -647,6 +647,15 @@ def _tool_result_preview(tool_name: str, result: Any, value: str = '', language:
         result = _normalized_success_business_value(result)
     business_value = _normalized_success_business_value(result)
     if (isinstance(business_value, dict)
+            and business_value.get('ok') is not False
+            and business_value.get('status') == 'needs_input'
+            and not business_value.get('outcome')
+            and any(re.fullmatch(r'trigger_.+_workflow', name) for name in _tool_name_suffixes(tool_name))):
+        return _ensure_trailing_newline(
+            '工作流正在等待补充必要信息，请填写问题卡片后继续。' if language == 'zh'
+            else 'The workflow is waiting for required information. Complete the question card to continue.'
+        )
+    if (isinstance(business_value, dict)
             and business_value.get('outcome') in {'workflow_approval_required', 'workflow_input_required'}
             and business_value.get('user_notice')):
         return _ensure_trailing_newline(str(business_value['user_notice']))
@@ -705,12 +714,39 @@ def _tool_result_preview(tool_name: str, result: Any, value: str = '', language:
         )
     business_value = _normalized_success_business_value(result)
     render_name, _ = _render_tool_context(tool_name)
+    if (render_name in {'advance_step', 'advance_step_and_hand_off', 'resume_and_rerun_step'}
+            and isinstance(business_value, dict)):
+        display = (business_value.get('workflow_state') or {}).get('display') or business_value.get('display') or {}
+        outcome = business_value.get('outcome') or ''
+        state = display.get('status') or business_value.get('status')
+        if state == 'paused' or outcome == 'workflow_paused':
+            notice = ('工作流已暂停，等待恢复。', 'Workflow paused; waiting to resume.')
+        elif state == 'failed' or outcome == 'step_failed' or business_value.get('attempt_status') in {
+            'failed', 'cancelled', 'interrupted',
+        }:
+            notice = ('步骤执行失败，请查看失败原因。', 'Step failed. Review the failure details.')
+        elif outcome == 'workflow_approval_required' or display.get('approval_step_id'):
+            notice = ('步骤结果等待人工确认。', 'Step result is waiting for approval.')
+        elif outcome == 'workflow_input_required' or state in {'waiting_input', 'waiting_for_input', 'needs_input'}:
+            notice = ('工作流等待补充信息。', 'Workflow is waiting for additional information.')
+        elif state == 'completed' or (business_value.get('projection') or {}).get('completed'):
+            notice = ('工作流已完成。', 'Workflow completed.')
+        elif outcome == 'step_succeeded' or business_value.get('attempt_status') == 'succeeded':
+            notice = ('步骤已完成。', 'Step completed.')
+        else:
+            notice = None
+        if notice:
+            return _ensure_trailing_newline(notice[0 if language == 'zh' else 1])
     if render_name == 'search_provider_meta_search' and isinstance(business_value, dict):
         profile = TOOL_RENDER_PROFILES[render_name]
         variant = 'empty' if _tool_result_count(business_value) == 0 else (
             'with_total' if isinstance(business_value.get('total_count'), int) else 'success')
         template = profile[variant]['zh' if language == 'zh' else 'en']
         return _render_preview_template(tool_name, value, {render_name: template}, template, result)
+    if re.fullmatch(r'trigger_(.+)_workflow', tool_name) and isinstance(business_value, dict):
+        profile = TOOL_RENDER_PROFILES['regex:trigger_(.+)_workflow']
+        templates = profile['outcomes'].get(business_value.get('outcome'), profile['success'])
+        return _ensure_trailing_newline(templates['zh' if language == 'zh' else 'en'])
     if _tool_name_is(tool_name, 'load_tools') and isinstance(business_value, dict):
         return _load_tools_preview(business_value, 'success', language)
     if _tool_name_is(tool_name, 'search_tools') and business_value == []:
@@ -733,12 +769,27 @@ def _tool_result_preview(tool_name: str, result: Any, value: str = '', language:
         msg = _resolve_tool_key(tool_name, _KB_EMPTY_RESULT_MESSAGES)
         if msg:
             return _ensure_trailing_newline(msg.get(language) or msg.get('en', ''))
-    return _render_preview_template(
+    preview = _render_preview_template(
         tool_name,
         value,
         _language_templates(language, _TOOL_RESULT_PREVIEW_TEMPLATES, _ZH_TOOL_RESULT_PREVIEW_TEMPLATES),
         _language_fallback(language, _TOOL_RESULT_FALLBACK_TEMPLATE, _ZH_TOOL_RESULT_FALLBACK_TEMPLATE),
         result,
+    )
+    if render_name in {'write', 'edit'} and isinstance(business_value, dict):
+        added, removed = business_value.get('lines_added'), business_value.get('lines_removed')
+        if type(added) is int and added >= 0 and type(removed) is int and removed >= 0:
+            return _ensure_trailing_newline(f'{preview.rstrip()} +{added} −{removed}')
+    return preview
+
+
+def _encode_tool_payload(payload: dict[str, Any]) -> str:
+    encoded = json.dumps(payload, ensure_ascii=False, separators=(',', ':'))
+    return (
+        encoded
+        .replace('</tool_call', '\\u003c/tool_call')
+        .replace('</tool_result', '\\u003c/tool_result')
+        .replace('<script', '\\u003cscript')
     )
 
 
@@ -762,9 +813,10 @@ def _tool_call_frame_text(tool_call: dict[str, Any], language: str = 'en') -> tu
         'arguments': arguments if isinstance(arguments, dict) else {},
     }
     preview = _tool_call_preview(tool_name, preview_value, language, arguments)
+    encoded = _encode_tool_payload(payload)
     text = (
         f'<{_TOOL_PREVIEW_TAG} id="{escape(tool_call_id, quote=True)}">{preview}</{_TOOL_PREVIEW_TAG}>'
-        f'<{_TOOL_CALL_TAG}>{json.dumps(payload, ensure_ascii=False, separators=(",", ":"))}</{_TOOL_CALL_TAG}>'
+        f'<{_TOOL_CALL_TAG}>{encoded}</{_TOOL_CALL_TAG}>'
     )
     return text, preview_value if tool_call_id else ''
 
@@ -779,10 +831,11 @@ def _tool_result_frame_text(tool_result: dict[str, Any], language: str = 'en', p
         'result': result,
     }
     if _tool_name_is(tool_name, 'ask_user'):
-        encoded = json.dumps(payload, ensure_ascii=False, separators=(',', ':'))
+        encoded = _encode_tool_payload(payload)
         return f'<{_TOOL_RESULT_TAG}>{encoded}</{_TOOL_RESULT_TAG}>'
     preview = _tool_result_preview(tool_name, result, preview_value, language)
+    encoded = _encode_tool_payload(payload)
     return (
         f'<{_TOOL_RESULT_PREVIEW_TAG} id="{escape(tool_call_id, quote=True)}">{preview}</{_TOOL_RESULT_PREVIEW_TAG}>'
-        f'<{_TOOL_RESULT_TAG}>{json.dumps(payload, ensure_ascii=False, separators=(",", ":"))}</{_TOOL_RESULT_TAG}>'
+        f'<{_TOOL_RESULT_TAG}>{encoded}</{_TOOL_RESULT_TAG}>'
     )

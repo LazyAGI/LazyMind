@@ -35,7 +35,8 @@ describe("GalleryPage", () => {
         { id: "chat-skill", title: "Chat skill", type: "chat", category: "内容创作", gallery: true, tasks: [] },
         { id: "work-skill", title: "Work skill", type: "work", category: "信息分析", gallery: true, tasks: [] },
         { id: "workflow", title: "Workflow", type: "workflow", category: "内容创作", gallery: true, tasks: [] },
-        { id: "paper-reading", title: "论文阅读", type: "page", category: "信息分析", gallery: true, tasks: [], featured_order: 0 },
+        { id: "paper-reading", title: "论文阅读", type: "page", page_action: "open_paper_library", category: "信息分析", gallery: true, tasks: [], featured_order: 0 },
+        { id: "topic-explainer", title: "知识讲解", type: "page", page_action: "open_topic_explainer", category: "信息分析", gallery: true, tasks: [], featured_order: 1 },
       ],
       categories: ["全部", "内容创作", "信息分析"],
       total: 3,
@@ -50,6 +51,7 @@ describe("GalleryPage", () => {
     );
 
     expect(await screen.findByText("论文阅读")).toBeInTheDocument();
+    expect(Boolean(screen.queryByText("知识讲解"))).toBe(mode === "chat");
     for (const title of ["Chat skill", "Work skill", "Workflow"]) {
       const card = screen.queryByText(title);
       expect(Boolean(card)).toBe(title === "Chat skill" ? mode === "chat" : mode === "work");

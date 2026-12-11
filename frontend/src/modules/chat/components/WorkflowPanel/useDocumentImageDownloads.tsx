@@ -1,10 +1,11 @@
-import { useCallback, useEffect, useRef, useState, type MouseEvent } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { Alert, Button, Modal, Progress, Spin } from 'antd';
 import { DownloadOutlined, ReloadOutlined } from '@ant-design/icons';
 import { useTranslation } from 'react-i18next';
 import type { DocumentImageExportRequest, DocumentImageExportState } from '@/api/generated/core-client';
 import { WorkflowSessionApi } from '@/modules/chat/utils/request';
 import { downloadStream } from '@/modules/chat/utils/download';
+import { downloadWorkflowFile } from '@/modules/chat/utils/workflowDownload';
 import { documentImages, type DocumentImageReference } from './documentImages';
 import type { SlotFooterAction } from './slotEditingContext';
 import './DocumentImageDownloads.scss';
@@ -68,21 +69,24 @@ export function useDocumentImageDownloads({ scopeKey, readSource, resolveImage }
   }, [scopeKey]);
 
   const errorMessage = (code: string) => {
-    if (code === 'IMAGE_EXPORT_EMPTY') return t('chat.writerImages.empty');
-    if (['REVISION_CONFLICT', 'DRAFT_VERSION_CONFLICT'].includes(code)) return t('chat.writerImages.conflict');
-    if (code === 'IMAGE_EXPORT_EXPIRED') return t('chat.writerImages.expired');
-    if (code === 'IMAGE_EXPORT_BUSY') return t('chat.writerImages.busy');
-    return t('chat.writerImages.failed');
+    const messages = captured.current?.body.paper_package ? 'chat.paperPackage' : 'chat.writerImages';
+    if (code === 'IMAGE_EXPORT_EMPTY' && messages === 'chat.writerImages') return t('chat.writerImages.empty');
+    if (['REVISION_CONFLICT', 'DRAFT_VERSION_CONFLICT'].includes(code)) return t(`${messages}.conflict`);
+    if (code === 'IMAGE_EXPORT_EXPIRED') return t(`${messages}.expired`);
+    if (code === 'IMAGE_EXPORT_BUSY') return t(`${messages}.busy`);
+    return t(`${messages}.failed`);
   };
   const fileDownload = async (state: DocumentImageExportState, signal: AbortSignal) => {
     const source = captured.current;
     if (!source) return;
-    const fileId = state.single ? state.items?.find(item => item.status === 'ready')?.id : 'bundle';
+    const paperPackage = source.body.paper_package === true;
+    const fileId = state.single && !paperPackage ? state.items?.find(item => item.status === 'ready')?.id : 'bundle';
     if (!fileId) return;
     const response = await WorkflowSessionApi().downloadDocumentImages(source.artifactId, state.id!, fileId, { signal });
     if (!signal.aborted) {
-      downloadStream(response.data, state.filename || 'document-images.zip');
-      if (state.status === 'ready' && gallery.length === 0) setOpen(false);
+      if (paperPackage) await downloadWorkflowFile({ blob: response.data, filename: state.filename || 'paper.zip' });
+      else downloadStream(response.data, state.filename || 'document-images.zip');
+      if (!signal.aborted && state.status === 'ready' && gallery.length === 0) setOpen(false);
     }
   };
   const waitForResult = async (initial: DocumentImageExportState, signal: AbortSignal) => {
@@ -122,16 +126,17 @@ export function useDocumentImageDownloads({ scopeKey, readSource, resolveImage }
     }
     finally { if (controller.current === current) { pending.current = false; setBusy(false); } }
   };
-  const start = async (image?: string, fixed?: DocumentImageDownloadSource) => {
+  const start = async ({ image, fixed, paperPackage = false }: { image?: string; fixed?: DocumentImageDownloadSource; paperPackage?: boolean } = {}) => {
     if (pending.current) return;
     const source = fixed ?? sourceReader.current();
     // Freeze the editor value before asynchronous saves, edits or refreshes.
     captured.current = { artifactId: source.artifactId, body: {
       base_revision: source.revision, base_draft_version: source.draft,
       document: JSON.parse(JSON.stringify(source.document)), image_reference: image,
+      ...(paperPackage ? { paper_package: true } : {}),
     } };
     lastJob.current = undefined; setJob(undefined);
-    if (!image) { setGallery([]); setOpen(false); }
+    if (!image) { setGallery([]); setOpen(paperPackage); }
     return run(async signal => {
       if (image && image.length > 16384) {
         const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(image));
@@ -160,39 +165,46 @@ export function useDocumentImageDownloads({ scopeKey, readSource, resolveImage }
     gallerySource.current = { ...source, document: JSON.parse(JSON.stringify(source.document)) };
     setGallery(documentImages(source.document)); setOpen(true);
   }, []);
-  const onImageClick = useCallback((event: MouseEvent<HTMLElement>) => {
-    if (!(event.target instanceof HTMLImageElement)) return;
-    event.preventDefault(); showGallery();
-  }, [showGallery]);
   const menu: NonNullable<SlotFooterAction['menu']> = [
     { key: 'images', label: t('chat.writerImages.downloadAll'), icon: <DownloadOutlined aria-hidden />, disabled: busy, onClick: () => { void start(); } },
   ];
+  const paperPackageAction: NonNullable<SlotFooterAction['menu']>[number] = {
+    key: 'paper-package', label: t('chat.paperPackage.download'), icon: <DownloadOutlined aria-hidden />,
+    disabled: busy, onClick: () => { void start({ paperPackage: true }); },
+  };
+  const paperPackage = captured.current?.body.paper_package === true;
+  const messages = paperPackage ? 'chat.paperPackage' : 'chat.writerImages';
   const failedItems = job?.items?.filter(item => item.status === 'failed') ?? [];
   const terminalFailure = job?.status === 'failed' || job?.status === 'partial' || job?.status === 'expired';
-  const dialog = <Modal title={t('chat.writerImages.title')} open={open} onCancel={() => setOpen(false)} footer={null} width={600} destroyOnHidden>
+  const failure = job?.status === 'expired' ? t(`${messages}.expired`)
+    : paperPackage ? t(failedItems.length ? 'chat.paperPackage.incomplete' : 'chat.paperPackage.failed')
+      : t('chat.writerImages.partial', { ready: job?.ready ?? 0, total: job?.total ?? 0 });
+  const canDownloadAgain = paperPackage ? job?.status === 'ready'
+    : !!job?.ready && ['ready', 'partial'].includes(job.status ?? '');
+  const dialog = <Modal title={t(`${messages}.title`)} open={open} onCancel={() => setOpen(false)} footer={null} width={600} destroyOnHidden>
     <div className='document-image-downloads'>
       {busy && <div role='status' aria-live='polite'>
-        {t('chat.writerImages.preparing', { current: job?.completed ?? 0, total: job?.total ?? '…' })}
-        <Progress percent={job?.total ? Math.round((job.completed ?? 0) / job.total * 100) : 0} size='small' />
+        {t(`${messages}.preparing`, { current: job?.completed ?? 0, total: job?.total ?? '…' })}
+        {(!paperPackage || !!job?.total) && <Progress percent={job?.total ? Math.round((job.completed ?? 0) / job.total * 100) : 0} size='small' />}
       </div>}
-      {(error || terminalFailure) && <Alert type='warning' showIcon message={error || (job?.status === 'expired' ? t('chat.writerImages.expired') : t('chat.writerImages.partial', { ready: job?.ready ?? 0, total: job?.total ?? 0 }))}
+      {(error || terminalFailure) && <Alert type='warning' showIcon message={error || failure}
         description={failedItems.length > 0 && <ul>{failedItems.map(item => <li key={item.id}>{item.filename} — {t(`chat.writerImages.errors.${item.error_code ?? 'IMAGE_UNAVAILABLE'}`, { defaultValue: t('chat.writerImages.imageUnavailable') })}</li>)}</ul>} />}
       {gallery.length > 0 && <div className='document-image-downloads__gallery'>
         {gallery.map((image, index) => <figure key={`${image.source}:${index}`}>
-          <div className='document-image-downloads__image'><GalleryImage image={image} resolve={resolveImage} busy={busy} download={() => start(image.source, gallerySource.current)} /></div>
+          <div className='document-image-downloads__image'><GalleryImage image={image} resolve={resolveImage} busy={busy} download={() => start({ image: image.source, fixed: gallerySource.current })} /></div>
           <figcaption><span>{image.alt || t('chat.writerImages.image', { index: index + 1 })}</span>
-            <Button type='link' size='small' icon={<DownloadOutlined aria-hidden />} disabled={busy || !image.source} onClick={() => start(image.source, gallerySource.current)}>{t('chat.writerImages.downloadOne')}</Button>
+            <Button type='link' size='small' icon={<DownloadOutlined aria-hidden />} disabled={busy || !image.source} onClick={() => start({ image: image.source, fixed: gallerySource.current })}>{t('chat.writerImages.downloadOne')}</Button>
           </figcaption>
         </figure>)}
       </div>}
       {(error || terminalFailure) && <div className='document-image-downloads__actions'>
         {(error || terminalFailure) && job?.status !== 'expired' && <Button icon={<ReloadOutlined aria-hidden />} disabled={busy} onClick={retry}>{t('chat.writerImages.retry')}</Button>}
-        {!!job?.ready && ['ready', 'partial'].includes(job.status ?? '') && <Button icon={<DownloadOutlined aria-hidden />} disabled={busy} onClick={() => void run(signal => fileDownload(job, signal))}>
+        {job && canDownloadAgain && <Button icon={<DownloadOutlined aria-hidden />} disabled={busy} onClick={() => void run(signal => fileDownload(job, signal))}>
           {job.status === 'partial' ? t('chat.writerImages.downloadReady', { count: job.ready }) : t('chat.writerImages.downloadAgain')}
         </Button>}
-        {(terminalFailure || error) && <Button disabled={busy} onClick={() => start()}>{t('chat.writerImages.downloadCurrent')}</Button>}
+        <Button disabled={busy} onClick={() => start({ paperPackage })}>{t(`${messages}.downloadCurrent`)}</Button>
       </div>}
     </div>
   </Modal>;
-  return { menu, dialog, busy, onImageClick, showGallery, downloadImage: (image: string) => start(image) };
+  return { menu, paperPackageAction, dialog, busy, showGallery, downloadImage: (image: string) => start({ image }) };
 }

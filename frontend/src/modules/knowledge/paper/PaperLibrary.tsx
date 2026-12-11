@@ -1,20 +1,21 @@
+import { externalWebURL, openExternalUrl } from '@/runtime/externalNavigation';
+import DocumentPdfParseStatus from './DocumentPdfParseStatus';
+import { requestPdfIR, pdfIRQuotaWaiting, pdfIRSubmissionMessage } from '../api/pdfIR';
 import ReadingPreferencesModal from "./ReadingPreferencesModal";
 import { readLibraryViewCache, writeLibraryViewCache } from "./libraryViewCache";
 import { usePaperImports, PaperImportDialog } from './usePaperImports';
-import { useCallback, useEffect, useId, useMemo, useRef, useState, type ReactNode, type ChangeEvent } from "react";
-import { Alert, Button, Checkbox, Dropdown, Input, Modal, Popover, Pagination, Select, Spin, Tooltip, message } from "antd";
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode, type ChangeEvent } from "react";
+import { Alert, Button, Dropdown, Input, Modal, Popover, Pagination, Select, Spin, Tooltip, message } from "antd";
 import { DndContext, DragOverlay, PointerSensor, pointerWithin, useDraggable, useSensor, useSensors, type DragEndEvent, type DragStartEvent, type DragOverEvent } from "@dnd-kit/core";
 import { ArrowLeftOutlined, DownOutlined, FileTextOutlined, FolderOutlined, LinkOutlined, PlusOutlined, DeleteOutlined, StarOutlined, CloseOutlined, UploadOutlined, FilterOutlined, ExportOutlined, SettingOutlined, HolderOutlined, EllipsisOutlined } from "@ant-design/icons";
 import { v4 as uuidv4 } from "uuid";
 import { applyPaperEdits, citationLabel, descendantFolderIds, papersInView, paperBelongsToFolders, paperFolderPath, filterPapers, filterLibraryView, formatCitation, getPaperTags, paperLink, paperTagOrder, venueName, safePaperUrl, statusLabel, type PaperEdits, type CitationStyle, type LibraryView, type PaperRecord, type PaperLibraryData, type ReadingStatus } from "./model";
-import { loadPersistedPaperLibrary, mergeLibraryChanges, patchLibraryPaper, moveLibraryPapers, deleteLibraryPapers, detachLibraryAttachment, addLibraryNote, createLibraryFolder, deleteLibraryFolder, type LibraryChanges, type PersistedPaperLibrary } from "./store";
+import { loadPersistedPaperLibrary, mergeLibraryChanges, deleteLibraryTag, patchLibraryPaper, moveLibraryPapers, deleteLibraryPapers, detachLibraryAttachment, addLibraryNote, createLibraryFolder, deleteLibraryFolder, type LibraryChanges, type PersistedPaperLibrary } from "./store";
 import { emptyLibrary } from "./libraryModel";
 import PaperDetailDrawer, { type PaperDetailTab } from "./PaperDetailDrawer";
 import PaperAuthors from './PaperAuthors';
-import RestartKnowledgeModal, { type IRestartKnowledgeProps } from "../pages/detail/components/RestartKnowledgeModal";
-import type { ProcessingLevel } from "../utils/processingLevel";
-import type { ParserConfig } from "@/api/generated/knowledge-client";
-import { downloadPaperCitations, downloadLibraryJson } from "./exportLibrary";
+import { copySavedCitation } from "./copyCitation";
+import { loadPaperLibraryForExport, downloadPaperCitations, downloadLibraryJson } from "./exportLibrary";
 import PaperImportStatus from "./PaperImportStatus";
 import { retryAcademicImport, listAcademicImportBatches, emptyImportBatchPage, type ImportBatchPage, type PaperUploadContext } from '../api/academicReferences';
 import PaperBreadcrumb from "./PaperBreadcrumb";
@@ -27,9 +28,8 @@ import PaperImportanceButton from '../components/PaperTasks/PaperImportanceButto
 import { updatePaperIdentity, setPaperImportance } from '../api/paperWorkflows';
 import { indexLibrary } from "./libraryIndex";
 import { paperDocument } from './libraryDocuments';
-import PaperDirectoryTree, { PAPER_LIBRARY_ROOT } from './PaperDirectoryTree';
+import PaperDirectoryTree from './PaperDirectoryTree';
 import { usePaperNotifications, type PaperNotification } from "./usePaperNotifications";
-import type { CheckboxChangeEvent } from "antd/es/checkbox";
 import { AgentAppsAuth, AUTH_USER_CHANGE_EVENT, AUTH_LOGOUT_EVENT } from "@/components/auth";
 import ZoteroImportModal from './ZoteroImportModal';
 import PaperBackupRestore from './PaperBackupRestore';
@@ -39,28 +39,14 @@ import type { ZoteroPreview, ZoteroImportConfig, ZoteroImportOptions } from './z
 import "./PaperLibrary.scss";
 interface Props {
     datasetId: string;
-    processingLevel?: ProcessingLevel;
-    parsers?: ParserConfig[];
     canParse?: boolean;
     onUploadPdf?: (file: File, importContext?: PaperUploadContext) => Promise<string | void>;
     title?: string;
     onBack?: () => void;
+    listLabel?: string;
+    listHref?: string;
+    backLabel?: string;
     onOpenAttachment?: (documentId: string) => void;
-}
-async function copyText(value: string, label: string) {
-    try {
-        await navigator.clipboard.writeText(value);
-    }
-    catch {
-        const area = document.createElement("textarea");
-        area.value = value;
-        area.setAttribute("readonly", "true");
-        document.body.appendChild(area);
-        area.select();
-        document.execCommand("copy");
-        area.remove();
-    }
-    message.success(`已复制${label}`);
 }
 export default function PaperLibrary(props: Props) {
     const [userId, setUserId] = useState(() => AgentAppsAuth.getUserInfo()?.userId || '');
@@ -75,7 +61,7 @@ export default function PaperLibrary(props: Props) {
     }, []);
     return <PaperLibraryContent key={userId} {...props} userId={userId}/>;
 }
-function PaperLibraryContent({ userId, datasetId, onUploadPdf, title = "论文库", onBack, onOpenAttachment, processingLevel = "parsed", parsers, canParse = true }: Props & { userId: string }) {
+function PaperLibraryContent({ userId, datasetId, onUploadPdf, title = "论文库", onBack, listLabel, listHref, backLabel = "返回知识库", onOpenAttachment, canParse = true }: Props & { userId: string }) {
     const sessionToken = AgentAppsAuth.getAccessToken();
     const cachedView = useMemo(() => readLibraryViewCache(sessionToken, datasetId), [sessionToken, datasetId]);
     const lastRefresh = useRef(0);
@@ -91,7 +77,7 @@ function PaperLibraryContent({ userId, datasetId, onUploadPdf, title = "论文�
     const [snapshotReady, setSnapshotReady] = useState(!!cachedView);
     const [libraryActive, setLibraryActive] = useState(cachedView?.active || false);
     const refreshPendingRef = useRef(false);
-    const [taskActionsContainer, setTaskActionsContainer] = useState<HTMLDivElement | null>(null);
+    const [historyContainer, setHistoryContainer] = useState<HTMLDivElement | null>(null);
     const data = dataState;
     const [loading, setLoading] = useState(true);
     const [saving, setSaving] = useState(false);
@@ -109,19 +95,6 @@ function PaperLibraryContent({ userId, datasetId, onUploadPdf, title = "论文�
     activeDatasetRef.current = datasetId;
     const personalDisabled = saving || confirmingImport || !snapshotReady || !!persistenceError;
     const disabled = personalDisabled || !canWrite;
-    const displayKey = `paper-library-display:${userId}`;
-    const [display, setDisplay] = useState(() => {
-        try {
-            const saved = JSON.parse(localStorage.getItem(displayKey) || '{}');
-            return { status: saved?.status !== false, importance: saved?.importance !== false };
-        } catch { return { status: true, importance: true }; }
-    });
-    const setDisplayOption = (key: 'status' | 'importance', value: boolean) => {
-        const next = { ...display, [key]: value };
-        setDisplay(next);
-        try { localStorage.setItem(displayKey, JSON.stringify(next)); }
-        catch { message.warning('显示设置已生效，但浏览器无法保存此偏好'); }
-    };
     // Keep an already-open picker usable; check access after the refresh completes.
     const fileImportDisabled = saving || confirmingImport;
     const dataRef = useRef(dataState);
@@ -135,8 +108,11 @@ function PaperLibraryContent({ userId, datasetId, onUploadPdf, title = "论文�
     const [detailTab, setDetailTab] = useState<PaperDetailTab>("overview");
     const [detailEditing, setDetailEditing] = useState(false);
     const [detailPresentation, setDetailPresentation] = useState<'drawer' | 'page'>('drawer');
-    const restartRef = useRef<IRestartKnowledgeProps>(null);
+    const submittingParses = useRef(new Set<string>());
+    const openingPapers = useMemo(() => new Set<string>(), [datasetScope]);
+    const [pendingParses, setPendingParses] = useState(new Set<string>());
     const openDetail = (id: string, tab: PaperDetailTab = "overview", presentation: 'drawer' | 'page' = 'drawer') => {
+        void markPaperOpened(id);
         setActiveTool(null); setDetailEditing(false); setDetailTab(tab); setDetailPaperId(id); setDetailPresentation(presentation);
         if (presentation === 'page') { setFolderId(dataRef.current.papers.find(paper => paper.id === id)?.folderId || null); setLibraryView('directory'); }
     };
@@ -147,7 +123,7 @@ function PaperLibraryContent({ userId, datasetId, onUploadPdf, title = "论文�
     const [selected, setSelected] = useState<string[]>([]);
     const [draggedIds, setDraggedIds] = useState<string[]>([]);
     const [dropFolderId, setDropFolderId] = useState<string | null>(null);
-    const [activeTool, setActiveTool] = useState<"search" | "filter" | "imports" | "display" | null>(null);
+    const [activeTool, setActiveTool] = useState<"search" | "filter" | "imports" | null>(null);
     const setSearchOpen = useCallback((open: boolean) => setActiveTool((current) => open ? "search" : current === "search" ? null : current), []);
     const [folderDialogOpen, setFolderDialogOpen] = useState(false);
     const [newFolderParent, setNewFolderParent] = useState<string | null>(null);
@@ -253,11 +229,18 @@ function PaperLibraryContent({ userId, datasetId, onUploadPdf, title = "论文�
         void reload();
         const onFocus = () => { if (Date.now() - lastRefresh.current > 15_000) void reload(); };
         const onVisibility = () => { if (document.visibilityState === "visible") onFocus(); };
+        const onOnline = async () => {
+            // An offline refresh may still be clearing permissions when connectivity returns.
+            if (reloadPromiseRef.current) await reloadPromiseRef.current;
+            void reload();
+        };
+        window.addEventListener("online", onOnline);
         window.addEventListener("focus", onFocus);
         document.addEventListener("visibilitychange", onVisibility);
         return () => {
             datasetScope.active = false;
             syncGeneration.current += 1;
+            window.removeEventListener("online", onOnline);
             window.removeEventListener("focus", onFocus);
             document.removeEventListener("visibilitychange", onVisibility);
         };
@@ -355,6 +338,31 @@ function PaperLibraryContent({ userId, datasetId, onUploadPdf, title = "论文�
         }
         catch { /* Preserve the server state and visible error. */ }
     };
+    const markPaperOpened = async (id: string) => {
+        const paper = dataRef.current.papers.find(item => item.id === id);
+        if (paper?.status !== 'unread' || !isCurrentScope() || openingPapers.has(id)) return;
+        openingPapers.add(id);
+        const generation = syncGeneration.current;
+        try {
+            const changes = await patchLibraryPaper(datasetId, paper, { status: 'reading', status_if_unread: true });
+            if (!isCurrentScope()) return;
+            if (generation !== syncGeneration.current || busyRef.current || reloadPromiseRef.current) {
+                void (reloadPromiseRef.current || Promise.resolve()).then(() => { void reload(); });
+                return;
+            }
+            const status = changes.data.papers.find(item => item.id === id)?.status;
+            if (status) applySnapshot({ ...dataRef.current, papers: dataRef.current.papers.map(item => item.id === id ? { ...item, status } : item) });
+            resolve(`paper-status:${id}`);
+        } catch (error) {
+            if (isCurrentScope()) notify({ id: `paper-status:${id}`, title: `《${paper.metadata.title}》阅读状态保存失败`, message: error instanceof Error ? error.message : '保存失败，请重试' });
+        } finally {
+            openingPapers.delete(id);
+        }
+    };
+    const deleteCollectionTag = async (tag: string) => {
+        await mutate(() => deleteLibraryTag(datasetId, tag), { id: `delete-tag:${tag}`, title: '论文集标签删除失败' });
+        setFilters(current => ({ ...current, tags: current.tags.filter(item => item !== tag) }));
+    };
     const updatePaperTags = (paper: PaperRecord, change: PaperTagChange) => mutate(() => {
         const current = dataRef.current.papers.find(item => item.id === paper.id);
         if (!current) throw new Error('此论文不存在，请刷新列表');
@@ -401,7 +409,7 @@ function PaperLibraryContent({ userId, datasetId, onUploadPdf, title = "论文�
     }, [saving, confirmingImport, reload]);
     useEffect(() => {
         const active = libraryActive || importPage.notification.active > 0
-            || dataState.papers.some(paper => paper.parse === 'parsing')
+            || dataState.attachments.some(attachment => ['parsing', 'queued'].includes(attachment.parse || '') && !pdfIRQuotaWaiting(attachment.pdf_structure))
             || dataState.attachments.some(attachment => ['pending', 'processing'].includes(attachment.academicState?.status || ''));
         if (!snapshotReady || loading || saving || confirmingImport || !active)
             return;
@@ -419,7 +427,7 @@ function PaperLibraryContent({ userId, datasetId, onUploadPdf, title = "论文�
     const libraryIndex = useMemo(() => indexLibrary(dataState), [dataState]);
     const materialByPaper = libraryIndex.materials;
     const scoped = useMemo(() => libraryView === 'directory' ? papersInView(data, folderId) : data.papers, [data, folderId, libraryView]);
-    const collectionTags = useMemo(() => getPaperTags(data.papers.flatMap(paper => paper.tags)).sort(paperTagOrder.compare), [data.papers]);
+    const collectionTags = useMemo(() => getPaperTags([...(data.collectionTags || []), ...data.papers.flatMap(paper => paper.tags)]).sort(paperTagOrder.compare), [data.collectionTags, data.papers]);
     const viewed = useMemo(() => filterLibraryView(scoped, libraryView), [scoped, libraryView]);
     const visible = useMemo(() => filterPaperRecords(filterPapers(viewed, keyword), libraryIndex.attachments, filters), [viewed, keyword, libraryIndex, filters]);
     const [listPage, setListPage] = useState(1);
@@ -433,6 +441,34 @@ function PaperLibraryContent({ userId, datasetId, onUploadPdf, title = "论文�
     const selectedPapers = data.papers.filter((item) => selectedIds.has(item.id));
     const selectedVisibleCount = visible.filter((item) => selectedIds.has(item.id)).length;
     const exportPapers = selectedPapers.length ? selectedPapers : visible;
+    const getSavedPapers = async (selection: PaperRecord[]) => {
+        const library = await loadPaperLibraryForExport(datasetId);
+        if (!isCurrentScope()) throw new Error('论文集已切换');
+        const byId = new Map(library.papers.map(paper => [paper.id, paper]));
+        const papers = selection.map(paper => {
+            const saved = byId.get(paper.id);
+            if (!saved) throw new Error(`《${paper.metadata.title}》已移出论文集，请刷新后重试`);
+            return saved;
+        });
+        return { papers, library };
+    };
+    const withSavedPapers = async (selection: PaperRecord[], action: (papers: PaperRecord[], library: PaperLibraryData) => void) => {
+        try {
+            const { papers, library } = await getSavedPapers(selection);
+            action(papers, library);
+        } catch (error) {
+            if (isCurrentScope()) Modal.warning({ title: '无法导出引用', content: error instanceof Error ? error.message : '读取已保存的题录失败，请重试' });
+        }
+    };
+    const copyCitation = async (item: PaperRecord, style: CitationStyle) => {
+        try {
+            const text = getSavedPapers([item]).then(({ papers }) => formatCitation(papers[0], style));
+            await copySavedCitation(text, '复制失败，请重试');
+            if (isCurrentScope()) message.success(`已复制${citationLabel[style]}引用`);
+        } catch (error) {
+            if (isCurrentScope()) Modal.warning({ title: '无法复制引用', content: error instanceof Error ? error.message : '复制失败，请重试' });
+        }
+    };
     const hasFilters = hasPaperFilters(filters);
     const confirmedDocument = (id: string) => {
         const identity = libraryIndex.identities.get(id);
@@ -471,7 +507,6 @@ function PaperLibraryContent({ userId, datasetId, onUploadPdf, title = "论文�
         }
     };
     const currentFolder = data.folders.find(folder => folder.id === folderId);
-    const directoryPaperCount = folderId ? data.papers.filter(paper => paper.folderId && descendantFolderIds(data.folders, folderId).has(paper.folderId)).length : data.papers.length;
     const selectView = (id: string | null, view: LibraryView) => { setFolderId(view === 'directory' ? id : null); setLibraryView(view); setSelected([]); setDetailPaperId(null); };
     const openFolderDialog = (parentId: string | null) => { setNewFolderParent(parentId); setFolderName(''); setFolderError(false); setFolderDialogOpen(true); };
     const deleteFolder = (id: string) => {
@@ -479,7 +514,7 @@ function PaperLibraryContent({ userId, datasetId, onUploadPdf, title = "论文�
         if (!folder || disabled)
             return;
         const descendants = descendantFolderIds(data.folders, folder.id), count = data.papers.filter(p => paperBelongsToFolders(p, descendants)).length;
-        Modal.confirm({ title: `删除「${folder.name}」及其子目录？`, content: `将移除 ${descendants.size} 个目录，把 ${count} 篇论文放回上一级；原文件、附件、笔记和收藏保留。`, okText: '删除目录', okButtonProps: { danger: true }, onOk: async () => { await mutate(() => deleteLibraryFolder(datasetId, folder), { id: `folder-delete:${folder.id}`, title: `目录「${folder.name}」删除失败` }); if (folderId && descendants.has(folderId)) setFolderId(folder.parentId || null); } });
+        Modal.confirm({ title: `删除「${folder.name}」及其子目录？`, content: `将移除 ${descendants.size} 个目录，把 ${count} 篇论文放回上一级；原文件、附件、笔记和收藏保留。`, okText: '删除目录', okButtonProps: { danger: true }, onOk: async () => { await mutate(() => deleteLibraryFolder(datasetId, folder), { id: `folder-delete:${folder.id}`, title: `目录「${folder.name}」删除失败` }); if (folderId && descendants.has(folderId)) selectView(folder.parentId || null, folder.parentId ? 'directory' : 'all'); } });
     };
     const dropPapers = async (ids: string[]) => {
         if (disabled || busyRef.current)
@@ -496,9 +531,18 @@ function PaperLibraryContent({ userId, datasetId, onUploadPdf, title = "论文�
         if (editing && ids.includes(editing.id))
             setEditing(null);
     };
+    const activeParseDeleteReason = "有 PDF 解析或阅读准备任务正在排队或运行，请等待结束后再删除";
+    const hasActiveParse = (paper: PaperRecord) => {
+        const attachments = materialByPaper.get(paper.id)?.pdfs || [];
+        return ["parsing", "queued"].includes(paper.parse) || attachments.some(attachment =>
+            ["queued", "running"].includes(attachment.pdf_structure?.status || "") ||
+            ["queued", "parsing"].includes(attachment.parse || "") ||
+            (attachment.contentRef && pendingParses.has(JSON.stringify([datasetId, attachment.contentRef]))));
+    };
+    const selectedHasActiveParse = data.papers.some(paper => selected.includes(paper.id) && hasActiveParse(paper));
     const confirmDeletePapers = (ids: string[]) => {
         const papers = dataRef.current.papers.filter(p => ids.includes(p.id));
-        if (!papers.length) return;
+        if (!papers.length || papers.some(hasActiveParse)) return;
         Modal.confirm({
             title: `彻底删除 ${papers.length} 篇论文？`,
             content: '将删除这些论文在本库中的原文件、附件和笔记，无法撤销。其他知识库中的副本不受影响。若只想整理目录，请选择“从此文件夹中移出”。',
@@ -557,15 +601,42 @@ function PaperLibraryContent({ userId, datasetId, onUploadPdf, title = "论文�
     };
     const primaryDocument = (paperId: string) => primaryAttachment(paperId)?.contentRef;
     const originalUrl = (item: PaperRecord) => safePaperUrl(primaryAttachment(item.id)?.sourceUrl) || safePaperUrl(item.sourceUrl) || paperLink(item);
-    const reparseDisabledReason = (item: PaperRecord) => !canParse ? '文档解析服务当前不可用'
-        : !primaryDocument(item.id) ? '请先添加 PDF 附件'
-            : processingLevel === 'stored' ? '请先提高知识库处理级别'
-                : item.parse === 'parsing' ? '正文正在解析中' : undefined;
-    const openReparse = (item: PaperRecord) => {
+    const parseRequestKey = (document: string) => JSON.stringify([datasetId, document]);
+    const reparseDisabledReason = (document?: string) => !canWrite ? '当前文档为只读'
+        : !canParse ? '文档解析服务当前不可用'
+        : !document ? '请先添加 PDF 附件'
+        : pendingParses.has(parseRequestKey(document)) ? '正在提交解析请求'
+        : undefined;
+    const menuParseDisabledReason = (item: PaperRecord) => reparseDisabledReason(primaryDocument(item.id)) ||
+        (['parsing', 'queued'].includes(item.parse) && !pdfIRQuotaWaiting(primaryAttachment(item.id)?.pdf_structure) ? 'PDF 结构正在解析' : undefined);
+    const submitPaperParse = async (document: string, force: boolean) => {
+        const key = parseRequestKey(document);
+        if (!isCurrentScope() || disabled || !canWriteRef.current || busyRef.current)
+            throw new Error('当前文档暂不可编辑');
+        const reason = reparseDisabledReason(document);
+        if (reason || submittingParses.current.has(key))
+            throw new Error(reason || '正在提交解析请求');
+        submittingParses.current.add(key);
+        setPendingParses(new Set(submittingParses.current));
+        try {
+            const state = await requestPdfIR(datasetId, document, force);
+            if (isCurrentScope()) {
+                resolve(`reparse:${document}`);
+                await reload();
+            }
+            return state;
+        } catch (error) {
+            if (isCurrentScope()) notify({ id: `reparse:${document}`, title: 'PDF 解析任务提交失败', message: pdfIRSubmissionMessage(error) });
+            throw error;
+        } finally {
+            submittingParses.current.delete(key);
+            if (datasetScope.active) setPendingParses(new Set(submittingParses.current));
+        }
+    };
+    const reparseFromMenu = (item: PaperRecord) => {
         const document = primaryDocument(item.id);
-        if (disabled || reparseDisabledReason(item) || !document)
-            return;
-        restartRef.current?.onOpen({ dataset: datasetId, ids: [document], names: [item.metadata.title], title: '重新解析', processingLevel });
+        if (!document || disabled || menuParseDisabledReason(item)) return;
+        void submitPaperParse(document, true).catch(() => {});
     };
     const renderImportance = (item: PaperRecord) => (<PaperImportanceButton important={item.important} disabled={personalDisabled} onError={error => {
         if (isCurrentScope()) notify({ id: `paper-star:${item.id}`, title: `《${item.metadata.title}》重点标记保存失败`, message: error instanceof Error ? error.message : '标记保存失败，请重试' });
@@ -579,7 +650,7 @@ function PaperLibraryContent({ userId, datasetId, onUploadPdf, title = "论文�
         }, { id: `paper-star:${item.id}`, title: `《${item.metadata.title}》重点标记保存失败` }, true);
     }}/>);
     const detailPaper = dataState.papers.find(item => item.id === detailPaperId);
-    const detailContent = detailPaper && (<PaperDetailDrawer datasetId={datasetId} mode={detailPresentation} importanceControl={renderImportance(detailPaper)} key={`${detailPaperId}:${detailTab}:${detailEditing}`} initialTab={detailTab} initialEditing={detailEditing} academic={paperDocument(dataState, detailPaper.id)} editError={editError} onEdit={() => { editingRevisionRef.current = detailPaper.revision; setEditing(data.papers.find(item => item.id === detailPaperId)!); setEditError(null); }} onSave={saveEdits} onRetryIdentification={async () => {
+    const detailContent = detailPaper && (<PaperDetailDrawer datasetId={datasetId} mode={detailPresentation} importanceControl={renderImportance(detailPaper)} key={`${detailPaperId}:${detailTab}:${detailEditing}`} initialTab={detailTab} initialEditing={detailEditing} academic={paperDocument(dataState, detailPaper.id)} editError={editError} onBibliographyUpdated={() => { void reload(); }} onEdit={() => { editingRevisionRef.current = detailPaper.revision; setEditing(data.papers.find(item => item.id === detailPaperId)!); setEditError(null); }} onSave={saveEdits} onRetryIdentification={async () => {
                 const document = paperDocument(dataRef.current, detailPaper.id)?.state.document_id;
                 if (!document)
                     throw new Error("请先关联 PDF 附件");
@@ -594,7 +665,7 @@ function PaperLibraryContent({ userId, datasetId, onUploadPdf, title = "论文�
                     syncGeneration.current += 1;
                     setSyncRevision(value => value + 1);
                 }
-            }} onOpenAttachment={onOpenAttachment} paper={detailPaper} onReparse={() => openReparse(detailPaper)} reparseDisabledReason={reparseDisabledReason(detailPaper)} data={dataState} onNotification={notify} onNotificationResolved={resolve} onClose={() => setDetailPaperId(null)} onAddNote={async (id, content) => { await mutate(() => addLibraryNote(datasetId, detailPaper.id, id, content), { id: `paper-note:${detailPaper.id}`, title: `《${detailPaper.metadata.title}》笔记保存失败`, action: { label: "查看笔记", onClick: () => openDetail(detailPaper.id, "notes") } }); }} disabled={disabled} personalDisabled={personalDisabled} onStatusChange={status => updatePaper(detailPaper.id, { status })} onSetPrimaryAttachment={async attachment => {
+            }} onOpenAttachment={onOpenAttachment} paper={detailPaper} onReparse={submitPaperParse} reparseDisabledReason={reparseDisabledReason} data={dataState} onNotification={notify} onNotificationResolved={resolve} onClose={() => setDetailPaperId(null)} onAddNote={async (id, content) => { await mutate(() => addLibraryNote(datasetId, detailPaper.id, id, content), { id: `paper-note:${detailPaper.id}`, title: `《${detailPaper.metadata.title}》笔记保存失败`, action: { label: "查看笔记", onClick: () => openDetail(detailPaper.id, "notes") } }); }} disabled={disabled} personalDisabled={personalDisabled} onStatusChange={status => updatePaper(detailPaper.id, { status })} onSetPrimaryAttachment={async attachment => {
                 await mutate(() => patchLibraryPaper(datasetId, detailPaper, { primary_attachment_id: attachment.id }), { id: `paper-primary:${detailPaper.id}`, title: '主附件设置失败', action: { label: '查看附件', onClick: () => openDetail(detailPaper.id, 'attachments', detailPresentation) } });
             }} onOpenPaper={id => openDetail(id, 'relations', detailPresentation)} onAddPdf={() => openImport('upload', detailPaper.id)} onDetachAttachment={async (attachment) => { await mutate(() => detachLibraryAttachment(datasetId, detailPaper, attachment.id), { id: `paper-attachment:${attachment.id}`, title: `附件「${attachment.name}」移除关联失败`, action: { label: "查看附件", onClick: () => openDetail(detailPaper.id, "attachments") } }); }}/>);
     const libraryNotices: PaperNotification[] = [
@@ -627,15 +698,15 @@ function PaperLibraryContent({ userId, datasetId, onUploadPdf, title = "论文�
             const ids = selected.includes(item.id) ? selectedPapers.map((paper) => paper.id) : [item.id];
             setDraggedIds(ids);
         }} onDragEnd={({ over }: DragEndEvent) => {
-            if (over && (over.id === PAPER_LIBRARY_ROOT || data.folders.some(folder => folder.id === over.id)))
-                void placePapers(draggedIds, over.id === PAPER_LIBRARY_ROOT ? 'none' : String(over.id));
+            if (over && data.folders.some(folder => folder.id === over.id))
+                void placePapers(draggedIds, String(over.id));
             endPaperDrag();
         }} onDragCancel={endPaperDrag}>
     <section className="paper-library">
       <header className="paper-library-head">
         <div className="paper-library-heading">
-          {onBack && <Button className="paper-library-back" type="text" icon={<ArrowLeftOutlined />} aria-label="返回知识库" onClick={onBack} />}
-          <PaperBreadcrumb libraryName={title} onKnowledgeClick={onBack} />
+          {onBack && <Button className="paper-library-back" type="text" icon={<ArrowLeftOutlined />} aria-label={backLabel} title={backLabel} onClick={onBack} />}
+          <PaperBreadcrumb libraryName={title} onKnowledgeClick={onBack} listHref={listHref} listLabel={listLabel} backLabel={backLabel} />
 
         </div>
         <div className="paper-library-tools" role="toolbar" aria-label="文献工具">
@@ -654,17 +725,13 @@ function PaperLibraryContent({ userId, datasetId, onUploadPdf, title = "论文�
         }} menu={{ items: [{
                     type: "group", label: `${selectedPapers.length ? "已选文献" : "当前结果"} · ${exportPapers.length} 篇`,
                     children: [...(["bib", "ris", "csv"] as const).map((exportFormat) => ({ key: exportFormat, label: exportFormat === "bib" ? "BibTeX（.bib）· LaTeX 写作" : exportFormat === "ris" ? "RIS（.ris）· 文献管理" : "CSV（.csv）· 表格整理",
-                        onClick: () => downloadPaperCitations({ papers: exportPapers, folders: data.folders }, exportFormat, title),
-                    })), { key: 'csl', label: 'CSL JSON（.json）', onClick: () => downloadLibraryJson({ ...data, papers: exportPapers }, title) }],
+                        onClick: () => withSavedPapers(exportPapers, (papers, library) => downloadPaperCitations({ papers, folders: library.folders }, exportFormat, title)),
+                    })), { key: 'csl', label: 'CSL JSON（.json）', onClick: () => withSavedPapers(exportPapers, (papers, library) => downloadLibraryJson({ ...library, papers }, title)) }],
                 }, { type: 'divider' }, { key: 'backup', label: '完整数据备份（JSON，不含 PDF 文件）', onClick: () => downloadLibraryJson(data, title, true, datasetId) }] }}>
             <Button type="text" className="paper-library-tool" icon={<ExportOutlined />} aria-label="导出" title="导出题录或包含笔记、批注与附件引用的数据备份" disabled={!snapshotReady}>导出</Button>
           </Dropdown>
           <Tooltip title="预设 / AI 阅读准备"><Button type="text" className="paper-library-tool" icon={<SettingOutlined />} aria-label="预设 / AI 阅读准备" onClick={() => { setActiveTool(null); setReadingPreferencesOpen(true); }}>预设</Button></Tooltip>
           <ReadingPreferencesModal open={readingPreferencesOpen} onClose={() => setReadingPreferencesOpen(false)} />
-          <Popover trigger="click" placement="bottomRight" open={activeTool === 'display'} onOpenChange={(open: boolean) => setActiveTool(current => open ? 'display' : current === 'display' ? null : current)} content={<div role="dialog" aria-label="列表显示设置">
-            <Checkbox checked={display.status} onChange={(event: CheckboxChangeEvent) => setDisplayOption('status', event.target.checked)}>显示阅读状态</Checkbox>
-            <Checkbox checked={display.importance} onChange={(event: CheckboxChangeEvent) => setDisplayOption('importance', event.target.checked)}>显示重要标记</Checkbox>
-          </div>}><Button type="text" className="paper-library-tool" aria-label="列表显示设置">显示<DownOutlined/></Button></Popover>
           <PaperImportStatus key={datasetId} datasetId={datasetId} page={importPage} currentPage={currentImportPage} notifications={libraryNotices} syncError={syncError} refreshing={loading} onRefresh={() => { void reload(); }} canWrite={canWrite} onOpenPaper={id => openDetail(id)} onResumeAssociation={resumeAssociation} open={activeTool === "imports"} onOpenChange={open => setActiveTool(current => open ? "imports" : current === "imports" ? null : current)} onRetry={async (batch, key) => { await retryAcademicImport(batch, true, key); setSyncRevision(value => value + 1); }}/>
         </div>
       </header>
@@ -687,35 +754,33 @@ function PaperLibraryContent({ userId, datasetId, onUploadPdf, title = "论文�
             <FolderButton icon={<StarOutlined />} name="收藏" count={stats.important} current={libraryView === "important"} onClick={() => selectView(null, "important")}/>
           </div>
           <div className="paper-library-directory">
-            <div className="paper-library-browse-head"><span className="paper-library-rail-label">目录</span></div>
+            <div className="paper-library-browse-head"><span className="paper-library-rail-label">目录</span><Tooltip title="新建文件夹"><Button type="text" size="small" icon={<PlusOutlined />} aria-label="新建顶层文件夹" disabled={disabled} onClick={() => openFolderDialog(null)} /></Tooltip></div>
             <div className="paper-library-directory-scroll">
-              <PaperDirectoryTree key={datasetId} data={data} title={title} active={libraryView === 'directory'} folderId={folderId} detailPaperId={detailPresentation === 'page' ? detailPaperId : null} onOpenPaper={id => openDetail(id, 'overview', 'page')} disabled={disabled} draggedIds={draggedIds} dropFolderId={dropFolderId} onSelectFolder={id => selectView(id, 'directory')} onCreateFolder={openFolderDialog} onDeleteFolder={deleteFolder}/>
+              <PaperDirectoryTree key={datasetId} data={data} title={title} active={libraryView === 'directory'} folderId={folderId} disabled={disabled} draggedIds={draggedIds} dropFolderId={dropFolderId} onSelectFolder={id => selectView(id, 'directory')} onCreateFolder={openFolderDialog} onDeleteFolder={deleteFolder}/>
             </div>
             {!!draggedIds.length && <p className="paper-library-drag-hint" role="status">移动 {draggedIds.length} 篇文献<br />拖到目标文件夹</p>}
           </div>
-          <div ref={setTaskActionsContainer} className="paper-library-task-actions-slot"/>
+          <div ref={setHistoryContainer} className="paper-library-task-actions-slot"/>
         </nav>
         <div className="paper-library-board">
           {detailPresentation === 'page' && detailContent}
           <div hidden={detailPresentation === 'page' && !!detailPaper}>
           <div className="paper-library-view-heading">
-            <span className="paper-library-view-path">{libraryView === 'directory' ? currentFolder ? [title, paperFolderPath(data.folders, currentFolder.parentId)].filter(Boolean).join(' / ') : '目录' : '浏览视图'}</span>
             <h2>{libraryView === 'all' ? '全部论文' : libraryView === 'important' ? '重点论文' : currentFolder?.name || title}</h2>
-            <p>{filters.tags.length ? `筛选结果 ${visible.length} 篇` : libraryView === 'directory' ? `本层 ${scoped.length} 篇 · 含子目录 ${directoryPaperCount} 篇` : `${viewed.length} 篇论文`}</p>
+          </div>
             {filters.tags.length > 0 && <div className="paper-library-active-tags" role="group" aria-label="已选标签筛选">
               {filters.tags.length > 1 && <span className="paper-library-active-tag-mode">{PAPER_TAG_MATCH_LABELS[filters.tagMatch]}</span>}
               {filters.tags.map(tag => <button type="button" key={tag} aria-label={`移除标签筛选 ${tag}`}
                   onClick={() => setFilters(current => ({ ...current, tags: current.tags.filter(item => item !== tag) }))}><span>{tag}</span><CloseOutlined /></button>)}
             </div>}
-          </div>
-          <PaperChildFolders key={`${datasetId}:${libraryView}:${folderId}`} data={data} parentId={folderId} onSelect={id => selectView(id, 'directory')}/>
-          <PaperTasks key={datasetId} dataset={datasetId} actionsContainer={taskActionsContainer} selected={selectedDocuments} selectedTitles={selectedPapers.map(item => item.metadata.title)} selectionError={selectionError} canImport={canWrite} onImportSubmitted={() => setSyncRevision(value => value + 1)} onNotification={notify} onNotificationResolved={resolve}/>
+          <PaperTasks key={datasetId} dataset={datasetId} historyContainer={historyContainer} selected={selectedDocuments} selectedTitles={selectedPapers.map(item => item.metadata.title)} selectionError={selectionError} canImport={canWrite} onImportSubmitted={() => setSyncRevision(value => value + 1)} onNotification={notify} onNotificationResolved={resolve}/>
           {selectedPapers.length > 0 && (<div className="paper-library-selection-bar" role="region" aria-label="已选论文">
           <div className="paper-library-selection-summary"><Button type="text" size="small" aria-label="取消选择" icon={<CloseOutlined />} onClick={() => setSelected([])}/><span>已选 <strong>{selectedPapers.length}</strong> 篇</span></div>
           <Dropdown trigger={["click"]} menu={{ items: (Object.keys(statusLabel) as ReadingStatus[]).map(status => ({ key: status, label: `标为${statusLabel[status]}`, onClick: () => void updateReadingStatuses(selectedPapers, status) })) }}><Button type="text" size="small" disabled={personalDisabled}>阅读状态<DownOutlined/></Button></Dropdown>
           <Dropdown trigger={["click"]} menu={{ items: folderOptions.map((folder) => ({ key: folder.value, label: folder.label, onClick: () => placePapers(selected, folder.value) })) }}><Button type="text" size="small" disabled={disabled} icon={<FolderOutlined />}>移动到<DownOutlined /></Button></Dropdown>
           <Button type="text" size="small" disabled={disabled || !selectedPapers.some(paper => paper.folderId || paper.collectionIds?.length)} onClick={() => void placePapers(selected, 'none')}>从文件夹中移出</Button>
-          <Button type="text" size="small" disabled={disabled} danger icon={<DeleteOutlined />} onClick={() => confirmDeletePapers(selected)}>彻底删除</Button>
+          <Button type="text" size="small" disabled={disabled || selectedHasActiveParse} aria-label="彻底删除" danger icon={<DeleteOutlined />} onClick={() => confirmDeletePapers(selected)}>彻底删除</Button>
+          {selectedHasActiveParse && <span>{activeParseDeleteReason}</span>}
           </div>)}
           <div className="paper-library-table-scroll" aria-busy={initialLoading || loading}>
           <table className="paper-library-table" aria-label="论文列表">
@@ -742,9 +807,9 @@ function PaperLibraryContent({ userId, datasetId, onUploadPdf, title = "论文�
               <td className="paper-library-main">
                   <div className="paper-library-title-line"><h2 className="paper-library-title">{(() => {
                     const primary = materialByPaper.get(item.id)?.pdfs.find(attachment => attachment.isPrimary) || materialByPaper.get(item.id)?.pdfs[0];
-                    return onOpenAttachment && primary?.contentRef ? <a className="paper-library-title-button" href={`/lib/knowledge/knowledge/${encodeURIComponent(datasetId)}/${encodeURIComponent(primary.contentRef)}`} onClick={event => { if (!event.metaKey && !event.ctrlKey && !event.shiftKey && !event.altKey) { event.preventDefault(); onOpenAttachment(primary.contentRef!); } }}>{item.metadata.title}</a> : <button type="button" className="paper-library-title-button" onClick={() => openDetail(item.id)}>{item.metadata.title}</button>;
+                    return onOpenAttachment && primary?.contentRef ? <a className="paper-library-title-button" href={`/lib/knowledge/knowledge/${encodeURIComponent(datasetId)}/${encodeURIComponent(primary.contentRef)}`} onClick={event => { void markPaperOpened(item.id); if (!event.metaKey && !event.ctrlKey && !event.shiftKey && !event.altKey) { event.preventDefault(); onOpenAttachment(primary.contentRef!); } }}>{item.metadata.title}</a> : <button type="button" className="paper-library-title-button" onClick={() => openDetail(item.id)}>{item.metadata.title}</button>;
                   })()}</h2>
-                    {display.importance && renderImportance(item)}
+                    {renderImportance(item)}
 
                   </div>
                 <p className="paper-library-cite"><PaperAuthors authors={item.metadata.authors} empty="作者待补全" fitToWidth /></p>
@@ -753,43 +818,42 @@ function PaperLibraryContent({ userId, datasetId, onUploadPdf, title = "论文�
                 const status = identity?.state.status;
                 return status && status !== 'succeeded' ? <button type="button" className="paper-library-state" onClick={() => openDetail(item.id)}>{status === 'failed' ? '论文信息识别失败' : '论文信息识别中'}</button> : null;
             })()}
-                <div className="paper-library-meta">
-                  <span className="paper-library-year">{item.metadata.year || "—"}</span>
-                  <span className="paper-library-venue" title={venueName(item)}>{item.metadata.venue?.trim() ? venueName(item) : "—"}</span>
-                  {item.incomplete && snapshotReady && <Tooltip title="论文题录信息不完整，点击补全"><button type="button" className="paper-library-state" disabled={disabled} onClick={() => {
-                    openDetail(item.id);
-                    setDetailEditing(true);
-                    editingRevisionRef.current = item.revision;
-                    setEditing(item);
-                    setEditError(null);
-                }}>题录待补全</button></Tooltip>}
-                  {item.parse === "failed" && <Tooltip title={item.processingError || "正文解析失败，请检查导入任务"}><span className="paper-library-warn">正文解析失败</span></Tooltip>}
-                  {item.parse === "parsing" && <span className="paper-library-source">正文解析中</span>}
+                {(item.metadata.year || venueName(item) || item.associationConflict) && <div className="paper-library-meta">
+                  {!!item.metadata.year && <span className="paper-library-year">{item.metadata.year}</span>}
+                  {!!venueName(item) && <span className="paper-library-venue" title={venueName(item)}>{venueName(item)}</span>}
                   {item.associationConflict && <button type="button" className="paper-library-warn" onClick={() => openDetail(item.id, 'attachments')}>附件归属待核对</button>}
+                </div>}
+                <div className="paper-library-materials">
                   <button type="button" className="paper-library-material" onClick={() => openDetail(item.id, "attachments")}>{materialByPaper.get(item.id)?.pdfs.length ? `PDF · ${materialByPaper.get(item.id)!.pdfs.length} 份` : materialByPaper.get(item.id)?.links.length ? '原文链接' : materialByPaper.get(item.id)?.supplements.length ? '无 PDF' : '暂无 PDF'}</button>
+                  {primaryDocument(item.id) && <DocumentPdfParseStatus dataset={datasetId} document={primaryDocument(item.id)!} observeOnMount={false}
+                    initial={primaryAttachment(item.id)?.pdf_structure} fallback={item.parse} fallbackError={item.processingError}
+                    onSubmit={submitPaperParse} disabledReason={reparseDisabledReason(primaryDocument(item.id)) || (disabled ? '暂不可操作' : undefined)} />}
                   {!!materialByPaper.get(item.id)?.supplements.length && <button type="button" className="paper-library-material" onClick={() => openDetail(item.id, 'attachments')}>补充材料 · {materialByPaper.get(item.id)!.supplements.length} 份</button>}
                   {!!materialByPaper.get(item.id)?.notes && <button type="button" className="paper-library-material" onClick={() => openDetail(item.id, "notes")}>{materialByPaper.get(item.id)?.notes} 条笔记</button>}
-                  <PaperTags paper={item} collectionTags={collectionTags} canWrite={canWrite} disabled={disabled} onChange={change => updatePaperTags(item, change)} />
+                  <PaperTags paper={item} collectionTags={collectionTags} canWrite={canWrite} disabled={disabled} onChange={change => updatePaperTags(item, change)} onDelete={deleteCollectionTag} />
                 </div>
               </td>
               <td><div className="paper-library-row-actions">
-                    {display.status && <Select className="paper-library-status" variant="filled" size="small" value={item.status} disabled={personalDisabled} aria-label={`${item.metadata.title} 的阅读状态`} options={(Object.keys(statusLabel) as ReadingStatus[]).map((key) => ({ value: key, label: statusLabel[key] }))} onChange={(value: ReadingStatus) => void updatePaper(item.id, { status: value })}/>}
+                    <Select className="paper-library-status" variant="filled" size="small" value={item.status} disabled={personalDisabled} aria-label={`${item.metadata.title} 的阅读状态`} options={(Object.keys(statusLabel) as ReadingStatus[]).map((key) => ({ value: key, label: statusLabel[key] }))} onChange={(value: ReadingStatus) => void updatePaper(item.id, { status: value })}/>
                   <Dropdown menu={{ items: [
                     { key: "detail", label: "查看详情", onClick: () => openDetail(item.id) },
                     { key: "citation", label: "复制引用", children: (Object.keys(citationLabel) as CitationStyle[]).map(style => ({
-                            key: style, label: citationLabel[style], onClick: () => copyText(formatCitation(item, style), `${citationLabel[style]}引用`),
+                            key: style, label: citationLabel[style], onClick: () => copyCitation(item, style),
                         })) },
                     { key: "link", label: "打开原文", disabled: !originalUrl(item), onClick: () => {
                             const href = originalUrl(item);
                             if (href)
-                                window.open(href, "_blank", "noopener");
+                                if (externalWebURL(href)) void openExternalUrl(href);
+                                else window.open(href, "_blank", "noopener");
                         } },
-                    { key: "reparse", label: "重新解析", disabled: disabled || !!reparseDisabledReason(item),
-                        title: reparseDisabledReason(item), onClick: () => openReparse(item) },
+                    { key: "reparse", label: "重新解析", disabled: disabled || !!menuParseDisabledReason(item),
+                        title: menuParseDisabledReason(item), onClick: () => reparseFromMenu(item) },
                     { type: "divider" },
                     { key: "move", label: "移动到", disabled, children: folderOptions.map((option) => ({ key: option.value, label: option.label, onClick: () => placePapers([item.id], option.value) })) },
                     { key: "unfile", label: "从文件夹中移出", disabled: disabled || !(item.folderId || item.collectionIds?.length), onClick: () => void placePapers([item.id], 'none') },
-                    { key: "delete", label: "彻底删除", disabled, danger: true, onClick: () => confirmDeletePapers([item.id]) },
+                    { key: "delete", label: hasActiveParse(item) ? "彻底删除（PDF 处理中）" : "彻底删除",
+                        disabled: disabled || hasActiveParse(item), title: hasActiveParse(item) ? activeParseDeleteReason : undefined,
+                        danger: true, onClick: () => confirmDeletePapers([item.id]) },
                 ] }}>
                     <button type="button" className="paper-library-more" aria-label={`${item.metadata.title} 的更多操作`}><EllipsisOutlined /></button>
                   </Dropdown>
@@ -815,45 +879,9 @@ function PaperLibraryContent({ userId, datasetId, onUploadPdf, title = "论文�
       <ZoteroImportModal persistedPapers={data.papers} open={zoteroOpen} datasetId={datasetId} canWrite={canWrite} initialFolderId={libraryView === 'directory' ? folderId : null} onCancel={() => { setZoteroOpen(false); zoteroKey.current = { signature: '', key: '' }; }} onImport={importZotero}/>
       <PaperImportDialog imports={imports} data={data} disabled={disabled} loading={loading} saving={saving} confirmingImport={confirmingImport} fileImportDisabled={fileImportDisabled}/>
       {detailPresentation === 'drawer' && detailContent}
-      <RestartKnowledgeModal ref={restartRef} parsers={parsers} onError={(error, ids) => {
-            if (!isCurrentScope()) return;
-            for (const id of ids) notify({ id: `reparse:${id}`, title: '正文解析任务提交失败', message: error instanceof Error ? error.message : '解析任务提交失败，请重试' });
-        }} onFinish={(ids = []) => { if (isCurrentScope()) { ids.forEach(id => resolve(`reparse:${id}`)); setSyncRevision(value => value + 1); } }}/>
     </section>
     <DragOverlay dropAnimation={null}>{draggedIds.length > 0 && <div className="paper-library-drag-preview"><HolderOutlined /><span><strong>移动 {draggedIds.length} 篇文献</strong><small>{data.papers.find(p => p.id === draggedIds[0])?.metadata.title}</small></span></div>}</DragOverlay>
     </DndContext>);
-}
-function PaperChildFolders({ data, parentId, onSelect }: {
-    data: PaperLibraryData;
-    parentId: string | null;
-    onSelect: (id: string) => void;
-}) {
-    const gridRef = useRef<HTMLDivElement>(null);
-    const gridId = useId();
-    const [columns, setColumns] = useState(3);
-    const [expanded, setExpanded] = useState(false);
-    const folders = data.folders.filter(folder => (folder.parentId || null) === parentId);
-    useEffect(() => {
-        const grid = gridRef.current;
-        if (!grid) return;
-        const measure = () => {
-            if (!grid.clientWidth) return;
-            setColumns(getComputedStyle(grid).gridTemplateColumns.split(' ').length);
-        };
-        measure();
-        const observer = new ResizeObserver(measure);
-        observer.observe(grid);
-        return () => observer.disconnect();
-    }, [folders.length]);
-    if (!folders.length) return null;
-    return <section className="paper-library-child-folders" aria-label="子目录">
-      <div className="paper-library-child-heading"><span>子目录 · {folders.length}</span>{folders.length > columns * 2 && <Button type="text" size="small" aria-expanded={expanded} aria-controls={gridId} onClick={() => setExpanded(value => !value)}>{expanded ? '收起' : `展开全部（${folders.length}）`}</Button>}</div>
-      <div ref={gridRef} id={gridId} className="paper-library-child-grid">{folders.slice(0, expanded ? folders.length : columns * 2).map(folder => {
-          const descendants = descendantFolderIds(data.folders, folder.id);
-          const count = data.papers.filter(paper => !!paper.folderId && descendants.has(paper.folderId)).length;
-          return <Tooltip title={folder.name} key={folder.id}><Button type="text" icon={<FolderOutlined />} onClick={() => onSelect(folder.id)}><span className="paper-library-child-name">{folder.name}</span><span className="paper-library-child-count">{count} 篇</span></Button></Tooltip>;
-      })}</div>
-    </section>;
 }
 function PaperDragHandle({ item, disabled }: {
     item: PaperRecord;

@@ -1,5 +1,7 @@
-import { TASKS_REMOVED_EVENT } from '@/modules/taskCenter/events';
+import { TASKS_REMOVED_EVENT, WORKFLOW_TASKS_CHANGED } from '@/modules/taskCenter/events';
 import { getLocalizedErrorMessage } from "@/components/request";
+import { AGENTS } from "@/modules/agentIntegration/catalog";
+import { executorIntegrationPolicies } from "@/runtime/desktopBridge";
 import {
   DndContext, PointerSensor, KeyboardSensor, closestCenter, pointerWithin, useSensor, useSensors,
   type DragEndEvent, type DragStartEvent, type DragOverEvent, type DragMoveEvent, type CollisionDetection,
@@ -12,18 +14,22 @@ import { conversationDropPlacement, moveConversationItems, type ConversationPlac
 import ConversationRunningIndicator from "./ConversationRunningIndicator";
 import { useConversationRunningStore } from "@/modules/chat/store/conversationRunning";
 import { applyConversationOrder, isConversationPinned, sortConversationHistory, type SidebarConversation } from "./conversationHistory";
+import { readConversationAgentProfile } from "@/modules/chat/constants/agentProfile";
 import { readConversationSelection } from "./conversationSelection";
 import {
   CloudDownloadOutlined,
   DeleteOutlined,
+  EditOutlined,
   DownOutlined,
   FilterOutlined,
   FolderOutlined,
   InboxOutlined,
   FilePdfOutlined,
+  ApiOutlined,
   MoreOutlined,
   PushpinFilled,
   PushpinOutlined,
+  ReadOutlined,
   RightOutlined,
 } from "@ant-design/icons";
 import classnames from "classnames";
@@ -70,7 +76,6 @@ import dayjs from "dayjs";
 import {
   ChatServiceApi,
   ConversationSettingsApi,
-  type ChatExecutorDescriptor,
 } from "@/modules/chat/utils/request";
 import {
   bumpConversationToTop,
@@ -80,7 +85,6 @@ import {
   CHAT_CONVERSATION_ACTIVITY_EVENT,
   CHAT_CONVERSATION_FILTER_EVENT,
   readChatConversationFilters,
-  readKnownConversationSources,
   rememberConversationSources,
   selectChatConversationSources,
   type ChatConversationActivityDetail,
@@ -108,7 +112,6 @@ import ConversationGroups from "@/modules/chat/conversationOrganizer/Conversatio
 import type { GroupBatchSelection } from "@/modules/chat/conversationOrganizer/SidebarGroups";
 import { getRecoveryArchivePath } from "@/modules/settings/recoveryRoute";
 import {
-  CONVERSATION_RELATION_FORK,
   getConversationRelation,
   isChildConversation,
 } from "@/modules/chat/utils/conversationRelation";
@@ -145,7 +148,7 @@ function getDownloadFileName(contentDisposition?: string) {
 interface IRecordList {
   currentSessionId: string;
   onSelected: (props: Conversation) => void;
-  onRemove: (props: Conversation) => void;
+  onRemove: (props: Pick<Conversation, "conversation_id">) => void;
   compact?: boolean;
   hideHeader?: boolean;
   hideSearch?: boolean;
@@ -249,14 +252,41 @@ const RecordList = forwardRef<RecordListImperativeProps, IRecordList>(
     const [conversationFilters, setConversationFilters] = useState(readChatConversationFilters);
     const conversationFiltersRef = useRef(conversationFilters);
     conversationFiltersRef.current = conversationFilters;
-    const [externalAgents, setExternalAgents] = useState<ChatExecutorDescriptor[]>([]);
-    const [knownSources, setKnownSources] = useState(readKnownConversationSources);
-    const visibleSources = [...new Set([
-      "lazymind",
-      ...knownSources,
-      ...(conversationFilters.sources ?? []),
-    ])];
-    const [filterPopoverOpen, setFilterPopoverOpen] = useState(false);
+    const knownSources = useRef<string[]>([]);
+    const [visibleSources, setVisibleSources] = useState<string[] | null>(null);
+    const [filterState, setFilterState] = useState<"closed" | "preparing" | "open">("closed");
+    const filterPopoverOpen = filterState === "open";
+    const discoverSources = filterState !== "closed";
+    useEffect(() => {
+      if (!discoverSources) {
+        setVisibleSources(null);
+        return;
+      }
+      const controller = new AbortController();
+      void Promise.all([
+        ConversationSettingsApi().listChatExecutors({ signal: controller.signal, silentError: true }).catch(() => undefined),
+        executorIntegrationPolicies(),
+      ]).then(([response, policies]) => {
+        if (controller.signal.aborted) return;
+        const catalog = response?.data.data.executors;
+        const connected = catalog?.filter(executor => executor.connected).map(executor => executor.id) ?? [];
+        const selected = conversationFiltersRef.current.sources;
+        const discovered = rememberConversationSources([...connected, ...(selected ?? [])]);
+        const options = new Set(["lazymind", ...knownSources.current, ...discovered]);
+        for (const id of ["codex", "deepseek-harness"] as const) {
+          const enabled = policies.ok ? policies.data[id]?.enabled : undefined;
+          const executor = catalog?.find(item => item.id === id);
+          const disabled = enabled === false || (enabled === undefined && executor?.unavailable_reason_code === "not_activated");
+          if (disabled || (catalog ? !executor?.connected : !selected?.includes(id))) options.delete(id);
+        }
+        setVisibleSources([...options]);
+        if (selected?.some(id => !options.has(id))) {
+          const remaining = selected.filter(id => options.has(id));
+          selectChatConversationSources(remaining.length ? remaining : ["lazymind"]);
+        }
+      });
+      return () => controller.abort();
+    }, [discoverSources]);
     const scrollableTargetId = compact
       ? "sidebarConversationScrollableDiv"
       : "scrollableDiv";
@@ -326,32 +356,13 @@ const RecordList = forwardRef<RecordListImperativeProps, IRecordList>(
     const { setNewMessage } = useChatNewMessageStore();
 
     useEffect(() => {
-      let active = true;
-      ConversationSettingsApi().listChatExecutors().then((response) => {
-        if (!active) return;
-        setExternalAgents(
-          response.data.data.executors.filter(
-            (executor) => executor.kind === "external",
-          ),
-        );
-        setKnownSources(rememberConversationSources([
-          ...response.data.data.executors.filter((executor) => executor.connected).map((executor) => executor.id),
-          ...(conversationFiltersRef.current.sources ?? []),
-        ]));
-      }).catch(() => {
-        // Persisted and listed sources remain usable if host discovery is unavailable.
-      });
-      return () => { active = false; };
-    }, []);
-
-    useEffect(() => {
       const handleFilterChange = (event: Event) => {
         const next = (event as CustomEvent<ChatConversationFilters>).detail;
         if (next?.filter !== "normal" && next?.filter !== "task") return;
-        if (next.filter !== conversationFiltersRef.current.filter) setFilterPopoverOpen(false);
-        setKnownSources(rememberConversationSources([
+        if (next.filter !== conversationFiltersRef.current.filter) setFilterState("closed");
+        knownSources.current = rememberConversationSources([
           ...(conversationFiltersRef.current.sources ?? []), ...(next.sources ?? []),
-        ]));
+        ]);
         conversationFiltersRef.current = next;
         setConversationFilters(next);
         setHistoryList([]);
@@ -389,7 +400,7 @@ const RecordList = forwardRef<RecordListImperativeProps, IRecordList>(
     }, []);
 
     const orderedHistory = useMemo(() => pendingOrder ? moveConversationItems(historyList, pendingOrder) : historyList, [historyList, pendingOrder]);
-    const conversationTree = useMemo(() => {
+    const { conversationTree, childrenByParent } = useMemo(() => {
       const visibleHistory = orderedHistory.filter(
         (item) => (showBatchExport && !(compact && groupSection)) || isConversationPinned(item) || !item.group_id,
       );
@@ -440,7 +451,7 @@ const RecordList = forwardRef<RecordListImperativeProps, IRecordList>(
           isPlaceholderParent: true,
         });
       });
-      return nodes;
+      return { conversationTree: nodes, childrenByParent };
     }, [orderedHistory, showBatchExport, compact, groupSection]);
 
     useEffect(() => {
@@ -574,26 +585,58 @@ const RecordList = forwardRef<RecordListImperativeProps, IRecordList>(
       const selected = historyList.find(
         (item) => item.conversation_id === currentSessionId,
       );
-      const relation = getConversationRelation(selected);
-      if (!relation || !historyList.some(
-        (item) => item.conversation_id === relation.parentConversationId,
-      )) {
-        return;
+      const parentIds = new Set<string>();
+      let parentId = selected?.parent_conversation_id;
+      while (parentId && !parentIds.has(parentId)) {
+        parentIds.add(parentId);
+        parentId = historyList.find(item => item.conversation_id === parentId)?.parent_conversation_id;
       }
-      setExpandedParentIds((previous) => {
-        if (previous.has(relation.parentConversationId)) {
-          return previous;
-        }
-        const next = new Set(previous);
-        next.add(relation.parentConversationId);
-        return next;
-      });
+      if (!parentIds.size) return;
+      setExpandedParentIds(previous => [...parentIds].every(id => previous.has(id))
+        ? previous : new Set([...previous, ...parentIds]));
     }, [currentSessionId, historyList]);
     useImperativeHandle(ref, () => ({
       refresh: () => {
         getHistory({ isFirst: true, searchText: keyword });
       },
     }));
+
+    const refreshWhenIdle = useRef<() => boolean>(() => false);
+    refreshWhenIdle.current = () => {
+      if (isHistoryLoading || showBatchExport || renamingId || openMenuId || activeDragId
+        || archiveItem || movingConversation || deleteHistoryInFlightRef.current
+        || pinningConversationRef.current || reorderingConversationRef.current) return false;
+      void getHistory({ isFirst: true, searchText: keyword, preserveWindow: true, silent: true });
+      return true;
+    };
+    const hasDSHRows = historyList.some(item => item.assistant === 'deepseek-harness');
+    useEffect(() => {
+      if (!hasDSHRows) return;
+      const timer = window.setInterval(() => {
+        if (!document.hidden) refreshWhenIdle.current();
+      }, 15_000);
+      return () => window.clearInterval(timer);
+    }, [hasDSHRows]);
+
+    useEffect(() => {
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      const refresh = () => {
+        timer = undefined;
+        if (document.hidden) return;
+        // A refresh must not interrupt a selection, drag or title edit.
+        if (!refreshWhenIdle.current()) timer = setTimeout(refresh, 500);
+      };
+      const schedule = () => { clearTimeout(timer); timer = setTimeout(refresh, 200); };
+      window.addEventListener(WORKFLOW_TASKS_CHANGED, schedule);
+      window.addEventListener('focus', schedule);
+      document.addEventListener('visibilitychange', schedule);
+      return () => {
+        clearTimeout(timer);
+        window.removeEventListener(WORKFLOW_TASKS_CHANGED, schedule);
+        window.removeEventListener('focus', schedule);
+        document.removeEventListener('visibilitychange', schedule);
+      };
+    }, []);
 
 
     useEffect(() => {
@@ -668,8 +711,9 @@ const RecordList = forwardRef<RecordListImperativeProps, IRecordList>(
       isFirst?: boolean;
       searchText?: string;
       preserveWindow?: boolean;
+      silent?: boolean;
     }) {
-      const { isMore = false, isFirst = false, searchText, preserveWindow = false } = params ?? {};
+      const { isMore = false, isFirst = false, searchText, preserveWindow = false, silent = false } = params ?? {};
       const activeFilter = conversationFiltersRef.current;
       const requestId = ++historyRequestRef.current;
       const scope = JSON.stringify([activeFilter, (searchText ?? keyword).trim()]);
@@ -701,7 +745,7 @@ const RecordList = forwardRef<RecordListImperativeProps, IRecordList>(
           token = next;
         } while (preserveWindow && token && conversations.length < visibleCount);
         rememberView();
-        setKnownSources(rememberConversationSources(conversations.map(conversation => conversation.assistant || "lazymind")));
+        knownSources.current = rememberConversationSources(conversations.map(conversation => conversation.assistant || "lazymind"));
         setHistoryList(previous => sortConversationHistory([...new Map((isMore && !replaceHistory ? [...previous, ...conversations] : conversations).map(item => [item.conversation_id, item])).values()]));
         setPageToken(token);
         historyRefreshRequiredRef.current = false;
@@ -709,7 +753,7 @@ const RecordList = forwardRef<RecordListImperativeProps, IRecordList>(
       } catch {
         if (!isCurrent()) return;
         rememberView();
-        message.error(t("chat.fork.historyLoadFailed"));
+        if (!silent) message.error(t("chat.fork.historyLoadFailed"));
         setHistoryRevision(revision => revision + 1);
       } finally {
         if (isCurrent()) setIsHistoryLoading(false);
@@ -784,7 +828,11 @@ const RecordList = forwardRef<RecordListImperativeProps, IRecordList>(
             is_pinned: pinned,
             pinned_at: pinned ? res.data?.pinned_at : null,
           }));
-          getHistory({ isFirst: true });
+          if (conversation.group_id) {
+            emitConversationGroupsChanged();
+          } else {
+            getHistory({ isFirst: true });
+          }
           message.success(
             t(
               pinned
@@ -868,7 +916,7 @@ const RecordList = forwardRef<RecordListImperativeProps, IRecordList>(
       });
     }
 
-    function showArchivedFeedback(data: Conversation) {
+    function showArchivedFeedback(data: SidebarConversation) {
       const conversationId = data.conversation_id || "";
       const messageKey = `archived:${conversationId}`;
       message.open({
@@ -1045,32 +1093,23 @@ const RecordList = forwardRef<RecordListImperativeProps, IRecordList>(
       const conversationId = item.conversation_id || "";
       const childrenExpanded = expandedParentIds.has(conversationId);
       const relation = getConversationRelation(item);
-      const relationIsFork =
-        relation?.relationType === CONVERSATION_RELATION_FORK;
       const conversationTitle = item.display_name || conversationId;
-      const relationDescription = relation
-        ? t(
-            relationIsFork
-              ? "chat.conversationForkedFrom"
-              : "chat.conversationSourceFrom",
-            { parent: relation.parentDisplayName },
-          )
-        : t("chat.conversationMainLabel");
       const ownershipActionItems: MenuProps["items"] = relation
         ? []
         : [
-            {
+            ...(pinned || !item.group_id || item.group_kind === "project" ? [{
               key: pinned ? "unpin" : "pin",
-              icon: pinned ? <PushpinFilled /> : <PushpinOutlined />,
+              icon: pinned ? <PushpinFilled aria-hidden /> : <PushpinOutlined aria-hidden />,
               label: t(
                 pinned ? "chat.unpinConversation" : "chat.pinConversation",
               ),
               disabled: Boolean(pinningConversationId || reorderingConversationId),
               onClick: () => setConversationPinned(item, !pinned),
-            },
+            }] : []),
             ...(item.group_kind === "project" ? [] : [{
               key: "move-to-group",
-              label: t("conversationOrganizer.moveToGroup"),
+              icon: <FolderOutlined aria-hidden />,
+              label: t("conversationOrganizer.groups"),
               disabled: Boolean(item.organizing_run_id),
               children: conversationGroupSubmenu({ conversationId, groupId: item.group_id, title: item.display_name, isTaskConv: Boolean(item.is_task_conv) }, () => setMovingConversation(item)),
             }]),
@@ -1082,7 +1121,7 @@ const RecordList = forwardRef<RecordListImperativeProps, IRecordList>(
         setNewMessage(false);
       };
       return (
-        <ConversationPreview conversationId={conversationId} title={conversationTitle} summary={item.summary} updateTime={item.update_time} isTask={Boolean(item.is_task_conv)} relation={relationDescription} disabled={showBatchExport || renamingId === conversationId || openMenuId === conversationId}>
+        <ConversationPreview conversationId={conversationId} title={conversationTitle} summary={item.summary} updateTime={item.update_time} isTask={Boolean(item.is_task_conv)} relation={relation} disabled={showBatchExport || renamingId === conversationId || openMenuId === conversationId}>
         <div
           aria-busy={item.metadata_pending || undefined}
           data-title-revision={item.title_revision}
@@ -1159,11 +1198,19 @@ const RecordList = forwardRef<RecordListImperativeProps, IRecordList>(
           ) : null}
           <span className="title">{conversationTitle}</span>
           <ConversationRunningIndicator conversationId={conversationId} />
+          {readConversationAgentProfile(item) && (
+            <Tooltip title={t("chat.topicExplainer.title")}>
+              <ReadOutlined className="record-source-icon" aria-label={t("chat.topicExplainer.title")} />
+            </Tooltip>
+          )}
           {source.source_type === "pdf_preview" ? (
             <Tooltip title={source.source_display_name || t("knowledge.pdfChatSavedSource")}>
               <FilePdfOutlined className="record-source-icon" aria-label={t("knowledge.pdfChatSavedSource")} />
             </Tooltip>
           ) : null}
+          {source.external_workflow_session_id && <Tooltip title={t('chat.externalWorkflowResult')}>
+            <ApiOutlined className='record-source-icon' aria-label={t('chat.externalWorkflowResult')} />
+          </Tooltip>}
           <span className="update-time">
             {dayjs(item.update_time).format("MM/DD")}
           </span>
@@ -1178,18 +1225,18 @@ const RecordList = forwardRef<RecordListImperativeProps, IRecordList>(
                 rootClassName: conversationMenuClassName(conversationId),
                 onClick: ({ domEvent }) => { domEvent.stopPropagation(); setOpenMenuId(null); },
                 items: [
-                  { key: "rename", label: t("conversationOrganizer.renameConversation"), onClick: () => setRenamingId(conversationId) },
+                  { key: "rename", icon: <EditOutlined aria-hidden />, label: t("conversationOrganizer.renameConversation"), onClick: () => setRenamingId(conversationId) },
                   ...ownershipActionItems,
                   ...(!isChildConversation(item) ? [{
                     key: "archive",
-                    icon: <FolderOutlined />,
+                    icon: <InboxOutlined aria-hidden />,
                     label: t("settingsPage.recovery.archiveAction"),
                     disabled: Boolean(item.organizing_run_id),
                     onClick: () => setArchiveItem(item),
                   }] : []),
                   {
                     key: "trash",
-                    icon: <DeleteOutlined />,
+                    icon: <DeleteOutlined aria-hidden />,
                     danger: true,
                     label: t("common.delete"),
                     disabled: Boolean(item.organizing_run_id),
@@ -1217,11 +1264,42 @@ const RecordList = forwardRef<RecordListImperativeProps, IRecordList>(
     }
 
     function renderItem(pinnedOnly?: boolean) {
+      function renderChild(child: SidebarConversation): React.ReactNode {
+        const children = childrenByParent.get(child.conversation_id || "") || [];
+        const row = renderItemText({ item: child, selected: child.conversation_id === currentSessionId, isChild: true, childCount: children.length });
+        if (!children.length || !expandedParentIds.has(child.conversation_id || "")) return row;
+        return <>{row}{renderChildren(child, children)}</>;
+      }
+
+      function renderChildren(item: SidebarConversation, children: SidebarConversation[]): React.ReactNode {
+        const conversationId = item.conversation_id || "";
+        return (
+          <div
+            id={`record-children-${conversationId}`}
+            className="record-children"
+            role="group"
+            aria-label={t("chat.childConversationsLabel", {
+              parent: item.display_name || conversationId,
+            })}
+          >
+            {showBatchExport ? children.map(child => <Checkbox key={child.conversation_id} className="export-checkbox-item record-child-checkbox" disabled>
+              {renderChild(child)}
+            </Checkbox>) : <ScopedConversationList items={children.filter((child): child is SidebarConversation & { conversation_id: string } => Boolean(child.conversation_id))}
+              scope={`${orderView}:children:${conversationId}`} disabled={Boolean(keyword || renamingId || pinningConversationId || reorderingConversationId || isHistoryLoading)}
+              isItemDisabled={child => Boolean(child.organizing_run_id)}
+              onSavingChange={saving => { if (saving) ++historyRequestRef.current; reorderingConversationRef.current = saving; setReorderingConversationId(saving ? conversationId : ""); }}
+              onCommitted={(_move, result) => setHistoryList(previous => applyConversationOrder(previous, result))}
+              onRefresh={() => getHistory({ isFirst: true, preserveWindow: true })}>
+              {renderChild}
+            </ScopedConversationList>}
+
+          </div>
+        );
+      }
       const renderNode = (node: SidebarConversationNode) => {
         const item = node.conversation;
         const conversationId = item.conversation_id || "";
         const selected = conversationId === currentSessionId;
-        const childrenExpanded = expandedParentIds.has(conversationId);
         const record = showBatchExport ? (
           <Checkbox
             className="export-checkbox-item"
@@ -1255,30 +1333,7 @@ const RecordList = forwardRef<RecordListImperativeProps, IRecordList>(
             disabled={showBatchExport || Boolean(renamingId) || (isHistoryLoading && !activeDragId) || Boolean(keyword || pinningConversationId || reorderingConversationId || item.organizing_run_id) || Boolean(node.isPlaceholderParent)}
           >
             <Col span={24} draggable={item.group_kind !== "project" && renamingId !== conversationId && !showBatchExport && !keyword && !item.organizing_run_id && !isChildConversation(item) && !node.isPlaceholderParent} onDragStart={(e: React.DragEvent<HTMLElement>) => startConversationDrag(e, conversationId, item.group_id, Boolean(item.is_task_conv))}>{record}</Col>
-            {childrenExpanded && node.children.length > 0 ? (
-              <Col span={24}>
-                <div
-                  id={`record-children-${conversationId}`}
-                  className="record-children"
-                  role="group"
-                  aria-label={t("chat.childConversationsLabel", {
-                    parent: item.display_name || conversationId,
-                  })}
-                >
-                  {showBatchExport ? node.children.map(child => <Checkbox key={child.conversation_id} className="export-checkbox-item record-child-checkbox" disabled>
-                    {renderItemText({ item: child, selected: child.conversation_id === currentSessionId, isChild: true })}
-                  </Checkbox>) : <ScopedConversationList items={node.children.filter((child): child is SidebarConversation & { conversation_id: string } => Boolean(child.conversation_id))}
-                    scope={`${orderView}:children:${conversationId}`} disabled={Boolean(keyword || renamingId || pinningConversationId || reorderingConversationId || isHistoryLoading)}
-                    isItemDisabled={child => Boolean(child.organizing_run_id)}
-                    onSavingChange={saving => { if (saving) ++historyRequestRef.current; reorderingConversationRef.current = saving; setReorderingConversationId(saving ? conversationId : ""); }}
-                    onCommitted={(_move, result) => setHistoryList(previous => applyConversationOrder(previous, result))}
-                    onRefresh={() => getHistory({ isFirst: true, preserveWindow: true })}>
-                    {child => renderItemText({ item: child, selected: child.conversation_id === currentSessionId, isChild: true })}
-                  </ScopedConversationList>}
-
-                </div>
-              </Col>
-            ) : null}
+            {node.children.length > 0 && expandedParentIds.has(conversationId) && <Col span={24}>{renderChildren(item, node.children)}</Col>}
           </SortableConversationRow>
         );
       };
@@ -1307,6 +1362,8 @@ const RecordList = forwardRef<RecordListImperativeProps, IRecordList>(
 
     const hasGlobalToolbar = compact && !hideHeader && showBatchActions;
     const splitSections = compact && (Boolean(groupSection) || hasGlobalToolbar);
+    const prepareSourceFilter = () => setFilterState(state => state === "closed" ? "preparing" : state);
+    const cancelSourcePreparation = () => setFilterState(state => state === "preparing" ? "closed" : state);
     const toolbarActions = showBatchActions ? (
       <div className="record-toolbar-actions">
         {showBatchExport ? (
@@ -1316,44 +1373,50 @@ const RecordList = forwardRef<RecordListImperativeProps, IRecordList>(
               trigger={["click"]}
               placement="bottomRight"
             >
-              <Button size="small" type="link" className="record-batch-actions-trigger">
+              <Tooltip title={t("common.actions")}><Button size="small" type="link" className="record-batch-actions-trigger">
                 {t("common.actions")}
                 <DownOutlined className="record-batch-actions-caret" />
-              </Button>
+              </Button></Tooltip>
             </Dropdown>
-            <Button size="small" type="text" onClick={exitBatchMode}>
+            <Tooltip title={t("common.cancel")}><Button size="small" type="text" onClick={exitBatchMode}>
               {t("common.cancel")}
-            </Button>
+            </Button></Tooltip>
           </>
         ) : (
           <>
             <Popover
               open={filterPopoverOpen}
-              onOpenChange={setFilterPopoverOpen}
+              onOpenChange={open => setFilterState(open ? "open" : "closed")}
               trigger="click"
               placement="bottomRight"
               content={
-                <div style={{ minWidth: 140 }}>
+                <div style={{ width: 180, maxWidth: "calc(100vw - 48px)" }}>
                   <div style={{ marginBottom: 6, fontWeight: 500, fontSize: 12, color: '#666' }}>{t("chat.filterConversationType")}</div>
-                  <Checkbox.Group
-                    value={conversationFilters.sources ?? visibleSources}
-                    onChange={(vals) => {
-                      const next = vals as string[];
-                      if (next.length === 0) {
-                        message.warning(t("chat.selectAtLeastOneConvType"));
-                        return;
-                      }
-                      selectChatConversationSources(next);
-                    }}
-                    style={{ display: 'flex', flexDirection: 'column', gap: 8 }}
-                  >
-                    {visibleSources.map((source) => (
-                      <Checkbox key={source} value={source}>
-                        {source === "lazymind" ? t("chat.lazyMindConversation")
-                          : externalAgents.find((agent) => agent.id === source)?.display_name ?? source}
-                      </Checkbox>
-                    ))}
-                  </Checkbox.Group>
+                  {visibleSources === null ? (
+                    <div role="status" style={{ display: "flex", alignItems: "center", gap: 8 }}>
+                      <Spin size="small" />{t("chat.loadingConversationSources")}
+                    </div>
+                  ) : (
+                    <Checkbox.Group
+                      value={conversationFilters.sources ?? visibleSources}
+                      onChange={(vals) => {
+                        const next = vals as string[];
+                        if (next.length === 0) {
+                          message.warning(t("chat.selectAtLeastOneConvType"));
+                          return;
+                        }
+                        selectChatConversationSources(next);
+                      }}
+                      style={{ display: 'flex', flexDirection: 'column', gap: 8 }}
+                    >
+                      {visibleSources.map((source) => (
+                        <Checkbox key={source} value={source}>
+                          {source === "lazymind" ? t("chat.lazyMindConversation")
+                            : AGENTS.find(agent => agent.id === source)?.conversationSourceLabel ?? source}
+                        </Checkbox>
+                      ))}
+                    </Checkbox.Group>
+                  )}
                 </div>
               }
             >
@@ -1361,8 +1424,12 @@ const RecordList = forwardRef<RecordListImperativeProps, IRecordList>(
                 size="small"
                 type="text"
                 icon={<FilterOutlined />}
-                title={t("chat.filterConversationType")}
+                onMouseEnter={prepareSourceFilter}
+                onMouseLeave={cancelSourcePreparation}
+                onFocus={prepareSourceFilter}
+                onBlur={cancelSourcePreparation}
                 aria-label={t("chat.filterConversationType")}
+                title={filterPopoverOpen ? undefined : t("chat.filterConversationType")}
                 style={{ padding: '0 4px' }}
               />
             </Popover>
@@ -1371,14 +1438,16 @@ const RecordList = forwardRef<RecordListImperativeProps, IRecordList>(
                 aria-label={t("settingsPage.recovery.viewArchived")}
                 onClick={() => navigate(getRecoveryArchivePath(conversationFilters.filter === "task" ? "task" : "dialog"))} />
             </Tooltip>
-            <Button
-              size="small"
-              type="link"
-              style={{ padding: 0 }}
-              onClick={() => setShowBatchExport(true)}
-            >
-              {t("chat.batch")}
-            </Button>
+            <Tooltip title={t("chat.batch")}>
+              <Button
+                size="small"
+                type="link"
+                style={{ padding: 0 }}
+                onClick={() => setShowBatchExport(true)}
+              >
+                {t("chat.batch")}
+              </Button>
+            </Tooltip>
           </>
         )}
       </div>
@@ -1398,7 +1467,7 @@ const RecordList = forwardRef<RecordListImperativeProps, IRecordList>(
       </div>
     );
 
-    const showOrganizerEntry = compact && !showBatchExport && conversationFilters.filter === "normal";
+    const showOrganizerEntry = compact && !showBatchExport;
     return (
       <DndContext sensors={sensors} collisionDetection={sameSectionCollision} onDragEnd={(event: DragEndEvent) => { setActiveDragId(""); setDropPlacement(null); return handleReorder(event); }}
         onDragStart={(event: DragStartEvent) => setActiveDragId(String(event.active.id))}
@@ -1481,7 +1550,7 @@ const RecordList = forwardRef<RecordListImperativeProps, IRecordList>(
                 <div className="list-title">
                   {compact ? t("chat.conversationGroupRecent") : title || t("chat.chatHistory")}
                 </div>
-                {showOrganizerEntry && <ConversationGroups mode="organizer" onChanged={emitConversationGroupsChanged} />}
+                {showOrganizerEntry && <ConversationGroups key={conversationFilters.filter} isTaskConv={conversationFilters.filter === "task"} mode="organizer" onChanged={emitConversationGroupsChanged} />}
                 {!compact && toolbarActions}
               </div>
             )}

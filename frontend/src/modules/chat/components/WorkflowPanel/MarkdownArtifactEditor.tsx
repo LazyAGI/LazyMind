@@ -1,3 +1,4 @@
+import { useWriterCheckpoint } from './useWriterCheckpoint';
 import { writerOutlineDescription } from './writerOutlineDescription';
 import { WriterImageGroupContext, writerImageGroupPlugin } from './writerImageGroupPlugin';
 import { documentImageGroups, imageGroupMarkdown, stripImageGroupMarkdown } from './writerImageGroups';
@@ -37,6 +38,7 @@ import {
   PictureOutlined,
 } from '@ant-design/icons';
 import { Dropdown, message } from 'antd';
+import MarkdownIt from 'markdown-it';
 import { createPortal } from 'react-dom';
 import '@mdxeditor/editor/style.css';
 import {
@@ -65,6 +67,7 @@ import {
   type MarkdownSelection,
 } from './artifactRewriteSelection';
 import { WorkflowPanelTabActiveContext, SlotEditingContext } from './slotEditingContext';
+import { DocumentActionScope } from './DocumentActions';
 import type {
   RewriteSelectionPreview,
   WriterHeadingNumberingMode,
@@ -78,6 +81,7 @@ import {
 } from '@/modules/knowledge/utils/imageUrl';
 import { WriterHeadingNumberingMenu } from './WriterHeadingNumberingMenu';
 import { writerEmptyHeadingPlugin } from './writerEmptyHeadingPlugin';
+import { writerColorPlugin } from './writerColorPlugin';
 import { writerImageDownloadPlugin } from './writerImageDownloadPlugin';
 import { writerListNumberingPlugin } from './writerListNumberingPlugin';
 import {
@@ -98,6 +102,8 @@ import type { DocumentRenderContext } from '@/api/generated/core-client';
 import { writerLocalCodeEditor, writerLocalSourcePlugin } from './writerLocalSourcePlugin';
 import { WriterCodeDisplayContext, useWriterLocalDisplayHints } from './writerLocalDisplayHints';
 import { WriterDocumentOptions } from './WriterDocumentOptions';
+import { useWriterPageWidth } from './useWriterPageWidth';
+import { useMarkdownSectionDisclosure } from './useMarkdownSectionDisclosure';
 
 /** Idle debounce after the latest edit before a silent draft save. */
 const MARKDOWN_AUTOSAVE_IDLE_MS = 1_000;
@@ -289,12 +295,6 @@ function restoreMarkdownEditorSelection(
   return true;
 }
 
-function backtickRunLength(value: string, start: number): number {
-  let end = start;
-  while (value[end] === '`') end += 1;
-  return end - start;
-}
-
 function isEscaped(value: string, index: number): boolean {
   let backslashes = 0;
   for (let cursor = index - 1; cursor >= 0 && value[cursor] === '\\'; cursor -= 1) {
@@ -303,7 +303,7 @@ function isEscaped(value: string, index: number): boolean {
   return backslashes % 2 === 1;
 }
 
-function mdxMarkupLength(line: string, start: number): number {
+function mdxMarkupLength(line: string, start: number, literalHtml: boolean): number {
   const linkDestination = /\]\([ \t]*$/.exec(line.slice(0, start));
   if (linkDestination && !isEscaped(line, linkDestination.index)) {
     // Angle brackets delimit Markdown destinations; escaping '<' makes it
@@ -314,70 +314,151 @@ function mdxMarkupLength(line: string, start: number): number {
     if (destination) return destination[0].length;
   }
   const markup = line.slice(start).match(
-    /^(?:<!--.*?-->|<\/?[A-Za-z][A-Za-z0-9:._-]*(?=[\s/>])[^<>]*>|<(?:https?:\/\/|mailto:)[^<>\s]+>|<[^<>\s@]+@[^<>\s@]+>)/i,
+    /^(?:<(?:https?:\/\/|mailto:)[^<>\s]+>|<[^<>\s@]+@[^<>\s@]+>)/i,
   );
-  return markup?.[0].length ?? 0;
+  if (markup) return markup[0].length;
+  const tag = line.slice(start).match(/^<(\/?)([A-Za-z][A-Za-z0-9:._-]*)(?=[\s/>])[^<>]*>/);
+  if (tag) {
+    // Only preserve tags handled by this editor's plugins. Bare tag mentions
+    // such as <spring> or <img> are text, not unclosed JSX components.
+    const supportedTag = /^(?:a|u|code|sup|sub)$/.test(tag[2]);
+    const imageTag = tag[2] === 'img' && (tag[1] === '/' || /\ssrc\s*=/.test(tag[0]));
+    return !literalHtml && (supportedTag || imageTag) ? tag[0].length : 0;
+  }
+  return 0;
 }
 
-function escapeMdxPlainTextInLine(line: string): string {
-  let result = '';
-  let inlineCodeFence = 0;
+const markdownCompatibilityParser = new MarkdownIt({ html: false });
 
-  for (let index = 0; index < line.length;) {
-    if (line[index] === '`') {
-      const runLength = backtickRunLength(line, index);
-      if (inlineCodeFence === 0) inlineCodeFence = runLength;
-      else if (inlineCodeFence === runLength) inlineCodeFence = 0;
-      result += line.slice(index, index + runLength);
-      index += runLength;
+// Older PPT prompts used paragraph labels instead of Markdown headings. Project
+// those labels only for display; the editable document keeps the original text.
+function legacyPptPreviewMarkdown(markdown: string): string | undefined {
+  const lines = markdown.split('\n');
+  let changed = false;
+  for (const token of markdownCompatibilityParser.parse(markdown, {})) {
+    if (token.type !== 'paragraph_open' || token.level !== 0 || !token.map) continue;
+    for (let index = token.map[0]; index < token.map[1]; index++) {
+      const match = lines[index].match(/^\s*\*\*(.{1,48}?)\*\*\s*[：:]?\s*(.*)$/)
+        ?? lines[index].match(/^\s*((?:页面|设计风格|风格|布局|页面布局|主标题|标题|内容模块|设计要求|画布与输出|字体|配色|版式|构图|技术说明|问题|方法|我的实现|结果|左[侧栏]|右[侧栏])[^：:\n]{0,24})[：:]\s*(.*)$/);
+      if (!match) continue;
+      lines[index] = `## ${match[1].replace(/[：:]$/, '')}\n\n${match[2]}`;
+      changed = true;
+    }
+  }
+  return changed ? lines.join('\n') : undefined;
+}
+
+function delimitedEnd(source: string, start: number, delimiter: string, limit: number): number {
+  let cursor = start + delimiter.length;
+  while ((cursor = source.indexOf(delimiter[0], cursor)) >= 0 && cursor < limit) {
+    let end = cursor;
+    while (source[end] === delimiter[0]) end++;
+    if (end - cursor === delimiter.length && (delimiter[0] === '`' || !isEscaped(source, cursor))) return end;
+    cursor = end;
+  }
+  return -1;
+}
+
+function normalizeMarkdownForMdxEditor(markdown: string, literalHtml: boolean): string {
+  const sourceWithGroups = writerMarkdownForEditing(markdown);
+  // Image-group metadata belongs to editor state. It is stripped separately
+  // at the MDX import boundary, after the layout plugin has read it.
+  const source = stripImageGroupMarkdown(sourceWithGroups);
+  const imageGroupMetadata = sourceWithGroups.slice(source.length);
+  const lineStarts = [0];
+  for (let index = 0; index < source.length; index++) {
+    if (source[index] === '\n') lineStarts.push(index + 1);
+  }
+  // Markdown's block parser recognizes quoted/list fences and indented code.
+  // Protect those exact source spans before interpreting comments or MDX syntax.
+  const tokens = markdownCompatibilityParser.parse(source, {}) as Array<{ type: string; content: string; map?: [number, number] }>;
+  const codeRanges = tokens.flatMap(token => {
+    if (!token.map || !['fence', 'code_block'].includes(token.type)) return [];
+    const start = lineStarts[token.map[0]], end = lineStarts[token.map[1]] ?? source.length;
+    let value = source.slice(start, end);
+    if (token.type === 'code_block') {
+      // MDX disables indented code. Use an equivalent fenced representation;
+      // preserveMarkdownSource restores the user's indentation at save time.
+      const content = token.content.replace(/\n$/, '');
+      const firstLine = source.slice(start, lineStarts[token.map[0] + 1] ?? end);
+      const prefix = firstLine.slice(0, Math.max(0, firstLine.indexOf(content.split('\n')[0])))
+        .replace(/(?: {4}|\t)$/, '');
+      const continuation = prefix.replace(/(?:[-+*]|\d+[.)])\s/g, marker => ' '.repeat(marker.length));
+      const fence = '`'.repeat(Math.max(3, ...Array.from(content.matchAll(/`+/g), match => match[0].length + 1)));
+      value = `${prefix}${fence}\n${content.split('\n').map(line => continuation + line).join('\n')}\n${continuation}${fence}\n`;
+    }
+    return [{ start, end, value }];
+  });
+  const openTags: Array<{ name: string; offset: number }> = [];
+  const literalTags: number[] = [];
+  let codeIndex = 0;
+  let result = '';
+  for (let index = 0; index < source.length;) {
+    while (codeRanges[codeIndex]?.end <= index) codeIndex++;
+    const code = codeRanges[codeIndex];
+    if (code && index === code.start) {
+      result += code.value;
+      index = code.end;
       continue;
     }
-
-    if (inlineCodeFence === 0 && line[index] === '<' && !isEscaped(line, index)) {
-      const markupLength = mdxMarkupLength(line, index);
+    const escaped = isEscaped(source, index);
+    if (!escaped && source.startsWith('<!--', index)) {
+      const end = source.indexOf('-->', index + 4);
+      index = end < 0 ? source.length : end + 3;
+      continue;
+    }
+    if (!escaped && (source[index] === '`' || source[index] === '$')) {
+      const delimiter = source.slice(index).match(source[index] === '`' ? /^`+/ : /^\$+/)![0];
+      // Inline spans can cross soft line breaks, but not paragraph boundaries.
+      const paragraphEnd = source.slice(index).search(/\n[ \t>]*\n/);
+      const blockMath = delimiter[0] === '$' && delimiter.length > 1;
+      const limit = blockMath ? source.length : Math.min(code?.start ?? source.length,
+        paragraphEnd < 0 ? source.length : index + paragraphEnd);
+      const end = delimitedEnd(source, index, delimiter, limit);
+      if (end >= 0) {
+        const span = source.slice(index, end);
+        // CommonMark renders soft breaks inside code spans as spaces. Folding
+        // them also prevents MDX from treating a following '<' as a flow tag.
+        result += delimiter[0] === '`' ? span.replace(/\r?\n/g, ' ') : span;
+        index = end;
+        continue;
+      }
+      // An unmatched delimiter is ordinary text, so subsequent JSON and tags
+      // still need normalization. Never discard the rest of an unfinished span.
+      result += delimiter;
+      index += delimiter.length;
+      continue;
+    }
+    if (!escaped && source[index] === '<') {
+      const markupLength = mdxMarkupLength(source, index, literalHtml);
       if (markupLength > 0) {
-        result += line.slice(index, index + markupLength);
+        const markup = source.slice(index, index + markupLength);
+        const tag = markup.match(/^<(\/?)(a|u|code|sup|sub)(?=[\s/>])/);
+        if (tag && !/\/>$/.test(markup)) {
+          const offset = result.length;
+          if (!tag[1]) openTags.push({ name: tag[2], offset });
+          else {
+            const opening = openTags.findLastIndex(item => item.name === tag[2]);
+            if (opening < 0) literalTags.push(offset);
+            else {
+              literalTags.push(...openTags.splice(opening + 1).map(item => item.offset));
+              openTags.pop();
+            }
+          }
+        }
+        result += markup;
         index += markupLength;
         continue;
       }
       result += '\\';
     }
-    if (
-      (line[index] === '{' || line[index] === '}')
-      && inlineCodeFence === 0
-      && !isEscaped(line, index)
-    ) {
-      // Workflow artifacts can contain inline JSON such as
-      // `配图：{"reference_image_index": 0}`. MDX otherwise parses the braces
-      // as a JavaScript expression and replaces the whole document with an
-      // empty editor when that expression is invalid.
-      result += '\\';
-    }
-    result += line[index];
-    index += 1;
+    // Formula/code spans above keep their braces; prose JSON is literal text.
+    if (!escaped && (source[index] === '{' || source[index] === '}')) result += '\\';
+    result += source[index++];
   }
-  return result;
-}
-
-function normalizeMarkdownForMdxEditor(markdown: string): string {
-  let fenceCharacter = '';
-  let fenceLength = 0;
-
-  return writerMarkdownForEditing(markdown).split('\n').map((line) => {
-    const fence = line.match(/^\s*(`{3,}|~{3,})/);
-    if (fence) {
-      const marker = fence[1];
-      if (!fenceCharacter) {
-        fenceCharacter = marker[0];
-        fenceLength = marker.length;
-      } else if (marker[0] === fenceCharacter && marker.length >= fenceLength) {
-        fenceCharacter = '';
-        fenceLength = 0;
-      }
-      return line;
-    }
-    return fenceCharacter ? line : escapeMdxPlainTextInLine(line);
-  }).join('\n');
+  // Only unmatched tags become text. Complete formatting and anchors stay intact.
+  const unmatched = new Set([...literalTags, ...openTags.map(item => item.offset)]);
+  return result.replace(/</g, (tag, offset: number) => unmatched.has(offset) ? `\\${tag}` : tag) + imageGroupMetadata;
 }
 
 const MARKDOWN_CODE_LANGUAGES = {
@@ -427,9 +508,15 @@ export type MarkdownSaveMode = 'draft' | 'checkpoint';
 
 interface MarkdownArtifactEditorProps {
   savePaused?: boolean;
+  pageManaged?: boolean;
   toolbarActions?: ReactNode;
   markdown: string;
+  /** Prompts keep HTML examples literal and do not acquire document navigation metadata. */
+  contentKind?: 'document' | 'prompt';
   resolveImageUrl?: MarkdownImageResolver;
+  disableImageSettingsButton?: boolean;
+  writerCheckpoints?: boolean;
+  initialWorkingDraft?: boolean;
   onDownloadImage?: (source: string) => Promise<void>;
   numbering?: WriterNumberingState;
   numberingDocument?: string;
@@ -449,7 +536,7 @@ interface MarkdownArtifactEditorProps {
   onRefresh?: () => void;
   onDownload?: () => void;
   /** Reports the current draft so the write-back action can compare it with its Feishu baseline. */
-  onContentChange?: (markdown: string) => void;
+  onContentChange?: (markdown: string, dirty?: boolean) => void;
   /** Chat-only action that sends the current selection to the composer as a citation. */
   onCiteSelection?: (text: string) => void;
   /** Chat-only action that opens the source represented by an inline citation. */
@@ -502,19 +589,34 @@ function isMarkdownToolbarDropdownOpen(): boolean {
   );
 }
 
-export function MarkdownArtifactEditor({
+export function MarkdownArtifactEditor(props: MarkdownArtifactEditorProps) {
+  const { t } = useTranslation();
+  const { inlineDocumentActions } = useContext(SlotEditingContext);
+  const editor = <MarkdownArtifactEditorContent {...props} />;
+  if (inlineDocumentActions) return editor;
+  return <DocumentActionScope inline label={t(props.contentKind === 'prompt' ? 'chat.slots.pptDesignDocument' : 'chat.writerMarkdown.documentRegion')}>
+    {editor}
+  </DocumentActionScope>;
+}
+
+function MarkdownArtifactEditorContent({
   savePaused = false,
+  pageManaged = false,
   toolbarActions,
   markdown,
+  contentKind = 'document',
   renderContext,
   resolveImageUrl,
   onDownloadImage,
+  disableImageSettingsButton,
+  writerCheckpoints = false,
+  initialWorkingDraft = false,
   numbering,
   numberingDocument,
   sourceRevision,
   maxHeight,
   presentation = 'workflow',
-  readOnly = false,
+  readOnly: permissionReadOnly = false,
   editingKey,
   onSave,
   onRefresh,
@@ -533,23 +635,34 @@ export function MarkdownArtifactEditor({
 }: MarkdownArtifactEditorProps) {
   const { t } = useTranslation();
   const tabActive = useContext(WorkflowPanelTabActiveContext);
-  const { setEditing, registerFlush, registerFooterAction, registerSnapshot } = useContext(SlotEditingContext);
+  const { setEditing, registerFlush, registerFooterAction, registerSnapshot, onBrowse } = useContext(SlotEditingContext);
   const chatPresentation = presentation === 'chat';
+  const literalHtml = contentKind === 'prompt';
+  const [editing, setDocumentEditing] = useState(false);
+  const [exiting, setExiting] = useState(false);
+  const readOnly = permissionReadOnly || !editing;
   const [editorMode, setEditorMode] = useState<'rich' | 'source'>('rich');
-  const [baseMarkdown, setBaseMarkdown] = useState(() => normalizeMarkdownForMdxEditor(markdown));
-  const [draftMarkdown, setDraftMarkdown] = useState(() => normalizeMarkdownForMdxEditor(markdown));
+  const [baseMarkdown, setBaseMarkdown] = useState(() => normalizeMarkdownForMdxEditor(markdown, literalHtml));
+  const [draftMarkdown, setDraftMarkdown] = useState(() => normalizeMarkdownForMdxEditor(markdown, literalHtml));
   const [anchorSourceMarkdown, setAnchorSourceMarkdown] = useState(markdown);
+  const legacyPreview = useMemo(() => readOnly && literalHtml
+    && !anchorSourceMarkdown.trimStart().startsWith('<!-- ppt-page-prompt:v1 -->')
+    ? legacyPptPreviewMarkdown(draftMarkdown) : undefined, [readOnly, literalHtml, anchorSourceMarkdown, draftMarkdown]);
+  const showingLegacyPreview = legacyPreview !== undefined;
   const [baseRevision, setBaseRevision] = useState(sourceRevision);
   const [saving, setSaving] = useState(false);
   const [saveError, setSaveError] = useState<string>();
   const [renderErrorSource, setRenderErrorSource] = useState<string>();
   const [conflict, setConflict] = useState(false);
   const [outlineOpen, setOutlineOpen] = useState(false);
-  const [pageWidth, setPageWidth] = useState<'default' | 'wide' | 'reading'>('default');
+  const [pageWidth, setPageWidth] = useWriterPageWidth();
   const [selection, setSelection] = useState<MarkdownSelection | null>(null);
   const [selectionToolbar, setSelectionToolbar] = useState<FloatingToolbarAnchor | null>(null);
   const [emptyHeadingLevel, setEmptyHeadingLevel] = useState<string | null>(null);
   const [numberingControlHost, setNumberingControlHost] = useState<HTMLElement | null>(null);
+  const revealMarkdownSection = useMarkdownSectionDisclosure(
+    numberingControlHost, readOnly && editorMode === 'rich' && renderErrorSource === undefined, editingKey,
+  );
   const [numberingControls, setNumberingControls] = useState<Array<{
     anchorId: string;
     top: number;
@@ -586,11 +699,12 @@ export function MarkdownArtifactEditor({
   const autoSaveTimerRef = useRef<number | undefined>(undefined);
   const viewRestoreFrameRef = useRef<number | undefined>(undefined);
   const draftMarkdownRef = useRef(draftMarkdown);
-  const serializedBaselineRef = useRef<string | undefined>(normalizeMarkdownForMdxEditor(markdown).trim());
+  const serializedBaselineRef = useRef<string | undefined>(normalizeMarkdownForMdxEditor(markdown, literalHtml).trim());
   const sourceEditedRef = useRef(false);
   const richSourceRef = useRef<string>();
   const copySnapshotRef = useRef(markdown);
   const dirtyRef = useRef(false);
+  const workingDraft = useRef(initialWorkingDraft);
   const savingRef = useRef(false);
   const savingDraftRef = useRef<string>();
   const conflictRef = useRef(false);
@@ -601,6 +715,11 @@ export function MarkdownArtifactEditor({
     [sourceReferences],
   );
   const sourceReferencePopoverId = useId();
+
+  useEffect(() => {
+    setDocumentEditing(false);
+    setEditorMode('rich');
+  }, [editingKey, permissionReadOnly]);
 
   // Lexical can hold a real empty paragraph even though Markdown cannot
   // persist one. Only persistable document changes participate in autosave;
@@ -645,12 +764,11 @@ export function MarkdownArtifactEditor({
   conflictRef.current = conflict;
 
   useEffect(() => {
-    onContentChange?.(
-      dirty
-        ? writerMarkdownForSave(materializedDraftMarkdown)
-        : anchorSourceMarkdown,
-    );
-  }, [anchorSourceMarkdown, dirty, materializedDraftMarkdown, onContentChange]);
+    if (!onContentChange) return;
+    const content = dirty ? writerMarkdownForSave(materializedDraftMarkdown) : anchorSourceMarkdown;
+    if (pageManaged) onContentChange(content, dirty);
+    else onContentChange(content);
+  }, [anchorSourceMarkdown, dirty, materializedDraftMarkdown, onContentChange, pageManaged]);
 
   useLayoutEffect(() => {
     const root = rootRef.current;
@@ -803,6 +921,8 @@ export function MarkdownArtifactEditor({
   ]);
 
   const replaceMarkdownSilently = useCallback((nextMarkdown: string, establishBaseline = false) => {
+    // The read-only projection is keyed by its contents and refreshes on render.
+    if (showingLegacyPreview) return;
     const root = rootRef.current;
     const editor = editorRef.current;
     const surface = root?.querySelector<HTMLElement>('.writer-markdown-editor__surface');
@@ -841,8 +961,8 @@ export function MarkdownArtifactEditor({
     // Lexical commits this import in its queued update before the next browser
     // input event. Capture the export then, including muted normalization.
     if (establishBaseline) queueMicrotask(() => {
-      if (rootRef.current === root && editorRef.current && draftMarkdownRef.current === nextMarkdown) {
-        serializedBaselineRef.current = imageGroupMarkdown(editorRef.current.getMarkdown(), documentImageGroups(nextMarkdown));
+      if (rootRef.current === root && editorRef.current === editor && draftMarkdownRef.current === nextMarkdown) {
+        serializedBaselineRef.current = imageGroupMarkdown(editor.getMarkdown(), documentImageGroups(nextMarkdown));
       }
     });
     restoreView();
@@ -853,7 +973,7 @@ export function MarkdownArtifactEditor({
       viewRestoreFrameRef.current = undefined;
       restoreView();
     });
-  }, []);
+  }, [showingLegacyPreview]);
 
   useEffect(() => () => {
     if (viewRestoreFrameRef.current !== undefined) {
@@ -1161,7 +1281,7 @@ export function MarkdownArtifactEditor({
       return;
     }
 
-    const normalizedMarkdown = normalizeMarkdownForMdxEditor(markdown);
+    const normalizedMarkdown = normalizeMarkdownForMdxEditor(markdown, literalHtml);
     richSourceRef.current = undefined;
     sourceEditedRef.current = false;
     serializedBaselineRef.current = normalizedMarkdown.trim();
@@ -1177,7 +1297,7 @@ export function MarkdownArtifactEditor({
     setRenderErrorSource(undefined);
     setConflict(false);
     setPendingSource(undefined);
-  }, [dirty, markdown, replaceMarkdownSilently, sourceRevision]);
+  }, [dirty, literalHtml, markdown, replaceMarkdownSilently, sourceRevision]);
 
   const persistMarkdown = useCallback(async (
     nextDraft: string,
@@ -1185,7 +1305,7 @@ export function MarkdownArtifactEditor({
     mode: MarkdownSaveMode = 'draft',
     numberingUpdate?: WriterNumberingUpdate,
   ): Promise<boolean> => {
-    if (savingRef.current || readOnly || savePaused) return false;
+    if (savingRef.current || permissionReadOnly || savePaused) return false;
     savingRef.current = true;
     savingDraftRef.current = nextDraft;
     setSaving(true);
@@ -1204,20 +1324,23 @@ export function MarkdownArtifactEditor({
         ? sourceBeforeSave.markdown
         : serializedBaselineRef.current === undefined || sourceEditedRef.current ? nextDraft :
           preserveMarkdownSource(richSourceRef.current ?? sourceBeforeSave.markdown, serializedBaselineRef.current, nextDraft);
-      const savedMarkdown = writerMarkdownForSave(numberingOnly ? sourceDraft :
-        protectWriterMarkdownAnchors(numberingDocument ?? sourceBeforeSave.markdown, sourceDraft, true, true));
+      const savedMarkdown = writerCheckpoints && !dirtyRef.current && mode === 'checkpoint' && !numberingUpdate
+        ? sourceBeforeSave.markdown : writerMarkdownForSave(numberingOnly ? sourceDraft :
+        protectWriterMarkdownAnchors(numberingDocument ?? sourceBeforeSave.markdown, sourceDraft, !literalHtml, true));
       const result = await onSave(savedMarkdown, revisionBeforeSave, mode, numberingUpdate);
+      workingDraft.current = writerCheckpoints && mode === 'draft';
       const savedRevision = typeof result === 'number'
         ? result
         : result?.revision ?? revisionBeforeSave;
       const persistedMarkdown = typeof result === 'object'
         ? result.markdown
         : savedMarkdown;
-      const backendMarkdown = normalizeMarkdownForMdxEditor(persistedMarkdown);
+      const backendMarkdown = normalizeMarkdownForMdxEditor(persistedMarkdown, literalHtml);
       // An unchanged save receipt confirms the current editor state. Reimporting
       // its source can discard transient empty paragraphs and move the caret.
       const acceptedDraft = persistedMarkdown === savedMarkdown ? nextDraft : backendMarkdown;
       const hasNewerDraft = draftMarkdownRef.current !== nextDraft;
+      dirtyRef.current = hasNewerDraft;
       setBaseMarkdown(acceptedDraft);
       // Newer edits may have established a different source snapshot while
       // this request was pending. Preserve that editing baseline.
@@ -1236,7 +1359,7 @@ export function MarkdownArtifactEditor({
       setBaseRevision(savedRevision);
       setAnchorSourceMarkdown(persistedMarkdown);
       setRenderErrorSource(undefined);
-      staleSourceEchoRef.current = sourceBeforeSave;
+      staleSourceEchoRef.current = { markdown, revision: sourceRevision };
       latestSourceRef.current = {
         markdown: persistedMarkdown,
         revision: savedRevision,
@@ -1263,12 +1386,12 @@ export function MarkdownArtifactEditor({
       savingRef.current = false;
       setSaving(false);
     }
-  }, [onSave, readOnly, savePaused, replaceMarkdownSilently, numberingDocument, t]);
+  }, [literalHtml, markdown, sourceRevision, onSave, permissionReadOnly, savePaused, replaceMarkdownSilently, numberingDocument, t, writerCheckpoints]);
 
   const saveChanges = useCallback(async (mode: MarkdownSaveMode = 'draft'): Promise<boolean> => {
-    if (!dirty || savingRef.current || readOnly) return false;
+    if (!dirty || savingRef.current || permissionReadOnly) return false;
     return persistMarkdown(draftMarkdown, baseRevision, mode);
-  }, [baseRevision, dirty, draftMarkdown, persistMarkdown, readOnly]);
+  }, [baseRevision, dirty, draftMarkdown, persistMarkdown, permissionReadOnly]);
 
   saveChangesRef.current = saveChanges;
 
@@ -1309,7 +1432,7 @@ export function MarkdownArtifactEditor({
       window.clearTimeout(autoSaveTimerRef.current);
       autoSaveTimerRef.current = undefined;
     }
-    if (!dirty || readOnly || savePaused || saving || saveError || conflict) return undefined;
+    if (pageManaged || !dirty || readOnly || savePaused || saving || saveError || conflict) return undefined;
 
     autoSaveTimerRef.current = window.setTimeout(() => {
       autoSaveTimerRef.current = undefined;
@@ -1322,11 +1445,11 @@ export function MarkdownArtifactEditor({
         autoSaveTimerRef.current = undefined;
       }
     };
-  }, [conflict, dirty, draftMarkdown, readOnly, savePaused, saveError, saving]);
+  }, [pageManaged, conflict, dirty, draftMarkdown, readOnly, savePaused, saveError, saving]);
 
   const useRemoteVersion = () => {
     if (!pendingSource || savingRef.current) return;
-    const nextMarkdown = normalizeMarkdownForMdxEditor(pendingSource.markdown);
+    const nextMarkdown = normalizeMarkdownForMdxEditor(pendingSource.markdown, literalHtml);
     richSourceRef.current = undefined;
     sourceEditedRef.current = false;
     serializedBaselineRef.current = nextMarkdown.trim();
@@ -1373,20 +1496,46 @@ export function MarkdownArtifactEditor({
     return registerSnapshot(editingKey, () => copySnapshotRef.current);
   }, [editingKey, registerSnapshot]);
 
-  useEffect(() => {
-    if (!editingKey) return undefined;
-    return registerFlush(editingKey, async () => {
-      if (readOnly) return true;
-      while (savingRef.current) {
-        await new Promise<void>((resolve) => {
-          window.setTimeout(resolve, 40);
-        });
+  const flushMarkdown = useCallback(async () => {
+    if (permissionReadOnly) return true;
+    while (savingRef.current) await new Promise<void>(resolve => window.setTimeout(resolve, 40));
+    if (conflictRef.current) return false;
+    if (dirtyRef.current) return saveChangesRef.current('checkpoint');
+    if (!workingDraft.current) return true;
+    return persistMarkdown(draftMarkdownRef.current, latestSourceRef.current.revision, 'checkpoint');
+  }, [persistMarkdown, permissionReadOnly]);
+  const flushRef = useRef(flushMarkdown);
+  flushRef.current = flushMarkdown;
+  useEffect(() => editingKey ? registerFlush(editingKey, () => flushRef.current()) : undefined, [editingKey, registerFlush]);
+  useWriterCheckpoint(writerCheckpoints && !permissionReadOnly, draftMarkdown, dirty || initialWorkingDraft && workingDraft.current, rootRef, flushMarkdown);
+
+  const toggleEditingRef = useRef<() => Promise<void>>();
+  toggleEditingRef.current = async () => {
+    if (editing) {
+      setExiting(true);
+      try {
+        if (!await flushMarkdown() || dirtyRef.current) return;
+      } finally {
+        setExiting(false);
       }
-      if (!dirtyRef.current) return true;
-      if (conflictRef.current) return false;
-      return saveChangesRef.current('checkpoint');
+    } else {
+      onBrowse?.();
+    }
+    dismissSelectionToolbar();
+    setEditorMode('rich');
+    setDocumentEditing(!editing);
+  };
+
+  const editLabel = t(editing ? 'chat.writerMarkdown.exitEditing' : 'chat.slots.editText');
+  const editDisabled = exiting || rewriteDialogOpen || Boolean(rewritePreview);
+  useEffect(() => {
+    if (permissionReadOnly) return;
+    return registerFooterAction(`markdown-edit:${outlineId}`, {
+      label: editLabel,
+      disabled: editDisabled,
+      onClick: () => { void toggleEditingRef.current?.(); },
     });
-  }, [editingKey, readOnly, registerFlush]);
+  }, [permissionReadOnly, registerFooterAction, outlineId, editLabel, editDisabled]);
 
   useEffect(() => {
     if (!editingKey || !onDownload || !tabActive) return undefined;
@@ -1427,9 +1576,12 @@ export function MarkdownArtifactEditor({
     });
     sourceEditedRef.current = true;
     richSourceRef.current = merged;
-    replaceMarkdownSilently(normalizeMarkdownForMdxEditor(merged), true);
-    draftMarkdownRef.current = normalizeMarkdownForMdxEditor(merged);
-    setDraftMarkdown(draftMarkdownRef.current);
+    const nextDraft = normalizeMarkdownForMdxEditor(merged, literalHtml);
+    replaceMarkdownSilently(nextDraft, true);
+    draftMarkdownRef.current = nextDraft;
+    // The checkpoint starts before React renders the accepted edits.
+    dirtyRef.current = nextDraft !== anchorSourceMarkdown;
+    setDraftMarkdown(nextDraft);
     // The existing save path retains typing that happens while this request runs.
     void persistMarkdown(draftMarkdownRef.current, latestSourceRef.current.revision, 'checkpoint');
   };
@@ -1565,7 +1717,7 @@ export function MarkdownArtifactEditor({
       || conflictRef.current
       || readOnly
     ) return;
-    const currentMarkdown = imageGroupMarkdown(normalizeMarkdownForMdxEditor(editor.getMarkdown()), documentImageGroups(draftMarkdownRef.current));
+    const currentMarkdown = imageGroupMarkdown(normalizeMarkdownForMdxEditor(editor.getMarkdown(), literalHtml), documentImageGroups(draftMarkdownRef.current));
     const paragraphText = referenceSelection.paragraph?.textContent ?? '';
     const nextDraft = applyWriterMarkdownInternalReference(
       currentMarkdown,
@@ -1590,7 +1742,7 @@ export function MarkdownArtifactEditor({
       || conflictRef.current
       || readOnly
     ) return;
-    const currentMarkdown = imageGroupMarkdown(normalizeMarkdownForMdxEditor(editor.getMarkdown()), documentImageGroups(draftMarkdownRef.current));
+    const currentMarkdown = imageGroupMarkdown(normalizeMarkdownForMdxEditor(editor.getMarkdown(), literalHtml), documentImageGroups(draftMarkdownRef.current));
     const nextDraft = removeWriterMarkdownInternalReference(
       currentMarkdown,
       referenceSelection.paragraph?.textContent ?? '',
@@ -1607,23 +1759,27 @@ export function MarkdownArtifactEditor({
       '.writer-markdown-editor__surface',
     );
     if (!surface || !target) return;
-    const artifactBody = surface.closest<HTMLElement>('.workflow-slot__artifact-body');
-    const scrollContainer = [surface, artifactBody].find(
-      (element): element is HTMLElement => Boolean(
-        element && element.scrollHeight > element.clientHeight + 1,
-      ),
-    ) ?? surface;
+    revealMarkdownSection.current?.(target);
+    // Workflow flow layouts delegate scrolling to the tab or composite grid;
+    // dedicated document workspaces keep it inside the editor.
+    let scrollContainer: HTMLElement | null = surface;
+    while (scrollContainer) {
+      if (/^(auto|scroll)$/.test(getComputedStyle(scrollContainer).overflowY)
+        && scrollContainer.scrollHeight > scrollContainer.clientHeight + 1) break;
+      scrollContainer = scrollContainer.parentElement;
+    }
+    if (!scrollContainer) return;
     const containerRect = scrollContainer.getBoundingClientRect();
     const targetRect = target.getBoundingClientRect();
     const reduceMotion = globalThis.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
     scrollContainer.scrollTo({
       top: Math.max(
         0,
-        scrollContainer.scrollTop + targetRect.top - containerRect.top - 8,
+        scrollContainer.scrollTop + targetRect.top - containerRect.top - scrollContainer.clientTop - 8,
       ),
       behavior: reduceMotion ? 'auto' : 'smooth',
     });
-  }, []);
+  }, [revealMarkdownSection]);
 
   const navigateToOutlineItem = useCallback((anchorId: string) => {
     const target = Array.from(
@@ -1671,7 +1827,7 @@ export function MarkdownArtifactEditor({
     } as CSSProperties
     : undefined;
   const editorStyle: CSSProperties | undefined = selectionToolbarStyle || maxHeight !== undefined
-    ? { ...selectionToolbarStyle, ...(maxHeight !== undefined ? { maxHeight } : {}) }
+    ? { ...selectionToolbarStyle, ...(maxHeight !== undefined ? { '--writer-markdown-max-height': `${maxHeight}px` } : {}) } as CSSProperties
     : undefined;
 
   let sourcePreview: string | undefined;
@@ -1777,7 +1933,7 @@ export function MarkdownArtifactEditor({
         }
         const link = internalWriterReferenceLink(event.target);
         const heading = target?.closest<HTMLElement>('h1, h2, h3, h4, h5, h6');
-        if (heading && /^h[2-6]$/i.test(heading.tagName)) {
+        if (!readOnly && heading && /^h[2-6]$/i.test(heading.tagName)) {
           const rawAnchorId = heading.dataset.writerSystemAnchor === 'true'
             ? heading.id
             : heading.id || heading.dataset.writerSystemAnchor || '';
@@ -2071,7 +2227,7 @@ export function MarkdownArtifactEditor({
                 <MenuUnfoldOutlined aria-hidden />
               </button>
             )}
-            <span role='status' aria-live='polite'>{readOnly ? t('chat.writerMarkdown.readOnly') : saveError ? t('chat.writerMarkdown.saveFailed') : savePaused && dirty ? t('chat.writerLocal.publishingPendingSave') : saving ? t(draftMarkdown !== savingDraftRef.current ? 'chat.writerIR.savingWithEdits' : 'chat.writerIR.saving') : t(dirty ? 'chat.writerLocal.pendingSave' : 'chat.writerMarkdown.saved')}</span>
+            <span role='status' aria-live='polite'>{permissionReadOnly ? t('chat.writerMarkdown.readOnly') : saveError ? t('chat.writerMarkdown.saveFailed') : savePaused && dirty ? t('chat.writerLocal.publishingPendingSave') : saving ? t(draftMarkdown !== savingDraftRef.current ? 'chat.writerIR.savingWithEdits' : 'chat.writerIR.saving') : dirty ? t('chat.writerLocal.pendingSave') : editing ? t('chat.writerMarkdown.saved') : null}</span>
             {toolbarActions}
             <WriterDocumentOptions width={pageWidth} onWidth={setPageWidth} sourceMode={editorMode === 'source'}
               onSourceMode={() => setEditorMode(editorMode === 'rich' ? 'source' : 'rich')} />
@@ -2096,18 +2252,20 @@ export function MarkdownArtifactEditor({
             groups: documentImageGroups(draftMarkdown),
             onChange: groups => handleMarkdownChange(editorRef.current!.getMarkdown(), false, groups),
           }}><MDXEditor
+            key={legacyPreview}
             ref={editorRef}
             className='writer-markdown-editor__surface'
             contentEditableClassName='writer-markdown-editor__content'
-            markdown={stripImageGroupMarkdown(normalizeMarkdownForMdxEditor(draftMarkdown))}
+            markdown={stripImageGroupMarkdown(normalizeMarkdownForMdxEditor(legacyPreview ?? draftMarkdown, literalHtml))}
             translation={editorTranslation}
             readOnly={readOnly}
-            onChange={handleMarkdownChange}
+            onChange={showingLegacyPreview ? undefined : handleMarkdownChange}
             suppressHtmlProcessing
             onError={({ source }: { source: string }) => { setRenderErrorSource(source); }}
             plugins={[
               headingsPlugin(),
               writerEmptyHeadingPlugin(),
+              writerColorPlugin(),
               writerLocalSourcePlugin(),
               listsPlugin(),
               writerListNumberingPlugin(),
@@ -2130,6 +2288,7 @@ export function MarkdownArtifactEditor({
                 }],
               }),
               imagePlugin({
+                disableImageSettingsButton,
                 imagePreviewHandler: resolveImageUrl ?? resolveMarkdownImageUrlAsync,
               }),
               writerImageDownloadPlugin({ onDownload: onDownloadImage }),

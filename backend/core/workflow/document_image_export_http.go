@@ -72,7 +72,8 @@ func CreateDocumentImageExportHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	var body DocumentImageExportRequest
 	if decodeDocumentJSON(http.MaxBytesReader(w, r.Body, documentActionMaxBytes), &body) != nil || body.BaseRevision == nil || *body.BaseRevision < 1 ||
-		(body.BaseDraftVersion != nil && *body.BaseDraftVersion < 1) || len(body.Document) == 0 || len(body.ImageReference) > 16384 {
+		(body.BaseDraftVersion != nil && *body.BaseDraftVersion < 1) || len(body.Document) == 0 || len(body.ImageReference) > 16384 ||
+		(body.PaperPackage && body.ImageReference != "") {
 		replyImageExportError(w, "IMAGE_EXPORT_INVALID", 400)
 		return
 	}
@@ -91,19 +92,33 @@ func CreateDocumentImageExportHTTP(w http.ResponseWriter, r *http.Request) {
 		replyImageExportError(w, "IMAGE_EXPORT_INVALID", 400)
 		return
 	}
+	if body.PaperPackage {
+		if target.session.WorkflowID != "paper-writing" || paperPackagePoolSlot(target.artifact.SlotID) == "" || target.content.Representation != "markdown" {
+			replyImageExportError(w, "IMAGE_EXPORT_INVALID", 422)
+			return
+		}
+		var markdown string
+		if json.Unmarshal(body.Document, &markdown) != nil || strings.TrimSpace(markdown) == "" {
+			replyImageExportError(w, "IMAGE_EXPORT_INVALID", 422)
+			return
+		}
+	}
 	refs, title, err := documentImageReferences(json.RawMessage(body.Document))
 	if err != nil {
 		replyImageExportError(w, "IMAGE_EXPORT_INVALID", 422)
 		return
 	}
-	if len(refs) == 0 {
+	if len(refs) == 0 && !body.PaperPackage {
 		replyImageExportError(w, "IMAGE_EXPORT_EMPTY", 422)
 		return
 	}
-	images, err := documentImageSources(r.Context(), target, refs)
-	if err != nil {
-		replyImageExportError(w, "IMAGE_EXPORT_FAILED", 500)
-		return
+	var images []imageExportSource
+	if len(refs) > 0 {
+		images, err = documentImageSources(r.Context(), target, refs)
+		if err != nil {
+			replyImageExportError(w, "IMAGE_EXPORT_FAILED", 500)
+			return
+		}
 	}
 	if body.ImageReference != "" {
 		selected := []imageExportSource{}
@@ -131,11 +146,29 @@ func CreateDocumentImageExportHTTP(w http.ResponseWriter, r *http.Request) {
 	if title == "" {
 		title = "document"
 	}
-	payload := imageExportPayload{SessionID: target.session.ID, ArtifactID: id, SourceHash: imageExportHash(body.Document), Title: title, Single: body.ImageReference != "", Images: images}
+	payload := imageExportPayload{SessionID: target.session.ID, ArtifactID: id, SourceHash: imageExportHash(body.Document), Title: title,
+		Single: body.ImageReference != "", Images: images, PaperPackage: body.PaperPackage}
 	identity, _ := json.Marshal([]any{owner, id, body.BaseRevision, body.BaseDraftVersion, payload})
 	idempotencyKey := imageExportHash(identity)
 	payload.CacheKey = strings.ReplaceAll(uuid.NewString(), "-", "")
 	payload.ExpiresAt = time.Now().UTC().Add(documentImageExportTTL)
+	stagedKey := payload.CacheKey
+	keepSnapshot := false
+	if payload.PaperPackage {
+		// Stage before enqueue so the worker can immediately read the frozen snapshot.
+		// The private export cache expires; the durable job stores only its hash.
+		directory := imageExportDirectory(owner, payload)
+		defer func() {
+			if !keepSnapshot {
+				_ = os.RemoveAll(directory)
+			}
+		}()
+		if initializeImageExportDirectory(directory, payload.ExpiresAt) != nil ||
+			writeImageExportFile(filepath.Join(directory, paperPackageSnapshotFile), body.Document) != nil {
+			replyImageExportError(w, "IMAGE_EXPORT_FAILED", 500)
+			return
+		}
+	}
 	job, err := enqueueDocumentImageExport(r.Context(), target.db, asyncjob.EnqueueRequest{JobType: documentImageJobType, ResourceType: "document_image_export", ResourceID: id,
 		IdempotencyKey: idempotencyKey, Payload: payload, CreateUserID: owner, MaxAttempts: 2})
 	if err != nil {
@@ -146,6 +179,7 @@ func CreateDocumentImageExportHTTP(w http.ResponseWriter, r *http.Request) {
 		replyImageExportError(w, "IMAGE_EXPORT_FAILED", 500)
 		return
 	}
+	keepSnapshot = payload.CacheKey == stagedKey
 	common.ReplyOK(w, imageExportState(job, payload))
 }
 

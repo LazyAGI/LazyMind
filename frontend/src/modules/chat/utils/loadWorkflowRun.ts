@@ -119,7 +119,7 @@ export async function loadWorkflowRun(
 }
 
 /** SSE is only a change bell; the page reloads the same query the panel already understands. */
-export function watchWorkflowRun(sessionId: string, onChange: () => void): () => void {
+export function watchWorkflowRun(sessionId: string, onChange: () => void, onError?: (message: string) => void): () => void {
   let timer: ReturnType<typeof setTimeout> | undefined;
   const ring = () => {
     if (timer) clearTimeout(timer);
@@ -131,6 +131,11 @@ export function watchWorkflowRun(sessionId: string, onChange: () => void): () =>
   const subscription = subscribeWorkflowEventStream(sessionId, 0, ring, ring, {
     additionalEvents: ['control.changed', 'binding.changed', 'delivery.changed', 'review.changed', 'execution.settled', 'artifact.delete'],
     onOpen: ring,
+    onError: message => {
+      if (timer) clearTimeout(timer);
+      timer = undefined;
+      onError?.(message);
+    },
   });
   return () => {
     if (timer) clearTimeout(timer);
@@ -142,7 +147,7 @@ export function workflowSnapshotSteps(sessionId: string, history: WorkflowRuntim
   if (!history) return undefined;
   return Object.entries(history).flatMap(([stepId, attempts]) => stepId === '__end__' ? [] : attempts.map((attempt) => ({
     id: attempt.task_id, session_id: sessionId, step_id: stepId, task_id: attempt.task_id,
-    attempt: attempt.attempt, status: attempt.status, validity: attempt.validity === "stale" ? "stale" as const : "effective" as const,
+    attempt: attempt.attempt, status: attempt.status, terminal_code: attempt.terminal_code, validity: attempt.validity === "stale" ? "stale" as const : "effective" as const,
     created_at: attempt.started_at, updated_at: attempt.updated_at ?? attempt.started_at,
     intent_context: attempt.intent_context,
   })));

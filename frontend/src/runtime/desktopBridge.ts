@@ -1,7 +1,8 @@
 import {
   ASSISTANT_BRIDGE_PLATFORM_MISMATCH,
+  ASSISTANT_BRIDGE_VERSION_MISMATCH,
+  assistantBridgeCompatibilityIssue,
   assistantBridgeJSON,
-  isAssistantBridgePlatformMismatch,
   syncLocalAssistantSession,
   type LocalAssistantSession,
   type LocalAssistantSessionClear,
@@ -10,7 +11,8 @@ import {
 export type DesktopBridgeUnavailableReason =
   | "unavailable"
   | "failed"
-  | typeof ASSISTANT_BRIDGE_PLATFORM_MISMATCH;
+  | typeof ASSISTANT_BRIDGE_PLATFORM_MISMATCH
+  | typeof ASSISTANT_BRIDGE_VERSION_MISMATCH;
 
 export type DesktopBridgeResult =
   | { ok: true }
@@ -101,24 +103,51 @@ export interface DesktopAgentAction {
 
 export interface DesktopAgentConnectionStatus {
   runtime_state?: "waiting" | "connection_required" | "connected" | "unavailable";
+  lazymind_state?: "pending" | "connected" | "authorization_required" | "unavailable";
   mcp_trusted?: boolean;
   mcp_enabled?: boolean;
   mcp_configured: boolean;
+  mcp_ready?: boolean;
   control_ready: boolean;
   presentation_status: string;
   page_status?: string;
 }
 
 export interface DesktopAgentIntegrationStatus {
+  // Client-only: the latest inspection failed; retained fields are historical.
+  inspection_unavailable?: boolean;
   diagnostic_id?: string;
   diagnostic_log?: string;
+  diagnostic_context?: {
+    action: string;
+    stage?: string;
+    current_cli?: string;
+    app_version?: string;
+    environment?: Record<string, string>;
+    configuration?: Array<{ config_path: string; configured_cli?: string; connection_file?: string; reason?: string }>;
+    connector?: {
+      state?: "installed" | "missing" | "invalid";
+      version?: string;
+      loaded?: boolean;
+      loaded_revision?: string;
+      record_path?: string;
+      failure_path?: string;
+      entry_path?: string;
+      presentation_module_path?: string;
+      control_module_path?: string;
+    };
+  };
   enabled?: boolean;
   login?: { state: "running" | "succeeded" | "failed" | "cancelled"; message?: string };
-  issue?: { stage?: string; operation_id?: string; code: "environment_mismatch" | "configuration_unreadable" | "workbuddy_login_required" | "workbuddy_auth_unreadable" | "quit_required" | "disconnect_pending" | "process_inspection_failed" | "control_port_conflict" | "control_window_unavailable" | "launch_failed" | "startup_timeout" | "runtime_unavailable" | "lazymind_auth_required" | "lazymind_unavailable" | "configuration_failed" | "operation_busy" | "operation_cancelled" | "startup_unavailable" | "pairing_required" | "pairing_disabled" | "pairing_account_mismatch" | "pairing_credential_mismatch" | "pairing_invalid" | "pairing_unreadable" | "mcp_trust_required" | "mcp_enable_required" | "unsupported_version" | "dependency_environment" | "operation_failed" | "version_unreadable" | "capability_unavailable" | "host_unavailable" | "startup_unavailable" | "installation_unavailable" | "cdp_unavailable"; path?: string };
+  issue?: { stage?: string; operation_id?: string; code: "environment_mismatch" | "configuration_unreadable" | "workbuddy_login_required" | "workbuddy_auth_unreadable" | "quit_required" | "disconnect_pending" | "process_inspection_failed" | "control_port_conflict" | "control_window_unavailable" | "launch_failed" | "startup_timeout" | "runtime_unavailable" | "lazymind_pending" | "lazymind_auth_required" | "lazymind_unavailable" | "configuration_failed" | "operation_busy" | "operation_cancelled" | "startup_unavailable" | "pairing_required" | "pairing_disabled" | "pairing_account_mismatch" | "pairing_credential_mismatch" | "pairing_invalid" | "pairing_unreadable" | "mcp_trust_required" | "mcp_enable_required" | "unsupported_version" | "dependency_environment" | "operation_failed" | "version_unreadable" | "capability_unavailable" | "host_unavailable" | "startup_unavailable" | "installation_unavailable" | "cdp_unavailable"; path?: string };
 	can_connect?: boolean;
 	can_disconnect?: boolean;
 	retry_action?: "connect" | "disconnect";
-	profiles?: Array<{ name: string; state: DesktopAgentIntegrationState; message?: string }>;
+  profiles?: Array<{
+    name: string;
+    state: DesktopAgentIntegrationState;
+    message?: string;
+  }>;
   agent: DesktopAgent;
   display_name: string;
   version?: string;
@@ -131,7 +160,7 @@ export interface DesktopAgentIntegrationStatus {
 
 export type DesktopAgentIntegrationAction = "connect" | "disconnect" | "login";
 
-export type DesktopExecutorProvider = "codex" | "cursor" | "workbuddy";
+export type DesktopExecutorProvider = "codex" | "cursor" | "workbuddy" | "deepseek-harness";
 export type DesktopExecutorPolicyAction = "enable" | "disable";
 export type DesktopAgentBindingTarget =
   | "codex-cli"
@@ -165,7 +194,7 @@ export type DesktopAgentIntegrationResult =
 
 export type DesktopAgentIntegrationStatusesResult =
   | { ok: true; data: Partial<Record<DesktopAgent, DesktopAgentIntegrationStatus>> }
-  | { ok: false; reason: DesktopBridgeUnavailableReason; error?: unknown };
+  | { ok: false; reason: DesktopBridgeUnavailableReason | "agent_status_timeout"; error?: unknown };
 
 export interface DesktopArtifactFilePayload {
   source: string;
@@ -210,6 +239,9 @@ type DesktopBridgeCommand =
   | "openCloudRegister";
 
 interface LazyMindDesktopBridge {
+  localFileAction?: (payload: { path: string; action: "open" | "reveal" }) => Promise<unknown>;
+  openChatExternal?: (url: string) => Promise<unknown>;
+  openExternal?: (url: string) => Promise<void>;
   platform?: string;
   appVersion?: () => Promise<string>;
   openLogsDir?: () => Promise<void> | void;
@@ -269,10 +301,15 @@ function getDesktopBridge(): LazyMindDesktopBridge | undefined {
     .lazymindDesktop;
 }
 
+export function getExternalBrowserBridge(): ((url: string) => Promise<void>) | undefined {
+  const bridge = getDesktopBridge();
+  return bridge?.openExternal ? url => bridge.openExternal!(url) : undefined;
+}
+
 function localBridgeFailure(error: unknown, fallback: "unavailable" | "failed" = "unavailable"): Extract<DesktopBridgeResult, { ok: false }> {
   return {
     ok: false as const,
-    reason: isAssistantBridgePlatformMismatch(error) ? ASSISTANT_BRIDGE_PLATFORM_MISMATCH : fallback,
+    reason: assistantBridgeCompatibilityIssue(error) ?? fallback,
     error,
   };
 }
@@ -471,7 +508,9 @@ export async function agentIntegrationStatuses(refreshInstallations = false): Pr
     if (bridge?.agentIntegrationStatuses) {
       const payload = await bridge.agentIntegrationStatuses(refreshInstallations) as {
         agents?: Partial<Record<DesktopAgent, DesktopAgentIntegrationStatus>>;
+        reason?: string;
       };
+      if (payload?.reason === "agent_status_timeout") return { ok: false, reason: payload.reason };
       return { ok: true, data: payload?.agents || {} };
     }
     const payload = await assistantBridgeJSON<{
@@ -480,6 +519,19 @@ export async function agentIntegrationStatuses(refreshInstallations = false): Pr
     return { ok: true, data: payload.agents || {} };
   } catch (error) {
     return localBridgeFailure(error);
+  }
+}
+
+export async function readAgentIntegrationStatus(agent: DesktopAgent): Promise<DesktopAgentIntegrationStatus | undefined> {
+  if (getDesktopBridge()?.agentIntegrationStatuses) {
+    const result = await agentIntegrationStatuses();
+    return result.ok ? result.data[agent] : undefined;
+  }
+  try {
+    await syncCurrentLocalAssistantSession();
+    return await assistantBridgeJSON<DesktopAgentIntegrationStatus>(`/agents/${agent}`, undefined, AGENT_STATUS_TIMEOUT_MS);
+  } catch {
+    return undefined;
   }
 }
 
@@ -823,4 +875,14 @@ export function downloadDesktopFile(
   payload: DesktopArtifactFilePayload,
 ): Promise<DesktopFileActionResult> {
   return callDesktopFileAction("downloadFile", payload);
+}
+
+export async function actOnLocalChatFile(path: string, action: "open" | "reveal"): Promise<void> {
+  const bridge = getDesktopBridge();
+  if (!bridge?.localFileAction) throw new Error("Local files require the LazyMind desktop app");
+  await bridge.localFileAction({ path, action });
+}
+
+export function openChatExternal(url: string): Promise<unknown> | undefined {
+  return getDesktopBridge()?.openChatExternal?.(url);
 }

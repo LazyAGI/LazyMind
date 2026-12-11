@@ -23,6 +23,7 @@ import enUS from "@/i18n/locales/en-US";
 const {
   listConversationsMock,
   getHistoryMock,
+  getChatStatusMock,
   listToolAssetsMock,
   waitForRuntimeCapabilityMock,
   scrollMock,
@@ -31,6 +32,7 @@ const {
   listConversationsMock: vi.fn(),
   stopGenerationMock: vi.fn(async () => ({})),
   getHistoryMock: vi.fn(),
+  getChatStatusMock: vi.fn(),
   listToolAssetsMock: vi.fn(),
   waitForRuntimeCapabilityMock: vi.fn(),
   scrollMock: {
@@ -81,6 +83,7 @@ vi.mock("@/modules/chat/utils/request", () => ({
   ChatServiceApi: () => ({
     conversationServiceListConversations: listConversationsMock,
     conversationServiceGetConversationHistory: getHistoryMock,
+    conversationServiceGetChatStatus: getChatStatusMock,
     conversationServiceStopChatGeneration: stopGenerationMock,
   }),
 }));
@@ -192,6 +195,28 @@ describe("useChatConversation regeneration recovery", () => {
     const selection = { dataset_id: 'paper-library', document_id: 'paper-1', selected_text: 'scaled attention', expand_paper_context: true };
     await act(async () => { await result.current.sendMessage({ text: 'Explain this', document_context: selection }); });
     expect(onOpenSSE).toHaveBeenCalledWith(expect.anything(), expect.anything(), expect.anything(), expect.objectContaining({ document_context: selection }));
+  });
+
+  it("keeps reused attachment URLs in the live message and request", async () => {
+    const { stream } = createMockStream();
+    const onOpenSSE = vi.fn(() => stream);
+    const { result } = renderConversation({ onOpenSSE });
+    act(() => result.current.replaceMessageList('reuse-chat', []));
+    const file = { input_type: 'file' as const, uri: '/static-files/report.pdf', filename: 'report.pdf' };
+    await act(async () => { await result.current.sendMessage({ text: 'Read this again', referencedFiles: [file] }); });
+    expect(result.current.messageList[0].inputs).toContainEqual(file);
+    expect(result.current.messageList[0].files[0]).toMatchObject({ name: file.filename, uri: file.uri });
+  });
+
+  it("keeps uploaded attachment URLs in the live message", async () => {
+    const { stream } = createMockStream();
+    const { result } = renderConversation({ onOpenSSE: vi.fn(() => stream) });
+    act(() => result.current.replaceMessageList('upload-chat', []));
+    const file = Object.assign(new File(['PDF'], 'report.pdf'), { uid: 'upload-1', lastModifiedDate: new Date(0), uri: '/var/lib/lazymind/uploads/report.pdf' });
+    await act(async () => { await result.current.sendMessage({ text: 'Read this', files: [file], fileList: [
+      { uid: file.uid, name: file.name, suffix: '.pdf', base64: '', size: '3 B' },
+    ] }); });
+    expect(result.current.messageList[0].files[0]).toMatchObject({ name: file.name, uri: file.uri });
   });
 
   it("submits an image-only turn without an empty text input", async () => {
@@ -372,6 +397,19 @@ describe("useChatConversation regeneration recovery", () => {
     expect(onOpenSSE).toHaveBeenCalledOnce();
   });
 
+  it('keeps the renamed step visible while sending the ID-based rewind command', async () => {
+    const { stream } = createMockStream();
+    const onOpenSSE = vi.fn(() => stream);
+    const { result } = renderConversation({ onOpenSSE, t: () => '请重新执行步骤 ' });
+    act(() => result.current.replaceMessageList('rewind-chat', []));
+    const text = '请重新执行步骤 整理验收清单';
+    const control = { session_id: 'workflow', kind: 'rewind' as const, step_id: 'step_4ee50e', expected_state_version: 4 };
+    await act(async () => { await result.current.sendMessage({ text, workflow_control: control }); });
+    expect(result.current.messageList[0]).toMatchObject({ delta: text, display_delta: text });
+    expect(onOpenSSE).toHaveBeenCalledWith([{ input_type: 'text', text: '请重新执行步骤 step_4ee50e' }],
+      expect.anything(), {}, expect.objectContaining({ display_query: text, workflow_control: control }));
+  });
+
   it('scopes pause to the displayed turn, not the latest workflow in the conversation', async () => {
     const { result } = renderConversation();
     act(() => result.current.replaceMessageList('scope-chat', [
@@ -486,6 +524,8 @@ describe("useChatConversation regeneration recovery", () => {
     stopGenerationMock.mockClear();
     sessionStorage.clear();
     getHistoryMock.mockReset();
+    getChatStatusMock.mockReset();
+    getChatStatusMock.mockResolvedValue({ data: { is_generating: true } });
     scrollMock.isMouseScrollingRef.current = false;
     scrollMock.scrollToEnd.mockClear();
     scrollMock.scrollToEndImmediately.mockClear();
@@ -1411,7 +1451,7 @@ describe("useChatConversation regeneration recovery", () => {
     const initial = { id: "h2", seq: 2, query: "current question", result: "current answer" };
     const older = {
       id: "h1", seq: 1, query: "older question", result: "final answer",
-      failed_attempts: [{ run_id: "run-1", result: "partial failed answer", run_status: "failed" }],
+      failed_attempts: [{ run_id: "run-1", result: "partial failed answer", run_status: "failed" as const }],
     };
     const { result } = renderConversation();
     act(() => {
@@ -2096,7 +2136,7 @@ describe("useChatConversation regeneration recovery", () => {
       onRequestPendingChange,
     });
 
-    let send: Promise<void> | undefined;
+    let send: Promise<boolean> | undefined;
     act(() => {
       send = result.current.sendMessage({ text: "pending question" });
     });
@@ -2202,6 +2242,25 @@ describe("useChatConversation regeneration recovery", () => {
     expect(onOpenSSE.mock.lastCall?.[3]).toMatchObject({ workspace_id: "new-grant" });
     act(() => listeners.get("error")?.({ type: "error", status: 409, data: JSON.stringify(body) }));
     expect(result.current.draftWorkspace?.workspace_id).toBe("new-grant");
+  });
+
+  it("keeps a prepared document conversation in draft after creation is rejected", async () => {
+    const documentDraftId = "pdf-creation-rejected";
+    const { listeners, onOpenSSE } = createPreparedStream(documentDraftId);
+    const onConversationIdChange = vi.fn();
+    const { result } = renderConversation({ onOpenSSE, onConversationIdChange });
+
+    await act(async () => {
+      await result.current.sendMessage({ text: "Read the current document" });
+    });
+    act(() => listeners.get("error")?.({
+      type: "error",
+      status: 500,
+      data: JSON.stringify({ code: 2000000, message: "failed to ensure conversation" }),
+    }));
+
+    expect(onConversationIdChange).not.toHaveBeenCalled();
+    expect(result.current.isStreaming).toBe(false);
   });
 
   it.each([false, true])("confirms the prepared conversation after HTTP 503 (terminal contract: %s)", async (authoritative) => {
@@ -2570,7 +2629,7 @@ describe("useChatConversation regeneration recovery", () => {
     } }) }));
 
     expect(result.current.isStreaming).toBe(false);
-    expect(result.current.messageList[result.current.messageList.length - 1]).toMatchObject({ delta: "partial answer", run_status: "failed" });
+    expect(result.current.messageList[result.current.messageList.length - 1]).toMatchObject({ delta: "partial answer", run_status: "failed" as const });
     expect(stream.close).toHaveBeenCalled();
     expect(result.current.streamRecovery.status).toBe("idle");
   });
@@ -2600,6 +2659,89 @@ describe("useChatConversation regeneration recovery", () => {
     expect(onConversationIdChange).not.toHaveBeenCalled();
     expect(result.current.messageList[1].run_terminal).toBeUndefined();
     unmount();
+  });
+
+  it("keeps a generating cached reply recoverable after a stream failure", async () => {
+    vi.useFakeTimers();
+    const { stream, listeners } = createMockStream();
+    const resumed = createMockStream();
+    const onOpenResumeSSE = vi.fn(() => resumed.stream);
+    const { result, unmount } = renderConversation({ onOpenResumeSSE, onOpenSSE: vi.fn(() => stream) });
+    act(() => result.current.replaceMessageList("generating-cached", []));
+    await act(async () => { await result.current.sendMessage({ text: "question" }); });
+    act(() => result.current.replaceMessageList("generating-cached", [
+      { role: RoleTypes.ASSISTANT, delta: "partial", history_id: "h1", run_status: "generating" },
+    ]));
+    act(() => listeners.get("error")?.({ type: "error", status: 503 }));
+    expect(result.current.streamRecovery.status).toBe("resuming");
+    await act(async () => { await vi.advanceTimersByTimeAsync(1_000); });
+    expect(onOpenResumeSSE).toHaveBeenCalledTimes(1);
+    expect(result.current.isStreaming).toBe(true);
+    unmount();
+  });
+
+  it.each(["generating", "completed", "failed", "interrupted", "cancelled"])(
+    "reconciles persisted %s replies using their actual terminal state",
+    async (status) => {
+      vi.useFakeTimers();
+      const { stream } = createMockStream();
+      const resumed = createMockStream();
+      const onOpenResumeSSE = vi.fn(() => resumed.stream);
+      const { result, unmount } = renderConversation({ onOpenSSE: vi.fn(() => stream), onOpenResumeSSE });
+      act(() => result.current.replaceMessageList(`reconcile-${status}`, []));
+      await act(async () => { await result.current.sendMessage({ text: "question" }); });
+      getHistoryMock.mockResolvedValue({ data: { history: [{
+        id: "h1", seq: 1, query: "question", result: "partial", run_status: status,
+      }] } });
+      // A terminal history must take precedence over a stale generating cache.
+      await act(async () => { await result.current.retryStreamRecovery(); });
+      if (status === "generating") {
+        expect(result.current.streamRecovery.status).toBe("resuming");
+        expect(result.current.isStreaming).toBe(true);
+        expect(stream.close).not.toHaveBeenCalled();
+        await act(async () => { await vi.advanceTimersByTimeAsync(1_000); });
+        expect(onOpenResumeSSE).toHaveBeenCalledTimes(1);
+      } else {
+        expect(result.current.streamRecovery.status).toBe("idle");
+        expect(result.current.isStreaming).toBe(false);
+        expect(stream.close).toHaveBeenCalled();
+        await act(async () => { await vi.advanceTimersByTimeAsync(1_000); });
+        expect(onOpenResumeSSE).not.toHaveBeenCalled();
+      }
+      unmount();
+    },
+  );
+
+  it("keeps the selected conversation's stream when an earlier runtime wait finishes", async () => {
+    let ready!: () => void;
+    waitForRuntimeCapabilityMock.mockReturnValueOnce(new Promise<void>(resolve => { ready = resolve; }));
+    const onResume = vi.fn(() => createMockStream().stream);
+    const { result } = renderConversation({ onOpenResumeSSE: onResume });
+    act(() => result.current.replaceMessageList("first", []));
+    let first!: Promise<boolean>;
+    act(() => { first = result.current.openResumeSSE("first"); });
+    act(() => result.current.replaceMessageList("next", []));
+    await act(async () => { expect(await result.current.openResumeSSE("next")).toBe(true); });
+    await act(async () => { ready(); expect(await first).toBe(false); });
+    expect(onResume.mock.calls).toHaveLength(1);
+    expect(onResume).toHaveBeenCalledWith("next", {}, expect.anything());
+    expect(result.current.currentConversationIdRef.current).toBe("next");
+    expect(result.current.isStreaming).toBe(true);
+  });
+
+  it("closes an unregistered resume stream that arrives after starting a new chat", async () => {
+    const { stream } = createMockStream();
+    let opened!: (value: typeof stream) => void;
+    const onResume = vi.fn(() => new Promise<typeof stream>(resolve => { opened = resolve; }));
+    const { result } = renderConversation({ onOpenResumeSSE: onResume });
+    act(() => result.current.replaceMessageList("previous", []));
+    let resume!: Promise<boolean>;
+    await act(async () => { resume = result.current.openResumeSSE("previous"); });
+    act(() => result.current.createNewChat());
+    await act(async () => { opened(stream); expect(await resume).toBe(false); });
+    expect(stream.close).toHaveBeenCalledOnce();
+    expect(streamManager.hasActiveStream("previous")).toBe(false);
+    expect(result.current.currentConversationIdRef.current).toBe("");
   });
 
   it("keeps temporary resume endpoint failures recoverable", async () => {

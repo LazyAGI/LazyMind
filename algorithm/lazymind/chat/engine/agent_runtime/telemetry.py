@@ -25,7 +25,9 @@ _FILE_READ_TOOLS = {
 _HARNESS_TOOLS = {
     'create_subagent',
     'advance_step',
+    'advance_ready_steps',
     'advance_step_and_hand_off',
+    'resume_and_rerun_step',
     'create_workflow_draft',
     'ask_user',
 }

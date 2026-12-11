@@ -110,8 +110,8 @@
   scrollbar-gutter: stable;
   padding-inline-end: 4px;
 }
-.paper-library-task-actions-slot { flex: none; }
-.paper-library-task-actions { display: grid; gap: 2px; margin-top: 12px; padding-top: 12px; border-top: 1px solid var(--line); }
+.paper-library-task-actions-slot { flex: none; border-top: 1px solid var(--line); padding-top: 8px; }
+.paper-library-task-actions { display: flex; flex-wrap: wrap; gap: 4px; margin: 0 16px 8px; }
 .paper-library-task-action.ant-btn { display: flex; justify-content: flex-start; gap: 9px; width: 100%; height: 36px; padding: 0 10px; border-radius: 6px; color: var(--muted); font-size: 13px; text-align: left; }
 .paper-library-task-action.ant-btn > .ant-btn-icon { font-size: 15px; }
 .paper-library-task-action.ant-btn > .anticon-down { margin-left: auto; color: var(--faint); font-size: 10px; }
@@ -142,33 +142,19 @@
 .paper-directory-tree .ant-tree-node-content-wrapper { min-width: 0; flex: 1; display: flex; align-items: center; padding: 3px 4px; }
 .paper-directory-tree .ant-tree-title { min-width: 0; flex: 1; }
 .paper-directory-tree .ant-tree-node-content-wrapper.ant-tree-node-selected { background: var(--blue-soft); color: var(--blue); }
-.paper-directory-folder-title,
-.paper-directory-paper-title { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.paper-directory-folder-title { display: flex; align-items: center; gap: 6px; min-width: 0; }
 .paper-directory-node-name { flex: 1; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
-.paper-directory-title-preview {
-  display: -webkit-box;
-  -webkit-box-orient: vertical;
-  -webkit-line-clamp: 4;
-  overflow: hidden;
-  overflow-wrap: anywhere;
-}
-.paper-directory-star { flex: none; }
 .paper-directory-count { flex: none; color: var(--faint); font-size: 12px; font-variant-numeric: tabular-nums; }
 .paper-directory-folder-title.is-drop-target { background: var(--blue-soft); color: var(--blue); box-shadow: inset 0 0 0 1px var(--blue); border-radius: 4px; }
 .paper-library-view-heading { padding: 22px 24px 18px; }
-.paper-library-view-heading h2 { margin: 5px 0 0; color: var(--ink); font-size: 19px; font-weight: 600; overflow-wrap: anywhere; }
-.paper-library-view-heading p { margin: 5px 0 0; color: var(--muted); font-size: 12px; }
-.paper-library-view-path { color: var(--muted); font-size: 12px; overflow-wrap: anywhere; }
-.paper-library-child-folders { padding: 0 24px 20px; }
-.paper-library-child-heading { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-height: 26px; margin-bottom: 7px; color: var(--muted); font-size: 12px; }
-.paper-library-child-heading > .ant-btn { height: 26px; padding: 0 2px; color: var(--blue); font-size: 12px; }
-.paper-library-child-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 180px), 1fr)); gap: 8px; }
-.paper-library-child-grid > .ant-btn { display: flex; justify-content: flex-start; gap: 9px; min-width: 0; width: 100%; height: 40px; padding: 0 11px; border-radius: 7px; background: var(--paper); color: var(--ink); font-size: 13px; }
-.paper-library-child-grid > .ant-btn > .ant-btn-icon { flex: none; color: var(--blue); }
-.paper-library-child-name { min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
-.paper-library-child-count { flex: none; margin-left: auto; color: var(--muted); font-size: 12px; font-variant-numeric: tabular-nums; }
+.paper-library-view-heading h2 { margin: 0; color: var(--ink); font-size: 19px; font-weight: 600; overflow-wrap: anywhere; }
+.paper-library-board > div > .paper-library-active-tags { margin: 0 24px 16px; }
 .paper-pdf-review { display: grid; gap: 14px; margin: 14px 0; }
 .paper-pdf-review .ant-select { width: 100%; }
+.paper-pdf-metadata-editor { display: grid; gap: 12px; min-width: 0; }
+.paper-pdf-metadata-editor h4 { margin: 0; }
+.paper-pdf-metadata-editor label { display: grid; gap: 6px; min-width: 0; }
+.paper-pdf-metadata-editor .ant-input-number { width: 100%; }
 .paper-pdf-comparison { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 18px; padding: 14px; background: #f7f9fc; border-radius: 6px; }
 .paper-pdf-comparison section { min-width: 0; overflow-wrap: anywhere; }
 .paper-pdf-comparison h4 { margin: 0 0 8px; font-size: 12px; color: #66758a; font-weight: 500; }
@@ -276,7 +262,7 @@
 .paper-library-row.is-dragging { background: #eef3ff; opacity: .55; }
 .paper-library-year { font-variant-numeric: tabular-nums; color: var(--muted); font-size: 12px; }
 .paper-library-venue { min-width: 0; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted); font-size: 12px; }
-.paper-library-venue::before { content: '·'; margin-right: 8px; }
+.paper-library-year + .paper-library-venue::before { content: '·'; margin-right: 8px; }
 .paper-library-visually-hidden { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 
 .paper-library-row-actions { display: flex; align-items: center; justify-content: flex-end; gap: 5px; }
@@ -447,7 +433,6 @@
 @container paperBoard (max-width: 480px) {
   .paper-library-view-heading { padding: 18px 16px 16px; }
   .paper-library-view-heading h2 { font-size: 17px; }
-  .paper-library-child-folders { padding: 0 16px 16px; }
   .paper-library-table, .paper-library-table thead, .paper-library-table tbody { display: block; }
   .paper-library-table colgroup { display: none; }
   .paper-library-table tr { display: grid; grid-template-columns: 48px minmax(0, 1fr); }
@@ -474,7 +459,6 @@
   .paper-library-layout { grid-template-columns: minmax(130px, 32%) minmax(0, 1fr); gap: 8px; }
   .paper-library-rail { min-height: 0; }
   .paper-library-directory { margin-top: 8px; padding-top: 8px; }
-  .paper-library-task-actions { grid-template-columns: repeat(auto-fit, minmax(136px, 1fr)); }
   .paper-library-import-button.ant-btn { width: 100%; margin-bottom: 4px; }
   .paper-library-browse-head { width: 100%; padding-bottom: 2px; }
   .paper-library-folder { max-width: 100%; }
@@ -507,7 +491,7 @@
   .paper-library-star { transition: none; }
 }
 
-.paper-library-notification.ant-btn { justify-content: center; width: 32px; padding: 0; }
+.paper-library-notification.ant-btn { justify-content: center; width: 44px; padding-inline: 0 8px; }
 .paper-library-notification .ant-badge { color: inherit; line-height: 1; }
 .paper-library-notification .ant-badge-count { min-width: 16px; height: 16px; padding: 0 4px; font-size: 10px; line-height: 16px; box-shadow: 0 0 0 2px #fff; }
 .paper-library-import-popover { max-width: calc(100vw - 24px); }

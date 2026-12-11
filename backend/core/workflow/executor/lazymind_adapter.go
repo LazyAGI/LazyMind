@@ -35,6 +35,8 @@ func (loader DBContextLoader) LoadAttemptContext(ctx context.Context, id string)
 		}
 	}
 	value.ContractVersion, value.SessionID, value.AttemptID, value.StepID, value.AttemptNo = attempt.ContractVersion, row.SessionID, row.ID, row.StepID, row.Attempt
+	// Execution instructions are authoritative only in the immutable revision.
+	value.Execution = nil
 	var session orm.WorkflowSession
 	if err := loader.DB.WithContext(ctx).Where("id = ?", row.SessionID).First(&session).Error; err != nil {
 		return AttemptContext{}, err
@@ -43,18 +45,28 @@ func (loader DBContextLoader) LoadAttemptContext(ctx context.Context, id string)
 	if value.Metadata == nil {
 		value.Metadata = map[string]string{}
 	}
+	delete(value.Metadata, "model_executor")
 	value.Metadata["controller_host"] = session.ControllerHost
+	value.Metadata["executor_host"] = row.ExecutorHost
 	value.Metadata["control_protocol"] = session.ControlProtocol
 	value.Metadata["origin_host"] = session.OriginHost
 	value.Metadata["conversation_id"] = session.ConversationID
 	value.Metadata["owner_user_id"] = session.CreateUserID
 	value.Metadata["task_id"] = row.TaskID
+	value.Metadata["adaptive_enabled"] = fmt.Sprint(session.AdaptiveEnabled)
 	listMaterials := map[string]bool{}
 	if session.WorkflowRevisionID != "" {
 		var revision orm.WorkflowRevision
 		if err := loader.DB.WithContext(ctx).Where("id = ?", session.WorkflowRevisionID).First(&revision).Error; err == nil {
 			var graph graphengine.CompiledStateGraph
 			if json.Unmarshal(revision.CompiledGraph, &graph) == nil {
+				binding, err := controlstore.DecodeBinding(session)
+				if err != nil {
+					return AttemptContext{}, err
+				}
+				if controlstore.Controlled(session) && binding.Provider != "" && graph.Runtime.Execution.UsesExternalModels() {
+					value.Metadata["model_executor"] = graphengine.ExternalModelExecutor
+				}
 				for materialID, cardinality := range graph.MaterialCardinalities {
 					listMaterials[materialID] = cardinality == "list"
 				}
@@ -63,6 +75,18 @@ func (loader DBContextLoader) LoadAttemptContext(ctx context.Context, id string)
 					value.DeclaredInputTypes[materialID] = materialType
 				}
 				if node, ok := graph.Nodes[row.StepID]; ok {
+					host := "lazymind"
+					if controlstore.Controlled(session) {
+						host = row.ExecutorHost
+					}
+					node = node.ForExecutor(host)
+					if node.Execution != nil {
+						value.Execution = &ExecutionContract{StepExecution: *node.Execution}
+						if node.Execution.OutputValidator == "paper-agent-v1" {
+							limits := graph.Runtime.ExecutionLimits[row.StepID]
+							value.Execution.Limits = &limits
+						}
+					}
 					value.Prompt, value.Acceptance = node.Prompt, node.Acceptance
 					value.DeclaredInputTransports = node.InputTransports
 					value.DeclaredOutputs, value.RequiredOutputs = node.Outputs, node.RequiredOutputs
@@ -72,12 +96,34 @@ func (loader DBContextLoader) LoadAttemptContext(ctx context.Context, id string)
 					value.TerminalToolsOnly = node.TerminalToolsOnly
 				}
 			}
-			cardinality, err := loader.loadOutputCardinality(ctx, revision.ID, value.DeclaredOutputs)
+			cardinality, visible, err := loader.loadOutputPresentation(ctx, revision.ID, value.DeclaredOutputs)
 			if err != nil {
 				return AttemptContext{}, err
 			}
 			value.OutputCardinality = cardinality
+			value.VisibleOutputs = visible
 		}
+	}
+	// Prior-output aliases are explicit frozen inputs, never current outputs.
+	for alias, original := range value.PriorOutputs {
+		if _, collision := value.DeclaredInputTypes[alias]; collision {
+			return AttemptContext{}, fmt.Errorf("adaptive source aliases a declared material: %s", alias)
+		}
+		if value.DeclaredInputTypes == nil {
+			value.DeclaredInputTypes = map[string]string{}
+		}
+		value.DeclaredInputTypes[alias] = value.DeclaredInputTypes[original]
+		if value.DeclaredInputTransports == nil {
+			value.DeclaredInputTransports = map[string]string{}
+		}
+		if value.DeclaredInputTypes[original] == "text" || value.DeclaredInputTypes[original] == "json" {
+			value.DeclaredInputTransports[alias] = "value"
+		} else {
+			value.DeclaredInputTransports[alias] = "path"
+		}
+	}
+	if err := loadExecutionSkillFiles(ctx, loader.DB, &value); err != nil {
+		return AttemptContext{}, err
 	}
 	if controlstore.Controlled(session) && value.Metadata[frozenInputsKey] == "true" {
 		return value, nil
@@ -88,7 +134,7 @@ func (loader DBContextLoader) LoadAttemptContext(ctx context.Context, id string)
 		Select("input_bindings.*").
 		Joins("LEFT JOIN plugin_slot_revisions AS slot_revisions ON slot_revisions.id = input_bindings.material_revision_id").
 		Joins("LEFT JOIN workflow_input_bindings AS resources ON resources.id = input_bindings.material_revision_id").
-		Where("input_bindings.attempt_id = ?", row.ID).
+		Where("input_bindings.attempt_id = ? AND input_bindings.source_type <> 'adaptive_reuse'", row.ID).
 		Order("input_bindings.material_id ASC").
 		Order("CASE WHEN slot_revisions.list_index IS NULL THEN 0 ELSE 1 END ASC").
 		Order("slot_revisions.list_index ASC").
@@ -158,39 +204,45 @@ func sameAttemptInputBinding(left, right map[string]any) bool {
 	return true
 }
 
-func (loader DBContextLoader) loadOutputCardinality(ctx context.Context, revisionID string, outputs []string) (map[string]string, error) {
+func (loader DBContextLoader) loadOutputPresentation(ctx context.Context, revisionID string, outputs []string) (map[string]string, []string, error) {
 	var entry orm.WorkflowRevisionEntry
 	err := loader.DB.WithContext(ctx).Where("revision_id = ? AND path = ?", revisionID, "workflow.yaml").First(&entry).Error
 	if errors.Is(err, gorm.ErrRecordNotFound) {
-		return nil, nil
+		return nil, nil, nil
 	}
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	if entry.BlobHash == nil {
-		return nil, gorm.ErrInvalidData
+		return nil, nil, gorm.ErrInvalidData
 	}
 	var blob orm.WorkflowBlob
 	if err := loader.DB.WithContext(ctx).Where("hash = ?", *entry.BlobHash).First(&blob).Error; err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	var schema struct {
 		Slots []struct {
 			ID          string `yaml:"id"`
 			Cardinality string `yaml:"cardinality"`
+			UserVisible *bool  `yaml:"user_visible"`
+			Exposed     *bool  `yaml:"exposed"`
 		} `yaml:"slots"`
 	}
 	if err := yaml.Unmarshal(blob.Content, &schema); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	declared := make(map[string]bool, len(outputs))
 	for _, output := range outputs {
 		declared[output] = true
 	}
 	result := make(map[string]string, len(outputs))
+	visible := []string{}
 	for _, slot := range schema.Slots {
 		if !declared[slot.ID] {
 			continue
+		}
+		if (slot.UserVisible == nil || *slot.UserVisible) && (slot.Exposed == nil || *slot.Exposed) {
+			visible = append(visible, slot.ID)
 		}
 		if slot.Cardinality == "list" {
 			result[slot.ID] = "list"
@@ -198,5 +250,5 @@ func (loader DBContextLoader) loadOutputCardinality(ctx context.Context, revisio
 			result[slot.ID] = "single"
 		}
 	}
-	return result, nil
+	return result, visible, nil
 }

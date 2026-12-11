@@ -236,12 +236,21 @@ it("warns when undo leaves changes unrestored", async () => {
   unmount();
 });
 
-it("keeps organizer controls and polling out of task groups", async () => {
-  render(<ConversationGroups isTaskConv mode="all" />);
-  await waitFor(() => expect(api.listConversationGroups).toHaveBeenCalledWith(undefined, true, undefined));
-  expect(api.getLatestOrganizerState).not.toHaveBeenCalled();
-  expect(screen.queryByText("conversationOrganizer.organize")).not.toBeInTheDocument();
-  expect(screen.queryByText("conversationOrganizer.viewResult")).not.toBeInTheDocument();
+it("starts and restores the organizer in the task scope", async () => {
+  vi.mocked(api.startOrganizerRun).mockResolvedValue(running);
+  const view = render(<ConversationGroups isTaskConv mode="organizer" />);
+  await waitFor(() => expect(api.getLatestOrganizerState).toHaveBeenCalledWith(true));
+  fireEvent.click(screen.getByRole("button", { name: /conversationOrganizer.organize/ }));
+  await waitFor(() => expect(api.startOrganizerRun).toHaveBeenCalledWith(true));
+  view.unmount();
+
+  const result = { ...running, status: "succeeded" as const };
+  vi.mocked(api.getLatestOrganizerState).mockResolvedValue({ run: result, latest_successful_run_id: result.id });
+  vi.mocked(api.getLatestSuccessfulOrganizerRun).mockResolvedValue(result);
+  render(<ConversationGroups isTaskConv mode="organizer" />);
+  fireEvent.click(await screen.findByRole("button", { name: /viewResult/ }));
+  await waitFor(() => expect(api.getLatestSuccessfulOrganizerRun).toHaveBeenCalledWith(true));
+  expect(api.listConversationGroups).toHaveBeenCalledWith(undefined, true, undefined);
 });
 
  it.each([false, true])("requires a folder and preserves the project form on a save conflict (task=%s)", async isTaskConv => {

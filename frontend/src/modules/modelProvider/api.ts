@@ -4,6 +4,7 @@ import {
   ModelProvidersApiFactory,
   type AddModelProviderGroupModelOpenAPIRequest,
   type AddModelProviderGroupModelsOpenAPIResponse,
+  type EmbeddingClearResponse,
   type UpdateModelProviderGroupModelOpenAPIRequest,
 } from "@/api/generated/core-client";
 import { BASE_URL, axiosInstance } from "@/components/request";
@@ -51,7 +52,7 @@ export function unwrapModelProviderData<T>(payload: unknown): T {
 }
 
 export interface EmbeddingSwitchPreview {
-  outcome: "unchanged" | "empty" | "same" | "clear_required" | "probe_failed";
+  outcome: "unchanged" | "empty" | "same" | "clear_required" | "probe_failed" | "rag_unavailable";
   indexed_knowledge_bases: number;
   active_model_name: string;
   candidate_model_name: string;
@@ -73,15 +74,32 @@ export async function previewEmbeddingSwitch(input: {
   return unwrapModelProviderData<EmbeddingSwitchPreview>(response.data);
 }
 
+export async function clearEmbeddingChunks(input: {
+  model_id: string;
+  source: "own" | "cloud";
+  generation: number;
+  confirm_clear_chunks: true;
+}): Promise<EmbeddingClearResponse> {
+  const response = await axiosInstance.post(
+    `${BASE_URL}/api/core/model_providers/embedding/clear-chunks`,
+    input,
+    { silentError: true, timeout: 225000 } as never,
+  );
+  return unwrapModelProviderData<EmbeddingClearResponse>(response.data);
+}
+
 export async function updateProviderEndpoint(
   providerId: string,
   baseUrl: string,
 ): Promise<{ id: string; base_url: string }> {
   const response =
-    await modelProvidersApi.apiCoreModelProvidersModelProviderIdEndpointPut({
-      modelProviderId: providerId,
-      updateModelProviderEndpointOpenAPIRequest: { base_url: baseUrl },
-    });
+    await modelProvidersApi.apiCoreModelProvidersModelProviderIdEndpointPut(
+      {
+        modelProviderId: providerId,
+        updateModelProviderEndpointOpenAPIRequest: { base_url: baseUrl },
+      },
+      withModelProviderJsonOptions({ silentError: true }),
+    );
   return unwrapModelProviderData(response.data);
 }
 
@@ -424,6 +442,7 @@ export interface ProviderRequestAdvanced {
 }
 
 export interface ProviderRequestConfig {
+  advanced_unavailable?: boolean;
   advanced?: ProviderRequestAdvanced;
   default_protocol: RequestProtocol;
   protocols: Array<{

@@ -42,6 +42,55 @@ export function isHtmlSlideArtifact(value: unknown): boolean {
   return extractHtmlFromArtifact(value) != null;
 }
 
+const GENERIC_FONT_FAMILIES = new Set([
+  'serif', 'sans-serif', 'monospace', 'cursive', 'fantasy', 'system-ui', 'ui-serif',
+  'ui-sans-serif', 'ui-monospace', 'ui-rounded', 'emoji', 'math', 'fangsong',
+  '-apple-system', 'blinkmacsystemfont', 'inherit', 'initial', 'unset', 'revert', 'revert-layer',
+]);
+
+export function declaredSlideFontFamilies(slides: readonly string[]): string[] {
+  const families = new Map<string, string>();
+  const template = document.createElement('template');
+  const shorthand = document.createElement('span').style;
+  const addFamily = (declaration: string) => {
+    const value = declaration.replace(/\s*!important\s*$/i, '').trim();
+    const first = /^(?:"([^"]+)"|'([^']+)'|([^,]+))/.exec(value);
+    const name = (first?.[1] ?? first?.[2] ?? first?.[3] ?? '').trim();
+    const key = name.toLowerCase();
+    if (name && !name.includes('(') && !GENERIC_FONT_FAMILIES.has(key) && !families.has(key)) {
+      families.set(key, name);
+    }
+  };
+  for (const html of slides) {
+    // Parse inertly while keeping styles on the document wrappers.
+    template.innerHTML = html.replace(/<(\/?)(?:html|head|body)(?=[\s>])/gi, '<$1div');
+    const elements = Array.from(template.content.querySelectorAll('style,[style],[font-family],font[face]'));
+    const styles = elements.map(element => element.tagName.toLowerCase() === 'style'
+      ? element.textContent ?? ''
+      : element.getAttribute('style') ?? '');
+    const declarations = styles.flatMap(style => [...style
+      .replace(/\/\*[\s\S]*?\*\//g, '')
+      .replace(/@font-face\s*\{[^{}]*\}/gi, '')
+      .matchAll(/(?:^|[;{])\s*(font(?:-family)?|--[\w-]+)\s*:\s*([^;}]+)/gi)]);
+    const variables = new Map(declarations.filter(([, property]) => property.startsWith('--'))
+      .map(([, property, value]) => [property, value.trim()]));
+    for (const [, property, value] of declarations) {
+      const variable = /^\s*var\(\s*(--[\w-]+)\s*\)\s*$/.exec(value);
+      const resolved = variable ? variables.get(variable[1]) ?? '' : value;
+      if (property.toLowerCase() === 'font-family') {
+        addFamily(resolved);
+      } else if (property.toLowerCase() === 'font') {
+        shorthand.cssText = 'font:' + resolved;
+        addFamily(shorthand.fontFamily);
+      }
+    }
+    for (const element of elements) {
+      addFamily(element.getAttribute('font-family') ?? element.getAttribute('face') ?? '');
+    }
+  }
+  return [...families.values()];
+}
+
 /** Kill CSS motion so clicking a thumb does not replay entrance sweeps. */
 const PREVIEW_STATIC_STYLE =
   '<style data-lazymind-preview-static>' +
@@ -475,6 +524,7 @@ async function waitForSlideReady(
 }
 
 function captureOptions(pixelRatio: number, wrapper: HTMLElement) {
+  const background = wrapper.ownerDocument.defaultView?.getComputedStyle(wrapper).backgroundColor;
   return {
     width: wrapper.offsetWidth || SLIDE_W_PX,
     height: wrapper.offsetHeight || SLIDE_H_PX,
@@ -483,7 +533,7 @@ function captureOptions(pixelRatio: number, wrapper: HTMLElement) {
     // Transparent or suppressed unsupported regions should reveal a neutral
     // canvas, not the old dark-navy fallback that looked like a render failure
     // on light slides.
-    backgroundColor: '#ffffff',
+    backgroundColor: background && background !== 'rgba(0, 0, 0, 0)' && background !== 'transparent' ? background : '#ffffff',
     pixelRatio,
     imagePlaceholder: TRANSPARENT_PIXEL,
     // Broken imgs used to reject the whole capture as a DOM Event → "[object Event]".
@@ -532,15 +582,17 @@ async function toPngSafe(
  */
 export async function captureHtmlSlidePng(
   html: string,
-  options?: { pixelRatio?: number; waitMs?: number; timeoutMs?: number },
+  options?: { pixelRatio?: number; waitMs?: number; timeoutMs?: number; staticOnly?: boolean },
 ): Promise<string> {
   const pixelRatio = options?.pixelRatio ?? 2;
   // Inline images for rasterization; ordinary slide previews keep URLs.
   // Rewrite echarts src before raster prep so chart_* containers can paint.
   const { htmlWithInlinedEcharts } = await import('./echartsInline');
-  const withCharts = await htmlWithInlinedEcharts(await embedSlideAssetsForExport(html));
+  const withCharts = await htmlWithInlinedEcharts(await embedSlideAssetsForExport(html,
+    options?.staticOnly ? { signal: AbortSignal.timeout(12000) } : undefined));
   const prepared = htmlForRasterCapture(withCharts);
   const needsJs = /data-lazymind-echarts=|data-lazymind-theme=|echarts\.init|id=["']chart_/i.test(prepared);
+  if (needsJs && options?.staticOnly) throw new Error('Slide requires an interactive renderer');
   const { iframe, doc, wrapper } = await loadHtmlIframe(prepared, { allowScripts: needsJs });
   try {
     await waitForSlideReady(doc, {

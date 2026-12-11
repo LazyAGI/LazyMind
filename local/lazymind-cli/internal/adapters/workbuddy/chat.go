@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"os"
 	"path/filepath"
 	"strings"
 	"time"
@@ -33,7 +32,10 @@ func (r *ChatRunner) Sessions(ctx context.Context) ([]chatagent.NativeSession, e
 }
 
 func NewChatRunner(binary string) (*ChatRunner, error) {
-	workBuddyHome := workBuddyConfigDir()
+	workBuddyHome, err := agentcatalog.WorkBuddyProfile()
+	if err != nil {
+		return nil, err
+	}
 	runtimeCommand, err := findRuntime(binary, workBuddyHome)
 	if err != nil {
 		return nil, err
@@ -54,19 +56,15 @@ func (r *ChatRunner) Availability() (bool, string) {
 }
 
 func Probe(binary string) (bool, bool, string) {
-	if _, err := findRuntime(binary, workBuddyConfigDir()); err != nil {
+	workBuddyHome, err := agentcatalog.WorkBuddyProfile()
+	if err != nil {
+		return false, false, err.Error()
+	}
+	if _, err := findRuntime(binary, workBuddyHome); err != nil {
 		return false, false, err.Error()
 	}
 	ready, reason := availability(authFile())
 	return true, ready, reason
-}
-
-func workBuddyConfigDir() string {
-	if configured := strings.TrimSpace(os.Getenv("WORKBUDDY_CONFIG_DIR")); configured != "" {
-		return filepath.Clean(configured)
-	}
-	home, _ := os.UserHomeDir()
-	return filepath.Join(home, ".workbuddy")
 }
 
 type runtimeCommand struct {
@@ -82,14 +80,7 @@ func findRuntime(configured, configDir string) (runtimeCommand, error) {
 	if value := strings.TrimSpace(connectorconfig.Value("LAZYMIND_WORKBUDDY_AGENT_BIN")); value != "" {
 		return configuredBinary(value)
 	}
-	application, err := agentexec.FindDesktopApplication(agentexec.DesktopApplication{
-		BindingTarget: agentexec.WorkBuddyDesktop,
-		ExecutableNames: []string{
-			"WorkBuddy", "WorkBuddy.exe",
-		},
-		Protocols:    []string{"workbuddy"},
-		DisplayNames: []string{"WorkBuddy"},
-	})
+	application, err := desktopApplication()
 	if err != nil {
 		return runtimeCommand{}, errors.New("WorkBuddy is not installed; install and open WorkBuddy once")
 	}

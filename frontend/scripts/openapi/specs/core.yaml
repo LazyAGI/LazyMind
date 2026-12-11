@@ -1,50 +1,5 @@
 components:
     schemas:
-        TaskCenterWorkbenchResponse:
-            properties:
-                groups:
-                    properties:
-                        attention:
-                            $ref: '#/components/schemas/TaskCenterWorkbenchGroup'
-                        canceled:
-                            $ref: '#/components/schemas/TaskCenterWorkbenchGroup'
-                        failed:
-                            $ref: '#/components/schemas/TaskCenterWorkbenchGroup'
-                        paused:
-                            $ref: '#/components/schemas/TaskCenterWorkbenchGroup'
-                        recent:
-                            $ref: '#/components/schemas/TaskCenterWorkbenchGroup'
-                        running:
-                            $ref: '#/components/schemas/TaskCenterWorkbenchGroup'
-                    required:
-                        - attention
-                        - running
-                        - paused
-                        - failed
-                        - recent
-                        - canceled
-                    type: object
-                page_size:
-                    type: integer
-            required:
-                - groups
-                - page_size
-            type: object
-        TaskCenterWorkbenchGroup:
-            properties:
-                items:
-                    items:
-                        $ref: '#/components/schemas/TaskCenterTaskResponse'
-                    type: array
-                page:
-                    type: integer
-                total:
-                    type: integer
-            required:
-                - items
-                - total
-                - page
-            type: object
         ACLApiResponse:
             properties:
                 code:
@@ -1025,6 +980,8 @@ components:
                     items:
                         type: string
                     type: array
+                replace_attachment_id:
+                    type: string
                 revision:
                     format: int64
                     type: integer
@@ -1753,6 +1710,9 @@ components:
             type: object
         AcademicSourceImportItem:
             properties:
+                batch_created_at:
+                    format: date-time
+                    type: string
                 batch_id:
                     type: string
                 created_library:
@@ -2242,6 +2202,9 @@ components:
                     type: integer
                 selected:
                     type: boolean
+                selection_version:
+                    format: int64
+                    type: integer
                 session_id:
                     type: string
                 slot:
@@ -2451,6 +2414,43 @@ components:
                     type: string
             required:
                 - name
+            type: object
+        AutomationGroupListResponse:
+            properties:
+                items:
+                    items:
+                        $ref: '#/components/schemas/AutomationGroupResponse'
+                    type: array
+                total:
+                    type: integer
+            required:
+                - items
+                - total
+            type: object
+        AutomationGroupResponse:
+            properties:
+                created_at:
+                    type: string
+                enabled:
+                    type: boolean
+                id:
+                    type: string
+                name:
+                    type: string
+                remark:
+                    type: string
+                task_count:
+                    type: integer
+                timezone:
+                    type: string
+            required:
+                - id
+                - name
+                - remark
+                - timezone
+                - enabled
+                - created_at
+                - task_count
             type: object
         BatchAddACLData:
             properties:
@@ -2828,8 +2828,12 @@ components:
                     type: string
                 model_name:
                     type: string
+                provider_display_name:
+                    type: string
                 provider_id:
                     type: string
+                provider_is_custom:
+                    type: boolean
                 provider_name:
                     type: string
                 reason:
@@ -2874,8 +2878,12 @@ components:
                     type: string
                 model_name:
                     type: string
+                provider_display_name:
+                    type: string
                 provider_group_id:
                     type: string
+                provider_is_custom:
+                    type: boolean
                 provider_name:
                     type: string
                 source:
@@ -3704,6 +3712,20 @@ components:
                 - attempt_status
                 - execution_id
             type: object
+        ConfiguredModelSupplier:
+            properties:
+                brand_key:
+                    type: string
+                id:
+                    type: string
+                is_custom:
+                    type: boolean
+                name:
+                    type: string
+            required:
+                - id
+                - name
+            type: object
         Control:
             properties:
                 next_step:
@@ -3888,6 +3910,7 @@ components:
                         - codex
                         - cursor
                         - workbuddy
+                        - deepseek-harness
                     type: string
                 chat_executor:
                     enum:
@@ -3895,6 +3918,7 @@ components:
                         - codex
                         - cursor
                         - workbuddy
+                        - deepseek-harness
                     type: string
                 chat_times:
                     format: int64
@@ -3966,6 +3990,8 @@ components:
                 source_seq:
                     nullable: true
                     type: integer
+                summary:
+                    type: string
                 thinking_depth:
                     enum:
                         - low
@@ -4557,6 +4583,7 @@ components:
                         - codex
                         - cursor
                         - workbuddy
+                        - deepseek-harness
                     type: string
                 chat_executor:
                     enum:
@@ -4564,6 +4591,7 @@ components:
                         - codex
                         - cursor
                         - workbuddy
+                        - deepseek-harness
                     type: string
                 chat_times:
                     format: int64
@@ -4774,6 +4802,8 @@ components:
                 free_conversation_count:
                     format: int64
                     type: integer
+                is_task_conv:
+                    type: boolean
                 latest_successful_run_id:
                     nullable: true
                     type: string
@@ -5323,8 +5353,33 @@ components:
             required:
                 - task
             type: object
+        CreateTaskOutcome:
+            properties:
+                code:
+                    type: string
+                display_name:
+                    type: string
+                input_index:
+                    type: integer
+                message:
+                    type: string
+                status:
+                    type: string
+                target_pid:
+                    type: string
+                task_ids:
+                    items:
+                        type: string
+                    type: array
+            required:
+                - display_name
+                - input_index
+                - status
+            type: object
         CreateTaskRequest:
             properties:
+                allow_partial:
+                    type: boolean
                 items:
                     items:
                         $ref: '#/components/schemas/CreateTaskItem'
@@ -5353,6 +5408,10 @@ components:
             type: object
         CreateTasksResponse:
             properties:
+                outcomes:
+                    items:
+                        $ref: '#/components/schemas/CreateTaskOutcome'
+                    type: array
                 paper_import_batch_id:
                     type: string
                 tasks:
@@ -6551,6 +6610,10 @@ components:
                     type: string
                 pdf_convert_result:
                     type: string
+                prebuilt_source_path:
+                    type: string
+                prebuilt_source_url:
+                    type: string
                 processing_error:
                     $ref: '#/components/schemas/ProcessingDiagnostic'
                 processing_status:
@@ -7394,6 +7457,8 @@ components:
                           type: object
                 image_reference:
                     type: string
+                paper_package:
+                    type: boolean
             required:
                 - base_revision
                 - document
@@ -7604,6 +7669,10 @@ components:
                     type: array
                 id:
                     type: string
+                templates:
+                    items:
+                        $ref: '#/components/schemas/DocumentProviderTemplate'
+                    type: array
             required:
                 - capabilities
                 - id
@@ -7616,6 +7685,16 @@ components:
                     type: array
             required:
                 - providers
+            type: object
+        DocumentProviderTemplate:
+            properties:
+                id:
+                    type: string
+                name:
+                    type: string
+            required:
+                - id
+                - name
             type: object
         DocumentPublicationGroupRequest:
             properties:
@@ -7685,6 +7764,8 @@ components:
                     type: array
                 artifact_id:
                     type: string
+                current:
+                    type: integer
                 error_code:
                     type: string
                 item_index:
@@ -7700,13 +7781,21 @@ components:
                     type: string
                 source_slot_id:
                     type: string
+                stage:
+                    type: string
                 status:
                     type: string
                 target_url:
                     type: string
+                total:
+                    type: integer
                 updated_at:
                     format: date-time
                     type: string
+                warnings:
+                    items:
+                        type: string
+                    type: array
             required:
                 - actions
                 - item_index
@@ -7726,6 +7815,8 @@ components:
                 provider:
                     type: string
                 retry_operation_id:
+                    type: string
+                template:
                     type: string
                 title:
                     type: string
@@ -7752,6 +7843,8 @@ components:
                 provider:
                     type: string
                 target_url:
+                    type: string
+                template:
                     type: string
                 title:
                     type: string
@@ -7825,6 +7918,10 @@ components:
                 status:
                     type: string
                 target_document: {}
+                warnings:
+                    items:
+                        type: string
+                    type: array
             required:
                 - artifact_id
                 - artifact_saved
@@ -8165,15 +8262,59 @@ components:
                         type: string
                     type: array
             type: object
+        EmbeddingClearRequest:
+            properties:
+                confirm_clear_chunks:
+                    type: boolean
+                generation:
+                    format: int64
+                    type: integer
+                model_id:
+                    type: string
+                source:
+                    type: string
+            required:
+                - confirm_clear_chunks
+                - generation
+                - model_id
+                - source
+            type: object
+        EmbeddingClearResponse:
+            properties:
+                activated:
+                    type: boolean
+                cleared:
+                    type: boolean
+            required:
+                - activated
+                - cleared
+            type: object
         EmbeddingIndexStatusResponse:
             properties:
                 affected_knowledge_bases:
                     format: int64
                     type: integer
+                generation:
+                    format: int64
+                    type: integer
+                index_identity:
+                    enum:
+                        - empty
+                        - verified
+                        - legacy_unknown
+                    type: string
                 indexed_knowledge_bases:
                     format: int64
                     type: integer
                 model_name:
+                    type: string
+                operation_phase:
+                    enum:
+                        - idle
+                        - rebuilding
+                        - clearing
+                        - cleanup_failed
+                        - cleared
                     type: string
                 pending_knowledge_bases:
                     format: int64
@@ -8191,7 +8332,10 @@ components:
                     type: string
             required:
                 - affected_knowledge_bases
+                - generation
+                - index_identity
                 - indexed_knowledge_bases
+                - operation_phase
                 - pending_knowledge_bases
                 - status
             type: object
@@ -8255,6 +8399,7 @@ components:
                         - same
                         - clear_required
                         - probe_failed
+                        - rag_unavailable
                     type: string
                 signature_status:
                     type: string
@@ -8328,6 +8473,8 @@ components:
                     type: array
                 next_page_token:
                     type: string
+                supports_page_number:
+                    type: boolean
                 total_size:
                     format: int64
                     type: integer
@@ -8986,6 +9133,46 @@ components:
                 kb_id:
                     type: string
             type: object
+        GitHubStarPromptClaim:
+            additionalProperties: false
+            properties:
+                task_id:
+                    type: string
+            required:
+                - task_id
+            type: object
+        GitHubStarPromptDecision:
+            properties:
+                cooldown_days:
+                    type: integer
+                max_prompts:
+                    type: integer
+                min_successful_tasks:
+                    type: integer
+                reason:
+                    type: string
+                show:
+                    type: boolean
+                task_id:
+                    type: string
+            required:
+                - show
+                - reason
+                - task_id
+                - min_successful_tasks
+                - cooldown_days
+                - max_prompts
+            type: object
+        GitHubStarPromptSupport:
+            additionalProperties: false
+            properties:
+                supported:
+                    enum:
+                        - true
+                    type: boolean
+            required:
+                - supported
+            type: object
         GrantPrincipal:
             properties:
                 grantee_id:
@@ -9159,6 +9346,83 @@ components:
                 - upload_id
                 - upload_mode
                 - upload_state
+            type: object
+        InstallIndexProgress:
+            properties:
+                done:
+                    type: integer
+                failed:
+                    type: integer
+                pending:
+                    type: integer
+                state:
+                    enum:
+                        - waiting
+                        - running
+                        - succeeded
+                        - partial_failed
+                        - failed
+                        - unknown
+                        - canceled
+                    type: string
+                total:
+                    type: integer
+                unknown:
+                    type: integer
+            required:
+                - done
+                - failed
+                - pending
+                - state
+                - total
+                - unknown
+            type: object
+        InstallPreview:
+            properties:
+                chunk_count:
+                    type: integer
+                document_count:
+                    type: integer
+                item_id:
+                    type: string
+                manifest_sha256:
+                    type: string
+                size_bytes:
+                    format: int64
+                    type: integer
+                vector_index:
+                    $ref: '#/components/schemas/InstallPreviewVectorIndex'
+                version:
+                    type: string
+            required:
+                - chunk_count
+                - document_count
+                - item_id
+                - manifest_sha256
+                - size_bytes
+                - vector_index
+                - version
+            type: object
+        InstallPreviewVectorIndex:
+            properties:
+                available:
+                    type: boolean
+                confirmation_token:
+                    type: string
+                model_name:
+                    type: string
+            required:
+                - available
+            type: object
+        InstallRequest:
+            properties:
+                confirmation_token:
+                    type: string
+                processing_level:
+                    enum:
+                        - chunked
+                        - indexed
+                    type: string
             type: object
         KBListResult:
             properties:
@@ -9875,6 +10139,7 @@ components:
                     enum:
                         - finish
                         - failure
+                        - cancelled
                     type: string
                 model_call_id:
                     type: string
@@ -9939,6 +10204,7 @@ components:
                         - timeout
                         - connection_error
                         - invalid_response
+                        - response_too_large
                         - empty_response
                         - upstream_error
                         - configuration_changed
@@ -10585,6 +10851,8 @@ components:
             properties:
                 document:
                     $ref: '#/components/schemas/PDFIRDocument'
+                error_code:
+                    type: string
                 error_message:
                     type: string
                 source_sha256:
@@ -10614,6 +10882,26 @@ components:
                     description: Original PDF SHA-256; a supplied request hash must match the current source or the server returns409 before cache/model access.
                     pattern: ^[a-fA-F0-9]{64}$
                     type: string
+            type: object
+        PDFStructureStatus:
+            properties:
+                available:
+                    type: boolean
+                error_code:
+                    type: string
+                error_message:
+                    type: string
+                model:
+                    type: string
+                source_sha256:
+                    description: Original PDF SHA-256; a supplied request hash must match the current source or the server returns409 before cache/model access.
+                    pattern: ^[a-fA-F0-9]{64}$
+                    type: string
+                status:
+                    type: string
+            required:
+                - status
+                - available
             type: object
         PDFVisualExplanation:
             properties:
@@ -10752,6 +11040,10 @@ components:
                 attachments:
                     items:
                         $ref: '#/components/schemas/PaperLibraryAttachment'
+                    type: array
+                collectionTags:
+                    items:
+                        type: string
                     type: array
                 folders:
                     items:
@@ -11085,6 +11377,48 @@ components:
                 - result
                 - workflow_revision
             type: object
+        PrebuiltUpdatePreview:
+            properties:
+                added:
+                    items:
+                        type: string
+                    type: array
+                changed:
+                    items:
+                        type: string
+                    type: array
+                document_titles:
+                    additionalProperties:
+                        type: string
+                    type: object
+                download_bytes:
+                    format: int64
+                    type: integer
+                has_update:
+                    type: boolean
+                installed_version:
+                    type: string
+                preview_digest:
+                    type: string
+                removed:
+                    items:
+                        type: string
+                    type: array
+                target_version:
+                    type: string
+                unchanged_count:
+                    type: integer
+            required:
+                - added
+                - changed
+                - download_bytes
+                - has_update
+                - installed_version
+                - preview_digest
+                - removed
+                - target_version
+                - unchanged_count
+            type: object
         PreferenceOrganizerPass:
             properties:
                 after:
@@ -11308,6 +11642,57 @@ components:
                 - message
                 - recovery
                 - stage
+            type: object
+        ProcessingTaskItem:
+            properties:
+                created_at:
+                    type: string
+                dataset_id:
+                    type: string
+                dataset_name:
+                    type: string
+                document_id:
+                    type: string
+                document_name:
+                    type: string
+                error:
+                    type: string
+                id:
+                    type: string
+                level:
+                    type: string
+                stages:
+                    items:
+                        $ref: '#/components/schemas/ProcessingTaskStage'
+                    type: array
+                status:
+                    type: string
+            type: object
+        ProcessingTaskStage:
+            properties:
+                name:
+                    type: string
+                status:
+                    type: string
+            type: object
+        ProcessingTasksResponse:
+            properties:
+                counts:
+                    additionalProperties:
+                        type: integer
+                    type: object
+                items:
+                    items:
+                        $ref: '#/components/schemas/ProcessingTaskItem'
+                    type: array
+                page:
+                    type: integer
+                page_size:
+                    type: integer
+                total:
+                    type: integer
+                unfinished_count:
+                    type: integer
             type: object
         ProjectionError:
             properties:
@@ -11793,6 +12178,61 @@ components:
                         $ref: '#/components/schemas/QuestionTypeOption'
                     type: array
             type: object
+        ReadingCapabilityStatus:
+            properties:
+                completed:
+                    minimum: 0
+                    type: integer
+                error_message:
+                    type: string
+                failed:
+                    minimum: 0
+                    type: integer
+                id:
+                    enum:
+                        - formula
+                        - figure
+                        - table
+                    type: string
+                results:
+                    items:
+                        $ref: '#/components/schemas/ReadingStudyResult'
+                    type: array
+                running:
+                    minimum: 0
+                    type: integer
+                status:
+                    enum:
+                        - not_requested
+                        - pending
+                        - running
+                        - partial
+                        - succeeded
+                        - failed
+                        - unavailable
+                        - empty
+                    type: string
+                total:
+                    minimum: 0
+                    type: integer
+            required:
+                - id
+                - status
+                - completed
+                - total
+            type: object
+        ReadingDailyUsage:
+            properties:
+                limit:
+                    minimum: 1
+                    type: integer
+                used:
+                    minimum: 0
+                    type: integer
+            required:
+                - used
+                - limit
+            type: object
         ReadingPreparationPolicy:
             properties:
                 automatic_eligible_after:
@@ -11803,26 +12243,36 @@ components:
                             enum:
                                 - 1
                             type: integer
-                        daily_documents:
-                            maximum: 100
+                        daily_pdf_documents:
+                            maximum: 10000
                             minimum: 1
                             type: integer
-                        study_items_per_document:
-                            maximum: 100
+                        daily_study_documents:
+                            maximum: 10000
                             minimum: 1
                             type: integer
                     required:
-                        - daily_documents
-                        - study_items_per_document
+                        - daily_pdf_documents
+                        - daily_study_documents
                         - automatic_concurrency
                     type: object
                 modes:
-                    additionalProperties:
-                        enum:
-                            - on_demand
-                            - automatic
-                            - disabled
-                        type: string
+                    properties:
+                        ai_study:
+                            enum:
+                                - on_demand
+                                - automatic
+                                - disabled
+                            type: string
+                        pdf_parse:
+                            enum:
+                                - on_demand
+                                - automatic
+                                - disabled
+                            type: string
+                    required:
+                        - pdf_parse
+                        - ai_study
                     type: object
                 parser_ref:
                     type: string
@@ -11842,6 +12292,13 @@ components:
                     type: object
                 study_model_ref:
                     type: string
+                usage:
+                    properties:
+                        ai_study:
+                            $ref: '#/components/schemas/ReadingDailyUsage'
+                        pdf_parse:
+                            $ref: '#/components/schemas/ReadingDailyUsage'
+                    type: object
             required:
                 - preset
                 - modes
@@ -11849,10 +12306,15 @@ components:
             type: object
         ReadingPreparationRequest:
             properties:
+                regenerate:
+                    type: boolean
+                resume_job:
+                    type: string
                 scopes:
                     items:
                         enum:
                             - pdf_parse
+                            - ai_study
                             - formula
                             - figure
                             - table
@@ -11863,20 +12325,36 @@ components:
             type: object
         ReadingPreparationStatus:
             properties:
+                capabilities:
+                    items:
+                        $ref: '#/components/schemas/ReadingCapabilityStatus'
+                    type: array
+                error_code:
+                    type: string
                 error_message:
                     type: string
                 job_id:
                     type: string
                 model_requests:
                     type: integer
+                parse_status:
+                    type: string
                 progress_current:
                     type: integer
                 progress_total:
                     type: integer
+                round_completed:
+                    additionalProperties:
+                        type: integer
+                    type: object
                 scopes:
                     items:
                         type: string
                     type: array
+                source_sha256:
+                    description: Original PDF SHA-256; a supplied request hash must match the current source or the server returns409 before cache/model access.
+                    pattern: ^[a-fA-F0-9]{64}$
+                    type: string
                 status:
                     enum:
                         - not_requested
@@ -11888,6 +12366,20 @@ components:
                     type: string
             required:
                 - status
+            type: object
+        ReadingStudyResult:
+            properties:
+                block_id:
+                    type: string
+                explanation:
+                    oneOf:
+                        - $ref: '#/components/schemas/PDFFormulaExplanation'
+                        - $ref: '#/components/schemas/PDFVisualExplanation'
+                summary:
+                    type: string
+            required:
+                - block_id
+                - summary
             type: object
         ReadingProviderSelection:
             properties:
@@ -12329,6 +12821,44 @@ components:
                 - requested_at
                 - running_attempt_count
             type: object
+        ScheduleDependencyResponse:
+            properties:
+                content_types:
+                    items:
+                        type: string
+                    type: array
+                id:
+                    type: string
+                incomplete_policy:
+                    type: string
+                max_wait_seconds:
+                    type: integer
+                source_name:
+                    type: string
+                source_schedule_id:
+                    type: string
+                window_type:
+                    type: string
+            required:
+                - id
+                - source_schedule_id
+                - source_name
+                - window_type
+                - incomplete_policy
+                - max_wait_seconds
+            type: object
+        ScheduleListResponse:
+            properties:
+                items:
+                    items:
+                        $ref: '#/components/schemas/ScheduleResponse'
+                    type: array
+                total:
+                    type: integer
+            required:
+                - items
+                - total
+            type: object
         ScheduleMoveRequest:
             properties:
                 group_id:
@@ -12377,6 +12907,75 @@ components:
                 - configured
                 - revision
                 - config
+            type: object
+        ScheduleResponse:
+            properties:
+                created_at:
+                    type: string
+                cron_expr:
+                    type: string
+                dependencies:
+                    items:
+                        $ref: '#/components/schemas/ScheduleDependencyResponse'
+                    nullable: true
+                    type: array
+                enabled:
+                    type: boolean
+                file_ids:
+                    items:
+                        type: string
+                    type: array
+                group_id:
+                    type: string
+                group_position:
+                    type: integer
+                id:
+                    type: string
+                kb_ids:
+                    items:
+                        type: string
+                    type: array
+                last_run_at:
+                    type: string
+                name:
+                    type: string
+                next_run_at:
+                    type: string
+                prompt_template:
+                    type: string
+                remark:
+                    type: string
+                run_count:
+                    type: integer
+                timezone:
+                    type: string
+                user_id:
+                    type: string
+            required:
+                - id
+                - user_id
+                - name
+                - remark
+                - cron_expr
+                - timezone
+                - prompt_template
+                - group_position
+                - enabled
+                - run_count
+                - next_run_at
+                - created_at
+            type: object
+        ScheduleRunResponse:
+            properties:
+                conversation_id:
+                    type: string
+                status:
+                    type: string
+                task_id:
+                    type: string
+            required:
+                - task_id
+                - conversation_id
             type: object
         SearchDatasetMemberRequest:
             properties:
@@ -12606,6 +13205,16 @@ components:
                 - title
                 - type
             type: object
+        ShowcaseCaseAttachment:
+            properties:
+                name:
+                    type: string
+                url:
+                    type: string
+            required:
+                - name
+                - url
+            type: object
         ShowcaseCaseListResponse:
             properties:
                 cases:
@@ -12716,6 +13325,10 @@ components:
             type: object
         ShowcaseCaseTask:
             properties:
+                attachments:
+                    items:
+                        $ref: '#/components/schemas/ShowcaseCaseAttachment'
+                    type: array
                 description:
                     type: string
                 id:
@@ -13028,6 +13641,51 @@ components:
                 - steps
                 - created_at
                 - updated_at
+            type: object
+        TaskCenterWorkbenchGroup:
+            properties:
+                items:
+                    items:
+                        $ref: '#/components/schemas/TaskCenterTaskResponse'
+                    type: array
+                page:
+                    type: integer
+                total:
+                    type: integer
+            required:
+                - items
+                - total
+                - page
+            type: object
+        TaskCenterWorkbenchResponse:
+            properties:
+                groups:
+                    properties:
+                        attention:
+                            $ref: '#/components/schemas/TaskCenterWorkbenchGroup'
+                        canceled:
+                            $ref: '#/components/schemas/TaskCenterWorkbenchGroup'
+                        failed:
+                            $ref: '#/components/schemas/TaskCenterWorkbenchGroup'
+                        paused:
+                            $ref: '#/components/schemas/TaskCenterWorkbenchGroup'
+                        recent:
+                            $ref: '#/components/schemas/TaskCenterWorkbenchGroup'
+                        running:
+                            $ref: '#/components/schemas/TaskCenterWorkbenchGroup'
+                    required:
+                        - attention
+                        - running
+                        - paused
+                        - failed
+                        - recent
+                        - canceled
+                    type: object
+                page_size:
+                    type: integer
+            required:
+                - groups
+                - page_size
             type: object
         TaskDocumentInfo:
             properties:
@@ -14079,6 +14737,8 @@ components:
                     type: string
                 preference_scope:
                     type: string
+                retry_origin:
+                    type: string
                 review_id:
                     type: string
                 review_version:
@@ -15084,6 +15744,7 @@ components:
                         - codex
                         - cursor
                         - workbuddy
+                        - deepseek-harness
                     type: string
                 enable_subagent:
                     type: boolean
@@ -15108,6 +15769,7 @@ components:
                         - codex
                         - cursor
                         - workbuddy
+                        - deepseek-harness
                     type: string
                 enable_subagent:
                     type: boolean
@@ -15916,11 +16578,27 @@ components:
             properties:
                 job_id:
                     type: string
+                parent_job_id:
+                    description: Public installation task to follow for an index retry. The job_id can identify an internal index job.
+                    type: string
                 state:
                     type: string
             required:
                 - job_id
                 - state
+            type: object
+        knowledgeMarketInstallPreviewOpenAPIResponse:
+            properties:
+                code:
+                    type: integer
+                data:
+                    $ref: '#/components/schemas/InstallPreview'
+                message:
+                    type: string
+            required:
+                - code
+                - data
+                - message
             type: object
         knowledgeMarketInstallsOpenAPIResponse:
             properties:
@@ -15953,6 +16631,8 @@ components:
                     type: string
                 name:
                     type: string
+                prebuilt_installed:
+                    type: boolean
                 updated_at:
                     type: string
             required:
@@ -16027,6 +16707,19 @@ components:
                 - page_size
                 - total
             type: object
+        knowledgeMarketPrebuiltUpdatePreviewOpenAPIResponse:
+            properties:
+                code:
+                    type: integer
+                data:
+                    $ref: '#/components/schemas/PrebuiltUpdatePreview'
+                message:
+                    type: string
+            required:
+                - code
+                - data
+                - message
+            type: object
         knowledgeMarketTaskCancelOpenAPIResponse:
             properties:
                 canceled:
@@ -16058,6 +16751,8 @@ components:
                     type: integer
                 can_cancel:
                     type: boolean
+                can_cancel_index:
+                    type: boolean
                 can_delete:
                     type: boolean
                 can_retry:
@@ -16074,6 +16769,8 @@ components:
                     type: string
                 icon:
                     type: string
+                index_progress:
+                    $ref: '#/components/schemas/InstallIndexProgress'
                 install_state:
                     type: string
                 job_id:
@@ -16211,12 +16908,16 @@ components:
             properties:
                 can_cancel:
                     type: boolean
+                can_cancel_index:
+                    type: boolean
                 can_delete:
                     type: boolean
                 can_retry:
                     type: boolean
                 created_at:
                     type: string
+                dataset_deleted:
+                    type: boolean
                 dataset_id:
                     type: string
                 display_state:
@@ -16227,6 +16928,8 @@ components:
                     type: string
                 icon:
                     type: string
+                index_progress:
+                    $ref: '#/components/schemas/InstallIndexProgress'
                 install_state:
                     type: string
                 job_id:
@@ -17090,7 +17793,10 @@ components:
             properties:
                 advanced:
                     $ref: '#/components/schemas/ProviderRequestAdvanced'
-                    description: Owner-private custom headers, query parameters and extra JSON body. Omit on updates to preserve; an empty object clears. Authentication, model/input and streaming fields are managed by LazyMind.
+                    description: Custom headers, query parameters and extra JSON body, stored locally as plaintext JSON. Omit on updates to preserve; an empty object clears. Authentication, model/input and streaming fields are managed by LazyMind.
+                advanced_unavailable:
+                    description: Legacy encrypted options could not be read. Preserve them unless the user explicitly chooses to replace or clear them.
+                    type: boolean
                 default_protocol:
                     enum:
                         - openai
@@ -17524,6 +18230,12 @@ components:
                 enabled:
                     format: int64
                     type: integer
+                external_services:
+                    format: int64
+                    type: integer
+                model_providers:
+                    format: int64
+                    type: integer
                 runnable:
                     format: int64
                     type: integer
@@ -17536,6 +18248,8 @@ components:
             required:
                 - configured
                 - enabled
+                - external_services
+                - model_providers
                 - runnable
                 - total
                 - verified
@@ -17584,6 +18298,10 @@ components:
                     type: boolean
                 id:
                     type: string
+                model_supplier_preview:
+                    items:
+                        $ref: '#/components/schemas/ConfiguredModelSupplier'
+                    type: array
                 raw_enabled:
                     type: boolean
                 route:
@@ -18944,6 +19662,9 @@ components:
                     type: integer
                 selected:
                     type: boolean
+                selection_version:
+                    format: int64
+                    type: integer
                 slot:
                     type: string
                 slot_id:
@@ -19211,7 +19932,7 @@ components:
             properties:
                 advanced:
                     $ref: '#/components/schemas/ProviderRequestAdvanced'
-                    description: Owner-private custom headers, query parameters and extra JSON body. Omit on updates to preserve; an empty object clears. Authentication, model/input and streaming fields are managed by LazyMind.
+                    description: Custom headers, query parameters and extra JSON body, stored locally as plaintext JSON. Omit on updates to preserve; an empty object clears. Authentication, model/input and streaming fields are managed by LazyMind.
                 default_protocol:
                     enum:
                         - openai
@@ -19374,6 +20095,8 @@ components:
                     type: string
                 user_preference_configured:
                     type: boolean
+                user_profile_configured:
+                    type: boolean
                 workflow_trust_notice_dismissed:
                     type: boolean
                 workflows_enabled:
@@ -19392,6 +20115,7 @@ components:
                 - task_center_enabled
                 - updated_at
                 - user_preference_configured
+                - user_profile_configured
                 - workflow_trust_notice_dismissed
                 - workflows_enabled
             type: object
@@ -19847,50 +20571,896 @@ components:
             required:
                 - base_revision
             type: object
+        PaperGuideAssetDecision:
+            properties:
+                id:
+                    type: string
+                included:
+                    type: boolean
+                reason:
+                    type: string
+            required:
+                - id
+                - included
+                - reason
+            type: object
+        PaperGuideBlock:
+            properties:
+                asset_id:
+                    type: string
+                attribution:
+                    type: string
+                claim_ids:
+                    items:
+                        type: string
+                    type: array
+                emphasis:
+                    type: string
+                evidence_ids:
+                    items:
+                        type: string
+                    type: array
+                id:
+                    type: string
+                interaction:
+                    allOf:
+                        - $ref: '#/components/schemas/PaperGuideInteraction'
+                    nullable: true
+                kind:
+                    type: string
+                playground:
+                    allOf:
+                        - $ref: '#/components/schemas/PaperGuidePlayground'
+                    nullable: true
+                text:
+                    type: string
+            required:
+                - id
+                - kind
+                - text
+                - attribution
+                - claim_ids
+                - evidence_ids
+            type: object
+        PaperGuideCancellation:
+            properties:
+                canceled:
+                    type: boolean
+            type: object
+        PaperGuideCell:
+            properties:
+                column:
+                    format: int64
+                    type: integer
+                row:
+                    format: int64
+                    type: integer
+            required:
+                - row
+                - column
+            type: object
+        PaperGuideClaim:
+            properties:
+                argument_type:
+                    nullable: true
+                    type: string
+                attribution:
+                    type: string
+                conditions:
+                    items:
+                        type: string
+                    type: array
+                evidence_ids:
+                    items:
+                        type: string
+                    type: array
+                id:
+                    type: string
+                statement:
+                    type: string
+                support_status:
+                    type: string
+            required:
+                - id
+                - statement
+                - attribution
+                - evidence_ids
+                - argument_type
+                - conditions
+                - support_status
+            type: object
+        PaperGuideCoverage:
+            properties:
+                abstract_only:
+                    type: boolean
+                appendix:
+                    type: boolean
+                body:
+                    type: boolean
+                conclusion:
+                    type: boolean
+                limitations:
+                    type: boolean
+                page_warnings:
+                    items:
+                        format: int64
+                        type: integer
+                    type: array
+                references:
+                    type: boolean
+                warnings:
+                    items:
+                        type: string
+                    type: array
+            required:
+                - body
+                - conclusion
+                - limitations
+                - references
+                - appendix
+                - abstract_only
+                - page_warnings
+                - warnings
+            type: object
+        PaperGuideEvidence:
+            properties:
+                fragment_evidence_ids:
+                    items:
+                        type: string
+                    type: array
+                id:
+                    type: string
+                locator:
+                    $ref: '#/components/schemas/PaperGuideLocator'
+                parent_asset_id:
+                    type: string
+                source_block_id:
+                    type: string
+                source_region_id:
+                    type: string
+                source_type:
+                    type: string
+                text:
+                    type: string
+            required:
+                - id
+                - source_block_id
+                - source_type
+                - text
+                - locator
+            type: object
+        PaperGuideEvidenceResponse:
+            properties:
+                evidence:
+                    $ref: '#/components/schemas/PaperGuideEvidence'
+                original_display:
+                    allOf:
+                        - $ref: '#/components/schemas/PaperGuideOriginalDisplay'
+                    nullable: true
+                source_current:
+                    type: boolean
+            required:
+                - evidence
+                - source_current
+            type: object
+        PaperGuideFinding:
+            properties:
+                issue_type:
+                    type: string
+                suggestion:
+                    type: string
+                target_id:
+                    type: string
+                target_type:
+                    type: string
+            required:
+                - target_id
+                - target_type
+                - issue_type
+                - suggestion
+            type: object
+        PaperGuideGenerateRequest:
+            properties:
+                expected_source_hash:
+                    type: string
+                idempotency_key:
+                    type: string
+                language:
+                    type: string
+                model_ref:
+                    type: string
+                regenerate:
+                    type: boolean
+            required:
+                - language
+                - expected_source_hash
+                - idempotency_key
+                - regenerate
+            type: object
+        PaperGuideInteraction:
+            additionalProperties: false
+            properties:
+                explanation:
+                    maxLength: 1500
+                    type: string
+                higher_is_better:
+                    type: boolean
+                kind:
+                    enum:
+                        - stepper
+                        - comparison
+                        - results
+                        - calculator
+                    type: string
+                metric:
+                    maxLength: 120
+                    type: string
+                outputs:
+                    items:
+                        $ref: '#/components/schemas/PaperGuideInteractionOutput'
+                    maxItems: 4
+                    type: array
+                parameters:
+                    items:
+                        $ref: '#/components/schemas/PaperGuideInteractionParameter'
+                    maxItems: 4
+                    type: array
+                provenance:
+                    enum:
+                        - reported
+                        - derived
+                        - illustrative
+                    type: string
+                rows:
+                    items:
+                        $ref: '#/components/schemas/PaperGuideInteractionRow'
+                    maxItems: 40
+                    type: array
+                steps:
+                    items:
+                        $ref: '#/components/schemas/PaperGuideInteractionStep'
+                    maxItems: 12
+                    type: array
+                title:
+                    maxLength: 180
+                    type: string
+                unit:
+                    maxLength: 60
+                    type: string
+            required:
+                - kind
+                - title
+                - provenance
+                - explanation
+                - steps
+                - rows
+                - metric
+                - unit
+                - higher_is_better
+                - parameters
+                - outputs
+            type: object
+        PaperGuideInteractionOutput:
+            additionalProperties: false
+            properties:
+                label:
+                    maxLength: 120
+                    type: string
+                tokens:
+                    items:
+                        type: string
+                    maxItems: 48
+                    minItems: 1
+                    type: array
+                unit:
+                    maxLength: 60
+                    type: string
+            required:
+                - label
+                - unit
+                - tokens
+            type: object
+        PaperGuideInteractionParameter:
+            additionalProperties: false
+            properties:
+                id:
+                    pattern: ^[a-z][a-z0-9_]{0,23}$
+                    type: string
+                label:
+                    maxLength: 120
+                    type: string
+                max:
+                    type: number
+                min:
+                    type: number
+                step:
+                    type: number
+                unit:
+                    maxLength: 60
+                    type: string
+                value:
+                    type: number
+            required:
+                - id
+                - label
+                - min
+                - max
+                - step
+                - value
+                - unit
+            type: object
+        PaperGuideInteractionRow:
+            additionalProperties: false
+            properties:
+                group:
+                    maxLength: 120
+                    type: string
+                label:
+                    maxLength: 160
+                    type: string
+                note:
+                    maxLength: 500
+                    type: string
+                value:
+                    type: number
+            required:
+                - label
+                - value
+                - group
+                - note
+            type: object
+        PaperGuideInteractionStep:
+            additionalProperties: false
+            properties:
+                label:
+                    maxLength: 120
+                    type: string
+                text:
+                    maxLength: 1500
+                    type: string
+            required:
+                - label
+                - text
+            type: object
+        PaperGuideLocator:
+            properties:
+                bbox:
+                    items:
+                        type: number
+                    type: array
+                cells:
+                    items:
+                        $ref: '#/components/schemas/PaperGuideCell'
+                    type: array
+                end:
+                    format: int64
+                    type: integer
+                headers:
+                    items:
+                        type: string
+                    type: array
+                kind:
+                    type: string
+                latex:
+                    type: string
+                page:
+                    format: int64
+                    type: integer
+                start:
+                    format: int64
+                    type: integer
+            required:
+                - kind
+                - page
+            type: object
+        PaperGuideModelIdentity:
+            properties:
+                context_tokens:
+                    format: int64
+                    type: integer
+                id:
+                    type: string
+                name:
+                    type: string
+                output_reserve_tokens:
+                    format: int64
+                    type: integer
+                parameters_hash:
+                    type: string
+                protocol:
+                    type: string
+                ref:
+                    type: string
+            required:
+                - ref
+                - id
+                - name
+                - protocol
+                - parameters_hash
+                - context_tokens
+            type: object
+        PaperGuideOriginalDisplay:
+            properties:
+                bbox:
+                    items:
+                        type: number
+                    type: array
+                caption:
+                    type: string
+                kind:
+                    type: string
+                number:
+                    type: string
+                page:
+                    format: int64
+                    type: integer
+            required:
+                - kind
+                - page
+            type: object
+        PaperGuidePlayground:
+            properties:
+                html:
+                    type: string
+            required:
+                - html
+            type: object
+        PaperGuideFlow:
+            properties:
+                datasets:
+                    items:
+                        type: string
+                    type: array
+                field:
+                    type: string
+                method:
+                    type: string
+                modules:
+                    items:
+                        type: string
+                    type: array
+                problems:
+                    items:
+                        type: string
+                    type: array
+            required:
+                - field
+                - problems
+                - method
+                - modules
+                - datasets
+            type: object
+        PaperGuidePlan:
+            properties:
+                claims:
+                    items:
+                        $ref: '#/components/schemas/PaperGuideClaim'
+                    type: array
+                layout:
+                    type: string
+                paper_flow:
+                    allOf:
+                        - $ref: '#/components/schemas/PaperGuideFlow'
+                    nullable: true
+                profiles:
+                    $ref: '#/components/schemas/PaperGuideProfiles'
+                questions:
+                    items:
+                        type: string
+                    type: array
+                required_assets:
+                    items:
+                        $ref: '#/components/schemas/PaperGuideAssetDecision'
+                    type: array
+                sections:
+                    items:
+                        $ref: '#/components/schemas/PaperGuideSectionPlan'
+                    type: array
+                subtitle:
+                    type: string
+                term_policy:
+                    items:
+                        type: string
+                    type: array
+                title:
+                    type: string
+            required:
+                - profiles
+                - questions
+                - claims
+                - sections
+                - term_policy
+                - required_assets
+            type: object
+        PaperGuideProfiles:
+            properties:
+                primary:
+                    nullable: true
+                    type: string
+                secondary:
+                    items:
+                        type: string
+                    type: array
+                uncertainty_reason:
+                    type: string
+            required:
+                - primary
+                - secondary
+                - uncertainty_reason
+            type: object
+        PaperGuideProgressRequest:
+            properties:
+                block_id:
+                    type: string
+                mode:
+                    type: string
+                offset:
+                    format: int64
+                    type: integer
+                revision_id:
+                    type: string
+                section_key:
+                    type: string
+            required:
+                - revision_id
+                - section_key
+                - block_id
+                - offset
+                - mode
+            type: object
+        PaperGuidePublishedSection:
+            properties:
+                blocks:
+                    items:
+                        $ref: '#/components/schemas/PaperGuideBlock'
+                    type: array
+                change_version:
+                    format: int64
+                    type: integer
+                claim_ids:
+                    items:
+                        type: string
+                    type: array
+                claims:
+                    items:
+                        $ref: '#/components/schemas/PaperGuideClaim'
+                    type: array
+                key:
+                    type: string
+                publication_status:
+                    type: string
+                role:
+                    type: string
+                summary:
+                    type: string
+                title:
+                    type: string
+                version:
+                    format: int64
+                    type: integer
+            required:
+                - key
+                - change_version
+                - role
+                - title
+                - blocks
+                - claims
+                - claim_ids
+                - summary
+            type: object
+        PaperGuideReview:
+            properties:
+                findings:
+                    items:
+                        $ref: '#/components/schemas/PaperGuideFinding'
+                    type: array
+            required:
+                - findings
+            type: object
+        PaperGuideRevision:
+            properties:
+                coverage:
+                    $ref: '#/components/schemas/PaperGuideCoverage'
+                created_at:
+                    format: date-time
+                    type: string
+                id:
+                    type: string
+                ir_digest:
+                    type: string
+                model:
+                    $ref: '#/components/schemas/PaperGuideModelIdentity'
+                plan:
+                    allOf:
+                        - $ref: '#/components/schemas/PaperGuidePlan'
+                    nullable: true
+                review_summary:
+                    allOf:
+                        - $ref: '#/components/schemas/PaperGuideReview'
+                    nullable: true
+                run:
+                    $ref: '#/components/schemas/PaperGuideRunView'
+                sections:
+                    items:
+                        $ref: '#/components/schemas/PaperGuidePublishedSection'
+                    type: array
+                source_current:
+                    type: boolean
+                source_sha256:
+                    type: string
+                status:
+                    type: string
+                version:
+                    format: int64
+                    type: integer
+            required:
+                - id
+                - status
+                - source_sha256
+                - ir_digest
+                - version
+                - model
+                - run
+                - created_at
+                - coverage
+                - sections
+                - source_current
+            type: object
+        PaperGuideRevisionResponse:
+            properties:
+                coverage:
+                    $ref: '#/components/schemas/PaperGuideCoverage'
+                created_at:
+                    format: date-time
+                    type: string
+                id:
+                    type: string
+                ir_digest:
+                    type: string
+                model:
+                    $ref: '#/components/schemas/PaperGuideModelIdentity'
+                plan:
+                    allOf:
+                        - $ref: '#/components/schemas/PaperGuidePlan'
+                    nullable: true
+                review_summary:
+                    allOf:
+                        - $ref: '#/components/schemas/PaperGuideReview'
+                    nullable: true
+                run:
+                    $ref: '#/components/schemas/PaperGuideRunView'
+                sections:
+                    items:
+                        $ref: '#/components/schemas/PaperGuidePublishedSection'
+                    type: array
+                source_current:
+                    type: boolean
+                source_sha256:
+                    type: string
+                status:
+                    type: string
+                version:
+                    format: int64
+                    type: integer
+            required:
+                - id
+                - status
+                - source_sha256
+                - ir_digest
+                - version
+                - model
+                - run
+                - created_at
+                - coverage
+                - sections
+                - source_current
+            type: object
+        PaperGuideRevisionView:
+            properties:
+                created_at:
+                    format: date-time
+                    type: string
+                id:
+                    type: string
+                ir_digest:
+                    type: string
+                model:
+                    $ref: '#/components/schemas/PaperGuideModelIdentity'
+                run:
+                    $ref: '#/components/schemas/PaperGuideRunView'
+                source_sha256:
+                    type: string
+                status:
+                    type: string
+                version:
+                    format: int64
+                    type: integer
+            required:
+                - id
+                - status
+                - source_sha256
+                - ir_digest
+                - version
+                - model
+                - run
+                - created_at
+            type: object
+        PaperGuideRunView:
+            properties:
+                active_millis:
+                    format: int64
+                    type: integer
+                call_limit:
+                    format: int64
+                    type: integer
+                calls_used:
+                    format: int64
+                    type: integer
+                cost_known:
+                    type: boolean
+                error_code:
+                    type: string
+                id:
+                    type: string
+                job_id:
+                    type: string
+                resume_block_reason:
+                    type: string
+                stage:
+                    type: string
+            required:
+                - id
+                - stage
+                - job_id
+                - calls_used
+                - call_limit
+                - active_millis
+                - cost_known
+            type: object
+        PaperGuideSection:
+            properties:
+                blocks:
+                    items:
+                        $ref: '#/components/schemas/PaperGuideBlock'
+                    type: array
+                claim_ids:
+                    items:
+                        type: string
+                    type: array
+                claims:
+                    items:
+                        $ref: '#/components/schemas/PaperGuideClaim'
+                    type: array
+                publication_status:
+                    type: string
+                role:
+                    type: string
+                summary:
+                    type: string
+                title:
+                    type: string
+                version:
+                    format: int64
+                    type: integer
+            required:
+                - role
+                - title
+                - blocks
+                - claims
+                - claim_ids
+                - summary
+            type: object
+        PaperGuideSectionPlan:
+            properties:
+                asset_ids:
+                    items:
+                        type: string
+                    type: array
+                claim_ids:
+                    items:
+                        type: string
+                    type: array
+                evidence_ids:
+                    items:
+                        type: string
+                    type: array
+                focus:
+                    type: string
+                role:
+                    type: string
+                terms:
+                    items:
+                        type: string
+                    type: array
+                title:
+                    type: string
+            required:
+                - role
+                - title
+                - focus
+                - terms
+                - claim_ids
+                - evidence_ids
+                - asset_ids
+            type: object
+        PaperGuideStatus:
+            properties:
+                can_generate:
+                    type: boolean
+                can_read:
+                    type: boolean
+                candidate_revision:
+                    allOf:
+                        - $ref: '#/components/schemas/PaperGuideRevisionView'
+                    nullable: true
+                enabled:
+                    type: boolean
+                progress:
+                    allOf:
+                        - $ref: '#/components/schemas/PaperGuideProgressRequest'
+                    nullable: true
+                published_revision:
+                    allOf:
+                        - $ref: '#/components/schemas/PaperGuideRevisionView'
+                    nullable: true
+                source_sha256:
+                    type: string
+                unavailable_reason:
+                    type: string
+                version:
+                    format: int64
+                    type: integer
+            required:
+                - enabled
+                - can_read
+                - can_generate
+                - source_sha256
+                - version
+                - published_revision
+                - candidate_revision
+            type: object
+        PaperGuideStatusResponse:
+            properties:
+                can_generate:
+                    type: boolean
+                can_read:
+                    type: boolean
+                candidate_revision:
+                    allOf:
+                        - $ref: '#/components/schemas/PaperGuideRevisionView'
+                    nullable: true
+                enabled:
+                    type: boolean
+                progress:
+                    allOf:
+                        - $ref: '#/components/schemas/PaperGuideProgressRequest'
+                    nullable: true
+                published_revision:
+                    allOf:
+                        - $ref: '#/components/schemas/PaperGuideRevisionView'
+                    nullable: true
+                source_sha256:
+                    type: string
+                unavailable_reason:
+                    type: string
+                version:
+                    format: int64
+                    type: integer
+            required:
+                - enabled
+                - can_read
+                - can_generate
+                - source_sha256
+                - version
+                - published_revision
+                - candidate_revision
+            type: object
 info:
     description: LazyMind Go backend core API - proxies to algorithm services. text Kong text /api/core。
     title: Backend Core API
     version: 0.1.0
 openapi: 3.0.3
 paths:
-    /api/core/task-center/workbench:
-        get:
-            parameters:
-                - in: query
-                  name: task_type
-                  required: false
-                  schema:
-                    type: string
-                - in: query
-                  name: keyword
-                  required: false
-                  schema:
-                    type: string
-                - in: query
-                  name: category
-                  required: false
-                  schema:
-                    enum:
-                        - attention
-                        - running
-                        - paused
-                        - failed
-                        - recent
-                        - canceled
-                    type: string
-                - in: query
-                  name: page
-                  required: false
-                  schema:
-                    type: integer
-            responses:
-                "200":
-                    content:
-                        application/json:
-                            schema:
-                                $ref: '#/components/schemas/TaskCenterWorkbenchResponse'
-                    description: Task-center workbench
-            summary: Summarize task categories with four previews per page
     /api/core/academic/chat-context:
         get:
             parameters:
@@ -20707,6 +22277,9 @@ paths:
                                         - reading
                                         - read
                                     type: string
+                                status_if_unread:
+                                    description: Set reading status only if the current status is unread. Requires status=reading.
+                                    type: boolean
                                 tags:
                                     items:
                                         type: string
@@ -20802,6 +22375,41 @@ paths:
             summary: Add a note idempotently by stable note ID
             tags:
                 - AcademicWorkflows
+    /api/core/academic/library/papers/{library_paper_id}/notes/{note_id}:delete:
+        post:
+            parameters:
+                - in: query
+                  name: target_dataset_id
+                  required: true
+                  schema:
+                    type: string
+                - in: path
+                  name: library_paper_id
+                  required: true
+                  schema:
+                    type: string
+                - in: path
+                  name: note_id
+                  required: true
+                  schema:
+                    type: string
+            requestBody:
+                content:
+                    application/json:
+                        schema:
+                            properties: {}
+                            type: object
+                required: false
+            responses:
+                "200":
+                    content:
+                        application/json:
+                            schema:
+                                $ref: '#/components/schemas/PaperLibraryChanges'
+                    description: Delete one saved paper note
+            summary: Delete one saved paper note
+            tags:
+                - AcademicWorkflows
     /api/core/academic/library/papers:delete:
         post:
             responses:
@@ -20871,6 +22479,35 @@ paths:
                                 $ref: '#/components/schemas/PaperLibraryChanges'
                     description: Atomically remove selected entries while retaining materials and history
             summary: Atomically remove selected entries while retaining materials and history
+            tags:
+                - AcademicWorkflows
+    /api/core/academic/library/tags:delete:
+        post:
+            parameters:
+                - in: query
+                  name: target_dataset_id
+                  required: true
+                  schema:
+                    type: string
+            requestBody:
+                content:
+                    application/json:
+                        schema:
+                            properties:
+                                tag:
+                                    type: string
+                            required:
+                                - tag
+                            type: object
+                required: true
+            responses:
+                "200":
+                    content:
+                        application/json:
+                            schema:
+                                $ref: '#/components/schemas/PaperLibraryChanges'
+                    description: Delete a library tag and its paper associations
+            summary: Delete a library tag and its paper associations
             tags:
                 - AcademicWorkflows
     /api/core/academic/mock-handoffs/{handoff_id}:submit:
@@ -21150,6 +22787,61 @@ paths:
                                 type: object
                     description: Search scholarly sources; continue one source with its task-bound cursor only
             summary: Search scholarly sources; continue one source with its task-bound cursor only
+            tags:
+                - AcademicWorkflows
+    /api/core/academic/pdf-metadata:recognize:
+        post:
+            requestBody:
+                content:
+                    application/json:
+                        schema:
+                            properties:
+                                dataset_id:
+                                    type: string
+                                page_images:
+                                    items:
+                                        type: string
+                                    type: array
+                                text:
+                                    type: string
+                            required:
+                                - dataset_id
+                                - text
+                            type: object
+                required: true
+            responses:
+                "200":
+                    content:
+                        application/json:
+                            schema:
+                                properties:
+                                    abstract:
+                                        type: string
+                                    arxiv_id:
+                                        type: string
+                                    authors:
+                                        items:
+                                            type: string
+                                        type: array
+                                    doi:
+                                        type: string
+                                    kind:
+                                        enum:
+                                            - paper
+                                            - other
+                                            - unknown
+                                        type: string
+                                    title:
+                                        type: string
+                                    venue:
+                                        type: string
+                                    year:
+                                        type: integer
+                                required:
+                                    - kind
+                                type: object
+                    description: Recognize printed PDF bibliography before upload
+            summary: Recognize printed PDF bibliography before upload
             tags:
                 - AcademicWorkflows
     /api/core/academic/references:resolve:
@@ -22434,8 +24126,12 @@ paths:
         get:
             responses:
                 "200":
-                    description: OK
-            summary: GET /automation-groups
+                    content:
+                        application/json:
+                            schema:
+                                $ref: '#/components/schemas/AutomationGroupListResponse'
+                    description: Automation groups
+            summary: List automation groups
         post:
             requestBody:
                 content:
@@ -22445,6 +24141,10 @@ paths:
                 required: true
             responses:
                 "200":
+                    content:
+                        application/json:
+                            schema:
+                                $ref: '#/components/schemas/AutomationGroupResponse'
                     description: Automation group
             summary: Create an automation group
     /api/core/automation-groups/{group_id}:
@@ -23951,7 +25651,7 @@ paths:
                         application/json:
                             schema:
                                 $ref: '#/components/schemas/EmptyObject'
-                    description: Remove a group preserving conversations, or trash a project and its conversations
+                    description: Ungroup conversations when deleting a group, or move them to Trash when deleting a project
                 "400":
                     content:
                         application/json:
@@ -23970,7 +25670,7 @@ paths:
                             schema:
                                 $ref: '#/components/schemas/ErrorResponse'
                     description: Name, membership, scope version or task conflict
-            summary: Remove a group preserving conversations, or trash a project and its conversations
+            summary: Ungroup conversations when deleting a group, or move them to Trash when deleting a project
             tags:
                 - ConversationGroups
         get:
@@ -24202,6 +25902,12 @@ paths:
     /api/core/conversation-organizer-runs:
         post:
             operationId: startConversationOrganizer
+            parameters:
+                - in: query
+                  name: is_task_conv
+                  required: false
+                  schema:
+                    type: boolean
             responses:
                 "202":
                     content:
@@ -24466,6 +26172,12 @@ paths:
     /api/core/conversation-organizer-runs:latest:
         get:
             operationId: getLatestConversationOrganizer
+            parameters:
+                - in: query
+                  name: is_task_conv
+                  required: false
+                  schema:
+                    type: boolean
             responses:
                 "200":
                     content:
@@ -24573,6 +26285,7 @@ paths:
                         - codex
                         - cursor
                         - workbuddy
+                        - deepseek-harness
                     type: string
                 - in: query
                   name: page_size
@@ -24591,6 +26304,28 @@ paths:
                     type: boolean
                 - in: query
                   name: selection_group_id
+                  required: false
+                  schema:
+                    type: string
+                - in: query
+                  name: view
+                  required: false
+                  schema:
+                    enum:
+                        - document_preview_history
+                    type: string
+                - in: query
+                  name: source_dataset_id
+                  required: false
+                  schema:
+                    type: string
+                - in: query
+                  name: source_document_id
+                  required: false
+                  schema:
+                    type: string
+                - in: query
+                  name: conversation_id
                   required: false
                   schema:
                     type: string
@@ -26916,6 +28651,8 @@ paths:
                         application/json:
                             schema:
                                 properties:
+                                    pdf_structure:
+                                        $ref: '#/components/schemas/PDFStructureStatus'
                                     status:
                                         enum:
                                             - not_requested
@@ -26933,11 +28670,13 @@ paths:
                         application/json:
                             schema:
                                 properties:
+                                    pdf_structure:
+                                        $ref: '#/components/schemas/PDFStructureStatus'
                                     status:
                                         type: string
                                 type: object
                     description: Existing parsing in progress
-            summary: Observe chat parsing without submitting new work
+            summary: Observe shared PDF structure and retrieval readiness without submitting new work
     /api/core/datasets/{dataset}/documents/{document}/pdf-artifacts/{artifact}:
         delete:
             parameters:
@@ -27104,6 +28843,83 @@ paths:
                 "200":
                     description: OK
             summary: GET /datasets/{dataset}/documents/{document}/pdf-capabilities
+    /api/core/datasets/{dataset}/documents/{document}/paper-questions:
+        post:
+            parameters:
+                - in: query
+                  name: language
+                  required: true
+                  schema:
+                    enum:
+                        - en
+                        - zh
+                    type: string
+                - in: path
+                  name: dataset
+                  required: true
+                  schema:
+                    type: string
+                - in: path
+                  name: document
+                  required: true
+                  schema:
+                    type: string
+            responses:
+                "200":
+                    content:
+                        application/json:
+                            schema:
+                                properties:
+                                    data:
+                                        properties:
+                                            paper_type:
+                                                enum:
+                                                    - empirical
+                                                    - review
+                                                    - theory
+                                                    - qualitative
+                                                    - unknown
+                                                type: string
+                                            questions:
+                                                items:
+                                                    properties:
+                                                        angle:
+                                                            enum:
+                                                                - process
+                                                                - findings
+                                                            type: string
+                                                        description:
+                                                            type: string
+                                                        question:
+                                                            type: string
+                                                        title:
+                                                            type: string
+                                                    required:
+                                                        - title
+                                                        - description
+                                                        - question
+                                                        - angle
+                                                    type: object
+                                                type: array
+                                        required:
+                                            - paper_type
+                                            - questions
+                                        type: object
+                                type: object
+                    description: Paper type and up to two validated questions; empty slots use localized defaults
+                "400":
+                    content:
+                        application/json:
+                            schema:
+                                $ref: '#/components/schemas/ErrorResponse'
+                    description: Invalid language
+                "404":
+                    content:
+                        application/json:
+                            schema:
+                                $ref: '#/components/schemas/ErrorResponse'
+                    description: Paper unavailable
+            summary: Generate grounded deep-reading questions for the current paper
     /api/core/datasets/{dataset}/documents/{document}/pdf-ir:
         get:
             parameters:
@@ -27394,6 +29210,11 @@ paths:
     /api/core/datasets/{dataset}/documents/{document}/reading-preparation:
         get:
             parameters:
+                - description: Include the saved explanation for this block
+                  in: query
+                  name: block
+                  schema:
+                    type: string
                 - in: path
                   name: dataset
                   required: true
@@ -27426,7 +29247,7 @@ paths:
                             schema:
                                 $ref: '#/components/schemas/ErrorResponse'
                     description: Generation prohibited by personal policy
-            summary: Read durable preparation progress and accounted model requests
+            summary: Read preparation progress and saved study results
     /api/core/datasets/{dataset}/documents/{document}/segments:
         get:
             parameters:
@@ -27585,7 +29406,7 @@ paths:
                             schema:
                                 $ref: '#/components/schemas/ErrorResponse'
                     description: Generation prohibited by personal policy
-            summary: Explicitly prepare this document; scopes only; preserves existing outputs
+            summary: Prepare or resume this paper, or explicitly regenerate its readings
     /api/core/datasets/{dataset}/documents/{document}:read:
         get:
             parameters:
@@ -28093,6 +29914,29 @@ paths:
             summary: Start task
             tags:
                 - tasks
+    /api/core/datasets/{dataset}/text-index:
+        get:
+            parameters:
+                - in: path
+                  name: dataset
+                  required: true
+                  schema:
+                    type: string
+            responses:
+                "200":
+                    description: OK
+            summary: GET /datasets/{dataset}/text-index
+        post:
+            parameters:
+                - in: path
+                  name: dataset
+                  required: true
+                  schema:
+                    type: string
+            responses:
+                "200":
+                    description: OK
+            summary: POST /datasets/{dataset}/text-index
     /api/core/datasets/{dataset}/uploads:
         post:
             parameters:
@@ -29881,9 +31725,9 @@ paths:
             summary: Get knowledge market item details
             tags:
                 - knowledge-market
-    /api/core/knowledge-market/items/{market_item_id}:install:
-        post:
-            description: Enqueues a background install job that downloads the package, creates a personal dataset and submits every file to the parsing/vectorizing pipeline. Returns the job id; progress is polled via GET /knowledge-market/tasks/{job_id}. Conflicts with an in-flight install/update of the same item return 409.
+    /api/core/knowledge-market/items/{market_item_id}/install-preview:
+        get:
+            description: Returns verified release counts and embedding model availability. If the model is ready, the response includes a short-lived confirmation value for this user, release, and model. Previewing has no installation side effects.
             parameters:
                 - in: path
                   name: market_item_id
@@ -29895,18 +31739,140 @@ paths:
                     content:
                         application/json:
                             schema:
+                                $ref: '#/components/schemas/knowledgeMarketInstallPreviewOpenAPIResponse'
+                    description: Prebuilt knowledge market installation preview
+                "400":
+                    content:
+                        application/json:
+                            schema:
+                                $ref: '#/components/schemas/ErrorResponse'
+                    description: User or market item ID is missing
+                "404":
+                    content:
+                        application/json:
+                            schema:
+                                $ref: '#/components/schemas/ErrorResponse'
+                    description: Published market item not found or prebuilt preview is unavailable
+                "502":
+                    content:
+                        application/json:
+                            schema:
+                                $ref: '#/components/schemas/ErrorResponse'
+                    description: Release metadata is invalid or unavailable
+            summary: Preview installation of a prebuilt knowledge base
+            tags:
+                - knowledge-market
+    /api/core/knowledge-market/items/{market_item_id}/update-preview:
+        get:
+            description: Compares verified release manifests and reports changed source document IDs and the size of the required chunk objects. This read-only operation does not download chunk objects, enqueue tasks, or modify the installed knowledge base.
+            parameters:
+                - in: path
+                  name: market_item_id
+                  required: true
+                  schema:
+                    type: string
+            responses:
+                "200":
+                    content:
+                        application/json:
+                            schema:
+                                $ref: '#/components/schemas/knowledgeMarketPrebuiltUpdatePreviewOpenAPIResponse'
+                    description: Prebuilt knowledge market update preview
+                "400":
+                    content:
+                        application/json:
+                            schema:
+                                $ref: '#/components/schemas/ErrorResponse'
+                    description: User or market item ID is missing
+                "403":
+                    content:
+                        application/json:
+                            schema:
+                                $ref: '#/components/schemas/ErrorResponse'
+                    description: Dataset access denied
+                "404":
+                    content:
+                        application/json:
+                            schema:
+                                $ref: '#/components/schemas/ErrorResponse'
+                    description: Published or installed knowledge base not found
+                "409":
+                    content:
+                        application/json:
+                            schema:
+                                $ref: '#/components/schemas/ErrorResponse'
+                    description: Prebuilt installation is not eligible for preview or its release source changed
+                "502":
+                    content:
+                        application/json:
+                            schema:
+                                $ref: '#/components/schemas/ErrorResponse'
+                    description: Release metadata is invalid or unavailable
+            summary: Preview changes to an installed prebuilt knowledge base
+            tags:
+                - knowledge-market
+    /api/core/knowledge-market/items/{market_item_id}:install:
+        post:
+            description: Enqueues the install job. Prebuilt items default to text chunks. An indexed request requires a valid confirmation value from the install preview and records the confirmed model and release for the job. Prebuilt jobs currently import text chunks. An empty body preserves the existing original-source install behavior. Poll progress at GET /knowledge-market/tasks/{job_id}.
+            parameters:
+                - in: path
+                  name: market_item_id
+                  required: true
+                  schema:
+                    type: string
+            requestBody:
+                content:
+                    application/json:
+                        schema:
+                            $ref: '#/components/schemas/InstallRequest'
+                required: false
+            responses:
+                "200":
+                    content:
+                        application/json:
+                            schema:
                                 $ref: '#/components/schemas/knowledgeMarketInstallOpenAPIResponse'
                     description: Install job enqueued
+                "400":
+                    content:
+                        application/json:
+                            schema:
+                                $ref: '#/components/schemas/ErrorResponse'
+                    description: Invalid install request or missing confirmation
+                "404":
+                    content:
+                        application/json:
+                            schema:
+                                $ref: '#/components/schemas/ErrorResponse'
+                    description: Published market item not found
+                "409":
+                    content:
+                        application/json:
+                            schema:
+                                $ref: '#/components/schemas/ErrorResponse'
+                    description: Install conflict or confirmation must be renewed
+                "502":
+                    content:
+                        application/json:
+                            schema:
+                                $ref: '#/components/schemas/ErrorResponse'
+                    description: Release metadata is invalid or unavailable
             summary: Install an official knowledge base
             tags:
                 - knowledge-market
     /api/core/knowledge-market/items/{market_item_id}:update:
         post:
-            description: 'Enqueues a background update job (strategy A: clear old documents then import the new package). No-change updates finish with updated=false and write nothing. Conflicts with an in-flight install/update of the same item return 409; not-installed items return 404.'
+            description: Enqueues a background update job. Original-source installations refresh their documents from the new package. Prebuilt installations download only new or changed documents, keep documents removed upstream, and preserve unchanged documents and their indexes. When a preview digest is supplied, it must still match both releases.
             parameters:
                 - in: path
                   name: market_item_id
                   required: true
+                  schema:
+                    type: string
+                - description: Require the same installed and target releases returned by the read-only update preview.
+                  in: query
+                  name: preview_digest
+                  required: false
                   schema:
                     type: string
             responses:
@@ -29916,6 +31882,24 @@ paths:
                             schema:
                                 $ref: '#/components/schemas/knowledgeMarketInstallOpenAPIResponse'
                     description: Update job enqueued
+                "400":
+                    content:
+                        application/json:
+                            schema:
+                                $ref: '#/components/schemas/ErrorResponse'
+                    description: Invalid update preview digest
+                "404":
+                    content:
+                        application/json:
+                            schema:
+                                $ref: '#/components/schemas/ErrorResponse'
+                    description: Published or installed knowledge base not found
+                "409":
+                    content:
+                        application/json:
+                            schema:
+                                $ref: '#/components/schemas/ErrorResponse'
+                    description: The update preview changed or the installation is busy
             summary: Update one installed official knowledge base
             tags:
                 - knowledge-market
@@ -30049,12 +32033,20 @@ paths:
                 - knowledge-market
     /api/core/knowledge-market/tasks/{job_id}:cancel:
         post:
-            description: Stops the current user's latest single-item submission or cancels only WAITING files. Running files and successful content are retained. Counts report confirmed cancellation, running files, and outcomes requiring recheck. No automatic replay after response loss.
+            description: Without a scope, stops the current user's latest single-item submission or cancels waiting files. With scope=index, stops further indexing submissions and attempts to cancel waiting indexing tasks after the installed text is ready. Running work continues. Text, chunks and completed indexes are retained. Counts report confirmed cancellations, running work and outcomes requiring recheck. No automatic replay after response loss.
             parameters:
                 - in: path
                   name: job_id
                   required: true
                   schema:
+                    type: string
+                - description: Cancel only indexing started by this installation. Omit to stop file submission or cancel waiting files.
+                  in: query
+                  name: scope
+                  required: false
+                  schema:
+                    enum:
+                        - index
                     type: string
             responses:
                 "200":
@@ -30063,6 +32055,12 @@ paths:
                             schema:
                                 $ref: '#/components/schemas/knowledgeMarketTaskCancelOpenAPIResponse'
                     description: Cancellation outcome
+                "400":
+                    content:
+                        application/json:
+                            schema:
+                                $ref: '#/components/schemas/knowledgeMarketTaskErrorOpenAPIResponse'
+                    description: Invalid cancellation scope
                 "401":
                     content:
                         application/json:
@@ -30093,12 +32091,12 @@ paths:
                             schema:
                                 $ref: '#/components/schemas/knowledgeMarketTaskErrorOpenAPIResponse'
                     description: Cancellation service unavailable
-            summary: Stop further submission and cancel waiting files
+            summary: Stop further submission and cancel waiting processing or indexing
             tags:
                 - knowledge-market
     /api/core/knowledge-market/tasks/{job_id}:retry:
         post:
-            description: Enqueues new work for the current user's failed or partially failed task. Successful files are retained. Active or successful tasks return 409.
+            description: Retries failed file processing while retaining successful files. For an indexed prebuilt installation, resubmits only confirmed indexing failures or work that was never sent. The parent_job_id identifies the public task to follow. Recovering an already accepted receipt without submitting new work returns the original installation job_id with state succeeded. Active or ineligible work returns 409.
             parameters:
                 - in: path
                   name: job_id
@@ -30111,8 +32109,14 @@ paths:
                         application/json:
                             schema:
                                 $ref: '#/components/schemas/knowledgeMarketInstallOpenAPIResponse'
-                    description: Retry enqueued
-            summary: Retry a failed knowledge market task
+                    description: Retry accepted or an original receipt recovered
+                "409":
+                    content:
+                        application/json:
+                            schema:
+                                $ref: '#/components/schemas/ErrorResponse'
+                    description: Active or ineligible work
+            summary: Retry knowledge market processing or indexing
             tags:
                 - knowledge-market
     /api/core/knowledge-market:update-all:
@@ -30128,6 +32132,37 @@ paths:
             summary: One-click update of all installed official knowledge bases
             tags:
                 - knowledge-market
+    /api/core/knowledge-processing/tasks:
+        get:
+            parameters:
+                - in: query
+                  name: page
+                  required: false
+                  schema:
+                    type: integer
+                - in: query
+                  name: status
+                  required: false
+                  schema:
+                    type: string
+                - in: query
+                  name: level
+                  required: false
+                  schema:
+                    type: string
+                - in: query
+                  name: q
+                  required: false
+                  schema:
+                    type: string
+            responses:
+                "200":
+                    content:
+                        application/json:
+                            schema:
+                                $ref: '#/components/schemas/ProcessingTasksResponse'
+                    description: Permission-scoped latest processing attempts
+            summary: Latest document processing tasks
     /api/core/knowledge/options:
         get:
             responses:
@@ -31563,6 +33598,13 @@ paths:
                   required: false
                   schema:
                     type: string
+                - in: query
+                  name: page
+                  required: false
+                  schema:
+                    description: One-based page number. Mutually exclusive with page_token.
+                    minimum: 1
+                    type: integer
             responses:
                 "200":
                     content:
@@ -32868,6 +34910,25 @@ paths:
             summary: Reset a built-in model supplier
             tags:
                 - model_providers
+    /api/core/model_providers/embedding/clear-chunks:
+        post:
+            description: Requires the current generation and explicit administrator confirmation. Clears text vectors while preserving originals, parsed content, chunks and image vectors. An empty model_id performs credential-independent recovery without activating a model. Otherwise the server verifies and activates the replacement independently of browser cancellation. Replaying a completed request does not clear the new index. Documents await explicit reindexing.
+            requestBody:
+                content:
+                    application/json:
+                        schema:
+                            $ref: '#/components/schemas/EmbeddingClearRequest'
+                required: true
+            responses:
+                "200":
+                    content:
+                        application/json:
+                            schema:
+                                $ref: '#/components/schemas/EmbeddingClearResponse'
+                    description: Chunks cleared and target model activated
+            summary: Clear text vectors and optionally activate a replacement embedding model
+            tags:
+                - model_providers
     /api/core/model_providers/embedding/index-state:
         get:
             description: Reports the persisted text embedding model identity and how many knowledge bases have indexed or pending document vectors. A legacy index without a recorded signature is reported as unknown, never inferred from the current model selection.
@@ -33707,6 +35768,10 @@ paths:
                     type: boolean
             responses:
                 "200":
+                    content:
+                        application/json:
+                            schema:
+                                $ref: '#/components/schemas/ScheduleListResponse'
                     description: Schedules
             summary: List schedules
         post:
@@ -33751,12 +35816,7 @@ paths:
                     content:
                         application/json:
                             schema:
-                                properties:
-                                    id:
-                                        type: string
-                                    name:
-                                        type: string
-                                type: object
+                                $ref: '#/components/schemas/ScheduleResponse'
                     description: Schedule
             summary: Save schedule and optional notification draft atomically
             tags:
@@ -33821,12 +35881,7 @@ paths:
                     content:
                         application/json:
                             schema:
-                                properties:
-                                    id:
-                                        type: string
-                                    name:
-                                        type: string
-                                type: object
+                                $ref: '#/components/schemas/ScheduleResponse'
                     description: Schedule
             summary: Save schedule and optional notification draft atomically
             tags:
@@ -34080,8 +36135,12 @@ paths:
                     type: string
             responses:
                 "200":
-                    description: OK
-            summary: POST /schedules/{schedule_id}:enable
+                    content:
+                        application/json:
+                            schema:
+                                $ref: '#/components/schemas/ScheduleResponse'
+                    description: Schedule
+            summary: Enable schedule
     /api/core/schedules/{schedule_id}:move:
         post:
             parameters:
@@ -34110,8 +36169,12 @@ paths:
                     type: string
             responses:
                 "200":
-                    description: OK
-            summary: POST /schedules/{schedule_id}:run-now
+                    content:
+                        application/json:
+                            schema:
+                                $ref: '#/components/schemas/ScheduleRunResponse'
+                    description: Scheduled run
+            summary: Run schedule now
     /api/core/settings/checks:
         post:
             responses:
@@ -36016,6 +38079,22 @@ paths:
             summary: Idempotent system-notification receipt; delivered means submitted, not seen by the user
             tags:
                 - TaskNotifications
+    /api/core/task-center/github-star-prompt/claim:
+        post:
+            requestBody:
+                content:
+                    application/json:
+                        schema:
+                            $ref: '#/components/schemas/GitHubStarPromptClaim'
+                required: true
+            responses:
+                "200":
+                    content:
+                        application/json:
+                            schema:
+                                $ref: '#/components/schemas/GitHubStarPromptDecision'
+                    description: Invitation eligibility
+            summary: Atomically claim an optional GitHub Star invitation after a successful complete Work task
     /api/core/task-center/notification-events/{notification_id}:claim:
         post:
             description: Internal service token required; atomically grant one segment against the global gate. Configuration bodies are limited to 16 KiB; errors include stable data.detail.reason and request_id.
@@ -36129,6 +38208,11 @@ paths:
         get:
             parameters:
                 - in: query
+                  name: conversation_id
+                  required: false
+                  schema:
+                    type: string
+                - in: query
                   name: status
                   required: false
                   schema:
@@ -36153,6 +38237,11 @@ paths:
                   required: false
                   schema:
                     type: integer
+                - in: query
+                  name: workflow_session_id
+                  required: false
+                  schema:
+                    type: string
             responses:
                 "200":
                     content:
@@ -36299,6 +38388,52 @@ paths:
                                 $ref: '#/components/schemas/TaskRemovalResult'
                     description: Removal committed
             summary: Move task and related conversations to Trash
+    /api/core/task-center/workbench:
+        get:
+            parameters:
+                - in: query
+                  name: task_type
+                  required: false
+                  schema:
+                    type: string
+                - in: query
+                  name: keyword
+                  required: false
+                  schema:
+                    type: string
+                - in: query
+                  name: category
+                  required: false
+                  schema:
+                    enum:
+                        - attention
+                        - running
+                        - paused
+                        - failed
+                        - recent
+                        - canceled
+                    type: string
+                - in: query
+                  name: page
+                  required: false
+                  schema:
+                    type: integer
+                - in: query
+                  name: page_size
+                  required: false
+                  schema:
+                    default: 4
+                    maximum: 100
+                    minimum: 1
+                    type: integer
+            responses:
+                "200":
+                    content:
+                        application/json:
+                            schema:
+                                $ref: '#/components/schemas/TaskCenterWorkbenchResponse'
+                    description: Task-center workbench
+            summary: Summarize task categories with paginated previews
     /api/core/task-center/workflow-events:
         get:
             responses:
@@ -36800,6 +38935,32 @@ paths:
                 "200":
                     description: OK
             summary: PATCH /user/env-vars/{id}
+    /api/core/user/github-star-prompt/support:
+        put:
+            requestBody:
+                content:
+                    application/json:
+                        schema:
+                            $ref: '#/components/schemas/GitHubStarPromptSupport'
+                required: true
+            responses:
+                "200":
+                    content:
+                        application/json:
+                            schema:
+                                properties:
+                                    code:
+                                        type: integer
+                                    data:
+                                        properties:
+                                            supported:
+                                                type: boolean
+                                        type: object
+                                    message:
+                                        type: string
+                                type: object
+                    description: Invitation preference saved
+            summary: Stop future invitations for the authenticated user; does not perform or prove a GitHub write
     /api/core/user/notification-preferences:
         get:
             description: Read scheduled-task notification defaults and global gate. Configuration bodies are limited to 16 KiB; errors include stable data.detail.reason and request_id.
@@ -40423,6 +42584,486 @@ paths:
                 "200":
                     description: OK
             summary: POST /writer-download-conversions:convert
+    /api/core/datasets/{dataset}/documents/{document}/paper-guide:
+        get:
+            description: Lightweight status with ETag. Published and candidate revisions are separate; disabled generation does not prevent authorized reading.
+            parameters:
+                - in: query
+                  name: language
+                  schema:
+                    default: zh
+                    enum:
+                        - zh
+                        - en
+                    type: string
+                - in: path
+                  name: dataset
+                  required: true
+                  schema:
+                    type: string
+                - in: path
+                  name: document
+                  required: true
+                  schema:
+                    type: string
+            responses:
+                "200":
+                    content:
+                        application/json:
+                            schema:
+                                properties:
+                                    data:
+                                        $ref: '#/components/schemas/PaperGuideStatus'
+                                type: object
+                    description: Authorized personal result
+                "304":
+                    description: ETag unchanged
+                "400":
+                    content:
+                        application/json:
+                            schema:
+                                $ref: '#/components/schemas/ErrorResponse'
+                    description: Invalid input
+                "403":
+                    content:
+                        application/json:
+                            schema:
+                                $ref: '#/components/schemas/ErrorResponse'
+                    description: Generation disabled
+                "404":
+                    content:
+                        application/json:
+                            schema:
+                                $ref: '#/components/schemas/ErrorResponse'
+                    description: Resource missing or permission revoked
+                "409":
+                    content:
+                        application/json:
+                            schema:
+                                $ref: '#/components/schemas/ErrorResponse'
+                    description: Source changed, preparation required, or conflicting run
+                "422":
+                    content:
+                        application/json:
+                            schema:
+                                $ref: '#/components/schemas/ErrorResponse'
+                    description: Model unavailable, budget exhausted, context too long, invalid evidence, or insufficient material
+            summary: Read personal guide status
+    /api/core/datasets/{dataset}/documents/{document}/paper-guide/progress:
+        put:
+            parameters:
+                - in: query
+                  name: language
+                  schema:
+                    default: zh
+                    enum:
+                        - zh
+                        - en
+                    type: string
+                - in: path
+                  name: dataset
+                  required: true
+                  schema:
+                    type: string
+                - in: path
+                  name: document
+                  required: true
+                  schema:
+                    type: string
+            requestBody:
+                content:
+                    application/json:
+                        schema:
+                            $ref: '#/components/schemas/PaperGuideProgressRequest'
+                required: true
+            responses:
+                "200":
+                    content:
+                        application/json:
+                            schema:
+                                properties:
+                                    data:
+                                        $ref: '#/components/schemas/PaperGuideProgressRequest'
+                                type: object
+                    description: Authorized personal result
+                "400":
+                    content:
+                        application/json:
+                            schema:
+                                $ref: '#/components/schemas/ErrorResponse'
+                    description: Invalid input
+                "403":
+                    content:
+                        application/json:
+                            schema:
+                                $ref: '#/components/schemas/ErrorResponse'
+                    description: Generation disabled
+                "404":
+                    content:
+                        application/json:
+                            schema:
+                                $ref: '#/components/schemas/ErrorResponse'
+                    description: Resource missing or permission revoked
+                "409":
+                    content:
+                        application/json:
+                            schema:
+                                $ref: '#/components/schemas/ErrorResponse'
+                    description: Source changed, preparation required, or conflicting run
+                "422":
+                    content:
+                        application/json:
+                            schema:
+                                $ref: '#/components/schemas/ErrorResponse'
+                    description: Model unavailable, budget exhausted, context too long, invalid evidence, or insufficient material
+            summary: Save independent reading position; offset is a Unicode rune offset
+    /api/core/datasets/{dataset}/documents/{document}/paper-guide/revisions/{revision}:
+        get:
+            parameters:
+                - in: query
+                  name: language
+                  schema:
+                    default: zh
+                    enum:
+                        - zh
+                        - en
+                    type: string
+                - in: query
+                  name: after_version
+                  schema:
+                    minimum: 0
+                    type: integer
+                - in: path
+                  name: dataset
+                  required: true
+                  schema:
+                    type: string
+                - in: path
+                  name: document
+                  required: true
+                  schema:
+                    type: string
+                - in: path
+                  name: revision
+                  required: true
+                  schema:
+                    type: string
+            responses:
+                "200":
+                    content:
+                        application/json:
+                            schema:
+                                properties:
+                                    data:
+                                        $ref: '#/components/schemas/PaperGuideRevision'
+                                type: object
+                    description: Authorized personal result
+                "400":
+                    content:
+                        application/json:
+                            schema:
+                                $ref: '#/components/schemas/ErrorResponse'
+                    description: Invalid input
+                "403":
+                    content:
+                        application/json:
+                            schema:
+                                $ref: '#/components/schemas/ErrorResponse'
+                    description: Generation disabled
+                "404":
+                    content:
+                        application/json:
+                            schema:
+                                $ref: '#/components/schemas/ErrorResponse'
+                    description: Resource missing or permission revoked
+                "409":
+                    content:
+                        application/json:
+                            schema:
+                                $ref: '#/components/schemas/ErrorResponse'
+                    description: Source changed, preparation required, or conflicting run
+                "422":
+                    content:
+                        application/json:
+                            schema:
+                                $ref: '#/components/schemas/ErrorResponse'
+                    description: Model unavailable, budget exhausted, context too long, invalid evidence, or insufficient material
+            summary: Read published sections, optionally after a change version
+    /api/core/datasets/{dataset}/documents/{document}/paper-guide/revisions/{revision}/evidence/{evidence}:
+        get:
+            parameters:
+                - in: query
+                  name: language
+                  schema:
+                    default: zh
+                    enum:
+                        - zh
+                        - en
+                    type: string
+                - in: path
+                  name: dataset
+                  required: true
+                  schema:
+                    type: string
+                - in: path
+                  name: document
+                  required: true
+                  schema:
+                    type: string
+                - in: path
+                  name: revision
+                  required: true
+                  schema:
+                    type: string
+                - in: path
+                  name: evidence
+                  required: true
+                  schema:
+                    type: string
+            responses:
+                "200":
+                    content:
+                        application/json:
+                            schema:
+                                properties:
+                                    data:
+                                        $ref: '#/components/schemas/PaperGuideEvidenceResponse'
+                                type: object
+                    description: Authorized personal result
+                "400":
+                    content:
+                        application/json:
+                            schema:
+                                $ref: '#/components/schemas/ErrorResponse'
+                    description: Invalid input
+                "403":
+                    content:
+                        application/json:
+                            schema:
+                                $ref: '#/components/schemas/ErrorResponse'
+                    description: Generation disabled
+                "404":
+                    content:
+                        application/json:
+                            schema:
+                                $ref: '#/components/schemas/ErrorResponse'
+                    description: Resource missing or permission revoked
+                "409":
+                    content:
+                        application/json:
+                            schema:
+                                $ref: '#/components/schemas/ErrorResponse'
+                    description: Source changed, preparation required, or conflicting run
+                "422":
+                    content:
+                        application/json:
+                            schema:
+                                $ref: '#/components/schemas/ErrorResponse'
+                    description: Model unavailable, budget exhausted, context too long, invalid evidence, or insufficient material
+            summary: Read authorized original evidence; stale source coordinates cannot highlight the new PDF
+    /api/core/datasets/{dataset}/documents/{document}/paper-guide/runs/{run}:cancel:
+        post:
+            parameters:
+                - in: query
+                  name: language
+                  schema:
+                    default: zh
+                    enum:
+                        - zh
+                        - en
+                    type: string
+                - in: path
+                  name: dataset
+                  required: true
+                  schema:
+                    type: string
+                - in: path
+                  name: document
+                  required: true
+                  schema:
+                    type: string
+                - in: path
+                  name: run
+                  required: true
+                  schema:
+                    type: string
+            responses:
+                "200":
+                    content:
+                        application/json:
+                            schema:
+                                properties:
+                                    data:
+                                        $ref: '#/components/schemas/PaperGuideCancellation'
+                                type: object
+                    description: Authorized personal result
+                "400":
+                    content:
+                        application/json:
+                            schema:
+                                $ref: '#/components/schemas/ErrorResponse'
+                    description: Invalid input
+                "403":
+                    content:
+                        application/json:
+                            schema:
+                                $ref: '#/components/schemas/ErrorResponse'
+                    description: Generation disabled
+                "404":
+                    content:
+                        application/json:
+                            schema:
+                                $ref: '#/components/schemas/ErrorResponse'
+                    description: Resource missing or permission revoked
+                "409":
+                    content:
+                        application/json:
+                            schema:
+                                $ref: '#/components/schemas/ErrorResponse'
+                    description: Source changed, preparation required, or conflicting run
+                "422":
+                    content:
+                        application/json:
+                            schema:
+                                $ref: '#/components/schemas/ErrorResponse'
+                    description: Model unavailable, budget exhausted, context too long, invalid evidence, or insufficient material
+            summary: Cancel future calls; retain published sections
+    /api/core/datasets/{dataset}/documents/{document}/paper-guide/runs/{run}:resume:
+        post:
+            parameters:
+                - in: query
+                  name: language
+                  schema:
+                    default: zh
+                    enum:
+                        - zh
+                        - en
+                    type: string
+                - in: path
+                  name: dataset
+                  required: true
+                  schema:
+                    type: string
+                - in: path
+                  name: document
+                  required: true
+                  schema:
+                    type: string
+                - in: path
+                  name: run
+                  required: true
+                  schema:
+                    type: string
+            responses:
+                "200":
+                    content:
+                        application/json:
+                            schema:
+                                properties:
+                                    data:
+                                        $ref: '#/components/schemas/PaperGuideStatus'
+                                type: object
+                    description: Authorized personal result
+                "400":
+                    content:
+                        application/json:
+                            schema:
+                                $ref: '#/components/schemas/ErrorResponse'
+                    description: Invalid input
+                "403":
+                    content:
+                        application/json:
+                            schema:
+                                $ref: '#/components/schemas/ErrorResponse'
+                    description: Generation disabled
+                "404":
+                    content:
+                        application/json:
+                            schema:
+                                $ref: '#/components/schemas/ErrorResponse'
+                    description: Resource missing or permission revoked
+                "409":
+                    content:
+                        application/json:
+                            schema:
+                                $ref: '#/components/schemas/ErrorResponse'
+                    description: Source changed, preparation required, or conflicting run
+                "422":
+                    content:
+                        application/json:
+                            schema:
+                                $ref: '#/components/schemas/ErrorResponse'
+                    description: Model unavailable, budget exhausted, context too long, invalid evidence, or insufficient material
+            summary: Resume with original model and remaining persisted budget
+    /api/core/datasets/{dataset}/documents/{document}/paper-guide:generate:
+        post:
+            parameters:
+                - in: path
+                  name: dataset
+                  required: true
+                  schema:
+                    type: string
+                - in: path
+                  name: document
+                  required: true
+                  schema:
+                    type: string
+            requestBody:
+                content:
+                    application/json:
+                        schema:
+                            $ref: '#/components/schemas/PaperGuideGenerateRequest'
+                required: true
+            responses:
+                "200":
+                    content:
+                        application/json:
+                            schema:
+                                properties:
+                                    data:
+                                        $ref: '#/components/schemas/PaperGuideRevisionView'
+                                type: object
+                    description: Authorized personal result
+                "202":
+                    content:
+                        application/json:
+                            schema:
+                                properties:
+                                    data:
+                                        $ref: '#/components/schemas/PaperGuideRevisionView'
+                                type: object
+                    description: Queued durable revision; model_ref only affects this run
+                "400":
+                    content:
+                        application/json:
+                            schema:
+                                $ref: '#/components/schemas/ErrorResponse'
+                    description: Invalid input
+                "403":
+                    content:
+                        application/json:
+                            schema:
+                                $ref: '#/components/schemas/ErrorResponse'
+                    description: Generation disabled
+                "404":
+                    content:
+                        application/json:
+                            schema:
+                                $ref: '#/components/schemas/ErrorResponse'
+                    description: Resource missing or permission revoked
+                "409":
+                    content:
+                        application/json:
+                            schema:
+                                $ref: '#/components/schemas/ErrorResponse'
+                    description: Source changed, preparation required, or conflicting run
+                "422":
+                    content:
+                        application/json:
+                            schema:
+                                $ref: '#/components/schemas/ErrorResponse'
+                    description: Model unavailable, budget exhausted, context too long, invalid evidence, or insufficient material
+            summary: Generate or explicitly regenerate a guide
 servers:
     - description: same origin; see paths with /api/core prefix
       url: /

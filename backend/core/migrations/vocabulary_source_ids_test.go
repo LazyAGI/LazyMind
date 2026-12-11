@@ -73,7 +73,6 @@ func TestVocabularySourceIDsPostgresLocalSaveAndOutbox(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Setenv("LAZYMIND_VOCABULARY_ENABLED", "true")
 	t.Setenv("LAZYMIND_RUNTIME_MODE", "local")
 	c := vocabulary.CloudConnection{ID: "connection", OwnerID: "owner", Provider: "eudic", TokenCipher: "test-cipher-not-used-for-local-save", Enabled: true, TargetID: "book", AccountKey: "test-account"}
 	if err := store.Create(&c).Error; err != nil {

@@ -64,6 +64,8 @@ var errorCatalog = map[string]*AppError{
 	"task removal failed":               NewAppError(http.StatusInternalServerError, 2004813, "Unable to move the task to Trash. Please retry"),
 	"task removal stopping":             NewAppError(http.StatusConflict, 2004814, "Task execution is stopping. Please retry restoring shortly"),
 	"conversation archive changed":      NewAppError(http.StatusConflict, 2004815, "Conversation archive state has changed. Please review the archived list."),
+	"scheduler is stopping":             NewAppError(http.StatusServiceUnavailable, 2004816, "Scheduled task execution is stopping. Please retry later."),
+	"desktop update is preparing":       NewAppError(http.StatusServiceUnavailable, 2004817, "An app update is about to start. Choose Update later to start new tasks."),
 	"task not found":                    NewAppError(http.StatusNotFound, 2000405, "Task not found"),
 	"prompt not found":                  NewAppError(http.StatusNotFound, 2000406, "Prompt not found"),
 	"conversation not found":            NewAppError(http.StatusNotFound, 2000407, "Conversation not found"),
@@ -104,8 +106,10 @@ var errorCatalog = map[string]*AppError{
 	"invalid avatar upload":             NewAppError(http.StatusBadRequest, 2000619, "Invalid avatar upload"),
 	"unsupported avatar image":          NewAppError(http.StatusBadRequest, 2000620, "Unsupported avatar image"),
 	"avatar file is too large":          NewAppError(http.StatusRequestEntityTooLarge, 2000621, "Avatar file is too large"),
-	"task cannot be canceled":           NewAppError(http.StatusConflict, 2000701, "Task cannot be canceled"),
-	"job cannot be canceled":            NewAppError(http.StatusConflict, 2000702, "Job cannot be canceled"),
+
+	"page must be positive and cannot be combined with page_token": NewAppError(http.StatusBadRequest, 2000622, "Page must be positive and cannot be combined with page_token"),
+	"task cannot be canceled":                                      NewAppError(http.StatusConflict, 2000701, "Task cannot be canceled"),
+	"job cannot be canceled":                                       NewAppError(http.StatusConflict, 2000702, "Job cannot be canceled"),
 
 	"missing dataset or task":                                NewAppError(http.StatusBadRequest, 2000212, "Dataset or task is required"),
 	"invalid request body":                                   NewAppError(http.StatusBadRequest, 2000213, "Invalid request body"),
@@ -275,6 +279,7 @@ var errorCatalog = map[string]*AppError{
 	"upload session not found":      NewAppError(http.StatusNotFound, 2000970, "upload session not found"),
 	"word group conflict not found": NewAppError(http.StatusNotFound, 2000973, "word group conflict not found"),
 	"word group not found":          NewAppError(http.StatusNotFound, 2000974, "word group not found"),
+	"knowledge base deleted":        NewAppError(http.StatusGone, 2000975, "Knowledge base deleted"),
 
 	// Additional internal errors discovered from handlers.
 	"read agent file content failed":        NewAppError(http.StatusInternalServerError, 2000998, "read agent file content failed"),

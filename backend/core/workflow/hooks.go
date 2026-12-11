@@ -318,10 +318,6 @@ func stopWorkflowSession(
 			if !accepted {
 				continue
 			}
-			// Mirror into workflow_session_steps.
-			if err := UpdateStepStatus(ctx, tx, step.TaskID, StepStatusInterrupted); err != nil {
-				return err
-			}
 			// Reuse the Host stop reason so task-center projections can distinguish
 			// an explicit stop from an ordinary approval checkpoint after reload.
 			code := "WORKFLOW_STOPPED"
@@ -329,8 +325,12 @@ func stopWorkflowSession(
 				code = "WORKFLOW_STOP_REQUESTED"
 			}
 			if err := tx.Model(&orm.WorkflowSessionStep{}).
-				Where("task_id = ? AND status = ?", step.TaskID, StepStatusInterrupted).
+				Where("id = ?", step.ID).
 				UpdateColumns(map[string]any{"terminal_code": code, "lease_expires_at": nil}).Error; err != nil {
+				return err
+			}
+			// Persist the reason before the status event so subscribers receive both atomically.
+			if err := UpdateStepStatus(ctx, tx, step.TaskID, StepStatusInterrupted); err != nil {
 				return err
 			}
 			// Notify Python to cancel the ReAct loop for this task.

@@ -10,7 +10,6 @@ import {
 import ChatInput from ".";
 import { createRef, Profiler, useState, type ReactNode } from "react";
 import { useChatInputStore, type ChatModeDraft } from "../../store/chatInput";
-import { useFeaturedSelectionStore } from "../../store/featuredSelection";
 import { useChatMessageStore } from "../../store/chatMessage";
 import { useWorkflowStore } from "../../store/workflowPanel";
 import type { ChatFileList, ChatInputImperativeProps } from "./types";
@@ -31,6 +30,7 @@ vi.mock("../SkillRecording", () => ({ default: () => null }));
 const promptMocks = vi.hoisted(() => ({ polish: vi.fn() }));
 const editorFocus = vi.hoisted(() => ({ atEnd: vi.fn(), draftWithoutMentions: vi.fn(), restoreMentionsOnValueChange: false }));
 const rag = vi.hoisted(() => ({ availability: "ready" }));
+const uploadCompletion = vi.hoisted(() => ({ deferred: false, finish: undefined as undefined | (() => void) }));
 vi.mock("@/modules/modelProvider/contexts/RAGComponentContext", () => ({
   useRAGComponent: () => ({ availability: rag.availability }),
 }));
@@ -82,6 +82,12 @@ vi.mock("./MentionEditor", async () => {
       ref,
     ) {
       React.useImperativeHandle(ref, () => ({ focus: vi.fn(), focusAtEnd: editorFocus.atEnd,
+        selectWorkflow: async (workflow: { workflowRef: string; name: string }) => props.onMentionsChange?.([
+          { mention_id: 'list-selection', type: 'workflow', resource_id: workflow.workflowRef, display_name: workflow.name },
+        ]),
+        selectSkill: async (skill: { skillId: string; name: string }) => props.onMentionsChange?.([
+          { mention_id: 'list-selection', type: 'skill', resource_id: skill.skillId, display_name: skill.name },
+        ]),
         getDraftWithoutMentions: (excluded: ChatMention[]) => editorFocus.draftWithoutMentions(excluded) ?? { text: props.value || '', mentions: props.initialMentions || [] },
         setPlainText: () => props.onMentionsChange?.([]) }));
       React.useEffect(() => { if (props.initialMentions?.length) props.onMentionsChange?.(props.initialMentions); }, []);
@@ -95,6 +101,7 @@ vi.mock("./MentionEditor", async () => {
             if (event.key === "Enter") props.onSend?.();
           }}
         />
+        <button onClick={() => props.onMentionsChange?.([])}>remove selected workflow</button>
         {props.onEntryModeChange && <button onClick={() => props.onEntryModeChange?.(props.runInBackground ? 'chat' : 'work', {
           text: 'Keep Chosen', mentions: [{ mention_id: 'chosen', type: 'skill', resource_id: 'chosen', display_name: 'Chosen', start: 5, end: 11 }],
           featuredSelection: { caseId: 'chosen-case' },
@@ -112,6 +119,7 @@ vi.mock("../ImageUpload", async () => {
     allowedFileTypes: [".pdf", ".csv", ".tsv", ".xls", ".xlsx"],
     allowedTextTypes: [".txt"],
     allowedUploadTypes: [".png", ".pdf", ".csv", ".tsv", ".xls", ".xlsx", ".txt"],
+    EXAMPLE_FILE_UID_PREFIX: "example-upload-",
     default: React.forwardRef(function MockImageUpload(props: {
       types: string[];
       max: number;
@@ -130,6 +138,19 @@ vi.mock("../ImageUpload", async () => {
           files.current = files.current.filter(file => file.uid !== uid);
           props.updateFiles(files.current);
         },
+        uploadExampleFiles: async (incoming: File[], signal: AbortSignal) => {
+          const examples = incoming.map(file => Object.assign(file, {
+            uid: `example-upload-${file.name}`,
+            uri: `/uploads/${file.name}`,
+          }));
+          files.current.push(...examples);
+          props.updateFiles(files.current);
+          signal.addEventListener("abort", () => {
+            files.current = files.current.filter(file => !examples.includes(file));
+            props.updateFiles(files.current);
+          }, { once: true });
+          return [];
+        },
         uploadFiles: (incoming: File[]) => {
           const result = props.onBeforeAddFiles?.(incoming, files.current);
           if (result?.clearFirst) files.current = [];
@@ -140,6 +161,14 @@ vi.mock("../ImageUpload", async () => {
             if (file.type.startsWith("image/") && file.size > 5 * 1024 * 1024) continue;
             files.current.push(Object.assign(file, { uid: file.name, uri: `/uploads/${file.name}` }));
             accepted.push(file);
+          }
+          if (uploadCompletion.deferred) {
+            const pending = files.current;
+            accepted.forEach(file => { (file as File & { uri: string }).uri = ''; });
+            uploadCompletion.finish = () => {
+              pending.forEach(file => { file.uri = `/uploads/${file.name}`; });
+              props.updateFiles(pending);
+            };
           }
           props.updateFiles(files.current);
           if (accepted.length > 0) props.onFilesAdded?.(accepted);
@@ -210,6 +239,271 @@ describe("ChatInput model switch save lock", () => {
   beforeEach(() => {
     vi.mocked(getRuntimeMode).mockReturnValue("local");
     editorFocus.draftWithoutMentions.mockReset();
+  });
+
+  it("sends the selected example with the workflow after a retry, preserving a removed file", async () => {
+    vi.stubGlobal("fetch", vi.fn()
+      .mockResolvedValueOnce({ ok: true, blob: async () => new Blob(["first"], { type: "text/plain" }) })
+      .mockResolvedValueOnce({ ok: false })
+      .mockResolvedValueOnce({ ok: true, blob: async () => new Blob(["second"], { type: "text/plain" }) }));
+    onTestFinished(() => { vi.unstubAllGlobals(); });
+    const createObjectURL = URL.createObjectURL;
+    const revokeObjectURL = URL.revokeObjectURL;
+    URL.createObjectURL = vi.fn(() => "blob:example");
+    URL.revokeObjectURL = vi.fn();
+    onTestFinished(() => { URL.createObjectURL = createObjectURL; URL.revokeObjectURL = revokeObjectURL; });
+
+    const onSend = vi.fn();
+    const binding: ChatMention = { mention_id: "example-writer", type: "workflow", resource_id: "builtin:writer-workflow", display_name: "AI Writer" };
+    const attachments = [
+      { name: "notes.txt", url: "/showcase-assets/notes.txt" },
+      { name: "example.txt", url: "/showcase-assets/example.txt" },
+    ];
+    render(<ChatInput value="Run this example" onChange={vi.fn()} onSend={onSend} isChatContent runInBackground
+      boundMentions={[binding]} showcaseAttachments={attachments} initialConversationSettings={{ enable_workflow: true }}
+      showConversationConfig={false} showPromptSuggestions={false} />);
+
+    expect(await screen.findByText("showcase.exampleAttachmentsFailed")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "chat.send" }));
+    expect(onSend).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: "notes.txt" }));
+    fireEvent.click(screen.getByRole("button", { name: "showcase.retryExampleAttachments" }));
+
+    expect(await screen.findByRole("button", { name: "example.txt" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "notes.txt" })).not.toBeInTheDocument();
+    expect(fetch).toHaveBeenCalledTimes(3);
+    expect(fetch).toHaveBeenLastCalledWith(attachments[1].url, { signal: expect.any(AbortSignal) });
+    fireEvent.click(screen.getByRole("button", { name: "chat.send" }));
+    await waitFor(() => expect(onSend).toHaveBeenCalledWith(expect.objectContaining({
+      mentions: [binding],
+      referencedFiles: [{ input_type: "file", uri: "/uploads/example.txt", filename: "example.txt" }],
+    })));
+  });
+
+  it("ignores a late example response from a previous task and clears only example files", async () => {
+    let finishFirst!: (response: Response) => void;
+    const loaded = { ok: true, blob: async () => new Blob(["example"], { type: "text/plain" }) } as Response;
+    vi.stubGlobal("fetch", vi.fn()
+      .mockImplementationOnce(() => new Promise<Response>((resolve) => { finishFirst = resolve; }))
+      .mockResolvedValueOnce(loaded));
+    onTestFinished(() => { vi.unstubAllGlobals(); });
+    const createObjectURL = URL.createObjectURL;
+    const revokeObjectURL = URL.revokeObjectURL;
+    URL.createObjectURL = vi.fn(() => "blob:example");
+    URL.revokeObjectURL = vi.fn();
+    onTestFinished(() => { URL.createObjectURL = createObjectURL; URL.revokeObjectURL = revokeObjectURL; });
+
+    const props = { value: "Example", onChange: vi.fn(), isChatContent: true, showConversationConfig: false, showPromptSuggestions: false };
+    const first = [{ name: "old.txt", url: "/showcase-assets/old.txt" }];
+    const second = [{ name: "new.txt", url: "/showcase-assets/new.txt" }];
+    const view = render(<ChatInput {...props} showcaseAttachments={first} />);
+    fireEvent.click(screen.getByTestId("attach-test-pdf"));
+    view.rerender(<ChatInput {...props} showcaseAttachments={second} />);
+    await screen.findByRole("button", { name: "new.txt" });
+    await act(async () => finishFirst(loaded));
+    expect(screen.queryByRole("button", { name: "old.txt" })).not.toBeInTheDocument();
+
+    view.rerender(<ChatInput {...props} />);
+    expect(screen.queryByRole("button", { name: "new.txt" })).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "paper.pdf" })).toBeInTheDocument();
+  });
+
+  it("previews the explainer prompt for a fresh draft, then uses only the saved conversation ID", () => {
+    const props = { value: "Explain eigenvectors", onChange: vi.fn(), isChatContent: false, showConversationConfig: false };
+    const view = render(<ChatInput {...props} launchAgentProfile="topic_explainer" />);
+    expect(contextPreview.build?.()).toMatchObject({
+      agent_profile: "topic_explainer",
+      input: [{ input_type: "text", text: "Explain eigenvectors" }],
+    });
+    expect(contextPreview.build?.()).not.toHaveProperty("conversation_id");
+    view.rerender(<ChatInput {...props} isChatContent sessionId="saved-explainer" launchAgentProfile="topic_explainer" />);
+    expect(contextPreview.build?.()).toMatchObject({ conversation_id: "saved-explainer" });
+    expect(contextPreview.build?.()).not.toHaveProperty("agent_profile");
+    view.rerender(<ChatInput {...props} />);
+    expect(contextPreview.build?.()).not.toHaveProperty("agent_profile");
+  });
+
+  it.each(['remove', 'send'])('does not restore an attachment after %s when an old uploader finishes another file', async action => {
+    const sessionA = `review-removed-${action}-a`;
+    const sessionB = `review-removed-${action}-b`;
+    expect(useChatInputStore.getState().inputFiles[sessionA] ?? []).toEqual([]);
+    uploadCompletion.deferred = true;
+    onTestFinished(() => { uploadCompletion.deferred = false; uploadCompletion.finish = undefined; });
+    const ref = createRef<ChatInputImperativeProps>();
+    const props = { ref, onSend: vi.fn(), value: 'draft', onChange: vi.fn(), isChatContent: true,
+      showConversationConfig: false, showHistoryButton: false, showPromptSuggestions: false };
+    const view = render(<ChatInput {...props} sessionId={sessionA} />);
+    await act(async () => ref.current?.uploadFiles([new File(['first'], 'first.png', { type: 'image/png' })]));
+    await act(async () => uploadCompletion.finish?.());
+    await screen.findByRole('button', { name: 'first.png' });
+    await act(async () => ref.current?.uploadFiles([new File(['late'], 'late.png', { type: 'image/png' })]));
+    const finish = uploadCompletion.finish!;
+    view.rerender(<ChatInput {...props} sessionId={sessionB} />);
+    view.rerender(<ChatInput {...props} sessionId={sessionA} />);
+    fireEvent.click(screen.getByRole('button', { name: action === 'remove' ? 'first.png' : 'chat.send' }));
+    await waitFor(() => expect(useChatInputStore.getState().inputFiles[sessionA] ?? []).toEqual([]));
+    await act(async () => finish());
+    await screen.findByRole('button', { name: 'late.png' });
+    expect(useChatInputStore.getState().inputFiles[sessionA].map(f => f.name)).toEqual(['late.png']);
+    view.rerender(<ChatInput {...props} sessionId={sessionB} />);
+    view.rerender(<ChatInput {...props} sessionId={sessionA} />);
+    expect(screen.queryByRole('button', { name: 'first.png' })).not.toBeInTheDocument();
+  });
+
+  it.each([['image.png', 'rejected.pdf'], ['paper.pdf', 'rejected.png']])('preserves upload exclusion after restoring %s', async (original, rejected) => {
+    const oldCreate = URL.createObjectURL;
+    const oldRevoke = URL.revokeObjectURL;
+    URL.createObjectURL = vi.fn(() => 'blob:review-pdf');
+    URL.revokeObjectURL = vi.fn();
+    onTestFinished(() => { URL.createObjectURL = oldCreate; URL.revokeObjectURL = oldRevoke; });
+
+    const ref = createRef<ChatInputImperativeProps>();
+    const props = { ref, value: 'draft', onChange: vi.fn(), isChatContent: true,
+      showConversationConfig: false, showHistoryButton: false, showPromptSuggestions: false };
+    const view = render(<ChatInput {...props} sessionId="review-types-a" />);
+    await act(async () => ref.current?.uploadFiles([new File(['original'], original)]));
+    await screen.findByRole('button', { name: original });
+    await act(async () => ref.current?.uploadFiles([new File(['rejected'], rejected)]));
+    expect(screen.queryByRole('button', { name: rejected })).not.toBeInTheDocument();
+    view.rerender(<ChatInput {...props} sessionId="review-types-b" />);
+    view.rerender(<ChatInput {...props} sessionId="review-types-a" />);
+    await act(async () => ref.current?.uploadFiles([new File(['rejected'], rejected)]));
+    expect(screen.queryByRole('button', { name: rejected })).not.toBeInTheDocument();
+    // A mixed incoming batch intentionally replaces existing files with documents.
+    await act(async () => ref.current?.uploadFiles([new File(['image'], 'new.png'), new File(['PDF'], 'new.pdf')]));
+    await screen.findByRole('button', { name: 'new.pdf' });
+    expect(screen.queryByRole('button', { name: original })).not.toBeInTheDocument();
+    expect(contextPreview.build?.().input).toEqual([
+      { input_type: 'text', text: 'draft' },
+      { input_type: 'file', uri: '/uploads/new.pdf', filename: 'new.pdf' },
+    ]);
+    view.rerender(<ChatInput {...props} sessionId="review-types-b" />);
+    view.rerender(<ChatInput {...props} sessionId="review-types-a" />);
+    expect(screen.queryByRole('button', { name: original })).not.toBeInTheDocument();
+  });
+
+  it.each(['conversation', 'welcome'])('restores the %s attachment draft after leaving the page', async kind => {
+    const createObjectURL = URL.createObjectURL;
+    const revokeObjectURL = URL.revokeObjectURL;
+    URL.createObjectURL = vi.fn(() => 'blob:draft-pdf');
+    URL.revokeObjectURL = vi.fn();
+    onTestFinished(() => { URL.createObjectURL = createObjectURL; URL.revokeObjectURL = revokeObjectURL; });
+    const key = `attachment-${kind}`;
+    const ref = createRef<ChatInputImperativeProps>();
+    const onSend = vi.fn();
+    const input = () => <ChatInput ref={ref} value="Summarize" onChange={vi.fn()} onSend={onSend}
+      {...(kind === 'welcome' ? { draftKey: key } : { sessionId: key })}
+      isChatContent showConversationConfig={false} showHistoryButton={false} showPromptSuggestions={false} />;
+    const view = render(input());
+    fireEvent.click(screen.getByTestId('attach-test-pdf'));
+    await screen.findByRole('button', { name: 'paper.pdf' });
+    view.unmount();
+    await useChatInputStore.persist.rehydrate();
+    const restored = render(input());
+    expect(screen.getByRole('button', { name: 'paper.pdf' })).toBeInTheDocument();
+    expect(screen.getByTestId('upload-slots')).toHaveAttribute('data-max', '2');
+    expect(contextPreview.build?.().input).toContainEqual({ input_type: 'file', uri: '/uploads/paper.pdf', filename: 'paper.pdf' });
+    fireEvent.click(screen.getByRole('button', { name: 'chat.send' }));
+    await waitFor(() => expect(onSend).toHaveBeenCalledWith(expect.objectContaining({
+      referencedFiles: [{ input_type: 'file', uri: '/uploads/paper.pdf', filename: 'paper.pdf' }],
+    })));
+    await waitFor(() => expect(screen.queryByRole('button', { name: 'paper.pdf' })).not.toBeInTheDocument());
+    restored.unmount();
+    render(input());
+    expect(screen.queryByRole('button', { name: 'paper.pdf' })).not.toBeInTheDocument();
+  });
+
+  it('isolates attachment-only drafts when switching conversations and remembers removal', async () => {
+    const ref = createRef<ChatInputImperativeProps>();
+    const props = { ref, value: '', onChange: vi.fn(), isChatContent: true,
+      showConversationConfig: false, showHistoryButton: false, showPromptSuggestions: false };
+    const view = render(<ChatInput {...props} sessionId="attachment-only-a" />);
+    await act(async () => ref.current?.uploadFiles([new File(['image'], 'photo.png', { type: 'image/png' })]));
+    await screen.findByRole('button', { name: 'photo.png' });
+    view.rerender(<ChatInput {...props} sessionId="attachment-only-b" />);
+    expect(screen.queryByRole('button', { name: 'photo.png' })).not.toBeInTheDocument();
+    view.rerender(<ChatInput {...props} sessionId="attachment-only-a" />);
+    expect(screen.getByRole('button', { name: 'photo.png' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'chat.send' })).toBeEnabled();
+    fireEvent.click(screen.getByRole('button', { name: 'photo.png' }));
+    view.rerender(<ChatInput {...props} sessionId="attachment-only-b" />);
+    view.rerender(<ChatInput {...props} sessionId="attachment-only-a" />);
+    expect(screen.queryByRole('button', { name: 'photo.png' })).not.toBeInTheDocument();
+  });
+
+  it('saves a late upload completion to its original conversation', async () => {
+    uploadCompletion.deferred = true;
+    onTestFinished(() => { uploadCompletion.deferred = false; uploadCompletion.finish = undefined; });
+    useChatInputStore.getState().saveInputFiles('upload-in-progress', [{ id: 'upload:removed', name: 'removed.png',
+      input: { input_type: 'image', uri: '/uploads/removed.png', filename: 'removed.png' } }]);
+    const ref = createRef<ChatInputImperativeProps>();
+    const props = { ref, value: '', onChange: vi.fn(), isChatContent: true,
+      showConversationConfig: false, showHistoryButton: false, showPromptSuggestions: false };
+    const view = render(<ChatInput {...props} sessionId="upload-in-progress" />);
+    await act(async () => ref.current?.uploadFiles([new File(['image'], 'late.png', { type: 'image/png' })]));
+    fireEvent.click(screen.getByRole('button', { name: 'removed.png' }));
+    view.rerender(<ChatInput {...props} sessionId="other-conversation" />);
+    await act(async () => uploadCompletion.finish?.());
+    expect(screen.queryByRole('button', { name: 'late.png' })).not.toBeInTheDocument();
+    view.rerender(<ChatInput {...props} sessionId="upload-in-progress" />);
+    expect(screen.getByRole('button', { name: 'late.png' })).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'removed.png' })).not.toBeInTheDocument();
+    expect(contextPreview.build?.().input).toContainEqual({ input_type: 'image', uri: '/uploads/late.png', filename: 'late.png' });
+  });
+
+  it('keeps two conversations with text and same-named image attachments independent', async () => {
+    const store = useChatInputStore.getState();
+    store.saveInputContent('two-drafts-a', 'draft A');
+    store.saveInputContent('two-drafts-b', 'draft B');
+    const ref = createRef<ChatInputImperativeProps>();
+    const input = (sessionId: string) => <ChatInput ref={ref} sessionId={sessionId}
+      value={store.getInputContent(sessionId)} onChange={vi.fn()} isChatContent
+      showConversationConfig={false} showHistoryButton={false} showPromptSuggestions={false} />;
+    const view = render(input('two-drafts-a'));
+    await act(async () => ref.current?.uploadFiles([new File(['A'], 'image.png', { type: 'image/png' })]));
+    await screen.findByRole('button', { name: 'image.png' });
+    view.rerender(input('two-drafts-b'));
+    expect(screen.queryByRole('button', { name: 'image.png' })).not.toBeInTheDocument();
+    await act(async () => ref.current?.uploadFiles([new File(['B'], 'image.png', { type: 'image/png' })]));
+    await screen.findByRole('button', { name: 'image.png' });
+    for (const id of ['two-drafts-a', 'two-drafts-b', 'two-drafts-a']) {
+      view.rerender(input(id));
+      expect(within(screen.getByLabelText('attachments')).getAllByRole('button')).toHaveLength(1);
+      expect(contextPreview.build?.().input).toContainEqual({ input_type: 'image', uri: '/uploads/image.png', filename: 'image.png' });
+    }
+    fireEvent.click(screen.getByRole('button', { name: 'image.png' }));
+    view.rerender(input('two-drafts-b'));
+    expect(screen.getByRole('button', { name: 'image.png' })).toBeInTheDocument();
+    expect(store.getInputContent('two-drafts-a')).toBe('draft A');
+    expect(store.getInputContent('two-drafts-b')).toBe('draft B');
+    view.rerender(input('two-drafts-a'));
+    expect(screen.queryByRole('button', { name: 'image.png' })).not.toBeInTheDocument();
+  });
+
+  it('preserves sendable late uploads after returning to the same conversation', async () => {
+    uploadCompletion.deferred = true;
+    onTestFinished(() => { uploadCompletion.deferred = false; uploadCompletion.finish = undefined; });
+    const ref = createRef<ChatInputImperativeProps>();
+    const onSend = vi.fn();
+    const props = { ref, onSend, value: 'draft', onChange: vi.fn(), isChatContent: true,
+      showConversationConfig: false, showHistoryButton: false, showPromptSuggestions: false };
+    const view = render(<ChatInput {...props} sessionId="review-return-a" />);
+    await act(async () => ref.current?.uploadFiles([new File(['A'], 'late.png', { type: 'image/png' })]));
+    const finish = uploadCompletion.finish!;
+    view.rerender(<ChatInput {...props} sessionId="review-return-b" />);
+    view.rerender(<ChatInput {...props} sessionId="review-return-a" />);
+    uploadCompletion.deferred = false;
+    await act(async () => ref.current?.uploadFiles([new File(['B'], 'current.png', { type: 'image/png' })]));
+    await screen.findByRole('button', { name: 'current.png' });
+    await act(async () => finish());
+    await screen.findByRole('button', { name: 'late.png' });
+    expect(contextPreview.build?.().input).toContainEqual({ input_type: 'image', uri: '/uploads/late.png', filename: 'late.png' });
+    expect(contextPreview.build?.().input).toContainEqual({ input_type: 'image', uri: '/uploads/current.png', filename: 'current.png' });
+    fireEvent.click(screen.getByRole('button', { name: 'chat.send' }));
+    await waitFor(() => expect(onSend).toHaveBeenCalledWith(expect.objectContaining({ referencedFiles: expect.arrayContaining([
+      { input_type: 'image', uri: '/uploads/late.png', filename: 'late.png' },
+      { input_type: 'image', uri: '/uploads/current.png', filename: 'current.png' },
+    ]) })));
   });
 
   it("warns about missing visual understanding only when an image attachment is added", async () => {
@@ -285,33 +579,32 @@ describe("ChatInput model switch save lock", () => {
     expect(container.querySelector(".chat-input-surface")?.classList.contains("has-environment")).toBe(visible);
   });
 
-  it('captures the visible draft before a mode switch request', () => {
+  it('keeps an existing conversation draft separate when opening a new chat in another mode', () => {
     const rects = vi.spyOn(HTMLElement.prototype, 'getClientRects').mockReturnValue([{}] as unknown as DOMRectList);
     try {
+      useChatInputStore.getState().saveInputContent('__new_chat__', 'Independent welcome draft');
       render(<ChatInput value='Keep historical draft' onChange={vi.fn()} isChatContent sessionId='draft-source' runInBackground
         showConversationConfig={false} showHistoryButton={false} showPromptSuggestions={false} />);
       window.dispatchEvent(new CustomEvent('lazymind:chat-capture-mode-draft', { detail: { runInBackground: false } }));
-      expect(useChatInputStore.getState().modeDraft).toMatchObject({ text: 'Keep historical draft', mentions: [] });
-    } finally { rects.mockRestore(); useChatInputStore.getState().setModeDraft(); }
+      expect(useChatInputStore.getState().modeDraft).toBeUndefined();
+      expect(useChatInputStore.getState().getInputContent('__new_chat__')).toBe('Independent welcome draft');
+    } finally { rects.mockRestore(); useChatInputStore.getState().clearInputContent('__new_chat__'); }
   });
 
-  it('omits the selected capability from a manually transferred draft without clearing the source conversation', () => {
+  it('omits the selected template capability from a manually transferred welcome draft', () => {
     const rects = vi.spyOn(HTMLElement.prototype, 'getClientRects').mockReturnValue([{}] as unknown as DOMRectList);
     const binding = { mention_id: 'featured:chosen', type: 'workflow' as const, resource_id: 'builtin:chosen', display_name: 'Chosen' };
-    useFeaturedSelectionStore.getState().setSelection('draft-source', { caseId: 'chosen-case' });
     editorFocus.draftWithoutMentions.mockReturnValueOnce({ text: 'Keep ', mentions: [] });
     try {
-      render(<ChatInput value='Keep Chosen' onChange={vi.fn()} isChatContent sessionId='draft-source' runInBackground boundMentions={[binding]}
+      render(<ChatInput value='Keep Chosen' onChange={vi.fn()} isChatContent={false} runInBackground boundMentions={[binding]}
         showConversationConfig={false} showHistoryButton={false} showPromptSuggestions={false} />);
       window.dispatchEvent(new CustomEvent('lazymind:chat-capture-mode-draft', { detail: { runInBackground: false } }));
       expect(editorFocus.draftWithoutMentions).toHaveBeenCalledWith([binding]);
       expect(useChatInputStore.getState().modeDraft).toEqual({ text: 'Keep ', mentions: [], files: [] });
-      expect(useFeaturedSelectionStore.getState().selections['draft-source']).toEqual({ caseId: 'chosen-case' });
     } finally {
       rects.mockRestore();
       useChatInputStore.getState().setModeDraft();
       useChatInputStore.getState().clearInputContent('__new_chat__');
-      useFeaturedSelectionStore.getState().setSelection('draft-source');
     }
   });
 
@@ -864,9 +1157,9 @@ describe("ChatInput model switch save lock", () => {
     expect(screen.getByTestId("local-workspace-control")).toHaveTextContent("conversation-1");
   });
 
-  it("reports whether the compact resource picker is open, aligns its action icons, and closes after choosing an action", async () => {
-    render(<ChatInput value="" onChange={vi.fn()} isChatContent
-      showConversationConfig={false} showHistoryButton={false} showPromptSuggestions={false} showSkillDeposit={false} />);
+  it.each([false, true])("prioritizes attachments and knowledge in the resource picker (existing chat: %s) and closes after selection", async (isChatContent) => {
+    render(<ChatInput value="" onChange={vi.fn()} isChatContent={isChatContent}
+      showConversationConfig={false} showHistoryButton={false} showPromptSuggestions={false} showSkillDeposit />);
 
     const trigger = screen.getByRole("button", { name: "chat.addResource" });
     expect(trigger).toHaveAttribute("aria-expanded", "false");
@@ -877,7 +1170,10 @@ describe("ChatInput model switch save lock", () => {
     const menu = document.getElementById(trigger.getAttribute("aria-controls")!)!;
     expect(menu).toContainElement(attachment);
     const actions = within(menu).getAllByRole("button");
-    expect(actions).toHaveLength(4);
+    expect(actions.map(action => action.textContent?.trim())).toEqual([
+      "chat.addAttachment", "chat.knowledgeBase", ...(isChatContent ? ["chat.skillDeposit"] : []),
+      "recording.title", "chat.promptTemplate",
+    ]);
     for (const action of actions) {
       expect.soft(action.firstElementChild).toHaveClass("chat-add-resource-menu-icon");
     }
@@ -1109,4 +1405,32 @@ it('paper draft uses its isolated model selection on the first send',async()=>{
  const send=vi.fn();render(<ChatInput composerVariant="paper" modelSelectionDraft sessionId="pdf-draft" value="Explain this paper" onChange={vi.fn()} onSend={send} isChatContent showConversationConfig={false}/>);
  fireEvent.click(screen.getByRole('button',{name:'chat.send'}));
  await waitFor(()=>expect(send).toHaveBeenCalledWith(expect.objectContaining({initial_model_selection:{mode:'fixed',model_id:'paper-model',source:'own'}})));
+});
+
+
+it.each([false, true])('skill list selection waits for send and removal=%s clears its identity', async (remove) => {
+  const ref = createRef<ChatInputImperativeProps>();
+  const onSend = vi.fn();
+  vi.mocked(listSkillLinkedWorkflows).mockResolvedValue({ skill_id: 'installed-skill', skill_name: '技能', workflows: [] });
+  render(<ChatInput ref={ref} value="补充要求" onChange={vi.fn()} onSend={onSend} isChatContent
+    showConversationConfig={false} showPromptSuggestions={false} />);
+  await act(async () => ref.current!.selectSkill({ skillId: 'installed-skill', name: '技能' }));
+  expect(onSend).not.toHaveBeenCalled();
+  if (remove) fireEvent.click(screen.getByRole('button', { name: 'remove selected workflow' }));
+  fireEvent.click(screen.getByRole('button', { name: 'chat.send' }));
+  await waitFor(() => expect(onSend).toHaveBeenCalledOnce());
+  expect(onSend.mock.calls[0][0].mentions).toEqual(remove ? [] : [expect.objectContaining({ resource_id: 'installed-skill', type: 'skill' })]);
+});
+
+it.each([false, true])('list selection is sent only on confirmation and removal=%s clears the request', async (remove) => {
+  const ref = createRef<ChatInputImperativeProps>();
+  const onSend = vi.fn();
+  render(<ChatInput ref={ref} value="补充任务要求" onChange={vi.fn()} onSend={onSend} isChatContent runInBackground
+    initialConversationSettings={{ enable_workflow: true }} showConversationConfig={false} showPromptSuggestions={false} />);
+  await act(async () => ref.current!.selectWorkflow({ workflowRef: 'builtin:paper-writing', name: '论文写作' }));
+  expect(onSend).not.toHaveBeenCalled();
+  if (remove) fireEvent.click(screen.getByRole('button', { name: 'remove selected workflow' }));
+  fireEvent.click(screen.getByRole('button', { name: 'chat.send' }));
+  await waitFor(() => expect(onSend).toHaveBeenCalledOnce());
+  expect(onSend.mock.calls[0][0].mentions).toEqual(remove ? [] : [expect.objectContaining({ resource_id: 'builtin:paper-writing', type: 'workflow' })]);
 });

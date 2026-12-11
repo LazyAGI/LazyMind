@@ -12,6 +12,7 @@ import (
 	"lazymind/core/common"
 	"lazymind/core/common/orm"
 	"lazymind/core/store"
+	"lazymind/core/systemdeps"
 )
 
 var (
@@ -27,7 +28,7 @@ type EmbeddingSwitchPreviewRequest struct {
 // EmbeddingSwitchPreviewResponse is advisory. SetSelectedModels probes again and
 // checks the current index generation before accepting a selection.
 type EmbeddingSwitchPreviewResponse struct {
-	Outcome               string `json:"outcome" enum:"unchanged,empty,same,clear_required,probe_failed"`
+	Outcome               string `json:"outcome" enum:"unchanged,empty,same,clear_required,probe_failed,rag_unavailable"`
 	IndexedKnowledgeBases int64  `json:"indexed_knowledge_bases"`
 	ActiveModelName       string `json:"active_model_name,omitempty"`
 	CandidateModelName    string `json:"candidate_model_name,omitempty"`
@@ -45,12 +46,12 @@ func embeddingFingerprint(result EmbeddingSignatureResponse) string {
 }
 
 func assessEmbeddingSwitch(state orm.EmbeddingIndexState, indexed int64, modelID, source, fingerprint string) string {
-	if state.Phase == "clearing" || state.Phase == "cleanup_failed" {
+	if state.Phase == "clearing" || state.Phase == "cleanup_failed" || state.Phase == "detached" {
 		return "clear_required"
 	}
 	if state.Phase == "cleared" {
-		// Only an offline purge may write this terminal phase. Indexed KB rows
-		// remain in Core for reembedding, so their count cannot veto the first
+		// A completed purge writes this terminal phase. Document rows
+		// remain in Core for manual parsing, so their count cannot veto the first
 		// signed model selected after the purge.
 		if modelID != "" && fingerprint != "" && state.ActiveModelID == "" &&
 			state.ActiveSource == "" && state.Signature == "" &&
@@ -59,7 +60,7 @@ func assessEmbeddingSwitch(state orm.EmbeddingIndexState, indexed int64, modelID
 		}
 		return "clear_required"
 	}
-	if indexed == 0 && state.ActiveModelID == "" {
+	if indexed == 0 {
 		return "empty"
 	}
 	if modelID == state.ActiveModelID && source == state.ActiveSource && state.Signature != "" && fingerprint == state.Signature {
@@ -71,6 +72,17 @@ func assessEmbeddingSwitch(state orm.EmbeddingIndexState, indexed int64, modelID
 	// An unverified legacy index, a failed probe, or a different fingerprint
 	// cannot be treated as compatible even when model names or IDs agree.
 	return "clear_required"
+}
+
+// Even with an empty inventory, a previous runtime with a different signature
+// requires a guarded cleanup before saving the replacement.
+func needsEmptyEmbeddingReset(state orm.EmbeddingIndexState, affected int64, signature string) bool {
+	return signature != "" && affected == 0 && state.ActiveModelID != "" && state.Signature != signature
+}
+
+func canResumeEmbeddingSwitch(state orm.EmbeddingIndexState, modelID, source, signature string) bool {
+	return (state.Phase == "clearing" || state.Phase == "cleanup_failed" || state.Phase == "cleared") &&
+		signature != "" && state.TargetModelID == modelID && state.TargetSource == source && state.TargetSignature == signature
 }
 
 func loadGlobalEmbeddingState(ctx context.Context, db *gorm.DB) (orm.EmbeddingIndexState, error) {
@@ -181,16 +193,28 @@ func PreviewEmbeddingModelSwitch(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	outcome := assessEmbeddingSwitch(state, status.AffectedKnowledgeBases, req.ModelID, req.Source, signature)
-	if req.ModelID != "" && signature == "" {
-		outcome = "probe_failed"
-	}
 	if req.ModelID == "" && status.AffectedKnowledgeBases > 0 {
 		outcome = "clear_required"
+	}
+	resuming := canResumeEmbeddingSwitch(state, req.ModelID, req.Source, signature)
+	generation := state.Generation
+	if resuming && generation > 0 {
+		// Reuse the original confirmation. Once activation commits, replaying it
+		// must acknowledge that result without purging the new index.
+		generation--
+	}
+	// A matching, already-purged target can finish activation without RAG.
+	resumingActivation := resuming && state.Phase == "cleared"
+	if req.ModelID != "" && signature == "" {
+		outcome = "probe_failed"
+	} else if !systemdeps.PythonComponentActive("rag") && !resumingActivation &&
+		(outcome == "clear_required" || needsEmptyEmbeddingReset(state, status.AffectedKnowledgeBases, signature)) {
+		outcome = "rag_unavailable"
 	}
 	common.ReplyOK(w, EmbeddingSwitchPreviewResponse{
 		Outcome: outcome, IndexedKnowledgeBases: status.IndexedKnowledgeBases,
 		ActiveModelName: state.ActiveModelName, CandidateModelName: name,
-		SignatureStatus: signatureStatus, Generation: state.Generation,
+		SignatureStatus: signatureStatus, Generation: generation,
 		CanSwitch: outcome == "empty" || outcome == "same" || outcome == "unchanged",
 	})
 }

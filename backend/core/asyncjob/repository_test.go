@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -296,7 +297,7 @@ func TestEnqueueSkipSucceededRetiresAndCreatesFreshJob(t *testing.T) {
 	if err := db.First(&retired, "id = ?", seed.ID).Error; err != nil {
 		t.Fatalf("load retired job: %v", err)
 	}
-	wantKey := "key-1:done:" + seed.ID
+	wantKey := "completed-job:" + seed.ID
 	if retired.IdempotencyKey != wantKey {
 		t.Fatalf("retired idempotency_key = %q, want %q", retired.IdempotencyKey, wantKey)
 	}
@@ -312,6 +313,36 @@ func TestEnqueueSkipSucceededRetiresAndCreatesFreshJob(t *testing.T) {
 	}
 	if count != 1 {
 		t.Fatalf("expected the fresh job to hold the key, got %d rows", count)
+	}
+}
+
+func TestEnqueueSkipSucceededWithNearLimitKeyCanRetryRepeatedly(t *testing.T) {
+	db := orm.MigrateTestDB(t, &orm.AsyncJob{}).DB
+	key := strings.Repeat("b", 123) // bibliography's three resource IDs nearly fill varchar(128)
+	seedStaleJob(t, db, "academic.bibliography_completion", key, string(StatusSucceeded))
+	for attempt := 0; attempt < 2; attempt++ {
+		job, err := Enqueue(context.Background(), db, EnqueueRequest{
+			JobType: "academic.bibliography_completion", IdempotencyKey: key,
+			Payload: map[string]string{"paper_id": "paper"}, SkipSucceeded: true,
+		})
+		if err != nil || job.IdempotencyKey != key {
+			t.Fatalf("retry %d: job=%+v err=%v", attempt, job, err)
+		}
+		if err := db.Model(job).Update("status", string(StatusSucceeded)).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	var jobs []orm.AsyncJob
+	if err := db.Order("created_at,id").Find(&jobs).Error; err != nil {
+		t.Fatal(err)
+	}
+	if len(jobs) != 3 {
+		t.Fatalf("expected two archived jobs and one fresh job, got %d", len(jobs))
+	}
+	for _, job := range jobs {
+		if len(job.IdempotencyKey) > 128 {
+			t.Fatalf("archived key exceeds database limit: %d", len(job.IdempotencyKey))
+		}
 	}
 }
 

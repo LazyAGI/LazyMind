@@ -91,6 +91,52 @@ func TestProbeUsesOwnedSavedModelAndActiveKeyWithoutChangingRecords(t *testing.T
 	}
 }
 
+type cloudProbeFixture struct{}
+
+func (cloudProbeFixture) CloudModelCatalog(context.Context) (CloudModelCatalog, error) {
+	return CloudModelCatalog{Models: []CloudCatalogModel{
+		{ModelKey: "cloud-embedding", ModelType: "embed_main", Status: "available", Lifecycle: "active"},
+		{ModelKey: "retired", ModelType: "llm", Status: "available", Lifecycle: "retired"},
+	}}, nil
+}
+
+func (cloudProbeFixture) CloudProbeConnection(_ context.Context, role, key string) (string, string, bool, error) {
+	return "https://cloud.example/v1", "fixture-token", role == "embed_main" && key == "cloud-embedding", nil
+}
+
+func TestCloudProbeUsesExactSelectableCatalogModel(t *testing.T) {
+	setupProbeTest(t)
+	SetCloudCatalogProvider(cloudProbeFixture{})
+	t.Cleanup(func() { SetCloudCatalogProvider(nil) })
+	var calls atomic.Int32
+	algorithm := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		var body modelProbeSnapshot
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			t.Error(err)
+			return
+		}
+		if body.Model != "cloud-embedding" || body.ModelType != "embed" || body.APIKey != "fixture-token" || body.URL != "https://cloud.example/v1" {
+			t.Error("unexpected cloud probe target")
+		}
+		_, _ = w.Write([]byte(`{"status":"passed","code":"ok"}`))
+	}))
+	defer algorithm.Close()
+	t.Setenv("LAZYMIND_CHAT_SERVICE_URL", algorithm.URL)
+	for _, tc := range []struct{ key, code string }{
+		{"cloud-embedding", "ok"}, {"retired", "model_not_found"}, {"unknown", "model_not_found"},
+	} {
+		rec := httptest.NewRecorder()
+		ProbeGroupModel(rec, probeRequest(CloudSystemProviderID, "cloud-system", tc.key))
+		if got := decodeProbeTest(t, rec); got.Code != tc.code || strings.Contains(rec.Body.String(), "fixture-token") {
+			t.Fatalf("unexpected result for %s: %s", tc.key, rec.Body.String())
+		}
+	}
+	if calls.Load() != 1 {
+		t.Fatal("unexpected number of inference requests")
+	}
+}
+
 func TestProbeRejectsForeignOrMismatchedPathsBeforeCallingAlgorithm(t *testing.T) {
 	_, parent, group, model := setupProbeTest(t)
 	var calls atomic.Int32
@@ -236,6 +282,7 @@ func TestProbeBoundsFailuresAndRejectsPayloadOverrides(t *testing.T) {
 		{"invalid json", "secret-api-key", 200, "invalid_response"},
 		{"untrusted code", `{"status":"passed","code":"secret-api-key"}`, 200, "invalid_response"},
 		{"valid failure", `{"status":"failed","code":"authentication_failed","message":"secret-api-key"}`, 200, "authentication_failed"},
+		{"oversized image", `{"status":"failed","code":"response_too_large","http_status":200,"message":"secret-api-key"}`, 200, "response_too_large"},
 	} {
 		t.Run(fixture.name, func(t *testing.T) {
 			algorithm := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -263,7 +310,7 @@ func TestProbeBoundsFailuresAndRejectsPayloadOverrides(t *testing.T) {
 	}
 }
 
-func TestProbeTimeoutAndDuplicateRequest(t *testing.T) {
+func TestProbeDuplicateRequest(t *testing.T) {
 	_, parent, group, model := setupProbeTest(t)
 	entered, release := make(chan struct{}), make(chan struct{})
 	algorithm := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -272,11 +319,19 @@ func TestProbeTimeoutAndDuplicateRequest(t *testing.T) {
 		_, _ = w.Write([]byte(`{"status":"passed","code":"ok"}`))
 	}))
 	defer algorithm.Close()
+	// Always release the handler, including assertion failures.
+	defer func() {
+		select {
+		case <-release:
+		default:
+			close(release)
+		}
+	}()
 	t.Setenv("LAZYMIND_CHAT_SERVICE_URL", algorithm.URL)
 	first := httptest.NewRecorder()
 	done := make(chan struct{})
 	go func() {
-		probeGroupModel(first, probeRequest(parent.ID, group.ID, model.ID), 20*time.Millisecond)
+		probeGroupModel(first, probeRequest(parent.ID, group.ID, model.ID), modelProbeTimeout)
 		close(done)
 	}()
 	<-entered
@@ -285,10 +340,26 @@ func TestProbeTimeoutAndDuplicateRequest(t *testing.T) {
 	if got := decodeProbeTest(t, second); got.Code != "probe_in_progress" {
 		t.Fatalf("duplicate request not rejected: %s", second.Body.String())
 	}
-	<-done
 	close(release)
-	if got := decodeProbeTest(t, first); got.Code != "timeout" {
-		t.Fatalf("timeout misclassified: %s", first.Body.String())
+	<-done
+	if got := decodeProbeTest(t, first); got.Code != "ok" {
+		t.Fatalf("first request failed: %s", first.Body.String())
+	}
+}
+
+func TestProbeTimeout(t *testing.T) {
+	_, parent, group, model := setupProbeTest(t)
+	release := make(chan struct{})
+	algorithm := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		<-release
+	}))
+	defer algorithm.Close()
+	defer close(release)
+	t.Setenv("LAZYMIND_CHAT_SERVICE_URL", algorithm.URL)
+	response := httptest.NewRecorder()
+	probeGroupModel(response, probeRequest(parent.ID, group.ID, model.ID), 20*time.Millisecond)
+	if got := decodeProbeTest(t, response); got.Code != "timeout" {
+		t.Fatalf("timeout misclassified: %s", response.Body.String())
 	}
 }
 

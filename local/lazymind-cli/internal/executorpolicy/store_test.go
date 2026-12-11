@@ -122,6 +122,39 @@ func TestStoreKeepsProvidersIndependent(t *testing.T) {
 	}
 }
 
+func TestLegacyEnabledMarkerGetsNewRevisionOnActivation(t *testing.T) {
+	home := t.TempDir()
+	store, err := New(home)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const provider = "deepseek-harness"
+	if err := os.MkdirAll(store.directory, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(store.directory, provider+".enabled"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	legacy, err := store.ActivationRevision(provider)
+	if err != nil || legacy == "" {
+		t.Fatalf("legacy activation revision=%q err=%v", legacy, err)
+	}
+	if _, err := store.SetEnabled(provider, true); err != nil {
+		t.Fatal(err)
+	}
+	current, err := store.ActivationRevision(provider)
+	if err != nil || current == "" || current == legacy {
+		t.Fatalf("new activation revision=%q legacy=%q err=%v", current, legacy, err)
+	}
+	reopened, err := New(home)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, err := reopened.ActivationRevision(provider); err != nil || got != current {
+		t.Fatalf("reopened revision=%q want=%q err=%v", got, current, err)
+	}
+}
+
 func TestStoreRecheckBroadcastsWithoutChangingPolicy(t *testing.T) {
 	store, err := New(t.TempDir())
 	if err != nil {

@@ -54,9 +54,13 @@ func (m *CoreServiceManager) Run(ctx context.Context, cfg RuntimeConfig, paths R
 		return err
 	}
 
+	environment, err := coreServiceEnv(cfg, paths)
+	if err != nil {
+		return err
+	}
 	cmd := exec.CommandContext(ctx, paths.CoreBin)
 	cmd.Dir = filepath.Join(paths.RepoRoot, coreSourceDirName)
-	cmd.Env = append(os.Environ(), coreServiceEnv(cfg, paths)...)
+	cmd.Env = append(os.Environ(), environment...)
 	cmd.Stdout = os.Stdout
 	cmd.Stderr = os.Stderr
 	configureChildProcess(cmd, false)
@@ -78,7 +82,7 @@ func (m *CoreServiceManager) Run(ctx context.Context, cfg RuntimeConfig, paths R
 
 	waitErr := make(chan error, 1)
 	go func() {
-		waitErr <- cmd.Wait()
+		waitErr <- waitForServiceCommand(cmd)
 	}()
 
 	if err := waitForCoreServiceHealth(ctx, cfg.LocalProxy.CoreHostPort, coreServiceHealthTimeout, waitErr); err != nil {
@@ -190,14 +194,18 @@ func (m *CoreServiceManager) Down(ctx context.Context, cfg RuntimeConfig, paths 
 	}
 }
 
-func coreServiceEnv(cfg RuntimeConfig, paths RuntimePaths) []string {
+func coreServiceEnv(cfg RuntimeConfig, paths RuntimePaths) ([]string, error) {
+	modelKey, err := modelCredentialKey()
+	if err != nil {
+		return nil, fmt.Errorf("load model credential key: %w", err)
+	}
 	endpoints := serviceEndpointsFromConfig(cfg)
 	coreDSN := "sqliteproxy://core"
 	coreURL := "sqliteproxy://core"
 	preferredBrowser := strings.TrimSpace(os.Getenv("LAZYMIND_BROWSER_PREFERRED_DEVICE_BROWSER"))
 	environment := []string{
 		"LAZYMIND_RUNTIME_MODE=local",
-		"LAZYMIND_VOCABULARY_ENABLED=" + envText("LAZYMIND_VOCABULARY_ENABLED", "true"),
+		"LAZYMIND_VOCABULARY_ANKI_SYNC_ENABLED=" + envText("LAZYMIND_VOCABULARY_ANKI_SYNC_ENABLED", "true"),
 		"LAZYMIND_CLOUD_BASE_URL=" + strings.TrimSpace(os.Getenv("LAZYMIND_CLOUD_BASE_URL")),
 		"LAZYMIND_CLOUD_TOKEN_STORE=" + cloudTokenStoreMode(cfg.Profile),
 		"LAZYMIND_CREDENTIAL_MANIFEST_TRUST_PUBLIC_KEY_FILE=" + strings.TrimSpace(os.Getenv("LAZYMIND_CREDENTIAL_MANIFEST_TRUST_PUBLIC_KEY_FILE")),
@@ -262,11 +270,12 @@ func coreServiceEnv(cfg RuntimeConfig, paths RuntimePaths) []string {
 		"LAZYMIND_AUTH_SERVICE_INTERNAL_TOKEN=" + internalServiceToken(),
 		"LAZYMIND_CLIENT_INSTANCE_ID=" + runtimeClientInstanceID(),
 		"LAZYMIND_WORKFLOW_EXECUTOR_TOKEN=" + envText("LAZYMIND_WORKFLOW_EXECUTOR_TOKEN", "dev-workflow-executor-token"),
-		"LAZYMIND_MODEL_PROVIDER_SECRET_KEY=" + strings.TrimSpace(os.Getenv("LAZYMIND_MODEL_PROVIDER_SECRET_KEY")),
+		modelCredentialKeyEnvVar + "=" + modelKey,
 		"LAZYMIND_MCP_SECRET_KEY=" + envText("LAZYMIND_MCP_SECRET_KEY", "lazymind-core-mcp-default-secret"),
 	}
 	environment = append(environment, pythonComponentEnvironment(paths, cfg.Algorithm.RAGDisabled)...)
-	return append(environment, feishuCLIRuntimeEnv(paths)...)
+	environment = append(environment, feishuCLIRuntimeEnv(paths)...)
+	return append(environment, bootstrapStateEnvironment(cfg, "core-state")...), nil
 }
 
 func feishuCLIRuntimeEnv(paths RuntimePaths) []string {
@@ -337,7 +346,7 @@ func waitForCoreServiceHealth(ctx context.Context, port int, timeout time.Durati
 		select {
 		case err := <-waitErr:
 			if err == nil {
-				return fmt.Errorf("core exited before becoming healthy")
+				return cleanPreReadyExit("core exited before becoming healthy")
 			}
 			return fmt.Errorf("core exited before becoming healthy: %w", err)
 		case <-ctx.Done():

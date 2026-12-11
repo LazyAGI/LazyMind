@@ -31,9 +31,9 @@ describe("knowledge list URL state", () => {
       .toBe("?from=chat");
   });
 
-  it("clears the selected type without losing the paper reading entry mode", () => {
-    expect(writeKnowledgeListState("?scene=academic_papers&showcase_entry=work&page=2", { scene: "", page: 1 }))
-      .toBe("?showcase_entry=work");
+  it("clears the type and page when the list filter is reset", () => {
+    expect(writeKnowledgeListState("?scene=academic_papers&page=2", { scene: "", page: 1 }))
+      .toBe("");
     expect(readKnowledgeListState("").scene).toBe("");
   });
 

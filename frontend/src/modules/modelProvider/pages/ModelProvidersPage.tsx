@@ -71,6 +71,7 @@ import { getSelectableCapabilities, isModelTypeSupportedByProtocol, normalizeRun
 import { resolveRemoteModelMetadata } from "../remoteModelMetadata";
 import { canDiscoverWithoutApiKey } from "../providerAuthentication";
 import { getProviderConnectionFailureMessage } from "../connectionFailure";
+import { getEmbeddingDeletionWarning } from "../embeddingRecovery";
 import { getProviderDisplayName } from "../providerDisplayNames";
 import { ModelEditorModal, type ModelEditorValues } from "../components/ModelEditorModal";
 import { ModelFeaturesEditor } from "../components/ModelFeaturesEditor";
@@ -129,6 +130,7 @@ export interface ProviderOption {
   source: string;
   baseUrl: string;
   capabilities: ModelCapability[];
+  catalogModelTypes?: string[];
   models: ProviderModel[];
 }
 
@@ -346,6 +348,7 @@ interface ApiProvider {
   is_custom?: boolean;
   protocol_name?: string;
   runtime_identity?: string;
+  model_types?: string[];
   description?: string;
   base_url?: string;
 }
@@ -416,6 +419,7 @@ function mapApiProvider(
     backendDescription,
     source: provider.protocol_name || provider.name,
     baseUrl: provider.base_url || "",
+    catalogModelTypes: provider.model_types,
     capabilities: [
       "LLM_CHAT",
       "EMBEDDING",
@@ -504,6 +508,7 @@ function getCredentialRestoreFailureCode(error: unknown) {
 interface ModelProviderPageProps {
   onConfigurationChanged?: () => void | Promise<void>;
   highlightProviderId?: string;
+  highlightModelTypes?: readonly string[];
   onBack?: () => void;
 }
 
@@ -513,6 +518,7 @@ type CloudSystemProviderState =
 export default function ModelProviderPage({
   onConfigurationChanged,
   highlightProviderId,
+  highlightModelTypes,
   onBack,
 }: ModelProviderPageProps) {
   const { t, i18n } = useTranslation();
@@ -536,6 +542,7 @@ export default function ModelProviderPage({
   const [remoteModels, setRemoteModels] = useState<RemoteGroupModel[]>([]);
   const [remoteModelsLoading, setRemoteModelsLoading] = useState(false);
   const [catalogTarget, setCatalogTarget] = useState<{ providerId: string; groupId: string; remoteModels?: RemoteGroupModel[]; discoveryError?: string } | null>(null);
+  const [pendingKeyChecks, setPendingKeyChecks] = useState<Record<string, boolean>>({});
   const keyDiscoveryRequests = useRef(new Set<string>());
   const [discoveringGroupIds, setDiscoveringGroupIds] = useState<Record<string, boolean>>({});
   const [contextWindowMode, setContextWindowMode] = useState<"auto" | "manual">(
@@ -1320,27 +1327,25 @@ export default function ModelProviderPage({
     const key = `${provider.id}:${groupId}`;
     if (!isCurrent() || keyDiscoveryRequests.current.has(key)) return;
     keyDiscoveryRequests.current.add(key);
+    setPendingKeyChecks((current) => ({ ...current, [key]: true }));
     let discovered: RemoteGroupModel[] | undefined;
     let added = false;
     const openCatalog = () => {
       if (isCurrent()) setCatalogTarget({ providerId: provider.id, groupId, remoteModels: discovered });
     };
     try {
-      // Read the saved selection: adding a second key must not enable it or
-      // bypass a deliberately disabled supplier's current key.
+      // Check the enabled credential from storage after the mutation.
       const response = await modelProvidersApi.apiCoreModelProvidersModelProviderIdGroupsGet({ modelProviderId: provider.id });
       let savedGroup = unwrapModelProviderData<{ groups?: ApiGroup[] }>(response.data).groups?.find((group) => group.id === groupId);
       const hasEnabledSavedKey = (candidate?: ApiGroup) => Boolean(candidate && (candidate.keys?.length ? candidate.keys.some((key) => key.enabled) : candidate.has_api_key));
       if (!isCurrent() || !savedGroup || !hasEnabledSavedKey(savedGroup)) return;
-      if (!savedGroup.is_verified) {
-        const currentModels = addedProviderListRef.current.find((item) => item.id === provider.id)?.groups.find((group) => group.id === groupId)?.models || [];
-        const canonical = mapApiGroup(provider, savedGroup, []);
-        const verified = await verifyProviderGroup(provider, { ...canonical, models: currentModels }, "", isCurrent);
-        if (!isCurrent() || !verified) return;
-        const refreshed = await modelProvidersApi.apiCoreModelProvidersModelProviderIdGroupsGet({ modelProviderId: provider.id });
-        savedGroup = unwrapModelProviderData<{ groups?: ApiGroup[] }>(refreshed.data).groups?.find((group) => group.id === groupId);
-        if (!isCurrent() || !savedGroup?.is_verified || !hasEnabledSavedKey(savedGroup)) return;
-      }
+      const currentModels = addedProviderListRef.current.find((item) => item.id === provider.id)?.groups.find((group) => group.id === groupId)?.models || [];
+      const canonical = mapApiGroup(provider, savedGroup, []);
+      const verified = await verifyProviderGroup(provider, { ...canonical, models: currentModels }, "", isCurrent);
+      if (!isCurrent() || !verified) return;
+      const refreshed = await modelProvidersApi.apiCoreModelProvidersModelProviderIdGroupsGet({ modelProviderId: provider.id });
+      savedGroup = unwrapModelProviderData<{ groups?: ApiGroup[] }>(refreshed.data).groups?.find((group) => group.id === groupId);
+      if (!isCurrent() || !savedGroup?.is_verified || !hasEnabledSavedKey(savedGroup)) return;
       setDiscoveringGroupIds((current) => ({ ...current, [key]: true }));
       const version = groupModelVersions.current[key] || 0;
       const savedResponse = await modelProvidersApi.apiCoreModelProvidersModelProviderIdGroupsGroupIdModelsGet({ modelProviderId: provider.id, groupId });
@@ -1403,6 +1408,7 @@ export default function ModelProviderPage({
     } finally {
       if (added) void onConfigurationChanged?.();
       keyDiscoveryRequests.current.delete(key);
+      setPendingKeyChecks((current) => { const next = { ...current }; delete next[key]; return next; });
       setDiscoveringGroupIds((current) => { const next = { ...current }; delete next[key]; return next; });
     }
   };
@@ -1602,13 +1608,10 @@ export default function ModelProviderPage({
         }
         return true;
       } catch (error) {
-        const response = (error as { response?: { status?: number; data?: { code?: number; detail?: unknown; message?: unknown } } })?.response;
-        const detail = String(response?.data?.detail || response?.data?.message || "");
-        const embeddingBlocked = response?.status === 409 &&
-          ([2005039, 2005081, 2005089].includes(response.data?.code ?? -1) || detail.includes("requires confirmation to downgrade") || detail.includes("embedding model is in use"));
-        if (embeddingBlocked) {
-          if (notify) message.warning({ key: "embedding-in-use", content: t("modelProvider.embeddingInUse") });
-          else throw new Error(t("modelProvider.embeddingInUse"));
+        const warning = getEmbeddingDeletionWarning(error, t);
+        if (warning) {
+          if (notify) message.warning({ key: "embedding-in-use", ...warning });
+          else throw new Error(warning.content);
         } else if (notify) message.error(getLocalizedErrorMessage(error));
 
         return false;
@@ -1619,6 +1622,44 @@ export default function ModelProviderPage({
     modelDeleteRequests.current.set(operationKey, operation);
     return operation;
   };
+
+  const [selectableMatches, setSelectableMatches] = useState<{
+    types: readonly string[];
+    ids: Set<string>;
+  }>();
+  useEffect(() => {
+    if (!highlightModelTypes?.length) return;
+    let current = true;
+    void Promise.allSettled(highlightModelTypes.map(async (modelType) => {
+      const response = await modelProvidersApi.apiCoreModelProvidersModelsGet(
+        { modelType },
+        withModelProviderJsonOptions({ silentError: true }),
+      );
+      const { models = [] } = unwrapModelProviderData<{
+        models?: { provider_id?: string; user_model_provider_id?: string; source?: string }[];
+      }>(response.data);
+      return models.flatMap((model) => {
+        const id = model.provider_id || model.user_model_provider_id;
+        return id && model.source !== "cloud" ? [id] : [];
+      });
+    })).then((results) => {
+      if (current) setSelectableMatches({
+        types: highlightModelTypes,
+        ids: new Set(results.flatMap((result) => result.status === "fulfilled" ? result.value : [])),
+      });
+    });
+    return () => { current = false; };
+  }, [highlightModelTypes]);
+
+  const normalizedHighlightTypes = highlightModelTypes?.map(normalizeRuntimeModelType) ?? [];
+  const highlightedSupplierIds = highlightModelTypes?.length ? new Set(providerOptions.filter((supplier) => {
+    if (selectableMatches && selectableMatches.types === highlightModelTypes && selectableMatches.ids.has(supplier.id)) {
+      return true;
+    }
+    return !supplier.isCustom && supplier.catalogModelTypes?.some((type) =>
+      normalizedHighlightTypes.includes(normalizeRuntimeModelType(type)) &&
+      isModelTypeSupportedByProtocol(type, supplier.protocolName || supplier.source, supplier.runtimeIdentity || supplier.name));
+  }).map(({ id }) => id)) : undefined;
 
   const catalogProvider = addedProviderList.find((provider) => provider.id === catalogTarget?.providerId);
   const catalogGroup = catalogProvider?.groups.find((group) => group.id === catalogTarget?.groupId);
@@ -1634,6 +1675,7 @@ export default function ModelProviderPage({
         highlightProviderId={
           highlightProviderId || legacyProviderLocation.item || undefined
         }
+        highlightedSupplierIds={highlightedSupplierIds}
         onBack={onBack}
         capabilityLabel={getCapabilityLabel}
         onLoadModels={(provider, group) =>
@@ -1642,12 +1684,15 @@ export default function ModelProviderPage({
         modelsLoading={{ ...loadingGroupModelIds, ...discoveringGroupIds }}
         modelsError={modelsError}
         onAddModel={openCustomModelModal}
-        onSyncModels={(provider, group) =>
-          {
-            setCatalogTarget({ providerId: provider.id, groupId: group.id });
-            void loadGroupModels(provider.id, group.id);
+        pendingKeyChecks={pendingKeyChecks}
+        onSyncModels={async (provider, group, isCurrent) => {
+          const hasActiveKey = group.keys.length ? group.keys.some((key) => key.enabled) : group.apiKeyConfigured;
+          if (!group.verified && hasActiveKey && !group.credentialUnavailable) {
+            if (!await verifyProviderGroup(provider, group, "", isCurrent) || !isCurrent()) return;
           }
-        }
+          setCatalogTarget({ providerId: provider.id, groupId: group.id });
+          void loadGroupModels(provider.id, group.id);
+        }}
         onEditModel={openEditModelWindowModal}
         onDeleteModel={(provider, group, model) =>
           deleteCustomModel(provider.id, group.id, model)

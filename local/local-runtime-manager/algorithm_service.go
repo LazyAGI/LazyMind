@@ -155,7 +155,7 @@ func (m *AlgorithmServiceManager) Run(ctx context.Context, cfg RuntimeConfig, pa
 
 	waitErr := make(chan error, 1)
 	go func() {
-		waitErr <- cmd.Wait()
+		waitErr <- waitForServiceCommand(cmd)
 	}()
 	if err := waitForHTTPHealth(ctx, spec.Port, spec.HealthPath, service, algorithmHealthTimeout, waitErr); err != nil {
 		_ = killAlgorithmProcess(cmd.Process)
@@ -557,6 +557,9 @@ func localSegmentStorePath(paths RuntimePaths) string {
 }
 
 func localSegmentStoreBackingPath(paths RuntimePaths) string {
+	if paths.FrozenUpdateStorage != nil {
+		return paths.FrozenUpdateStorage.Databases["segments"]
+	}
 	configured := strings.TrimSpace(os.Getenv("LAZYMIND_SEGMENT_STORE_URI_OR_PATH"))
 	if configured == "" || strings.HasPrefix(configured, "sqliteproxy://") {
 		return localSegmentStorePath(paths)
@@ -745,6 +748,7 @@ func algorithmServiceEnv(cfg RuntimeConfig, paths RuntimePaths, service string) 
 		"LAZYMIND_DEFAULT_CHAT_DATASET=algo",
 		"LAZYMIND_CORE_API_URL=" + fmt.Sprintf("http://127.0.0.1:%d", cfg.LocalProxy.CoreHostPort),
 		"LAZYMIND_CORE_SERVICE_URL=" + fmt.Sprintf("http://127.0.0.1:%d", cfg.LocalProxy.CoreHostPort),
+		"LAZYMIND_F4_GATEWAY_URL=" + fmt.Sprintf("http://127.0.0.1:%d", cfg.LocalProxy.Port),
 		"LAZYMIND_AUTH_SERVICE_URL=" + fmt.Sprintf("http://127.0.0.1:%d/api/authservice", cfg.AuthService.Port),
 		"LAZYMIND_AUTH_SERVICE_INTERNAL_TOKEN=" + internalServiceToken(),
 		"LAZYMIND_WORKFLOW_EXECUTOR_TOKEN=" + envText("LAZYMIND_WORKFLOW_EXECUTOR_TOKEN", "dev-workflow-executor-token"),
@@ -773,6 +777,7 @@ func algorithmServiceEnv(cfg RuntimeConfig, paths RuntimePaths, service string) 
 		"PLAYWRIGHT_BROWSERS_PATH=" + filepath.Join(paths.RuntimeRoot, "deps", "editable-ppt", "browsers"),
 		"LAZYMIND_AGENTIC_WORKSPACE=" + filepath.Join(paths.AlgorithmHome, "agent_workspace"),
 		"LAZYMIND_SUBAGENT_WORKSPACE=" + paths.SubagentDataDir,
+		"LAZYMIND_SUBAGENT_WORKSPACE_ROOT=" + paths.SubagentDataDir,
 		"LAZYMIND_EVO_API_PORT=" + strconv.Itoa(cfg.Algorithm.EvoPort),
 		"LAZYMIND_EVO_BASE_DIR=" + paths.EvoDataDir,
 		"LAZYMIND_EVO_CHAT_SOURCE=" + filepath.Join(paths.RepoRoot, "algorithm", "lazymind", "chat"),
@@ -1001,7 +1006,7 @@ func waitForHTTPHealth(ctx context.Context, port int, path string, label string,
 			if err != nil {
 				return fmt.Errorf("%s exited before becoming healthy: %w", label, err)
 			}
-			return fmt.Errorf("%s exited before becoming healthy", label)
+			return cleanPreReadyExit(label + " exited before becoming healthy")
 		default:
 		}
 		select {

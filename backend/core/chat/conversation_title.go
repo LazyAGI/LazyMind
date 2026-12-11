@@ -65,9 +65,13 @@ func RegisterConversationTitleJobs(db *gorm.DB) {
 	}
 }
 
-func StartConversationTitle(ctx context.Context, db *gorm.DB) []<-chan struct{} {
+func StartConversationTitle(ctx context.Context, db *gorm.DB, register ...func(*asyncjob.Runner)) []<-chan struct{} {
 	live := asyncjob.Start(ctx, db, asyncjob.Options{Concurrency: 1, SerializeResources: true, LockTTL: time.Duration(conversationTitleOption("LAZYMIND_OPENING_TIMEOUT_SECONDS", 60)+30) * time.Second, JobTypes: []string{conversationTitleJobType}})
 	history := asyncjob.Start(ctx, db, asyncjob.Options{Concurrency: 1, SerializeResources: true, LockTTL: time.Duration(conversationTitleOption("LAZYMIND_OPENING_TIMEOUT_SECONDS", 60)+30) * time.Second, JobTypes: []string{conversationTitleBackfillJobType}, YieldToJobTypes: []string{conversationTitleJobType}})
+	for _, add := range register {
+		add(live)
+		add(history)
+	}
 	return []<-chan struct{}{live.Done(), history.Done()}
 }
 
@@ -81,7 +85,7 @@ func notifyConversationTitle(db *gorm.DB, id string) {
 }
 
 func conversationTitleConversations(db *gorm.DB) *gorm.DB {
-	return db.Model(&orm.Conversation{}).Where("deleted_at IS NULL AND archived_at IS NULL AND archive_folder_id IS NULL AND is_ephemeral = ?", false).
+	return db.Model(&orm.Conversation{}).Where("deleted_at IS NULL AND archived_at IS NULL AND archive_folder_id IS NULL AND (is_ephemeral = ? OR (source_type = ? AND ephemeral_expires_at IS NULL AND title_source IN ('default', 'auto')))", false, "pdf_preview").
 		Where("chat_executor IN ?", []string{"", "lazymind"}).
 		Where("NOT EXISTS (SELECT 1 FROM external_agent_bindings b WHERE b.conversation_id = conversations.id)")
 }

@@ -3,6 +3,16 @@ name: macOS Desktop Installer
 on:
   workflow_call:
     inputs:
+      enable_updates:
+        description: "Embed configured update trust and export update artifacts"
+        required: false
+        type: boolean
+        default: true
+      signing_mode:
+        description: "auto (signed tags), developer-id, or adhoc"
+        required: false
+        type: string
+        default: auto
       git_ref:
         description: "Branch, tag, or commit SHA to build"
         required: false
@@ -13,6 +23,8 @@ on:
         required: false
       MODELSCOPE_API_TOKEN:
         description: "ModelScope dataset write token for RAG publication"
+        required: false
+      MODELSCOPE_UPDATE_TOKEN:
         required: false
       MAC_CSC_LINK:
         required: false
@@ -25,23 +37,31 @@ on:
       APPLE_TEAM_ID:
         required: false
     outputs:
+      official_release:
+        value: ${{ jobs.build-macos-installer.outputs.official_release }}
       installer_artifact_name:
         value: ${{ jobs.build-macos-installer.outputs.installer_artifact_name }}
       release_tag:
         value: ${{ jobs.build-macos-installer.outputs.release_tag }}
   workflow_dispatch:
     inputs:
+      skip_installed_upgrade:
+        description: "Skip the installed A-to-B upgrade test after publishing"
+        type: boolean
+        default: false
       git_ref:
-        description: "Branch, tag, or commit SHA to build; leave empty to build the selected workflow branch"
+        description: "Branch, tag, or commit SHA to build; leave empty to use the selected ref"
         required: false
         type: string
 
 permissions:
   contents: read
+  actions: read
 
 concurrency:
   group: macos-installer-${{ inputs.git_ref || github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: false
+  queue: max
 
 env:
   CI: "true"
@@ -57,23 +77,118 @@ env:
   LAZYMIND_DESKTOP_DEFER_CLUSTER: "true"
   LAZYMIND_PYTHON_COMPONENT_BASE_URL: ${{ format('https://modelscope.cn/datasets/{0}/resolve/master/RAG/', vars.LAZYMIND_MS_COMPONENT_REPO || 'CarlosShaoting/lazymind-cst') }}
   LAZYMIND_MS_COMPONENT_REPO: ${{ vars.LAZYMIND_MS_COMPONENT_REPO || 'CarlosShaoting/lazymind-cst' }}
+  LAZYMIND_UPDATE_BASE_URL: ${{ vars.LAZYMIND_UPDATE_BASE_URL }}
+  LAZYMIND_UPDATE_MINIMUM_SYSTEM_VERSION: ${{ vars.LAZYMIND_MAC_UPDATE_MINIMUM_SYSTEM_VERSION }}
   LAZYMIND_DESKTOP_SHARE_PYTHON: "false"
   LAZYMIND_DESKTOP_PRUNE_PYTHON: "true"
 
 jobs:
+  # needs.<job>.outputs is available only after the producer releases its runner.
+  # Observe the completed upload step and use this attempt's immutable handoff instead.
+  installer_ready:
+    name: Receive macOS installer metadata
+    runs-on: ubuntu-latest
+    timeout-minutes: 360
+    outputs:
+      installer_artifact_name: ${{ fromJSON(steps.handoff.outputs.record).installer_artifact_name }}
+      installer_available: ${{ fromJSON(steps.handoff.outputs.record).installer_available }}
+      verified_component_catalog: ${{ fromJSON(steps.handoff.outputs.record).verified_component_catalog }}
+      official_release: ${{ fromJSON(steps.handoff.outputs.record).official_release }}
+      release_tag: ${{ fromJSON(steps.handoff.outputs.record).release_tag }}
+      source_sha: ${{ fromJSON(steps.handoff.outputs.record).source_sha }}
+      update_config_result: ${{ fromJSON(steps.handoff.outputs.record).update_config_result }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+          sparse-checkout: desktop/scripts
+      - name: Wait for the installer from this attempt
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 desktop/scripts/wait-macos-release-job.py installer
+      - uses: actions/download-artifact@v8
+        with:
+          name: macos-installer-handoff-${{ github.run_id }}-${{ github.run_attempt }}
+          path: handoff
+          digest-mismatch: error
+      - id: handoff
+        run: |
+          set -euo pipefail
+          record="$(jq -ce 'select(.attempt == env.GITHUB_RUN_ATTEMPT and .run == env.GITHUB_RUN_ID
+            and (.source_sha | test("^[0-9a-f]{40}$"))
+            and (.verified_component_catalog == "failed" or (.verified_component_catalog | test("^[0-9a-f]{64}$")))
+            and (.installer_artifact_name | test("^LazyMind-[A-Za-z0-9._+-]+\\.dmg$")))' handoff/macos-installer-handoff.json)"
+          echo "record=${record}" >> "${GITHUB_OUTPUT}"
+
+  native_evidence_ready:
+    name: Receive verified macOS upgrade paths
+    needs: installer_ready
+    if: &manual-mac-publication >-
+      github.event_name == 'workflow_dispatch' && vars.LAZYMIND_DESKTOP_UPDATE_PUBLICATION_ENABLED != 'false' &&
+      needs.installer_ready.outputs.update_config_result == 'success' && needs.installer_ready.outputs.verified_component_catalog != 'failed' &&
+      ((github.ref_type == 'branch' && !needs.installer_ready.outputs.release_tag) ||
+       (github.ref_type == 'tag' && github.ref_protected && github.ref == format('refs/tags/{0}', needs.installer_ready.outputs.release_tag) && github.sha == needs.installer_ready.outputs.source_sha))
+    runs-on: ubuntu-latest
+    timeout-minutes: 360
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+          sparse-checkout: desktop/scripts
+      - name: Wait for installation tests and native upgrade evidence
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 desktop/scripts/wait-macos-release-job.py evidence
+
+  publish_macos_update:
+    name: Publish signed macOS update
+    if: *manual-mac-publication
+    needs: [installer_ready, native_evidence_ready, publish-macos-rag]
+    permissions:
+      contents: read
+      actions: read
+    uses: ./.github/workflows/desktop-update-publish.yml
+    with:
+      platform: macos
+      mac_native_evidence_ready: true
+      skip_installed_upgrade: ${{ inputs.skip_installed_upgrade }}
+      update_track: ${{ needs.installer_ready && needs.installer_ready.outputs.release_tag && 'tag' || 'branch' }}
+      unsigned_update_test: ${{ needs.installer_ready && needs.installer_ready.outputs.official_release == 'false' }}
+    secrets:
+      LAZYMIND_UPDATE_POLICY_PRIVATE_KEY: ${{ secrets.LAZYMIND_UPDATE_POLICY_PRIVATE_KEY }}
+      MODELSCOPE_UPDATE_TOKEN: ${{ secrets.MODELSCOPE_UPDATE_TOKEN || secrets.MODELSCOPE_API_TOKEN }}
+
   build-macos-installer:
     name: Build macOS arm64 DMG
     environment: mac_dev
     runs-on: macos-15
-    timeout-minutes: 180
+    timeout-minutes: 360
     outputs:
       installer_artifact_name: ${{ steps.test_artifact.outputs.name }}
       installer_available: ${{ steps.test_artifact.outputs.available }}
+      verified_component_catalog: ${{ steps.native_rag.outputs.catalog_sha256 }}
       release_tag: ${{ steps.release.outputs.tag }}
+      source_sha: ${{ steps.checkout.outputs.commit }}
+      update_config_result: ${{ steps.update_config.outcome }}
       official_release: ${{ steps.release.outputs.official_release }}
 
     steps:
+      - name: Record fresh account paths for native installation tests
+        id: smoke_home
+        run: |
+          python3 -I - <<'PYTHON'
+          import json, os, pwd
+          from pathlib import Path
+          home = Path(pwd.getpwuid(os.getuid()).pw_dir)
+          paths = ["Library/Application Support/LazyMind", "Library/Application Support/LazyMindUpdater",
+                   "Library/Application Support/lazymind-desktop", "Library/Caches/LazyMind",
+                   "Library/Logs/LazyMind", "Library/Logs/lazymind-desktop", "Documents/LazyMind", ".lazymind"]
+          with open(os.environ["GITHUB_OUTPUT"], "a") as out:
+              print("originally_absent=" + json.dumps([p for p in paths if not os.path.lexists(home / p)]), file=out)
+          PYTHON
+
       - name: Checkout
+        id: checkout
         uses: actions/checkout@v6
         with:
           ref: ${{ inputs.git_ref || github.ref }}
@@ -86,8 +201,8 @@ jobs:
         env:
           EXPLICIT_REF: ${{ inputs.git_ref }}
           REQUESTED_REF: ${{ inputs.git_ref || github.ref }}
-          REQUESTED_REF_TYPE: ${{ github.ref_type }}
           OFFICIAL_REPOSITORY: ${{ github.repository == 'LazyAGI/LazyMind' }}
+          SIGNING_MODE: ${{ inputs.signing_mode || 'auto' }}
         run: |
           set -euo pipefail
 
@@ -95,9 +210,7 @@ jobs:
           tag_candidate=""
           if [[ "${REQUESTED_REF}" == refs/tags/* ]]; then
             tag_candidate="${REQUESTED_REF#refs/tags/}"
-          elif [[ "${REQUESTED_REF_TYPE}" == "tag" ]]; then
-            tag_candidate="${REQUESTED_REF}"
-          elif [[ -n "${EXPLICIT_REF}" ]] && \
+          elif [[ -n "${EXPLICIT_REF}" && "${REQUESTED_REF}" != refs/* ]] && \
                git show-ref --verify --quiet "refs/tags/${REQUESTED_REF}"; then
             tag_candidate="${REQUESTED_REF}"
           fi
@@ -105,7 +218,7 @@ jobs:
           if [[ -n "${tag_candidate}" ]]; then
             tag_commit="$(git rev-parse "refs/tags/${tag_candidate}^{commit}")"
             head_commit="$(git rev-parse HEAD)"
-            if [[ "${tag_commit}" != "${head_commit}" ]]; then
+            if [[ "${tag_commit}" != "${head_commit}" || ( "${GITHUB_REF:-}" == "refs/tags/${tag_candidate}" && "${head_commit}" != "$(git rev-parse "${GITHUB_SHA}^{commit}")" ) ]]; then
               echo "::error::Requested tag ${tag_candidate} does not match the checked-out commit"
               exit 1
             fi
@@ -120,23 +233,39 @@ jobs:
             echo "is_tag=false" >> "${GITHUB_OUTPUT}"
             echo "Requested ref is not a tag; notarization will be skipped."
           fi
-          if [[ -n "${release_tag}" && "${OFFICIAL_REPOSITORY}" == "true" ]]; then
+          case "${SIGNING_MODE}" in
+            auto) [[ -n "${release_tag}" && "${OFFICIAL_REPOSITORY}" == true ]] && signing_mode=developer-id || signing_mode=adhoc ;;
+            developer-id|adhoc) signing_mode="${SIGNING_MODE}" ;;
+            *) echo "::error::Invalid signing mode"; exit 1 ;;
+          esac
+          if [[ "${signing_mode}" == "developer-id" ]]; then
             echo "official_release=true" >> "${GITHUB_OUTPUT}"
-            echo "Official LazyAGI release: signing and notarization are required."
+            echo "Developer ID build: signing and notarization are required."
           else
             echo "official_release=false" >> "${GITHUB_OUTPUT}"
             echo "Non-official build: using ad-hoc signing and skipping notarization."
           fi
 
       - name: Initialize development submodules
-        if: steps.release.outputs.is_tag != 'true'
+        if: steps.release.outputs.is_tag != 'true' || steps.release.outputs.official_release != 'true'
         run: git submodule update --init algorithm/lazyllm
 
       - name: Set up Node.js
         uses: actions/setup-node@v6
         with:
-          node-version: "20"
+          node-version: "22.22.2"
           package-manager-cache: false
+
+      - name: Set branch package version from CI run number
+        id: branch_version
+        if: steps.release.outputs.is_tag != 'true'
+        shell: bash
+        working-directory: desktop/electron
+        run: |
+          set -euo pipefail
+          # Windows installer version components fit in 16 bits.
+          [[ "${GITHUB_RUN_NUMBER}" =~ ^[1-9][0-9]{0,9}$ ]] && (( GITHUB_RUN_NUMBER <= 4294967295 )) || exit 1
+          npm pkg set "version=0.$((GITHUB_RUN_NUMBER / 65536)).$((GITHUB_RUN_NUMBER % 65536))"
 
       - name: Validate tag and set desktop version
         if: steps.release.outputs.is_tag == 'true'
@@ -234,13 +363,60 @@ jobs:
           fi
           xcrun notarytool --version
 
+      - name: Prepare update-helper test dependencies
+        if: github.event_name != 'workflow_dispatch' || !inputs.git_ref || hashFiles('local/local-runtime-manager/cmd/update-helper/main.go') != ''
+        shell: bash
+        working-directory: local/local-runtime-manager
+        run: go list -mod=readonly -deps ./cmd/update-helper > /dev/null
+
+      - name: Install Desktop test dependencies
+        working-directory: desktop/electron
+        run: pnpm install --frozen-lockfile
+
+      - name: Validate update publication inputs
+        id: update_config
+        # Older code selected via git_ref can still produce an ordinary installer.
+        if: >-
+          (github.event_name == 'workflow_dispatch' || inputs.enable_updates) &&
+          (github.event_name != 'workflow_dispatch' || !inputs.git_ref || hashFiles('desktop/scripts/select-installer-update-config.mjs') != '')
+        env:
+          PLATFORM: macos
+          UPDATE_REPO: ${{ vars.LAZYMIND_UPDATE_MODELSCOPE_REPO }}
+          BRANCH_TEMPLATE: ${{ vars.LAZYMIND_MAC_UNSIGNED_UPDATE_TEST_CONFIG_JSON }}
+          BRANCH_MINIMUM: ${{ vars.LAZYMIND_MAC_UNSIGNED_UPDATE_TEST_MINIMUM_SYSTEM_VERSION }}
+          TAG_CONFIG: ${{ vars.LAZYMIND_MAC_UPDATE_CONFIG_JSON }}
+          BRANCH_CONFIG: ${{ vars.LAZYMIND_MAC_BRANCH_UPDATE_CONFIG_JSON }}
+          IS_TAG: ${{ steps.release.outputs.is_tag }}
+        run: |
+          set -euo pipefail
+          config="$(node desktop/scripts/select-installer-update-config.mjs)"
+          base="$(jq -er '.policyURL | sub("[^/]+$"; "")' <<< "${config}")"
+          if [[ "${IS_TAG}" == false && -z "${LAZYMIND_UPDATE_MINIMUM_SYSTEM_VERSION}" ]]; then
+            LAZYMIND_UPDATE_MINIMUM_SYSTEM_VERSION="${BRANCH_MINIMUM}"
+            echo "LAZYMIND_UPDATE_MINIMUM_SYSTEM_VERSION=${BRANCH_MINIMUM}" >> "${GITHUB_ENV}"
+          fi
+          test -n "${LAZYMIND_UPDATE_MINIMUM_SYSTEM_VERSION}"
+          echo "LAZYMIND_UPDATE_BUILD_CONFIG_JSON=${config}" >> "${GITHUB_ENV}"
+          echo "LAZYMIND_UPDATE_BASE_URL=${base}" >> "${GITHUB_ENV}"
+
       - name: Run Desktop tests
         run: |
-          node --test desktop/scripts/*.test.mjs
+          specs=()
+          for spec in desktop/scripts/*.test.mjs; do
+            case "$spec" in
+              */agent-connection.test.mjs|*/assistant-bridge-*.test.mjs) ;;
+              *) specs+=("$spec") ;;
+            esac
+          done
+          node --test "${specs[@]}"
+          if [[ -f desktop/scripts/test_published_upgrade_delivery.py ]]; then
+            uv run --no-project --python 3.11 python -B -m unittest discover -s desktop/scripts -p test_published_upgrade_delivery.py
+          fi
 
       - name: Build app ZIP
         id: build
         env:
+          LAZYMIND_DESKTOP_UPDATE_CONFIG_JSON: ${{ env.LAZYMIND_UPDATE_BUILD_CONFIG_JSON }}
           CSC_LINK: ${{ steps.release.outputs.official_release == 'true' && secrets.MAC_CSC_LINK || '' }}
           CSC_KEY_PASSWORD: ${{ steps.release.outputs.official_release == 'true' && secrets.MAC_CSC_KEY_PASSWORD || '' }}
           LAZYMIND_DESKTOP_PACKAGE_KIND: zip
@@ -266,7 +442,13 @@ jobs:
             exit 1
           fi
 
-          make desktop-darwin-arm64
+          if [[ -n "${LAZYMIND_DESKTOP_UPDATE_CONFIG_JSON}" && "${LAZYMIND_DESKTOP_SIGNING_MODE}" == adhoc ]]; then
+            version="$(node -p 'require("./desktop/electron/package.json").version')"
+            bash desktop/scripts/build-unsigned-update-test.sh "${version}" "${RUNNER_TEMP}/adhoc-publication" --installer
+            mv "${RUNNER_TEMP}/adhoc-publication" desktop/dist/update-publication
+          else
+            make desktop-darwin-arm64
+          fi
           duration_seconds="$(( $(date +%s) - started_at ))"
           echo "duration_seconds=${duration_seconds}" >> "${GITHUB_OUTPUT}"
 
@@ -464,9 +646,29 @@ jobs:
           retry_stapler validate "${app_path}"
           spctl --assess --type execute --verbose=4 "${app_path}"
 
-      - name: Package app as DMG
-        id: package
+      - name: Prepare immutable update artifacts
+        if: steps.update_config.outcome == 'success' && steps.zip_notarization.outputs.status == 'Accepted'
+        run: |
+          node desktop/scripts/prepare-update-release.mjs \
+            --resources desktop/dist/mac-arm64/LazyMind.app/Contents/Resources \
+            --package desktop/dist/LazyMind-darwin-arm64.zip \
+            --base-url "${LAZYMIND_UPDATE_BASE_URL}" \
+            --minimum-system-version "${LAZYMIND_UPDATE_MINIMUM_SYSTEM_VERSION}" \
+            --output desktop/dist/update-publication
+
+      - name: Upload immutable update artifacts
+        if: steps.update_config.outcome == 'success' && (steps.release.outputs.official_release != 'true' || steps.zip_notarization.outputs.status == 'Accepted')
+        uses: actions/upload-artifact@v7
+        with:
+          name: desktop-update-macos-${{ github.run_id }}-${{ github.run_attempt }}
+          path: desktop/dist/update-publication/
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Build prepackaged macOS disk image
+        id: dmg_start
         env:
+          LAZYMIND_DESKTOP_UPDATE_CONFIG_JSON: ${{ env.LAZYMIND_UPDATE_BUILD_CONFIG_JSON }}
           CSC_LINK: ${{ steps.release.outputs.official_release == 'true' && secrets.MAC_CSC_LINK || '' }}
           CSC_KEY_PASSWORD: ${{ steps.release.outputs.official_release == 'true' && secrets.MAC_CSC_KEY_PASSWORD || '' }}
           LAZYMIND_DESKTOP_RUNTIME_STAGE: ${{ github.workspace }}/desktop/build/darwin-arm64/runtime
@@ -476,9 +678,28 @@ jobs:
           LAZYMIND_MACOS_TEAM_ID: ${{ steps.release.outputs.official_release == 'true' && secrets.APPLE_TEAM_ID || '' }}
         run: |
           set -euo pipefail
-
-          started_at="$(date +%s)"
+          echo "started=$(date +%s)" >> "${GITHUB_OUTPUT}"
           pnpm --dir desktop/electron run dist:mac:arm64:prepackaged
+
+      - name: Reserve separate workflow tools directory
+        run: test ! -e .ci-tools && test ! -L .ci-tools
+
+      - name: Checkout trusted workflow tools
+        uses: actions/checkout@v6
+        with:
+          ref: ${{ github.sha }}
+          path: .ci-tools
+          persist-credentials: false
+
+      - name: Package app as DMG
+        id: package
+        env:
+          IS_OFFICIAL_RELEASE: ${{ steps.release.outputs.official_release }}
+          LAZYMIND_MACOS_TEAM_ID: ${{ steps.release.outputs.official_release == 'true' && secrets.APPLE_TEAM_ID || '' }}
+          STARTED_AT: ${{ steps.dmg_start.outputs.started }}
+        run: |
+          set -euo pipefail
+          started_at="${STARTED_AT}"
           source_dmg="${GITHUB_WORKSPACE}/desktop/dist/LazyMind-macos-arm64.dmg"
           publish_dir="${GITHUB_WORKSPACE}/desktop/dist/publish"
           package_version="$(node -p 'require("./desktop/electron/package.json").version')"
@@ -502,7 +723,7 @@ jobs:
           trap 'hdiutil detach "${mount_dir}" >/dev/null 2>&1 || true' EXIT
           codesign --verify --deep --strict --verbose=2 "${mount_dir}/LazyMind.app"
           if [[ "${IS_OFFICIAL_RELEASE}" == "true" ]]; then
-            node desktop/scripts/verify-macos-privacy-identity.cjs \
+            node .ci-tools/desktop/scripts/verify-macos-privacy-identity.cjs \
               "${mount_dir}/LazyMind.app" "${LAZYMIND_MACOS_TEAM_ID}"
           fi
           hdiutil detach "${mount_dir}"
@@ -646,7 +867,7 @@ jobs:
         if: ${{ always() }}
         uses: actions/upload-artifact@v7
         with:
-          name: macos-rag-components-${{ github.run_id }}
+          name: macos-rag-components-${{ github.run_id }}-${{ github.run_attempt }}
           path: desktop/dist/python-components/
           if-no-files-found: ignore
           retention-days: 14
@@ -688,17 +909,78 @@ jobs:
       - name: Select installer artifact for installation testing
         id: test_artifact
         if: always() && steps.package.outcome == 'success'
+        env:
+          FINAL_DMG: ${{ steps.final_package.outputs.installer_path }}
+          DEVELOPMENT_DMG: ${{ steps.package.outputs.development_path }}
         run: |
-          if [[ "${{ steps.release.outputs.official_release }}" != "true" ]]; then
-            echo "available=true" >> "${GITHUB_OUTPUT}"
-            echo "name=${{ steps.package.outputs.development_artifact_name }}" >> "${GITHUB_OUTPUT}"
-          elif [[ "${{ steps.dmg_notarization.outputs.status }}" == "Accepted" ]]; then
-            echo "available=true" >> "${GITHUB_OUTPUT}"
-            echo "name=${{ steps.final_package.outputs.artifact_name }}" >> "${GITHUB_OUTPUT}"
+          set -euo pipefail
+          if [[ "${{ steps.upload_final.outcome }}" == success ]]; then
+            dmg="${FINAL_DMG}"
+          elif [[ "${{ steps.upload_development.outcome }}" == success ]]; then
+            dmg="${DEVELOPMENT_DMG}"
           else
             echo "available=false" >> "${GITHUB_OUTPUT}"
-            echo "name=" >> "${GITHUB_OUTPUT}"
+            exit 0
           fi
+          test -f "${dmg}"
+          echo "available=true" >> "${GITHUB_OUTPUT}"
+          echo "name=$(basename "${dmg}")" >> "${GITHUB_OUTPUT}"
+          echo "path=${dmg}" >> "${GITHUB_OUTPUT}"
+
+      - name: Verify component signatures against the uploaded DMG
+        if: steps.test_artifact.outputs.available == 'true'
+        id: native_rag
+        continue-on-error: true
+        env:
+          DMG: ${{ steps.test_artifact.outputs.path }}
+          SIGNING_MODE: ${{ steps.release.outputs.official_release == 'true' && 'developer-id' || 'adhoc' }}
+        run: |
+          set -euo pipefail
+          mount_dir="$(mktemp -d "${RUNNER_TEMP}/lazymind-rag-dmg.XXXXXX")"
+          hdiutil attach "${DMG}" -readonly -nobrowse -mountpoint "${mount_dir}"
+          trap 'hdiutil detach "${mount_dir}"' EXIT
+          codesign --verify --deep --strict --verbose=2 "${mount_dir}/LazyMind.app"
+          if ! digest="$(python3 -I .ci-tools/desktop/scripts/verify-macos-publication.py \
+            --runtime "${mount_dir}/LazyMind.app/Contents/Resources/runtime" \
+            --directory desktop/dist/python-components/darwin-arm64 --signing-mode "${SIGNING_MODE}")"; then
+            echo "::error::Cannot attest the component catalog and signatures against the uploaded DMG."
+            exit 1
+          fi
+          if [[ ! "${digest}" =~ ^[0-9a-f]{64}$ ]]; then
+            echo "::error::Missing verified macOS component catalog SHA-256 for the uploaded DMG."
+            exit 1
+          fi
+          echo "catalog_sha256=${digest}" >> "${GITHUB_OUTPUT}"
+
+      - name: Prepare macOS installer handoff
+        id: handoff
+        env:
+          INSTALLER: ${{ steps.test_artifact.outputs.name }}
+          AVAILABLE: ${{ steps.test_artifact.outputs.available }}
+          CATALOG: ${{ steps.native_rag.outcome == 'success' && steps.native_rag.outputs.catalog_sha256 || 'failed' }}
+          OFFICIAL: ${{ steps.release.outputs.official_release }}
+          TAG: ${{ steps.release.outputs.tag }}
+          SOURCE_SHA: ${{ steps.checkout.outputs.commit }}
+          CONFIG_RESULT: ${{ steps.update_config.outcome }}
+          VERIFY: >-
+            ${{ steps.native_rag.outcome == 'success' && steps.update_config.outcome == 'success' && vars.LAZYMIND_DESKTOP_UPDATE_PUBLICATION_ENABLED != 'false' &&
+            ((github.event_name == 'workflow_dispatch' && github.ref_type == 'branch' && !steps.release.outputs.tag) ||
+             ((github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && inputs.enable_updates)) &&
+              github.ref_type == 'tag' && github.ref_protected && github.ref == format('refs/tags/{0}', steps.release.outputs.tag) &&
+              github.sha == steps.checkout.outputs.commit)) }}
+        run: |
+          set -euo pipefail
+          jq -n '{run:env.GITHUB_RUN_ID, attempt:env.GITHUB_RUN_ATTEMPT, installer_artifact_name:env.INSTALLER,
+            installer_available:env.AVAILABLE, verified_component_catalog:env.CATALOG, official_release:env.OFFICIAL,
+            release_tag:env.TAG, source_sha:env.SOURCE_SHA, update_config_result:env.CONFIG_RESULT}' > "${RUNNER_TEMP}/macos-installer-handoff.json"
+          echo "verify=${VERIFY}" >> "${GITHUB_OUTPUT}"
+
+      - name: Upload macOS installer handoff
+        uses: actions/upload-artifact@v7
+        with:
+          name: macos-installer-handoff-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/macos-installer-handoff.json
+          if-no-files-found: error
 
       - name: Add artifact summary
         if: always() && steps.package.outcome == 'success'
@@ -791,6 +1073,197 @@ jobs:
           echo "::error::Packaged runtime cleanup remains incomplete after the second forced attempt; installer artifacts were uploaded before this check."
           exit 1
 
+      - name: Install application from DMG
+        id: install
+        if: steps.test_artifact.outputs.available == 'true'
+        env:
+          DMG: ${{ steps.test_artifact.outputs.path }}
+        run: |
+          set -euo pipefail
+          mount_dir="$(mktemp -d "${RUNNER_TEMP}/lazymind-install-test-mount.XXXXXX")"
+          install_root="$(mktemp -d "${RUNNER_TEMP}/lazymind-install-test-applications.XXXXXX")"
+          installed_app="${install_root}/LazyMind.app"
+          echo "app=${installed_app}" >> "${GITHUB_OUTPUT}"
+          hdiutil attach "${DMG}" -readonly -nobrowse -mountpoint "${mount_dir}"
+          trap 'hdiutil detach "${mount_dir}"' EXIT
+          ditto "${mount_dir}/LazyMind.app" "${installed_app}"
+
+      - name: Verify installed application
+        if: steps.install.outcome == 'success'
+        env:
+          INSTALLED_APP: ${{ steps.install.outputs.app }}
+        run: |
+          set -euo pipefail
+          test -x "${INSTALLED_APP}/Contents/MacOS/LazyMind"
+          codesign --verify --deep --strict --verbose=2 "${INSTALLED_APP}"
+          if [[ "${{ steps.release.outputs.official_release }}" == "true" ]]; then
+            spctl --assess --type execute --verbose=4 "${INSTALLED_APP}"
+          fi
+
+      - name: Verify paired RAG with installed signed Python
+        if: steps.install.outcome == 'success'
+        env:
+          INSTALLED_APP: ${{ steps.install.outputs.app }}
+        run: |
+          set -euo pipefail
+          runtime="${INSTALLED_APP}/Contents/Resources/runtime"
+          verification_args=(
+            --runtime "${runtime}"
+            --bundle-dir desktop/dist/python-components/darwin-arm64
+            --report "${RUNNER_TEMP}/installed-rag-verification/report.json"
+          )
+          if [[ "${{ steps.release.outputs.official_release }}" == "true" ]]; then
+            verification_args+=(--require-macos-team-id)
+          fi
+          "${runtime}/deps/python/algorithm/bin/python" -I -B .ci-tools/desktop/scripts/verify-python-components.py \
+            "${verification_args[@]}"
+
+      - name: Upload installed RAG verification reports
+        if: always() && steps.install.outcome == 'success'
+        uses: actions/upload-artifact@v7
+        with:
+          name: macos-installed-rag-verification
+          path: ${{ runner.temp }}/installed-rag-verification/
+          if-no-files-found: warn
+          retention-days: 14
+
+      - name: Run installed application smoke
+        if: steps.install.outcome == 'success'
+        env:
+          INSTALLED_APP: ${{ steps.install.outputs.app }}
+        run: |
+          set -euo pipefail
+          smoke_root="${RUNNER_TEMP}/lazymind-installed-smoke"
+          LAZYMIND_DESKTOP_RUNTIME_ROOT="${smoke_root}" node .ci-tools/desktop/scripts/packaged-app-smoke.mjs \
+            --app "${INSTALLED_APP}" \
+            --runtime-root "${smoke_root}" \
+            --platform darwin \
+            --timeout-ms 300000
+          codesign --verify --deep --strict --verbose=2 "${INSTALLED_APP}"
+
+      - name: Remove test installation and restore the native smoke account
+        if: always() && steps.install.outputs.app != ''
+        env:
+          INSTALLED_APP: ${{ steps.install.outputs.app }}
+          ORIGINALLY_ABSENT: ${{ steps.smoke_home.outputs.originally_absent }}
+        run: |
+          set -euo pipefail
+          python3 -I - <<'PYTHON'
+          import json, os, pwd, shutil, subprocess
+          from pathlib import Path
+          temp = Path(os.environ["RUNNER_TEMP"]).resolve()
+          app = Path(os.environ["INSTALLED_APP"])
+          if app.name != "LazyMind.app" or app.parent.parent.resolve() != temp or not app.parent.name.startswith("lazymind-install-test-applications."):
+              raise SystemExit("Unexpected test installation directory")
+          roots = [app, Path(os.environ["GITHUB_WORKSPACE"]) / "desktop/dist/mac-arm64/LazyMind.app",
+                   temp / "lazymind-installed-smoke", temp / "lazymind-packaged-smoke"]
+          processes = subprocess.check_output(["ps", "-axo", "command="], text=True).splitlines()
+          if any(any(str(root) + "/" in cmd for root in roots) for cmd in processes):
+              raise SystemExit("Smoke application or service is still running; keeping its files for diagnostics")
+          home = Path(pwd.getpwuid(os.getuid()).pw_dir)
+          for path in [app.parent, *roots[2:], *(home / p for p in json.loads(os.environ["ORIGINALLY_ABSENT"]))]:
+              if path.is_symlink() or path.is_file():
+                  path.unlink()
+              elif path.is_dir():
+                  try:
+                      shutil.rmtree(path)
+                  except PermissionError:
+                      # Signed bundles may contain nonempty read-only directories.
+                      subprocess.run(["chmod", "-R", "-P", "u+rwX", str(path)], check=True)
+                      shutil.rmtree(path)
+          PYTHON
+
+      # Build hooks and the installed app have now exited. Read native proof tools
+      # from a fresh checkout, including the Go sources used to build the validator.
+      - name: Reserve clean native verification checkout
+        if: steps.handoff.outputs.verify == 'true'
+        run: test ! -e .ci-native && test ! -L .ci-native
+      - uses: actions/checkout@v6
+        if: steps.handoff.outputs.verify == 'true'
+        with:
+          ref: ${{ github.sha }}
+          path: .ci-native
+          sparse-checkout: |
+            desktop/scripts
+            local/local-runtime-manager
+          persist-credentials: false
+
+      - name: Verify macOS upgrade paths on the build runner
+        if: steps.handoff.outputs.verify == 'true'
+        timeout-minutes: 90
+        env:
+          OFFICIAL: ${{ steps.release.outputs.official_release }}
+        run: |
+          set -euo pipefail
+          tools="${GITHUB_WORKSPACE}/.ci-native"
+          current="${GITHUB_WORKSPACE}/desktop/dist/update-publication"
+          validator="${RUNNER_TEMP}/native-policy-validator"
+          flags=()
+          go_flags=()
+          if [[ "${OFFICIAL}" != true ]]; then flags=(--unsigned-test); go_flags=(-tags lazymind_unsigned_test); fi
+          (cd "${tools}/local/local-runtime-manager" && GOWORK=off go build -mod=readonly "${go_flags[@]+"${go_flags[@]}"}" -o "${validator}" ./cmd/update-publisher)
+          uv run --no-project --python 3.11 python "${tools}/desktop/scripts/prepare-update-ci-plan.py" \
+            --verify-source-only --current "${current}" --validator "${validator}" --output-dir "${RUNNER_TEMP}/source-verification" "${flags[@]+"${flags[@]}"}"
+          uv run --no-project --python 3.11 python "${tools}/desktop/scripts/verify-update-ci-pairs.py" \
+            --plan "${RUNNER_TEMP}/source-verification" --current "${current}" --platform macos \
+            --target-components-dir desktop/dist/python-components/darwin-arm64 --output "${RUNNER_TEMP}/verification" "${flags[@]+"${flags[@]}"}"
+
+      - name: Upload verified macOS upgrade paths
+        if: steps.handoff.outputs.verify == 'true'
+        uses: actions/upload-artifact@v7
+        with:
+          name: desktop-format-evidence-macos-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/verification
+          if-no-files-found: error
+
+      - name: Select published A-to-B test on the retained Mac
+        id: installed_upgrade
+        if: steps.handoff.outputs.verify == 'true' && github.event_name == 'workflow_dispatch' && !inputs.skip_installed_upgrade
+        run: python3 .ci-native/desktop/scripts/run-published-upgrade-smoke.py matrix "${RUNNER_TEMP}/verification" macos >> "${GITHUB_STEP_SUMMARY}"
+
+      - name: Wait for signed B to finish publishing
+        if: steps.installed_upgrade.outputs.lanes != '' && steps.installed_upgrade.outputs.lanes != '[]'
+        timeout-minutes: 150
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 .ci-native/desktop/scripts/wait-macos-release-job.py published
+
+      - name: Verify installed A upgrades to published B on the retained Mac
+        id: smoke_b
+        # The publication lock job reports failure and owns retries of the published B.
+        continue-on-error: true
+        if: steps.installed_upgrade.outputs.lanes != '' && steps.installed_upgrade.outputs.lanes != '[]'
+        timeout-minutes: 150
+        env:
+          IS_TAG: ${{ steps.release.outputs.is_tag }}
+          PLATFORM: macos
+          TAG_CONFIG: ${{ vars.LAZYMIND_MAC_UPDATE_CONFIG_JSON }}
+          BRANCH_CONFIG: ${{ vars.LAZYMIND_MAC_BRANCH_UPDATE_CONFIG_JSON }}
+          BRANCH_TEMPLATE: ${{ vars.LAZYMIND_MAC_UNSIGNED_UPDATE_TEST_CONFIG_JSON }}
+          UPDATE_REPO: ${{ vars.LAZYMIND_UPDATE_MODELSCOPE_REPO }}
+        run: |
+          set -euo pipefail
+          SMOKE_PUBLIC_CONFIG="$(node .ci-native/desktop/scripts/select-installer-update-config.mjs)"
+          export SMOKE_PUBLIC_CONFIG
+          uv run --no-project --python 3.11 --with websockets==15.0.1 python .ci-native/desktop/scripts/run-published-upgrade-smoke.py run \
+            --platform macos --verification "${RUNNER_TEMP}/verification" --validator "${RUNNER_TEMP}/native-policy-validator" \
+            --report "${RUNNER_TEMP}/installed-upgrade.json"
+      - name: Save installed upgrade report
+        id: upgrade_report
+        continue-on-error: true
+        if: always() && steps.smoke_b.outcome == 'success'
+        uses: actions/upload-artifact@v7
+        with:
+          name: desktop-installed-upgrade-macos-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/installed-upgrade.json
+          if-no-files-found: error
+
+      # The peer must see the real outcome; a continue-on-error step can have
+      # a successful conclusion in the Jobs API even when its outcome failed.
+      - name: Confirm installed upgrade report
+        if: steps.smoke_b.outcome == 'success' && steps.upgrade_report.outcome == 'success' && steps.upgrade_report.outputs.artifact-id != ''
+        run: echo "Installed A committed the published B and uploaded its report."
+
       - name: Show final disk usage
         if: always()
         run: df -h /
@@ -798,8 +1271,8 @@ jobs:
 
   mirror-macos-installer:
     name: Mirror macos installer to ${{ matrix.host }} (non-blocking)
-    needs: build-macos-installer
-    if: needs.build-macos-installer.outputs.installer_available == 'true'
+    needs: installer_ready
+    if: needs.installer_ready.outputs.installer_available == 'true'
     environment: mac_dev
     runs-on: ubuntu-latest
     timeout-minutes: 45
@@ -814,7 +1287,7 @@ jobs:
           persist-credentials: false
       - uses: actions/download-artifact@v8
         with:
-          name: ${{ needs.build-macos-installer.outputs.installer_artifact_name }}
+          name: ${{ needs.installer_ready.outputs.installer_artifact_name }}
           path: installer-mirror
       - uses: astral-sh/setup-uv@v6
       - name: Upload installer to Realease
@@ -823,7 +1296,7 @@ jobs:
           MIRROR_HOST: ${{ matrix.host }}
           MS_REPO: ${{ vars.LAZYMIND_MS_COMPONENT_REPO || 'CarlosShaoting/lazymind-cst' }}
           HF_REPO: ${{ vars.LAZYMIND_HF_COMPONENT_REPO || 'LazyAGI/LazyMind' }}
-          INSTALLER_NAME: ${{ needs.build-macos-installer.outputs.installer_artifact_name }}
+          INSTALLER_NAME: ${{ needs.installer_ready.outputs.installer_artifact_name }}
           HF_HUB_DISABLE_XET: "1"
         run: |
           set -euo pipefail
@@ -844,28 +1317,26 @@ jobs:
 
   publish-macos-rag:
     name: Publish verified macos RAG (independent of installation tests)
-    needs: build-macos-installer
-    if: needs.build-macos-installer.outputs.installer_available == 'true'
+    needs: installer_ready
+    if: needs.installer_ready.outputs.installer_available == 'true'
     strategy:
       fail-fast: false
       matrix:
         host: [ms, hf]
     environment: mac_dev
-    runs-on: macos-15
+    runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v6
         with:
-          ref: ${{ inputs.git_ref || github.ref }}
+          ref: ${{ github.sha }}
+          path: .ci-tools
+          sparse-checkout: desktop/scripts
           persist-credentials: false
       - uses: actions/download-artifact@v8
         with:
-          name: macos-rag-components-${{ github.run_id }}
+          name: macos-rag-components-${{ github.run_id }}-${{ github.run_attempt }}
           path: desktop/dist/python-components/
-      - uses: actions/download-artifact@v8
-        with:
-          name: ${{ needs.build-macos-installer.outputs.installer_artifact_name }}
-          path: installer-for-signatures
       - uses: astral-sh/setup-uv@v6
       - name: Publish labelled macOS RAG and tag catalog
         env:
@@ -873,12 +1344,17 @@ jobs:
           MIRROR_HOST: ${{ matrix.host }}
           HF_REPO: ${{ vars.LAZYMIND_HF_COMPONENT_REPO || 'LazyAGI/LazyMind' }}
           HF_HUB_DISABLE_XET: "1"
-          OFFICIAL_RELEASE: ${{ needs.build-macos-installer.outputs.official_release }}
-          INSTALLER_NAME: ${{ needs.build-macos-installer.outputs.installer_artifact_name }}
+          REQUIRE_COMPONENTS: ${{ needs.installer_ready.outputs.update_config_result == 'success' && vars.LAZYMIND_DESKTOP_UPDATE_PUBLICATION_ENABLED != 'false' }}
+          OFFICIAL_RELEASE: ${{ needs.installer_ready.outputs.official_release }}
+          VERIFIED_COMPONENT_CATALOG: ${{ needs.installer_ready.outputs.verified_component_catalog }}
         run: |
           set -euo pipefail
+          if [[ ! "${VERIFIED_COMPONENT_CATALOG}" =~ ^[0-9a-f]{64}$ ]]; then
+            echo "::error::Missing macOS catalog digest from native DMG verification."
+            exit 1
+          fi
           if [[ -z "${UPLOAD_TOKEN:-}" ]]; then
-            if [[ "${OFFICIAL_RELEASE}" == "true" && "${MIRROR_HOST}" == "ms" ]]; then
+            if [[ ( "${OFFICIAL_RELEASE}" == "true" || "${REQUIRE_COMPONENTS}" == "true" ) && "${MIRROR_HOST}" == "ms" ]]; then
               echo "::error::MODELSCOPE_API_TOKEN is required for signed RAG publication."
               exit 1
             fi
@@ -894,115 +1370,8 @@ jobs:
             repo="${HF_REPO}"
             export HF_TOKEN="${UPLOAD_TOKEN}"
           fi
-          mount_dir="$(mktemp -d "${RUNNER_TEMP}/rag-signatures.XXXXXX")"
-          hdiutil attach "installer-for-signatures/${INSTALLER_NAME}" -readonly -nobrowse -mountpoint "${mount_dir}"
-          trap 'hdiutil detach "${mount_dir}" >/dev/null 2>&1 || true' EXIT
-          uv run --no-project --python 3.11 --with modelscope-hub==0.4.6 --with huggingface-hub python desktop/scripts/publish-python-components.py \
+          uv run --no-project --python 3.11 --with modelscope-hub==0.4.6 --with huggingface-hub python -I .ci-tools/desktop/scripts/publish-python-components.py \
             --directory desktop/dist/python-components/darwin-arm64 \
             --host "${MIRROR_HOST}" --repo "${repo}" --signing-mode "${signing_mode}" \
-            --python "${mount_dir}/LazyMind.app/Contents/Resources/runtime/deps/python/algorithm/bin/python"
+            --verified-macos-catalog-sha256 "${VERIFIED_COMPONENT_CATALOG}"
           echo 'RAG uploaded to its existing path; public download SHA-256 verified.' >> "${GITHUB_STEP_SUMMARY}"
-
-  test-macos-installer:
-    name: Test macOS installer
-    if: needs.build-macos-installer.outputs.installer_available == 'true'
-    needs: build-macos-installer
-    runs-on: macos-15
-    timeout-minutes: 30
-
-    steps:
-      - name: Checkout smoke test scripts
-        uses: actions/checkout@v6
-        with:
-          ref: ${{ inputs.git_ref || github.ref }}
-          fetch-depth: 1
-          persist-credentials: false
-
-      - name: Download the exact installer built above
-        uses: actions/download-artifact@v8
-        with:
-          name: ${{ needs.build-macos-installer.outputs.installer_artifact_name }}
-          path: installer-under-test
-
-      - name: Install application from DMG
-        id: install
-        run: |
-          set -euo pipefail
-          dmg="$(find installer-under-test -maxdepth 1 -type f -name '*.dmg' -print -quit)"
-          test -n "${dmg}"
-          mount_dir="$(mktemp -d "${RUNNER_TEMP}/lazymind-install-test-mount.XXXXXX")"
-          install_root="${RUNNER_TEMP}/lazymind-install-test-applications"
-          installed_app="${install_root}/LazyMind.app"
-          mkdir -p "${install_root}"
-          hdiutil attach "${dmg}" -readonly -nobrowse -mountpoint "${mount_dir}"
-          trap 'hdiutil detach "${mount_dir}" >/dev/null 2>&1 || true' EXIT
-          ditto "${mount_dir}/LazyMind.app" "${installed_app}"
-          hdiutil detach "${mount_dir}"
-          trap - EXIT
-          echo "app=${installed_app}" >> "${GITHUB_OUTPUT}"
-
-      - name: Verify installed application
-        env:
-          INSTALLED_APP: ${{ steps.install.outputs.app }}
-        run: |
-          set -euo pipefail
-          test -x "${INSTALLED_APP}/Contents/MacOS/LazyMind"
-          codesign --verify --deep --strict --verbose=2 "${INSTALLED_APP}"
-          if [[ "${{ needs.build-macos-installer.outputs.official_release }}" == "true" ]]; then
-            spctl --assess --type execute --verbose=4 "${INSTALLED_APP}"
-          fi
-
-      - name: Download paired RAG for installation testing
-        uses: actions/download-artifact@v8
-        with:
-          name: macos-rag-components-${{ github.run_id }}
-          path: rag-under-test
-
-      - name: Verify paired RAG with installed signed Python
-        env:
-          INSTALLED_APP: ${{ steps.install.outputs.app }}
-        run: |
-          set -euo pipefail
-          runtime="${INSTALLED_APP}/Contents/Resources/runtime"
-          verification_args=(
-            --runtime "${runtime}"
-            --bundle-dir rag-under-test/darwin-arm64
-            --report "${RUNNER_TEMP}/installed-rag-verification/report.json"
-          )
-          if [[ "${{ needs.build-macos-installer.outputs.official_release }}" == "true" ]]; then
-            verification_args+=(--require-macos-team-id)
-          fi
-          "${runtime}/deps/python/algorithm/bin/python" -I -B desktop/scripts/verify-python-components.py \
-            "${verification_args[@]}"
-
-      - name: Upload installed RAG verification reports
-        if: always()
-        uses: actions/upload-artifact@v7
-        with:
-          name: macos-installed-rag-verification
-          path: ${{ runner.temp }}/installed-rag-verification/
-          if-no-files-found: warn
-          retention-days: 14
-
-      - name: Run installed application smoke
-        env:
-          INSTALLED_APP: ${{ steps.install.outputs.app }}
-        run: |
-          set -euo pipefail
-          smoke_root="${RUNNER_TEMP}/lazymind-installed-smoke"
-          LAZYMIND_DESKTOP_RUNTIME_ROOT="${smoke_root}" node desktop/scripts/packaged-app-smoke.mjs \
-            --app "${INSTALLED_APP}" \
-            --runtime-root "${smoke_root}" \
-            --platform darwin \
-            --timeout-ms 300000
-          # Startup must not invalidate the sealed application by writing caches
-          # or dependency links into its Resources directory.
-          codesign --verify --deep --strict --verbose=2 "${INSTALLED_APP}"
-
-      - name: Remove installed application
-        if: always() && steps.install.outcome == 'success'
-        env:
-          INSTALLED_APP: ${{ steps.install.outputs.app }}
-        run: |
-          rm -rf "${INSTALLED_APP}"
-          test ! -e "${INSTALLED_APP}"

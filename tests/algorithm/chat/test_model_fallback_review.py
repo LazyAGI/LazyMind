@@ -161,6 +161,26 @@ def test_sse_cancel_closes_the_socket_and_never_starts_fallback(provider, monkey
             if item.get('tag') == 'model_output'] == ['begin', 'rollback']
 
 
+def test_model_attempt_deadline_retries_same_model_during_active_stream(provider):
+    model = wrapper(candidate(provider, 'model-a'), [candidate(provider, 'model-b')], attempt_timeout=0.3)
+    provider.script['model-a'] = [
+        {'message': {'role': 'assistant', 'content': 'ignored fallback frame'},
+         'frames': [{'choices': [{'index': 0, 'delta': {'reasoning_content': 'still thinking'},
+                                  'finish_reason': None}]}] * 14,
+         'chunk_delay': 0.04},
+        {'message': {'role': 'assistant', 'content': 'completed'}},
+    ]
+    events = []
+    with config.temp('model_fallback_read_timeout_seconds', 0.2):
+        assert model('continue', stream={'_stream_sink': events.append}) == 'completed'
+    assert [item['model'] for item in provider.requests] == ['model-a', 'model-a']
+    assert [item['model_output']['phase'] for item in events
+            if item.get('tag') == 'model_output'] == ['begin', 'rollback', 'begin', 'commit']
+    finished = [item['runtime_event']['data'] for item in events
+                if (item.get('runtime_event') or {}).get('type') == 'model_call_finished']
+    assert finished[0]['failure']['code'] == 'request_timeout'
+
+
 @pytest.mark.parametrize('limit', [1, 4])
 def test_candidate_limit_includes_initial_model(provider, limit):
     candidates = [candidate(provider, 'model-' + str(i)) for i in range(6)]

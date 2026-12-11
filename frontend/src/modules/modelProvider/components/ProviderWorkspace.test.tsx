@@ -185,15 +185,8 @@ function setup(
     );
   return callbacks;
 }
-async function openAddKeyDialog() {
-  fireEvent.click(
-    screen.getByRole("button", { name: "modelProvider.keyManager.manage" }),
-  );
-  const manager = within(await screen.findByRole("dialog"));
-  fireEvent.click(
-    manager.getByRole("button", { name: "modelProvider.workspace.addKey" }),
-  );
-  return within(await screen.findByRole("dialog"));
+function openInlineKeyForm() {
+  fireEvent.click(screen.getByRole("button", { name: "modelProvider.workspace.addKey" }));
 }
 beforeEach(() => {
   vi.clearAllMocks();
@@ -336,7 +329,7 @@ it("clears an old probe result when only advanced request options are saved", as
   const callbacks = setup();
   fireEvent.click(screen.getByRole("button", { name: "modelProvider.probe.action" }));
   expect(await screen.findByRole("button", { name: "modelProvider.probe.passed" })).toHaveAttribute("data-probe-status", "passed");
-  fireEvent.click(screen.getByRole("button", { name: "modelProvider.requestConfig.title" }));
+  fireEvent.click(screen.getByRole("button", { name: "modelProvider.workspace.advancedSettings" }));
   await waitFor(() => expect(mocks.getRequestConfig).toHaveBeenCalledWith("openai"));
   fireEvent.click(await screen.findByText("modelProvider.requestConfig.advanced"));
   fireEvent.change(await screen.findByRole("textbox", { name: "modelProvider.requestConfig.query" }), { target: { value: '{"api-version":"preview"}' } });
@@ -593,12 +586,22 @@ describe("compact provider workspace", () => {
     const standard = { ...provider, id: "ark-standard", name: "Doubao", brandKey: "Doubao", serviceKey: "standard", groups: [] };
     const coding = { ...provider, id: "ark-coding", name: "DoubaoCodingPlan", brandKey: "Doubao", serviceKey: "coding", groups: [] };
     const onLoadModels = vi.fn();
-    setup({ providers: [provider, standard, coding], configuredProviders: [provider, standard, coding], onLoadModels, highlightProviderId: "openai" });
+    setup({
+      providers: [provider, standard, coding],
+      configuredProviders: [provider, standard, coding],
+      onLoadModels,
+      highlightProviderId: "openai",
+      highlightedSupplierIds: new Set([standard.id]),
+    });
     const nav = screen.getByRole("navigation", { name: "modelProvider.workspace.suppliers" });
     const brand = within(nav).getByRole("button", { name: "Volcengine" });
     expect(brand).toHaveAttribute("aria-expanded", "false");
+    expect(brand).toHaveClass("is-capability-match");
     fireEvent.click(brand);
     expect(brand).toHaveAttribute("aria-expanded", "true");
+    expect(brand).not.toHaveClass("is-capability-match");
+    expect(within(nav).getByRole("button", { name: "Standard API" })).toHaveClass("is-capability-match");
+    expect(within(nav).getByRole("button", { name: "Coding Plan" })).not.toHaveClass("is-capability-match");
     expect(screen.getByRole("heading", { name: "OpenAI" })).toBeInTheDocument();
     fireEvent.click(within(nav).getByRole("button", { name: "Coding Plan" }));
     expect(screen.getByRole("heading", { name: "Volcengine · Coding Plan" })).toBeInTheDocument();
@@ -656,6 +659,66 @@ describe("compact provider workspace", () => {
     setup({ providers: [], configuredProviders: [] });
     expect(screen.getAllByText("modelProvider.noMatchedProviders").length).toBeGreaterThan(0);
     expect(screen.queryByRole("textbox", { name: "modelProvider.apiAddressLabel" })).not.toBeInTheDocument();
+  });
+
+  it.each([
+    ["阿斯顿", "baseUrlInvalid"],
+    ["/v1", "baseUrlInvalid"],
+    ["ftp://api.example.test/v1", "baseUrlInvalid"],
+    ["https://user:password@api.example.test/v1", "baseUrlInvalid"],
+    ["https://api.example.test/v1?query=test", "baseUrlInvalid"],
+    ["https://api.example.test/v1#fragment", "baseUrlInvalid"],
+    ["", "baseUrlRequired"],
+    [`https://api.example.test/${"a".repeat(512)}`, "baseUrlMax"],
+  ])("shows one endpoint validation error and allows correction: %s", async (value, error) => {
+    const callbacks = setup();
+    const endpoint = screen.getByRole("textbox", { name: "modelProvider.apiAddressLabel" });
+    fireEvent.change(endpoint, { target: { value } });
+    fireEvent.click(screen.getByRole("button", { name: "modelProvider.workspace.saveEndpoint" }));
+
+    expect(await screen.findAllByText(`modelProvider.validation.${error}`)).toHaveLength(1);
+    expect(endpoint).toHaveAttribute("aria-invalid", "true");
+    expect(mocks.updateEndpoint).not.toHaveBeenCalled();
+
+    fireEvent.change(endpoint, { target: { value: "https://valid.example.test/v1" } });
+    fireEvent.click(screen.getByRole("button", { name: "modelProvider.workspace.saveEndpoint" }));
+    await waitFor(() => expect(callbacks.onReload).toHaveBeenCalledOnce());
+    expect(mocks.updateEndpoint).toHaveBeenCalledOnce();
+    await waitFor(() => expect(screen.queryByText(`modelProvider.validation.${error}`)).not.toBeInTheDocument());
+    expect(endpoint).not.toHaveAttribute("aria-invalid", "true");
+  });
+
+  it("shows one save error and preserves the endpoint draft for retry", async () => {
+    const errorText = "Clear the old text vectors before editing the active embedding model";
+    mocks.updateEndpoint.mockRejectedValueOnce(new Error(errorText));
+    const errorMessage = vi.spyOn(message, "error").mockImplementation(() => null as never);
+    const successMessage = vi.spyOn(message, "success").mockImplementation(() => null as never);
+    try {
+      const callbacks = setup();
+      const endpoint = screen.getByRole("textbox", { name: "modelProvider.apiAddressLabel" });
+      const draft = "https://new.example.test/v1";
+      fireEvent.change(endpoint, { target: { value: draft } });
+      fireEvent.click(screen.getByRole("button", { name: "modelProvider.workspace.saveEndpoint" }));
+
+      await waitFor(() => expect(errorMessage).toHaveBeenCalledOnce());
+      expect(errorMessage).toHaveBeenCalledWith(errorText);
+      expect(mocks.updateEndpoint).toHaveBeenCalledOnce();
+      expect(mocks.updateEndpoint).toHaveBeenCalledWith(provider.id, draft);
+      expect(endpoint).toHaveValue(draft);
+      expect(callbacks.onReload).not.toHaveBeenCalled();
+      expect(successMessage).not.toHaveBeenCalled();
+      await waitFor(() => expect(screen.getByRole("button", { name: "modelProvider.workspace.saveEndpoint" })).toBeEnabled());
+
+      mocks.updateEndpoint.mockResolvedValueOnce({ id: provider.id, base_url: draft });
+      fireEvent.click(screen.getByRole("button", { name: "modelProvider.workspace.saveEndpoint" }));
+      await waitFor(() => expect(callbacks.onReload).toHaveBeenCalledOnce());
+      await waitFor(() => expect(successMessage).toHaveBeenCalledOnce());
+      expect(successMessage).toHaveBeenCalledWith("modelProvider.workspace.endpointSaved");
+      expect(errorMessage).toHaveBeenCalledOnce();
+    } finally {
+      errorMessage.mockRestore();
+      successMessage.mockRestore();
+    }
   });
 
   it.each([
@@ -765,7 +828,7 @@ describe("compact provider workspace", () => {
     expect(add).toHaveTextContent(/^$/);
     fireEvent.click(sync);
     expect(onSyncModels).toHaveBeenCalledTimes(1);
-    expect(onSyncModels).toHaveBeenCalledWith(provider, provider.groups[0]);
+    expect(onSyncModels).toHaveBeenCalledWith(provider, provider.groups[0], expect.any(Function));
     fireEvent.click(add);
     expect(onAddModel).toHaveBeenCalledTimes(1);
     expect(onAddModel).toHaveBeenCalledWith(provider, provider.groups[0]);
@@ -1060,7 +1123,8 @@ describe("compact provider workspace", () => {
     ).toBeInTheDocument();
   });
   it("switches the single enabled key while retaining other saved keys", async () => {
-    const callbacks = setup();
+    const onCheck = vi.fn();
+    const callbacks = setup({ onCheck });
     const next = {
       ...provider,
       groups: [
@@ -1086,6 +1150,7 @@ describe("compact provider workspace", () => {
       ),
     );
     await waitFor(() => expect(callbacks.onReload).toHaveBeenCalled());
+    await waitFor(() => expect(onCheck).toHaveBeenCalledWith(next, next.groups[0]));
     await act(async () =>
       callbacks.setProvider({
         ...next,
@@ -1164,24 +1229,22 @@ describe("compact provider workspace", () => {
   it("adds a supplier key and clears the secret after success", async () => {
     const onKeySaved = vi.fn().mockResolvedValue(undefined);
     const callbacks = setup({ onKeySaved });
-    const dialog = await openAddKeyDialog();
-    fireEvent.change(dialog.getByLabelText("modelProvider.apiKeyLabel"), {
+    openInlineKeyForm();
+    fireEvent.change(screen.getByLabelText("modelProvider.apiKeyLabel", { selector: "input" }), {
       target: { value: "secret-new-5678" },
     });
     fireEvent.click(
-      dialog.getByRole("button", {
-        name: "modelProvider.workspace.addAndCheckKey",
+      screen.getByRole("button", {
+        name: "common.confirm",
       }),
     );
     await waitFor(() =>
       expect(mocks.addKey).toHaveBeenCalledWith(
         { modelProviderId: "openai", groupId: "primary" },
-        { data: { api_key: "secret-new-5678" }, timeout: 180000, silentError: true },
+        { data: { api_key: "secret-new-5678", activate: true }, timeout: 180000, silentError: true },
       ),
     );
-    await waitFor(() =>
-      expect(screen.queryByRole("dialog")).not.toBeInTheDocument(),
-    );
+    await waitFor(() => expect(screen.queryByDisplayValue("secret-new-5678")).not.toBeInTheDocument());
     expect(callbacks.onReload).toHaveBeenCalled();
     await waitFor(() => expect(onKeySaved).toHaveBeenCalledWith(provider, "primary", expect.any(Function)));
     expect(onKeySaved.mock.calls[0][2]()).toBe(true);
@@ -1195,17 +1258,17 @@ describe("compact provider workspace", () => {
     try {
       mocks.addKey.mockRejectedValueOnce(new Error("api_key already exists"));
       setup();
-      const dialog = await openAddKeyDialog();
-      fireEvent.change(dialog.getByLabelText("modelProvider.apiKeyLabel"), {
+      openInlineKeyForm();
+      fireEvent.change(screen.getByLabelText("modelProvider.apiKeyLabel", { selector: "input" }), {
         target: { value: "already-saved-key" },
       });
-      fireEvent.click(dialog.getByRole("button", { name: "modelProvider.workspace.addAndCheckKey" }));
+      fireEvent.click(screen.getByRole("button", { name: "common.confirm" }));
       await waitFor(() => expect(mocks.addKey).toHaveBeenCalledWith(
         { modelProviderId: "openai", groupId: "primary" },
-        { data: { api_key: "already-saved-key" }, timeout: 180000, silentError: true },
+        { data: { api_key: "already-saved-key", activate: true }, timeout: 180000, silentError: true },
       ));
       await waitFor(() => expect(toast).toHaveBeenCalledOnce());
-      expect(screen.getByRole("dialog")).toBeInTheDocument();
+      expect(screen.getByDisplayValue("already-saved-key")).toBeVisible();
     } finally {
       toast.mockRestore();
     }
@@ -1271,7 +1334,7 @@ describe("compact provider workspace", () => {
     await waitFor(() => expect(mocks.addKey).toHaveBeenCalledTimes(1));
     fireEvent.click(navigation.getByRole("button", { name: "Other supplier" }));
     await act(async () => finish({ data: { success: true } }));
-    expect(mocks.addKey).toHaveBeenCalledWith({ modelProviderId: "openai", groupId: "primary" }, { data: { api_key: "fixture-original-key" }, timeout: 180000, silentError: true });
+    expect(mocks.addKey).toHaveBeenCalledWith({ modelProviderId: "openai", groupId: "primary" }, { data: { api_key: "fixture-original-key", activate: true }, timeout: 180000, silentError: true });
     expect(screen.getByLabelText("modelProvider.apiKeyLabel", { selector: "input" })).toHaveValue("");
     expect(mocks.createGroup).not.toHaveBeenCalled();
     expect(onKeySaved).not.toHaveBeenCalled();
@@ -1295,26 +1358,36 @@ describe("compact provider workspace", () => {
     expect(callbacks.onReload).not.toHaveBeenCalled();
   });
   it.each([
-    ["", "apiKeyRequired"],
-    ["   ", "apiKeyRequired"],
     ["secret with spaces", "apiKeyNoSpaces"],
     ["x".repeat(513), "apiKeyMax"],
   ])("blocks an invalid supplier key before submitting: %s", async (apiKey, error) => {
     setup();
-    const dialog = await openAddKeyDialog();
-    fireEvent.change(dialog.getByLabelText("modelProvider.apiKeyLabel"), {
+    openInlineKeyForm();
+    fireEvent.change(screen.getByLabelText("modelProvider.apiKeyLabel", { selector: "input" }), {
       target: { value: apiKey },
     });
     fireEvent.click(
-      dialog.getByRole("button", {
-        name: "modelProvider.workspace.addAndCheckKey",
+      screen.getByRole("button", {
+        name: "common.confirm",
       }),
     );
     expect(
-      (await dialog.findAllByText(`modelProvider.validation.${error}`)).length,
+      (await screen.findAllByText(`modelProvider.validation.${error}`)).length,
     ).toBeGreaterThan(0);
     expect(mocks.addKey).not.toHaveBeenCalled();
     expect(mocks.createGroup).not.toHaveBeenCalled();
+  });
+  it.each([
+    ["OpenAI", false, "deleteKeyModelsHint"],
+    ["vLLM", false, "deleteKeyHint"],
+    ["LMDeploy", false, "deleteKeyHint"],
+    ["Custom", true, "deleteKeyHint"],
+  ])("explains key deletion for %s", async (name, isCustom, hint) => {
+    const callbacks = setup();
+    await act(async () => callbacks.setProvider({ ...provider, name, isCustom }));
+    fireEvent.click(screen.getByRole("button", { name: "modelProvider.workspace.deleteKeyNumber" }));
+    await waitFor(() => expect(screen.getByText(`modelProvider.workspace.${hint}`)).toBeVisible());
+    expect(mocks.deleteKey).not.toHaveBeenCalled();
   });
   it("deletes a saved key by opaque ID without submitting masked text", async () => {
     setup();
@@ -1535,6 +1608,35 @@ describe("compact provider workspace", () => {
     expect(await screen.findByText("modelProvider.embeddingInUse")).toBeInTheDocument();
     expect(callbacks.onReload).not.toHaveBeenCalled();
   });
+  describe.each(["deleteSupplier", "resetSupplier"] as const)("%s embedding recovery", (action) => {
+    afterEach(() => message.destroy());
+
+    it.each([
+      ["active_index_owner", "modelProvider.embeddingInUse"],
+      ["legacy_selected_owner", "modelProvider.embeddingDeletionLegacyOwner"],
+      ["index_identity_unverified", "modelProvider.embeddingDeletionUnverified"],
+    ])("explains %s without removing the supplier", async (reason, label) => {
+      const target = action === "deleteSupplier"
+        ? { ...provider, id: "custom", name: "Private proxy", isCustom: true }
+        : provider;
+      const callbacks = setup({ providers: [target], configuredProviders: [target] });
+      const request = action === "deleteSupplier" ? mocks.deleteProvider : mocks.resetProvider;
+      request.mockRejectedValueOnce({ response: { status: 409, data: {
+        code: 2005089, message: "raw diagnostic canary",
+        data: { reason, recovery: "offline_vector_cleanup", credential: "secret-canary" },
+      } } });
+      const actionLabel = `modelProvider.workspace.${action}`;
+      fireEvent.click(screen.getByRole("button", { name: actionLabel }));
+      fireEvent.click(within(await screen.findByRole("dialog")).getByRole("button", { name: actionLabel }));
+
+      const warning = await screen.findByText((text) => text.startsWith(label) && text.includes("modelProvider.embeddingOfflineMaintenance"));
+      expect(warning).not.toHaveTextContent(/raw diagnostic canary|secret-canary/);
+      expect(request).toHaveBeenCalledOnce();
+      expect(request).toHaveBeenCalledWith(target.id);
+      expect(callbacks.onReload).not.toHaveBeenCalled();
+      expect(screen.getByRole("button", { name: actionLabel })).toBeEnabled();
+    });
+  });
   it("resets a built-in supplier while keeping its entry", async () => {
     const callbacks = setup();
     fireEvent.click(screen.getByRole("button", { name: "modelProvider.workspace.resetSupplier" }));
@@ -1545,18 +1647,18 @@ describe("compact provider workspace", () => {
     expect(mocks.deleteProvider).not.toHaveBeenCalled();
     await waitFor(() => expect(callbacks.onReload).toHaveBeenCalled());
   });
-  it("configures the first key through management for an unconfigured supplier", async () => {
+  it("configures the first key inline for an unconfigured supplier", async () => {
     const callbacks = setup({ configuredProviders: [] });
-    const dialog = await openAddKeyDialog();
+    openInlineKeyForm();
     expect(
-      dialog.queryByLabelText("modelProvider.groupName"),
+      screen.queryByLabelText("modelProvider.groupName"),
     ).not.toBeInTheDocument();
-    fireEvent.change(dialog.getByLabelText("modelProvider.apiKeyLabel"), {
+    fireEvent.change(screen.getByLabelText("modelProvider.apiKeyLabel", { selector: "input" }), {
       target: { value: "first-key" },
     });
     fireEvent.click(
-      dialog.getByRole("button", {
-        name: "modelProvider.workspace.addAndCheckKey",
+      screen.getByRole("button", {
+        name: "common.confirm",
       }),
     );
     await waitFor(() =>

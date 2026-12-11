@@ -92,14 +92,21 @@ func (c *HTTPKnowledgeSearchBackendClient) Search(ctx context.Context, input Kno
 		return KnowledgeSearchBackendResponse{}, capability.NewError(capability.ResultTooLarge, "knowledge.search.client", "search response exceeds 4 MiB", false, nil)
 	}
 	if response.StatusCode == http.StatusUnprocessableEntity {
-		var validation struct {
+		var dependency struct {
 			Detail struct {
 				Code string `json:"code"`
 			} `json:"detail"`
 		}
-		// Only the known code crosses the boundary. The backend message can contain secrets.
-		if json.Unmarshal(body, &validation) == nil && validation.Detail.Code == embeddingNotReadyReason {
+		// Only known codes cross the boundary; backend messages can contain secrets.
+		if json.Unmarshal(body, &dependency) == nil && dependency.Detail.Code == embeddingNotReadyReason {
 			return KnowledgeSearchBackendResponse{}, embeddingNotReadyError("knowledge.search.client", "algorithm_runtime_unavailable")
+		}
+		if dependency.Detail.Code == "CAPABILITY_REQUIRED" {
+			return KnowledgeSearchBackendResponse{}, &capability.Error{
+				Code: capability.Unavailable, Operation: "knowledge.search.client",
+				Message: "知识库检索需要可用的文本向量模型，请在设置中的默认模型配置补全服务来源后重试。",
+				Reason:  "CAPABILITY_REQUIRED", Retryable: false,
+			}
 		}
 	}
 	if response.StatusCode == http.StatusBadRequest || response.StatusCode == http.StatusUnprocessableEntity {

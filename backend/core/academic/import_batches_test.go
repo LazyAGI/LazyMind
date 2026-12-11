@@ -235,8 +235,8 @@ func TestLibraryAndImportViewsObserveCurrentProcessingTask(t *testing.T) {
 				view := readLibrary(t, "papers")
 				assertPersisted("library", before)
 				paper := view.Data.Papers[0]
-				if paper.Parse != parse || view.Active != (active > 0) || paper.ProcessingError != processingError {
-					t.Errorf("library parse=%q active=%t error=%q, want parse=%q active=%t error=%q", paper.Parse, view.Active, paper.ProcessingError, parse, active > 0, processingError)
+				if paper.Parse != parse || view.Active != (parse == "parsing" || parse == "queued") || paper.ProcessingError != processingError {
+					t.Errorf("library parse=%q active=%t error=%q, want parse=%q active=%t error=%q", paper.Parse, view.Active, paper.ProcessingError, parse, parse == "parsing" || parse == "queued", processingError)
 				}
 				status, reason, err := paperProcessingStatus(t.Context(), db, document)
 				assertPersisted("paper processing status", before)
@@ -358,7 +358,8 @@ func TestLibraryAndImportViewsObserveCurrentProcessingTask(t *testing.T) {
 			if err := db.Model(&orm.Task{}).Where("id='retry'").Update("updated_at", now.Add(3*time.Minute)).Error; err != nil {
 				t.Fatal(err)
 			}
-			check("parsing", 1, "processing", "unknown", "")
+			// An unobserved remote attempt remains unknown in the library; the import operation is still pending.
+			check("unknown", 1, "processing", "unknown", "")
 			// Resuming the same task must also supersede a persisted failure.
 			if err := db.Model(&orm.DocumentProcessingState{}).Where("document_id='pdf'").Updates(map[string]any{"parse_status": "failed", "updated_at": now.Add(2 * time.Minute)}).Error; err != nil {
 				t.Fatal(err)
@@ -367,6 +368,19 @@ func TestLibraryAndImportViewsObserveCurrentProcessingTask(t *testing.T) {
 				t.Fatal(err)
 			}
 			check("parsing", 1, "processing", "running", "")
+			// A stored default does not hide an explicitly submitted parse attempt.
+			if err := db.Model(&orm.Dataset{}).Where("id='papers'").Update("processing_level", "stored").Error; err != nil {
+				t.Fatal(err)
+			}
+			for _, tc := range []struct{ remote, want string }{{"WORKING", "running"}, {"FAILED", "failed"}} {
+				if err := db.Model(&readonlyorm.LazyLLMDocServiceTaskRow{}).Where("task_id='retry-remote'").Update("status", tc.remote).Error; err != nil {
+					t.Fatal(err)
+				}
+				status, _, err := paperProcessingStatus(t.Context(), db, document)
+				if err != nil || status != tc.want {
+					t.Fatalf("stored default hid explicit parse: status=%q want=%q err=%v", status, tc.want, err)
+				}
+			}
 		})
 	}
 }
@@ -517,5 +531,43 @@ func TestImportOperationReadsEachDocumentBatchOnce(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestImportOperationEnrichmentFailureRetainsSavedBibliography(t *testing.T) {
+	db := paperLibraryTestDB(t)
+	importDraft(t, "papers", "enrichment-failure", libraryDraft("saved-paper", "Saved title", "10.1234/test"))
+	var batch orm.PaperImportBatch
+	if err := db.First(&batch).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Model(&orm.PaperImportBatch{}).Where("id=?", batch.ID).Update("status", "failed").Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Model(&orm.PaperImportItem{}).Where("batch_id=?", batch.ID).Updates(map[string]any{
+		"status": "failed", "stage": "pdf_lookup", "error_code": "open_fulltext_not_found",
+		"error_details_json": marshal(importFailureDetails{Message: "未找到可下载的开放全文，论文尚未入库", Detail: "provider returned no PDF"}),
+	}).Error; err != nil {
+		t.Fatal(err)
+	}
+	response := libraryRequest(t, "GET", "/imports/"+batch.ID+"?view=operations", "papers", "owner", nil)
+	if response.Code != 200 {
+		t.Fatal(response.Code, response.Body.String())
+	}
+	var detail struct {
+		Items []ImportOperationItem `json:"items"`
+	}
+	if err := json.Unmarshal(response.Body.Bytes(), &detail); err != nil {
+		t.Fatal(err)
+	}
+	if len(detail.Items) != 1 {
+		t.Fatalf("missing item: %s", response.Body.String())
+	}
+	item := detail.Items[0]
+	if item.LibraryPaperID == "" || item.CurrentState != "failed" || !item.CanRetry || item.ErrorMessage != "题录已保存，附件补全失败：未找到可下载的开放全文" || item.ErrorDetail != "provider returned no PDF" {
+		t.Fatalf("misleading saved state: %+v", item)
+	}
+	if got := readLibrary(t, "papers"); len(got.Data.Papers) != 1 {
+		t.Fatal("saved bibliography lost")
 	}
 }

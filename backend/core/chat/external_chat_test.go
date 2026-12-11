@@ -6,10 +6,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -18,6 +20,8 @@ import (
 	"github.com/gorilla/mux"
 	"gorm.io/gorm"
 
+	"lazymind/core/agentinvocation"
+	"lazymind/core/common"
 	"lazymind/core/common/orm"
 	"lazymind/core/externalcontext"
 	"lazymind/core/state"
@@ -35,7 +39,7 @@ func newExternalChatTestApplication(t *testing.T) (*externalChatApplication, *go
 		&orm.ExternalChatRun{}, &orm.ExternalChatRunEvent{}, &orm.MCPServer{},
 		&orm.MultiAnswersChatHistory{}, &orm.SkillV2Skill{}, &orm.SubAgentTask{},
 		&orm.TaskAttemptTiming{}, &orm.TaskCenterTask{}, &orm.TaskExecutionTiming{},
-		&orm.TaskNotification{}, &orm.UserChatSettings{}, &orm.UserDisabledTool{},
+		&orm.TaskNotification{}, &orm.TaskRunInput{}, &orm.TaskRunOutput{}, &orm.UserChatSettings{}, &orm.UserDisabledTool{},
 		&orm.UserEnvironmentVariable{}, &orm.UserModelProvider{}, &orm.UserModelProviderGroup{},
 		&orm.UserModelProviderGroupModel{}, &orm.UserNotificationPreferences{}, &orm.UserPersonalizationSetting{},
 		&orm.UserSelectedCloudModel{}, &orm.UserSelectedModel{}, &orm.UserSelectedProvider{},
@@ -407,6 +411,363 @@ func TestDirectMCPInvocationDoesNotCreateSyntheticConversationTurn(t *testing.T)
 	}
 }
 
+func TestDSHHistoryImportsNativeThreadsWithAndWithoutMCP(t *testing.T) {
+	_, db := newExternalChatTestApplication(t)
+	store.Init(db, nil, nil)
+	t.Cleanup(func() { store.Init(nil, nil, nil) })
+	const provider = "deepseek-harness"
+	source := externalcontext.Source{Provider: provider, HostID: "host-1", ThreadID: "root-1"}
+	var conversationID string
+	for _, id := range []string{"call-1", "call-2"} {
+		start, err := agentinvocation.New(db).StartLinked(t.Context(), "user-1", agentinvocation.StartInput{
+			ID: id, ClientName: "DSH", ConnectorName: "lazymind", ConnectorInstanceID: "connector-1",
+			ToolName: "workflow.list", RequestHash: strings.Repeat("a", 64), Source: &source,
+		})
+		if err != nil || start.Source == nil || start.Source.ConversationID == "" || (conversationID != "" && start.Source.ConversationID != conversationID) {
+			t.Fatalf("unexpected invocation link %#v, err=%v", start.Source, err)
+		}
+		conversationID = start.Source.ConversationID
+	}
+	checkList := func(query string, turns int) {
+		t.Helper()
+		request := httptest.NewRequest(http.MethodGet, "/conversations?"+query, nil)
+		request.Header.Set("X-User-Id", "user-1")
+		response := httptest.NewRecorder()
+		ListConversations(response, request)
+		var result struct {
+			Conversations []struct {
+				ID        string `json:"conversation_id"`
+				Assistant string `json:"assistant"`
+				Executor  string `json:"chat_executor"`
+				Turns     int    `json:"chat_times"`
+			} `json:"conversations"`
+		}
+		if response.Code != http.StatusOK || json.Unmarshal(response.Body.Bytes(), &result) != nil {
+			t.Fatalf("list response: %d %s", response.Code, response.Body.String())
+		}
+		if turns == 0 {
+			if len(result.Conversations) != 0 {
+				t.Fatal("DSH thread shown without a transcript")
+			}
+			return
+		}
+		if len(result.Conversations) != 1 {
+			t.Fatalf("unexpected conversation count: %d", len(result.Conversations))
+		}
+		row := result.Conversations[0]
+		if row.ID != conversationID || row.Assistant != provider || row.Executor != ChatExecutorLazyMind || row.Turns != turns {
+			t.Fatalf("unexpected list row %#v", row)
+		}
+	}
+	session := externalcontext.NativeSession{ThreadID: source.ThreadID, ProjectKey: "dsh", ProjectName: "DSH", DisplayName: "真实对话"}
+	if updated, err := externalcontext.New(db).SyncSessionCatalog(t.Context(), "user-1", provider, source.HostID, []externalcontext.NativeSession{session}, false); err != nil || updated != 0 {
+		t.Fatalf("empty transcript updated %d, error=%v", updated, err)
+	}
+	checkList("assistants="+provider, 0)
+	session.Turns = []externalcontext.NativeTurn{{ID: "turn-1", User: "查询工作流", Assistant: "查询完成"}}
+	syncSession := func() {
+		t.Helper()
+		payload, _ := json.Marshal(map[string]any{"host_id": source.HostID, "sessions": []externalcontext.NativeSession{session}})
+		request := httptest.NewRequest(http.MethodPost, "/external-chat/providers/"+provider+"/sessions:sync", strings.NewReader(string(payload)))
+		request.Header.Set("X-User-Id", "user-1")
+		response := httptest.NewRecorder()
+		SyncExternalAgentSessions(response, mux.SetURLVars(request, map[string]string{"provider": provider}))
+		if response.Code != http.StatusOK {
+			t.Fatalf("sync response: %d %s", response.Code, response.Body.String())
+		}
+	}
+	syncSession()
+	syncSession()
+	checkList("assistant="+provider, 1)
+	request := httptest.NewRequest(http.MethodGet, "/conversations/"+conversationID+"/history", nil)
+	request.Header.Set("X-User-Id", "user-1")
+	response := httptest.NewRecorder()
+	GetConversationHistory(response, mux.SetURLVars(request, map[string]string{"name": conversationID}))
+	var page struct {
+		History []struct{ Query, Result string }
+	}
+	if response.Code != http.StatusOK || json.Unmarshal(response.Body.Bytes(), &page) != nil || len(page.History) != 1 ||
+		page.History[0].Query != "查询工作流" || page.History[0].Result != "查询完成" {
+		t.Fatalf("unexpected transcript: %d %s", response.Code, response.Body.String())
+	}
+	// A paired native session can appear in the sidebar before its first MCP call.
+	session.ThreadID = "plain-thread"
+	session.Turns = []externalcontext.NativeTurn{{ID: "plain-1", User: "普通问题", Assistant: "普通回答"}}
+	syncSession()
+	syncSession()
+	var plain orm.ExternalAgentBinding
+	if err := db.Where("provider = ? AND host_id = ? AND provider_thread_id = ?", provider, source.HostID, session.ThreadID).Take(&plain).Error; err != nil {
+		t.Fatal(err)
+	}
+	query, err := common.ConversationSourceIDs(db, "user-1", provider)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var visible []string
+	if err := query.Scan(&visible).Error; err != nil || len(visible) != 2 || !slices.Contains(visible, plain.ConversationID) {
+		t.Fatalf("DSH sidebar IDs %v, err=%v", visible, err)
+	}
+	var turns []orm.ChatHistory
+	if err := db.Where("conversation_id = ?", plain.ConversationID).Find(&turns).Error; err != nil || len(turns) != 1 || turns[0].Result != "普通回答" {
+		t.Fatalf("plain conversation history %#v, err=%v", turns, err)
+	}
+	reconcile := func(owner, host string, ids []string) {
+		t.Helper()
+		payload, _ := json.Marshal(map[string]any{"host_id": host, "visible_thread_ids": ids})
+		req := httptest.NewRequest(http.MethodPost, "/", strings.NewReader(string(payload)))
+		req.Header.Set("X-User-Id", owner)
+		res := httptest.NewRecorder()
+		SyncExternalAgentSessions(res, mux.SetURLVars(req, map[string]string{"provider": provider}))
+		if res.Code != http.StatusOK {
+			t.Fatalf("reconcile: %d %s", res.Code, res.Body.String())
+		}
+	}
+	reconcile("user-1", source.HostID, []string{source.ThreadID})
+	checkList("assistants="+provider, 1)
+	reconcile("other-user", source.HostID, []string{})
+	reconcile("user-1", "other-host", []string{})
+	checkList("assistants="+provider, 1)
+	reconcile("user-1", source.HostID, []string{})
+	query, err = common.ConversationSourceIDs(db, "user-1", provider)
+	if err != nil {
+		t.Fatal(err)
+	}
+	visible = nil
+	if err := query.Scan(&visible).Error; err != nil || len(visible) != 0 {
+		t.Fatalf("empty catalog: ids=%v err=%v", visible, err)
+	}
+	syncSession()
+	source.ThreadID = session.ThreadID
+	link, err := externalcontext.New(db).ResolveInvocation(t.Context(), "user-1", "later-mcp", source)
+	if err != nil || link.ConversationID != plain.ConversationID {
+		t.Fatalf("later MCP call created a different conversation: %#v, err=%v", link, err)
+	}
+	if _, err := externalcontext.New(db).SyncSessionCatalog(t.Context(), "other-user", provider, source.HostID, []externalcontext.NativeSession{session}, false); !errors.Is(err, externalcontext.ErrThreadOwned) {
+		t.Fatalf("another owner must not update this thread: %v", err)
+	}
+	if err := db.Model(&orm.Conversation{}).Where("id = ?", plain.ConversationID).Update("archived_at", time.Now()).Error; err != nil {
+		t.Fatal(err)
+	}
+	syncSession()
+	var archived int64
+	if err := db.Model(&orm.Conversation{}).Where("id = ? AND archived_at IS NOT NULL", plain.ConversationID).Count(&archived).Error; err != nil || archived != 1 {
+		t.Fatalf("backfill restored archived conversation: count=%d, err=%v", archived, err)
+	}
+}
+
+func TestConversationSourcesScopesExternalBindings(t *testing.T) {
+	_, db := newExternalChatTestApplication(t)
+	const owner = "user-1"
+	bindings := []orm.ExternalAgentBinding{
+		{ConversationID: "native-dsh", Provider: ChatExecutorDSH, CreatedByUserID: owner},
+		{ConversationID: "managed-dsh", Provider: ChatExecutorDSH, CreatedByUserID: owner, ManagedByLazyMind: true},
+		{ConversationID: "managed-codex", Provider: ChatExecutorCodex, CreatedByUserID: owner, ManagedByLazyMind: true},
+		{ConversationID: "another-owner", Provider: ChatExecutorDSH, CreatedByUserID: "user-2"},
+		{ConversationID: "not-requested", Provider: ChatExecutorDSH, CreatedByUserID: owner},
+	}
+	for i := range bindings {
+		bindings[i].ID = "binding-" + bindings[i].ConversationID
+		bindings[i].HostID = "host"
+		bindings[i].ProviderThreadID = "thread-" + bindings[i].ConversationID
+	}
+	if err := db.Create(&bindings).Error; err != nil {
+		t.Fatal(err)
+	}
+	got, err := conversationSources(t.Context(), db, owner, []string{"native-dsh", "managed-dsh", "managed-codex", "another-owner"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]conversationSource{
+		"native-dsh":    {Assistant: ChatExecutorDSH, InactiveImport: true},
+		"managed-dsh":   {Assistant: ChatExecutorDSH},
+		"managed-codex": {Assistant: ChatExecutorCodex},
+		"another-owner": {Assistant: ChatExecutorLazyMind},
+	}
+	if !maps.Equal(got, want) {
+		t.Fatalf("conversation sources = %v, want %v", got, want)
+	}
+}
+
+func TestSourceFilterDiscoversManagedHistoryWithoutNativeImports(t *testing.T) {
+	for _, provider := range []string{ChatExecutorCodex, ChatExecutorDSH} {
+		t.Run(provider, func(t *testing.T) {
+			_, db := newExternalChatTestApplication(t)
+			store.Init(db, nil, nil)
+			t.Cleanup(func() { store.Init(nil, nil, nil) })
+			assertSource := func(owner string, want bool) {
+				t.Helper()
+				request := httptest.NewRequest(http.MethodGet, "/external-chat/executors", nil)
+				request.Header.Set("X-User-Id", owner)
+				response := httptest.NewRecorder()
+				ListChatExecutors(response, request)
+				var result struct {
+					Data struct{ Executors []chatExecutorStatus }
+				}
+				if response.Code != http.StatusOK || json.Unmarshal(response.Body.Bytes(), &result) != nil {
+					t.Fatalf("executor catalog: %s", response.Body.String())
+				}
+				for _, executor := range result.Data.Executors {
+					if executor.ID == provider && executor.Connected == want {
+						return
+					}
+				}
+				t.Fatalf("%s source for %s: want connected=%t, got %v", provider, owner, want, result)
+			}
+			const owner = "user-1"
+			assertSource(owner, false)
+			binding := orm.ExternalAgentBinding{ID: "binding", ConversationID: "conversation-1", Provider: provider, CreatedByUserID: owner, HostID: "host", ProviderThreadID: "thread", ManagedByLazyMind: true}
+			if err := db.Create(&binding).Error; err != nil {
+				t.Fatal(err)
+			}
+			assertSource(owner, true)
+			assertSource("another-user", false)
+			if err := db.Model(&orm.Conversation{}).Where("id = ?", binding.ConversationID).Update("archived_at", time.Now()).Error; err != nil {
+				t.Fatal(err)
+			}
+			assertSource(owner, false)
+		})
+	}
+}
+
+func TestDSHNativeContinuationUsesPairedHostAndOriginalBinding(t *testing.T) {
+	app, db := newExternalChatTestApplication(t)
+	ctx := t.Context()
+	service := externalcontext.New(db)
+	const owner, provider, machine, connector = "user-1", ChatExecutorDSH, "machine", "paired-desktop"
+	native := externalcontext.NativeSession{ThreadID: "native", DisplayName: "original", ProjectKey: "p", ProjectName: "project",
+		Turns: []externalcontext.NativeTurn{{ID: "q1", User: "first", Assistant: "reply"}}}
+	sync := func() {
+		t.Helper()
+		if n, err := service.SyncSessionCatalog(ctx, owner, provider, machine, []externalcontext.NativeSession{native}, false); err != nil || n != 1 {
+			t.Fatalf("sync %d: %v", n, err)
+		}
+	}
+	sync() // An existing import is upgraded in place when the new connector reports it.
+	var binding orm.ExternalAgentBinding
+	if err := db.Where("provider_thread_id = ?", native.ThreadID).Take(&binding).Error; err != nil {
+		t.Fatal(err)
+	}
+	native.ExecutionHostID = connector
+	sync()
+	var conv orm.Conversation
+	if err := db.First(&conv, "id = ?", binding.ConversationID).Error; err != nil || conv.ChatExecutor != provider {
+		t.Fatalf("executor %s: %v", conv.ChatExecutor, err)
+	}
+	thread, host, resume, err := externalConversationThread(ctx, db, owner, conv.ID, provider)
+	if err != nil || !resume || thread != native.ThreadID || host != connector {
+		t.Fatalf("resume %v thread %q host %q: %v", resume, thread, host, err)
+	}
+	run := orm.ExternalChatRun{ID: "followup", RequestID: "followup", ConversationID: conv.ID, HistoryID: "h2", ActorUserID: owner,
+		Provider: provider, HostID: host, ProviderThreadID: thread, Prompt: "continue", Query: "continue", Sequence: 2, Action: "resume"}
+	if err := app.createRun(ctx, &run); err != nil {
+		t.Fatal(err)
+	}
+	if job, err := app.claim(ctx, owner, provider, machine); err != nil || job != nil {
+		t.Fatalf("wrong host claimed job: %v %v", job, err)
+	}
+	job, err := app.claim(ctx, owner, provider, connector)
+	if err != nil || job == nil || job.Action != "resume" || job.ProviderThreadID != native.ThreadID {
+		t.Fatalf("wrong job: %#v %v", job, err)
+	}
+	if _, err := app.appendEvent(ctx, owner, run.ID, connector, job.LeaseToken, externalChatEvent{EventID: "start-native", Type: "thread_started", ProviderThreadID: thread}); err != nil {
+		t.Fatal(err)
+	}
+	source := externalcontext.Source{Provider: provider, HostID: machine, ThreadID: thread, Message: "continue"}
+	link, err := service.ResolveInvocation(ctx, owner, "mcp", source)
+	if err != nil || link.ConversationID != conv.ID || link.ExternalRef != run.ID {
+		t.Fatalf("wrong MCP link: %#v %v", link, err)
+	}
+	if err := db.First(&binding, "id = ?", binding.ID).Error; err != nil || binding.ManagedByLazyMind || binding.HostID != machine {
+		t.Fatalf("lost native binding %#v %v", binding, err)
+	}
+	native.Turns = append(native.Turns, externalcontext.NativeTurn{ID: "repeat", User: run.Query, Assistant: "native reply"})
+	sync()
+	var count int64
+	if err := db.Model(&orm.ChatHistory{}).Where("conversation_id = ? AND result = ?", conv.ID, "native reply").Count(&count).Error; err != nil || count != 1 {
+		t.Fatalf("missing native turn with identical prompt: count=%d err=%v", count, err)
+	}
+	if err := service.ReconcileDSHSessionCatalog(ctx, owner, machine, []string{}); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, _, err := externalConversationThread(ctx, db, owner, conv.ID, provider); err == nil {
+		t.Fatal("deleted native session accepted a continuation")
+	}
+	sync()
+	if thread, _, resume, err := externalConversationThread(ctx, db, owner, conv.ID, provider); err != nil || !resume || thread != native.ThreadID {
+		t.Fatalf("restored thread = %q, resume = %v, err = %v", thread, resume, err)
+	}
+}
+
+func TestDSHManagedRunKeepsLazyMindConversationAndTranscript(t *testing.T) {
+	app, db := newExternalChatTestApplication(t)
+	ctx := t.Context()
+	const owner, conversation, host, thread = "user-1", "conversation-1", "dsh-desktop", "native-thread"
+	if err := db.Model(&orm.Conversation{}).Where("id = ?", conversation).Updates(map[string]any{
+		"chat_executor": ChatExecutorDSH, "display_name": "My conversation",
+	}).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := app.createRun(ctx, &orm.ExternalChatRun{
+		ID: "run", RequestID: "request", HistoryID: "original-history", ConversationID: conversation,
+		Provider: ChatExecutorDSH, ActorUserID: owner, Action: "start", Prompt: "hello", Query: "hello", Sequence: 1,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	job, err := app.claim(ctx, owner, ChatExecutorDSH, host)
+	if err != nil || job == nil || job.Action != "start" {
+		t.Fatalf("first claim: %#v, %v", job, err)
+	}
+	event := func(e externalChatEvent) {
+		t.Helper()
+		if _, err := app.appendEvent(ctx, owner, job.RunID, host, job.LeaseToken, e); err != nil {
+			t.Fatal(err)
+		}
+	}
+	event(externalChatEvent{EventID: "start", Type: "thread_started", ProviderThreadID: thread})
+	source := externalcontext.Source{Provider: ChatExecutorDSH, HostID: host, ThreadID: thread, Message: "Imported title"}
+	link, err := externalcontext.New(db).ResolveInvocation(ctx, owner, "tool-call", source)
+	if err != nil || link.ConversationID != conversation || link.HistoryID != job.HistoryID || link.ExternalRef != job.RunID {
+		t.Fatalf("MCP link: %#v, %v", link, err)
+	}
+	event(externalChatEvent{EventID: "reply", Type: "message", Text: "canonical reply"})
+	event(externalChatEvent{EventID: "end", Type: "completed"})
+	session := externalcontext.NativeSession{
+		ThreadID: thread, ProjectKey: "dsh", ProjectName: "DSH", DisplayName: "Imported title",
+		Turns: []externalcontext.NativeTurn{{ID: "native-turn", User: "hello", Assistant: "incoming copy"}},
+	}
+	for _, catalogHost := range []string{host, "machine-host-after-reconnect"} {
+		if n, err := externalcontext.New(db).SyncSessionCatalog(ctx, owner, ChatExecutorDSH, catalogHost, []externalcontext.NativeSession{session}, false); err != nil || n != 0 {
+			t.Fatalf("sync managed transcript from %s: updated=%d error=%v", catalogHost, n, err)
+		}
+	}
+	var histories []orm.ChatHistory
+	if err := db.Find(&histories).Error; err != nil || len(histories) != 1 || histories[0].Result != "canonical reply" {
+		t.Fatalf("managed history: %#v, %v", histories, err)
+	}
+	var saved orm.Conversation
+	if err := db.Where("id = ?", conversation).Take(&saved).Error; err != nil || saved.ChatExecutor != ChatExecutorDSH || saved.DisplayName != "My conversation" {
+		t.Fatalf("stored executor=%q, title=%q, error=%v", saved.ChatExecutor, saved.DisplayName, err)
+	}
+	display, err := conversationSourceFor(ctx, db, owner, conversation)
+	if err != nil || display.Assistant != ChatExecutorDSH || display.InactiveImport {
+		t.Fatalf("display source=%#v, error=%v", display, err)
+	}
+	for filter, want := range map[string]int{"": 1, ChatExecutorLazyMind: 0, ChatExecutorDSH: 1} {
+		query, err := common.ConversationSourceIDs(db, owner, filter)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var ids []string
+		if err := query.Scan(&ids).Error; err != nil || len(ids) != want {
+			t.Fatalf("source %q: ids=%v, error=%v", filter, ids, err)
+		}
+	}
+	id, hostID, resume, err := externalConversationThread(ctx, db, owner, conversation, ChatExecutorDSH)
+	if err != nil || !resume || id != thread || hostID != host {
+		t.Fatalf("resume thread=%q host=%q resume=%v error=%v", id, hostID, resume, err)
+	}
+}
+
 func TestExternalConversationSnapshotsUserExecutionPolicy(t *testing.T) {
 	_, db := newExternalChatTestApplication(t)
 	seedExternalConversationPolicy(t, db, "snapshot-user", false, "auto", false)
@@ -697,6 +1058,87 @@ func TestDisablingSessionAccessHidesEveryImportedProviderConversation(t *testing
 	}
 }
 
+func TestExternalSessionCatalogSnapshotHidesRemovedConversation(t *testing.T) {
+	_, db := newExternalChatTestApplication(t)
+	store.Init(db, nil, nil)
+	t.Cleanup(func() { store.Init(nil, nil, nil) })
+
+	const owner, host, provider = "user-1", "host-1", ChatExecutorCursor
+	sessions := []externalcontext.NativeSession{
+		{
+			ThreadID: "removed-thread", ProjectKey: "project", ProjectName: "Project", DisplayName: "Removed",
+			Turns: []externalcontext.NativeTurn{{ID: "removed-turn", User: "First question", Assistant: "First answer"}},
+		},
+		{
+			ThreadID: "visible-thread", ProjectKey: "project", ProjectName: "Project", DisplayName: "Visible",
+			Turns: []externalcontext.NativeTurn{{ID: "visible-turn", User: "Second question", Assistant: "Second answer"}},
+		},
+	}
+	syncSnapshot := func(snapshot []externalcontext.NativeSession) {
+		t.Helper()
+		payload, err := json.Marshal(map[string]any{"host_id": host, "sessions": snapshot, "reset": true})
+		if err != nil {
+			t.Fatal(err)
+		}
+		request := httptest.NewRequest(http.MethodPost, "/external-chat/providers/"+provider+"/sessions:sync", strings.NewReader(string(payload)))
+		request.Header.Set("X-User-Id", owner)
+		response := httptest.NewRecorder()
+		SyncExternalAgentSessions(response, mux.SetURLVars(request, map[string]string{"provider": provider}))
+		if response.Code != http.StatusOK {
+			t.Fatalf("sync status=%d body=%s", response.Code, response.Body.String())
+		}
+	}
+	assertListed := func(want ...string) {
+		t.Helper()
+		request := httptest.NewRequest(http.MethodGet, "/conversations?assistants="+provider+"&is_task_conv=false", nil)
+		request.Header.Set("X-User-Id", owner)
+		response := httptest.NewRecorder()
+		ListConversations(response, request)
+		var page struct {
+			Conversations []struct {
+				ID string `json:"conversation_id"`
+			} `json:"conversations"`
+		}
+		if err := json.Unmarshal(response.Body.Bytes(), &page); err != nil || response.Code != http.StatusOK {
+			t.Fatalf("list status=%d body=%s error=%v", response.Code, response.Body.String(), err)
+		}
+		got := make(map[string]int, len(page.Conversations))
+		for _, conversation := range page.Conversations {
+			got[conversation.ID]++
+		}
+		expected := make(map[string]int, len(want))
+		for _, id := range want {
+			expected[id]++
+		}
+		if !maps.Equal(got, expected) {
+			t.Fatalf("listed conversations=%v, want %v", got, expected)
+		}
+	}
+
+	syncSnapshot(sessions)
+	var bindings []orm.ExternalAgentBinding
+	if err := db.Where("created_by_user_id = ? AND provider = ? AND host_id = ?", owner, provider, host).Find(&bindings).Error; err != nil {
+		t.Fatal(err)
+	}
+	ids := make(map[string]string, len(bindings))
+	for _, binding := range bindings {
+		ids[binding.ProviderThreadID] = binding.ConversationID
+	}
+	removed, visible := ids[sessions[0].ThreadID], ids[sessions[1].ThreadID]
+	if removed == "" || visible == "" || removed == visible {
+		t.Fatalf("expected two separate conversation bindings, got %v", ids)
+	}
+	assertListed(removed, visible)
+
+	syncSnapshot(sessions[1:])
+	assertListed(visible)
+	var history orm.ChatHistory
+	if err := db.Where("conversation_id = ?", removed).Take(&history).Error; err != nil ||
+		history.Content != "First question" || history.Result != "First answer" {
+		t.Fatalf("removed conversation history=%#v, error=%v", history, err)
+	}
+}
+
 func TestExternalConversationThreadPrefersBindingOverRunHistory(t *testing.T) {
 	app, db := newExternalChatTestApplication(t)
 	now := time.Now().UTC()
@@ -890,7 +1332,7 @@ func TestExternalChatRewritesHostLocalWorkflowArtifactLink(t *testing.T) {
 	}).Error; err != nil {
 		t.Fatal(err)
 	}
-	message := externalChatEvent{EventID: "artifact-message", Type: "message", Text: "[下载原图](/Users/agent/workspace/kitten.png)"}
+	message := externalChatEvent{EventID: "artifact-message", Type: "message", Text: "[下载原图](/Users/agent/workspace/kitten.png) [相对路径](output/kitten.png) [远程](https://example.com/kitten.png)"}
 	if _, err := app.appendEvent(context.Background(), "user-1", job.RunID, "host-1", job.LeaseToken, message); err != nil {
 		t.Fatal(err)
 	}
@@ -902,13 +1344,14 @@ func TestExternalChatRewritesHostLocalWorkflowArtifactLink(t *testing.T) {
 	if err := db.First(&history, "id = ?", job.HistoryID).Error; err != nil {
 		t.Fatal(err)
 	}
-	if strings.Contains(history.Result, "/Users/") || !strings.Contains(history.Result, "/static-files/workflow-artifacts/") {
+	if strings.Contains(history.Result, "/Users/") || strings.Contains(history.Result, "output/kitten.png") ||
+		strings.Count(history.Result, "/static-files/workflow-artifacts/") != 2 || !strings.Contains(history.Result, "https://example.com/kitten.png") {
 		t.Fatalf("history did not use LazyMind artifact reference: %s", history.Result)
 	}
 }
 
 func TestExternalAgentPromptContainsOnlyTheCurrentUserMessage(t *testing.T) {
-	if prompt := externalAgentPrompt("  make an image  "); prompt != "make an image" {
+	if prompt := externalAgentPrompt("  make an image  ", nil); prompt != "make an image" {
 		t.Fatalf("prompt=%q", prompt)
 	}
 }
@@ -1295,6 +1738,29 @@ func TestExternalChatHostStatusUsesDurableTTLProjection(t *testing.T) {
 	if err != nil || !status.HostOnline || status.Installed || status.Available || !strings.Contains(status.UnavailableReason, "not found") {
 		t.Fatalf("unavailable status=%#v err=%v", status, err)
 	}
+	for _, tc := range []struct {
+		installed bool
+		reason    string
+		code      string
+	}{
+		{false, "Cursor Agent CLI is not installed", "not_installed"},
+		{true, "Disabled in LazyMind settings", "not_activated"},
+		{true, "Cursor Agent CLI is not signed in; run cursor-agent login", "login_required"},
+		{true, "Cursor Agent sign-in has expired; please sign in again", "login_required"},
+		{true, "DSH sign-in required", "login_required"},
+		{true, "DSH default model unavailable", "model_unavailable"},
+		{true, "DSH execution unavailable", "unavailable"},
+		{true, "Could not read login status", "unavailable"},
+	} {
+		clock = clock.Add(time.Millisecond)
+		if err := app.reportHost(ctx, "user-1", ChatExecutorCursor, "checking", tc.installed, false, tc.reason); err != nil {
+			t.Fatal(err)
+		}
+		status, err = app.hostStatus(ctx, "user-1", ChatExecutorCursor)
+		if err != nil || status.Available || status.Installed != tc.installed || status.UnavailableReasonCode != tc.code {
+			t.Fatalf("reason %q: status=%#v, error=%v", tc.reason, status, err)
+		}
+	}
 	if err := app.reportHost(ctx, "user-1", ChatExecutorCursor, "ready", true, true, ""); err != nil {
 		t.Fatalf("report ready Host: %v", err)
 	}
@@ -1304,7 +1770,7 @@ func TestExternalChatHostStatusUsesDurableTTLProjection(t *testing.T) {
 	}
 	clock = clock.Add(app.hostTTL + time.Second)
 	status, err = app.hostStatus(ctx, "user-1", ChatExecutorCursor)
-	if err != nil || status.HostOnline || status.Available {
+	if err != nil || status.HostOnline || status.Available || status.UnavailableReasonCode != "host_offline" {
 		t.Fatalf("expired status=%#v err=%v", status, err)
 	}
 	clock = clock.Add(4*app.hostTTL + time.Second)
@@ -1318,7 +1784,7 @@ func TestExternalChatHostStatusUsesDurableTTLProjection(t *testing.T) {
 }
 
 func TestNormalizeChatExecutorSupportsAllHostedProviders(t *testing.T) {
-	for _, provider := range []string{ChatExecutorLazyMind, ChatExecutorCodex, ChatExecutorCursor, ChatExecutorWorkBuddy} {
+	for _, provider := range []string{ChatExecutorLazyMind, ChatExecutorCodex, ChatExecutorCursor, ChatExecutorWorkBuddy, ChatExecutorDSH} {
 		normalized, valid := normalizeChatExecutor("  " + strings.ToUpper(provider) + " ")
 		if !valid || normalized != provider {
 			t.Fatalf("normalize %q = %q, %v", provider, normalized, valid)

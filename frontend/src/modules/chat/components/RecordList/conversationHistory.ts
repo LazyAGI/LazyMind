@@ -4,6 +4,7 @@ import type { ConversationOrderResult } from "@/modules/chat/utils/request";
 
 export type SidebarConversation = ConversationWithRelation & {
   metadata_pending?: boolean;
+  agent_profile?: string;
   summary?: string;
   title_revision?: number;
   pinned_at?: string | null;
@@ -11,6 +12,8 @@ export type SidebarConversation = ConversationWithRelation & {
   history_order?: number | null;
   source_type?: string;
   source_display_name?: string;
+  external_workflow_session_id?: string;
+  execution_owner?: string;
   is_task_conv?: boolean;
   assistant?: string;
   group_id?: string | null;

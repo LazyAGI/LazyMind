@@ -1,0 +1,234 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Pretraining Design in BERT and RoBERTa</title>
+  <style>
+    :root {
+      color-scheme: light;
+      background: #fff;
+      color: #161616;
+      font: 16px/1.65 Georgia, "Times New Roman", serif;
+      font-synthesis: none;
+    }
+
+    :root:lang(zh) {
+      font-family: "Songti SC", "Noto Serif CJK SC", SimSun, serif;
+      line-height: 1.75;
+    }
+
+    * { box-sizing: border-box; }
+    body { margin: 0; }
+
+    .paper-document {
+      max-width: 49rem;
+      margin: 0 auto;
+      padding: clamp(1rem, 4vw, 2.5rem) clamp(.9rem, 5vw, 3rem) 3rem;
+      overflow-wrap: break-word;
+    }
+
+    header {
+      padding-bottom: .85rem;
+      border-bottom: 1px solid #999;
+    }
+
+    h1, h2, h3 {
+      line-height: 1.35;
+      text-wrap: balance;
+    }
+
+    h1 {
+      margin: .24em 0 0;
+      font-size: clamp(1.46rem, 4.5vw, 2.2rem);
+    }
+
+    h2 { font-size: 1.14rem; margin: 0 0 .4rem; }
+    h3 { font-size: 1rem; margin: .8rem 0 .25rem; }
+    p { margin: .35rem 0 .65rem; }
+    header p { margin-bottom: 0; }
+    section { margin-top: 1.05rem; }
+    ol, ul { margin: .35rem 0 .65rem; padding-inline-start: 1.4rem; }
+    li + li { margin-top: .24rem; }
+    a { color: inherit; text-underline-offset: .17em; }
+    :focus-visible { outline: 2px solid #555; outline-offset: 3px; }
+
+    .document-source, .document-deck, .document-note, .table-note {
+      color: #505050;
+      font-size: .86rem;
+    }
+
+    .document-source {
+      margin-top: 0;
+      font-family: system-ui, sans-serif;
+    }
+
+    table {
+      width: 100%;
+      margin-block: .65rem;
+      border-collapse: collapse;
+      border-block: 2px solid #262626;
+      font-size: .9rem;
+      line-height: 1.45;
+    }
+
+    caption {
+      margin-bottom: .35rem;
+      text-align: left;
+      font-weight: 700;
+    }
+
+    thead { border-bottom: 1px solid #777; }
+    th, td {
+      padding: .4rem .6rem;
+      text-align: left;
+      vertical-align: top;
+    }
+
+
+    .paper-document { max-width: 48rem; padding: clamp(.85rem, 3vw, 2rem) clamp(.9rem, 4vw, 2.5rem) 2.5rem; }
+    header { padding-bottom: .55rem; }
+    h1 { font-size: clamp(1.39rem, 3.8vw, 1.95rem); margin: .18rem 0 .3rem; }
+    .document-source { font-size: .78rem; }
+    .lead { font-size: 1rem; margin: .45rem 0 0; line-height: 1.5; }
+    .comparison { margin-top: .8rem; }
+    .comparison h2 { font-size: 1rem; margin: 0; }
+    .comparison .table-note { margin: .12rem 0 .45rem; line-height: 1.45; font-size: .8rem; }
+    .pair { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .study { margin: 0; padding: .4rem .72rem .45rem 0; border-top: 1.5px solid #333; }
+    .study + .study { border-left: 1px solid #bbb; padding-left: .72rem; padding-right: 0; }
+    .study summary { list-style: none; line-height: 1.35; font-weight: 400; }
+    .study summary::-webkit-details-marker { display: none; }
+    .study-name { display: block; font-size: .84rem; }
+    .score { display: block; width: 100%; max-width: 19rem; height: auto; margin: .12rem 0; overflow: visible; }
+    .score text { fill: #222; font: 12px Georgia, "Times New Roman", serif; font-variant-numeric: tabular-nums; }
+    .score .axis { stroke: #c0c0c0; stroke-width: .8; }
+    .score .interval { stroke: #353535; stroke-width: 2.2; }
+    .score circle { fill: #fff; stroke: #222; stroke-width: 1.8; }
+    .score rect { fill: #222; }
+    .finding { display: block; font-size: .92rem; font-weight: 600; margin: .25rem 0; }
+    .disclosure { display: inline-block; font: .77rem/1.35 system-ui, sans-serif; color: #454545; text-decoration: underline; text-underline-offset: .15rem; }
+    .disclosure::after { content: ' ▾'; }
+    .study[open] .disclosure::after { content: ' ▴'; }
+    .source-note { margin: .65rem 0 .25rem; padding-left: .55rem; border-left: 2px solid #555; font-size: .88rem; }
+    .source-note blockquote { margin: 0; }
+    .source-note h3 { font-size: .9rem; margin: 0; }
+    .source-note p { margin: .25rem 0; line-height: 1.5; }
+    .conditions { table-layout: fixed; margin-top: .4rem; }
+    .conditions caption { font-size: 1rem; }
+    .conditions th:first-child { width: 22%; }
+    .conditions td + td { border-left: 1px solid #ddd; }
+    .conditions tbody tr + tr { border-top: 1px solid #ddd; }
+    .references { padding-left: 1.15rem; }
+    @media (max-width: 23rem) {
+      .study { padding-right: .4rem; }
+      .study + .study { padding-left: .4rem; }
+      .conditions { font-size: .82rem; }
+    }
+    @media (max-width: 17rem) {
+      .pair { grid-template-columns: 1fr; }
+      .study + .study { padding-left: 0; border-left: 0; }
+    }
+  </style>
+</head>
+<body>
+  <main class="paper-document">
+    <header>
+      <p class="document-source">Literature review · Edited from the workflow’s English review</p>
+      <h1>Pretraining Design in BERT and RoBERTa</h1>
+      <p class="lead">Why did removing next sentence prediction (NSP) lower accuracy in BERT and coincide with a gain in RoBERTa? Only the RoBERTa comparison also changed how sentences were packed.</p>
+    </header>
+
+    <section class="comparison" aria-labelledby="comparison">
+      <h2 id="comparison">Figure 1. Matched MNLI development accuracy with and without NSP</h2>
+      <p class="table-note">Both axes span 83.5% to 85.0%.  ○ With NSP   ■ Without NSP</p>
+      <div class="pair">
+        <details class="study" id="comparison-bert">
+          <summary>
+            <span class="study-name">BERT · source Table 5</span>
+            <svg class="score" viewBox="0 0 248 38" role="img" aria-label="84.4% with NSP, 83.9% without NSP">
+              <path class="axis" d="M14 26H234 M14 22V30 M234 22V30"/>
+              <line class="interval" x1="146" y1="26" x2="72.67" y2="26"/>
+              <circle cx="146" cy="26" r="3.7"/>
+              <rect x="69.17" y="22.5" width="7" height="7"/>
+              <text x="146" y="15" text-anchor="middle">84.4%</text>
+              <text x="72.67" y="15" text-anchor="middle">83.9%</text>
+            </svg>
+            <span class="finding">Removing NSP alone cost 0.5 percentage points.</span>
+            <span class="disclosure">Read the BERT note</span>
+          </summary>
+          <div class="source-note">
+            <h3>BERT notes · §5.1, Table 5, p. 4178</h3>
+            <blockquote aria-label="Excerpt from the supplied reading notes"><p>The authors describe the same pretraining data, fine-tuning scheme and hyperparameters for this ablation. The reported gap is 0.5 percentage points in favor of retaining NSP.</p></blockquote>
+            <a href="#ref-bert">Publication details</a>
+          </div>
+        </details>
+        <details class="study" id="comparison-roberta">
+          <summary>
+            <span class="study-name">RoBERTa · source Table 2</span>
+            <svg class="score" viewBox="0 0 248 38" role="img" aria-label="84.0% with NSP, 84.7% with full sentences and without NSP">
+              <path class="axis" d="M14 26H234 M14 22V30 M234 22V30"/>
+              <line class="interval" x1="87.33" y1="26" x2="190" y2="26"/>
+              <circle cx="87.33" cy="26" r="3.7"/>
+              <rect x="186.5" y="22.5" width="7" height="7"/>
+              <text x="87.33" y="15" text-anchor="middle">84.0%</text>
+              <text x="190" y="15" text-anchor="middle">84.7%</text>
+            </svg>
+            <span class="finding">With new input packing, accuracy rose 0.7 points.</span>
+            <span class="disclosure">Read the RoBERTa note</span>
+          </summary>
+          <div class="source-note">
+            <h3>RoBERTa notes · §4.2, Table 2</h3>
+            <blockquote aria-label="Excerpt from the supplied reading notes"><p>In Table 2, segment pairs with next sentence prediction (NSP) scored 84.0% on MNLI matched. Packing full sentences without NSP scored 84.7%. Both used BooksCorpus and Wikipedia.</p></blockquote>
+            <a href="#ref-roberta">Publication details</a>
+          </div>
+        </details>
+      </div>
+    </section>
+
+    <table class="conditions" aria-describedby="condition-note">
+      <caption>Table 1. Conditions within each comparison</caption>
+      <thead>
+        <tr><th scope="col">Factor</th><th scope="col">BERT Table 5</th><th scope="col">RoBERTa Table 2</th></tr>
+      </thead>
+      <tbody>
+        <tr><th scope="row">Objective</th><td><strong>Changed.</strong> Removed NSP and retained masked language modeling.</td><td><strong>Changed.</strong> Removed NSP and retained masked language modeling.</td></tr>
+        <tr><th scope="row">Input packing</th><td>Fixed. The original input format was retained.</td><td><strong>Changed.</strong> Switched from segment pairs to packed full sentences.</td></tr>
+        <tr><th scope="row">Fixed settings</th><td>Pretraining data, fine-tuning scheme and hyperparameters.</td><td>Base architecture and corpora (BooksCorpus and English Wikipedia).</td></tr>
+        <tr><th scope="row">Inference</th><td>Retaining NSP scored higher in the original BERT setup.</td><td>Full sentences without NSP scored higher as a combination. The individual contributions remain unresolved.</td></tr>
+      </tbody>
+    </table>
+    <p class="table-note" id="condition-note">Each column uses its own within-paper baseline. RoBERTa Table 2 reports medians over five seeds.</p>
+
+    <section aria-labelledby="scope">
+      <h2 id="scope">1. Materials and approach</h2>
+      <p>The review draws on two reading notes. The BERT notes cover §§3.1 and 5.1 and two rows of Table 5. The RoBERTa notes cover selected material from §§4.1, 4.2, and 5 and Tables 1, 2, and 4 of the first preprint version. For each within-table comparison, the review identifies which training factors change, which settings are fixed, and what the reported metric measures. <a href="#ref-bert">[1]</a> <a href="#ref-roberta">[2]</a></p>
+    </section>
+
+    <section aria-labelledby="masking">
+      <h2 id="masking">2. Masking strategy</h2>
+      <p>BERT selects 15% of WordPiece positions and predicts the original tokens from context. Its original mask patterns are prepared during preprocessing. RoBERTa tests resampling the mask each time a sequence is presented. In its base-model comparison, SQuAD 2.0 F1 rises from 78.3 to 78.7, while MNLI-m accuracy falls from 84.3% to 84.0%. The metrics move in different directions. <a href="#ref-bert">[1]</a> <a href="#ref-roberta">[2]</a></p>
+    </section>
+
+    <section aria-labelledby="objectives">
+      <h2 id="objectives">3. Next sentence prediction and sequence construction</h2>
+      <p>BERT uses NSP to predict whether a second text span follows the first. In Table 5, removing the objective leaves the pretraining data, fine-tuning scheme, and hyperparameters fixed. Retaining NSP yields a 0.5-point advantage under these conditions. <a href="#ref-bert">[1]</a></p>
+      <p>Both RoBERTa Table 2 conditions use BooksCorpus and English Wikipedia. Their 0.7-point difference reflects a joint change to sequence packing and the pretraining objective. Estimating the contribution of each factor would require both NSP settings under both input formats with the same corpus and training budget. <a href="#ref-roberta">[2]</a></p>
+    </section>
+
+    <section aria-labelledby="discussion">
+      <h2 id="discussion">4. Discussion and limitations</h2>
+      <p>RoBERTa Table 4 uses a large model to study corpus size and training budget. At an 8K batch size and 100K steps, increasing the corpus from 16 GB to 160 GB raises MNLI-m accuracy from 89.0% to 89.3%. Running for 500K steps on the 160 GB corpus yields 90.2%. These scores describe changes in scale within that large-model setup. <a href="#ref-roberta">[2]</a></p>
+      <p>The NSP comparisons in the notes cover only MNLI-m. The notes provide no seed-level scores or confidence intervals, leaving the uncertainty around the differences unquantified. Extending the conclusion to other tasks and training scales would require controlled comparisons under those conditions.</p>
+    </section>
+
+    <section aria-labelledby="references">
+      <h2 id="references">References</h2>
+      <ol class="references">
+        <li id="ref-bert">Devlin J, Chang M-W, Lee K, Toutanova K. <cite>BERT: Pre-training of Deep Bidirectional Transformers for Language Understanding.</cite> NAACL-HLT, 2019, 4171–4186. DOI 10.18653/v1/N19-1423.</li>
+        <li id="ref-roberta">Liu Y, Ott M, Goyal N, et al. <cite>RoBERTa: A Robustly Optimized BERT Pretraining Approach.</cite> arXiv:1907.11692v1, 2019.</li>
+      </ol>
+    </section>
+  </main>
+</body>
+</html>

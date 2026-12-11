@@ -26,11 +26,24 @@ func loadWorkflowCatalogSpec(r *http.Request, refOrID, revisionID string, includ
 	if db == nil {
 		return nil, errors.New("store not initialized")
 	}
-	pkg, err := workflowstore.New(db).GetWorkflowPackage(r.Context(), store.UserID(r), refOrID, revisionID)
+	repository := workflowstore.New(db)
+	owner := store.UserID(r)
+	pkg, err := repository.GetWorkflowPackage(r.Context(), owner, refOrID, revisionID)
 	if err != nil {
 		return nil, err
 	}
 	body := pkg.Files["workflow.yaml"]
+	detachedSample := revisionID != "" && pkg.SourceType == "builtin" && len(pkg.Files) == 0 && len(pkg.CompiledGraph) > 0
+	if detachedSample {
+		// History bundles pin the compiled graph but omit the Workflow package.
+		// The installed built-in supplies presentation only. The session still
+		// resolves execution and artifacts against its original revision.
+		head, err := repository.GetWorkflowPackage(r.Context(), owner, pkg.WorkflowRef, "")
+		if err != nil {
+			return nil, err
+		}
+		body = head.Files["workflow.yaml"]
+	}
 	if len(body) == 0 {
 		return nil, errors.New("workflow.yaml missing from revision")
 	}
@@ -40,6 +53,26 @@ func loadWorkflowCatalogSpec(r *http.Request, refOrID, revisionID string, includ
 	}
 	// Catalog ownership is authoritative; package YAML cannot impersonate a builtin.
 	spec["source_type"] = pkg.SourceType
+	spec["status"] = "published"
+	spec["revision_no"] = pkg.RevisionNo
+	// Source dates describe the exact committed package, not an import/restart.
+	delete(spec, "updated_at")
+	delete(spec, "source_commit")
+	if pkg.SourceType == "builtin" {
+		spec["revision_id"] = pkg.RevisionID
+		if source, ok := builtinWorkflowSources[pkg.TreeHash]; ok {
+			spec["updated_at"] = source.UpdatedAt
+			spec["source_commit"] = source.Commit
+		}
+	}
+	if detachedSample {
+		applyWorkflowCatalogLocale(spec, r.Header.Get("Accept-Language"))
+		return workflowCatalogSpec{
+			"id": pkg.WorkflowID, "name": spec["name"], "source_type": pkg.SourceType,
+			"status": "published", "revision_id": pkg.RevisionID, "revision_no": pkg.RevisionNo,
+			"ui": spec["ui"], "slots": spec["slots"], "steps": spec["steps"],
+		}, nil
+	}
 	if includeRawFiles {
 		spec["workflow_yaml_raw"] = string(body)
 		spec["state_yaml_raw"] = string(pkg.Files["scenario/state.yml"])
@@ -67,25 +100,29 @@ func workflowScriptsRaw(files map[string][]byte) string {
 	return string(body)
 }
 
-func applyWorkflowCatalogLocale(spec workflowCatalogSpec, acceptLanguage string) {
-	locales := catalogStringMap(spec["i18n"])
-	if len(locales) == 0 {
-		return
-	}
+// workflowTranslation selects presentation metadata for the requested UI language.
+func workflowTranslation[T any](locales map[string]T, acceptLanguage string) T {
 	language := strings.ToLower(strings.TrimSpace(strings.Split(acceptLanguage, ",")[0]))
-	var selected map[string]any
 	for key, value := range locales {
 		keyLower := strings.ToLower(key)
 		if language == keyLower || (len(language) >= 2 && strings.HasPrefix(keyLower, language[:2])) {
-			selected = catalogStringMap(value)
-			break
+			return value
 		}
 	}
+	var zero T
+	return zero
+}
+
+func applyWorkflowCatalogLocale(spec workflowCatalogSpec, acceptLanguage string) {
+	selected := catalogStringMap(workflowTranslation(catalogStringMap(spec["i18n"]), acceptLanguage))
 	if selected == nil {
 		return
 	}
 	if name, ok := selected["name"].(string); ok && name != "" {
 		spec["name"] = name
+	}
+	if description, ok := selected["description"].(string); ok && description != "" {
+		spec["description"] = description
 	}
 	applyCatalogLabels(spec["steps"], selected["steps"])
 	applyCatalogLabels(spec["slots"], selected["slots"])

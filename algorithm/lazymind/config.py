@@ -142,6 +142,12 @@ config = Config(prefix='LAZYMIND', home='~/.lazyllm_rag')
 _LAZYMIND_ROOT = os.path.dirname(__file__)
 config.add('runtime_mode', str, 'cloud', 'RUNTIME_MODE',
            description='LazyMind runtime mode profile: cloud or local.')
+config.add('workflow_phase1_enabled', bool, True, 'WORKFLOW_PHASE1_ENABLED',
+           description='Enable compact authoring receipts and lossless adaptive evidence pooling.')
+config.add('workflow_serial_advance_enabled', bool, True, 'WORKFLOW_SERIAL_ADVANCE_ENABLED',
+           description='Expose bounded serial advancement using existing runtime control gates.')
+config.add('workflow_evaluation_wait_enabled', bool, True, 'WORKFLOW_EVALUATION_WAIT_ENABLED',
+           description='Allow evidence-bound scheduling of intermediate workflow assessments.')
 
 # ---------------------------------------------------------------------------
 # Chat
@@ -553,12 +559,8 @@ config.add('evo_chat_source', str, None, 'EVO_CHAT_SOURCE', description='Evo cha
 
 os.environ.setdefault('LAZYLLM_READER_USE_CACHE', str(bool(config['reader_use_cache'])).lower())
 
-# MinerU online SSL: default verify (lazyllm mineru_ssl_verify=True).
-# Skip only when LAZYMIND_RUNTIME_MODE=local or LAZYLLM_MINERU_SSL_VERIFY=false.
-_runtime_mode = (config['runtime_mode'] or 'cloud').strip().lower()
-_ssl_verify_env = os.environ.get('LAZYLLM_MINERU_SSL_VERIFY', '').strip().lower()
-if _runtime_mode == 'local' or _ssl_verify_env in ('false', '0', 'no'):
-    os.environ['LAZYLLM_MINERU_SSL_VERIFY'] = 'false'
+# Local runtimes use the same certificate verification defaults as cloud.
+# Official MinerU alias compatibility lives in common.mineru_transport.
 
 config.add('memory_maintenance_workers', int, 2, 'MEMORY_MAINTENANCE_WORKERS',
            description='Dedicated shared Memory Review and Organizer worker capacity.')

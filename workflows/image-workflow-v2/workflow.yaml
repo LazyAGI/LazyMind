@@ -1,10 +1,11 @@
 id: image-workflow-v2
-name: AI Image Production V2
+name: Creative images and meme generation
 description: >
   Locally customized image production workflow with three final-deliverable
   routes: ordinary image generation, authoritative-source local editing, and
-  static or dynamic meme-pack production. Ordinary generation and local editing
-  use LazyMind's built-in Baoyu adapter pinned to Seedream 5.0; meme production
+  static or dynamic meme-pack production. Ordinary generation uses LazyMind's
+  configured image model roles; local editing uses the Baoyu adapter pinned to
+  Seedream 5.0. Meme production
   keeps the existing native LazyMind media toolchain and establishes an
   approved canonical character and extracts one grounded visual identity lock
   before state planning. The same lock is reused unchanged for every dynamic key
@@ -16,7 +17,8 @@ description: >
 
 when_to_use: >
   Prefer the original image-workflow for general image generation and editing
-  with configured model roles. Choose V2 explicitly for Seedream 5.0 or reviewed
+  with configured model roles. V2 also uses configured models for ordinary images;
+  choose it for Seedream 5.0 local editing or reviewed
   multi-state meme production. Use for static memes, animated
   GIF stickers, reaction images, or multi-state meme packs that benefit from
   explicit planning and review. Final meme delivery overrides whether a source
@@ -24,6 +26,88 @@ when_to_use: >
   delivery mode: static or dynamic.
 
 runtime:
+  execution:
+    version: '1'
+    skills:
+    - scenario/execution.md
+    constraints:
+    - Follow the shared state.yml step specification, declared output schemas and acceptance criteria; preserve the
+      user request and bound input revisions.
+    - Validate actual artifacts before completion, honor questions and review pauses, and report missing capabilities
+      without fabricating output.
+    steps:
+      classify_request:
+        tools:
+        - name: classify_image_request
+          source: package
+      ordinary_prepare:
+        tools:
+        - name: knowledge_list_documents
+          source: package
+        - name: knowledge_read_document
+          source: package
+      ordinary_generate:
+        tools:
+        - name: image_generator
+          source: global
+      edit_prepare:
+        tools:
+        - name: knowledge_list_documents
+          source: package
+        - name: knowledge_read_document
+          source: package
+      edit_candidate:
+        tools:
+        - name: image_editor
+          source: global
+      meme_brief:
+        tools:
+        - name: save_validated_meme_brief
+          source: package
+        - name: knowledge_list_documents
+          source: package
+        - name: knowledge_read_document
+          source: package
+      meme_preflight:
+        tools: []
+      canonical_character:
+        tools:
+        - name: image_generator
+          source: global
+      build_identity_anchors:
+        tools:
+        - name: image_generator
+          source: global
+      understand_states:
+        tools: []
+      design_best_performances:
+        tools: []
+      plan_static:
+        tools: []
+      render_static:
+        tools:
+        - name: image_generator
+          source: global
+      caption_static:
+        tools: []
+      plan_dynamic:
+        tools: []
+      render_keyframes:
+        tools:
+        - name: image_generator
+          source: global
+      video_canary:
+        tools:
+        - name: video_generator
+          source: global
+      render_dynamic:
+        tools:
+        - name: video_generator
+          source: global
+      caption_dynamic:
+        tools: []
+      review_pack:
+        tools: []
   clarification_fields:
     - id: image_goal
       label: 图片主体或修改要求
@@ -47,6 +131,8 @@ runtime:
   publisher_owned_slots: [route_plan, material_summary, ordinary_prompt, ordinary_output, authoritative_image, edit_contract, edit_candidate]
 
 tool_scripts:
+  - path: scripts/external_image_tools.py
+    functions: [classify_image_request, save_validated_meme_brief]
   - path: scripts/baoyu.py
     functions:
       - baoyu_image_generator
@@ -55,14 +141,12 @@ tool_scripts:
       - generate_edit_candidate
   - path: scripts/tools.py
     functions:
-      - classify_image_request
       - prepare_ordinary_request
       - publish_edit_contract
       - image_search_and_validate
       - validate_image_ref
       - image_media_preflight
       - compose_character_anchor_sheet
-      - save_validated_meme_brief
       - select_meme_delivery_route
       - meme_add_caption
       - meme_video_to_captioned_gif
@@ -176,7 +260,7 @@ ui:
 
 i18n:
   zh-CN:
-    name: AI 图片生产 V2
+    name: 创意图片与表情包生成
     steps:
       classify_request: {label: 识别最终交付物}
       ordinary_prepare: {label: 准备普通生图}

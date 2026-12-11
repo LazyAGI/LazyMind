@@ -29,6 +29,7 @@ type DocumentImageExportRequest struct {
 	BaseDraftVersion *int64                  `json:"base_draft_version,omitempty"`
 	Document         DocumentConvertSnapshot `json:"document" required:"true"`
 	ImageReference   string                  `json:"image_reference,omitempty"`
+	PaperPackage     bool                    `json:"paper_package,omitempty"`
 }
 
 type DocumentImageExportItem struct {
@@ -52,14 +53,15 @@ type DocumentImageExportState struct {
 }
 
 type imageExportPayload struct {
-	SessionID  string              `json:"session_id"`
-	ArtifactID string              `json:"artifact_id"`
-	SourceHash string              `json:"source_hash"`
-	Title      string              `json:"title"`
-	Single     bool                `json:"single"`
-	CacheKey   string              `json:"cache_key"`
-	ExpiresAt  time.Time           `json:"expires_at"`
-	Images     []imageExportSource `json:"images"`
+	SessionID    string              `json:"session_id"`
+	ArtifactID   string              `json:"artifact_id"`
+	SourceHash   string              `json:"source_hash"`
+	Title        string              `json:"title"`
+	Single       bool                `json:"single"`
+	CacheKey     string              `json:"cache_key"`
+	ExpiresAt    time.Time           `json:"expires_at"`
+	Images       []imageExportSource `json:"images"`
+	PaperPackage bool                `json:"paper_package,omitempty"`
 }
 
 func imageExportRoot() string {
@@ -70,6 +72,13 @@ func imageExportUserRoot(owner string) string {
 }
 func imageExportDirectory(owner string, payload imageExportPayload) string {
 	return filepath.Join(imageExportUserRoot(owner), payload.CacheKey)
+}
+
+func initializeImageExportDirectory(directory string, expiresAt time.Time) error {
+	if err := os.MkdirAll(directory, 0o700); err != nil {
+		return err
+	}
+	return writeImageExportFile(filepath.Join(directory, ".expires"), []byte(strconv.FormatInt(expiresAt.Unix(), 10)))
 }
 
 func init() {
@@ -84,6 +93,9 @@ func init() {
 func imageExportState(job *orm.AsyncJob, payload imageExportPayload) DocumentImageExportState {
 	state := DocumentImageExportState{ID: job.ID, Status: job.Status, Total: len(payload.Images), Completed: int(job.ProgressCurrent),
 		Filename: payload.Title + "-images.zip", Single: payload.Single, ExpiresAt: payload.ExpiresAt, Items: []DocumentImageExportItem{}}
+	if payload.PaperPackage {
+		state.Filename = payload.Title + "-paper.zip"
+	}
 	if len(job.ResultJSON) > 0 {
 		var result DocumentImageExportState
 		if json.Unmarshal(job.ResultJSON, &result) == nil {
@@ -101,7 +113,7 @@ func imageExportState(job *orm.AsyncJob, payload imageExportPayload) DocumentIma
 		switch {
 		case state.Ready == state.Total:
 			state.Status = "ready"
-		case state.Ready > 0:
+		case state.Ready > 0 && !payload.PaperPackage:
 			state.Status = "partial"
 		default:
 			state.Status = "failed"
@@ -129,10 +141,7 @@ func runDocumentImageExport(ctx context.Context, job asyncjob.Job, reporter asyn
 		return imageExportJobFailure()
 	}
 	directory := imageExportDirectory(job.CreateUserID, payload)
-	if os.MkdirAll(directory, 0o700) != nil {
-		return imageExportJobFailure()
-	}
-	if err := writeImageExportFile(filepath.Join(directory, ".expires"), []byte(strconv.FormatInt(payload.ExpiresAt.Unix(), 10))); err != nil {
+	if err := initializeImageExportDirectory(directory, payload.ExpiresAt); err != nil {
 		return imageExportJobFailure()
 	}
 	client := imageExportHTTPClient()
@@ -152,7 +161,8 @@ func imageExportJobFailure() (asyncjob.Result, error) {
 }
 
 func validImageExportPayload(payload imageExportPayload) bool {
-	if len(payload.Images) == 0 || len(payload.Images) > maxDocumentImages || !documentCommitToken.MatchString(payload.CacheKey) {
+	if len(payload.Images) > maxDocumentImages || !documentCommitToken.MatchString(payload.CacheKey) ||
+		(!payload.PaperPackage && len(payload.Images) == 0) || (payload.PaperPackage && payload.Single) {
 		return false
 	}
 	for i, item := range payload.Images {
@@ -167,6 +177,14 @@ func validImageExportPayload(payload imageExportPayload) bool {
 // Each job writes its own ZIP atomically, so concurrent readers keep a complete archive.
 func buildDocumentImageExport(ctx context.Context, jobID, directory string, payload imageExportPayload, fetch func(imageExportSource) ([]byte, string), progress func(int) error) (DocumentImageExportState, error) {
 	state := DocumentImageExportState{Items: []DocumentImageExportItem{}}
+	var paperMarkdown string
+	if payload.PaperPackage {
+		var err error
+		paperMarkdown, err = readPaperPackageSnapshot(directory, payload.SourceHash)
+		if err != nil {
+			return state, err
+		}
+	}
 	if err := progress(0); err != nil {
 		return state, err
 	}
@@ -201,13 +219,17 @@ func buildDocumentImageExport(ctx context.Context, jobID, directory string, payl
 			state.Ready++
 		} else {
 			item.ErrorCode = code
+			if payload.PaperPackage {
+				item.Filename = fmt.Sprintf("%03d-%s", index+1, source.Name)
+			}
 		}
 		state.Items = append(state.Items, item)
 		if err := progress(index + 1); err != nil {
 			return state, err
 		}
 	}
-	if state.Ready == 0 || payload.Single {
+	if payload.Single || (!payload.PaperPackage && state.Ready == 0) ||
+		(payload.PaperPackage && state.Ready != len(payload.Images)) {
 		return state, nil
 	}
 	file, err := os.CreateTemp(directory, ".archive-*")
@@ -218,6 +240,11 @@ func buildDocumentImageExport(ctx context.Context, jobID, directory string, payl
 	defer os.Remove(temp)
 	defer file.Close()
 	archive := zip.NewWriter(file)
+	if payload.PaperPackage {
+		if err := writePaperPackageDocuments(archive, paperMarkdown, payload.Images, state.Items); err != nil {
+			return state, err
+		}
+	}
 	for _, item := range state.Items {
 		if item.Status != "ready" {
 			continue
@@ -225,7 +252,11 @@ func buildDocumentImageExport(ctx context.Context, jobID, directory string, payl
 		if err := ctx.Err(); err != nil {
 			return state, err
 		}
-		entry, err := archive.CreateHeader(&zip.FileHeader{Name: item.Filename, Method: zip.Store})
+		name := item.Filename
+		if payload.PaperPackage {
+			name = "figures/" + name
+		}
+		entry, err := archive.CreateHeader(&zip.FileHeader{Name: name, Method: zip.Store})
 		if err != nil {
 			return state, err
 		}

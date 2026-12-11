@@ -75,8 +75,8 @@ def test_revision_waits_for_new_answer_instead_of_repeating_automatic_retry(hand
     pending = {'question': '请确认修订范围',
                'request_sha256': hashlib.sha256('继续，修订论文'.encode()).hexdigest()}
     state = {'attempt_history': {'revise_document': [{
-        'attempt': 1, 'status': 'cancelled', 'validity': 'effective', 'input_required': pending,
-    }]}}
+        'attempt': 1, 'status': 'canceled', 'validity': 'effective', 'input_required': pending,
+    }]}, 'projection': {'retryable': ['revise_document']}}
     frontier = {'state_version': 7, 'retryable_steps': ['revise_document']}
     toolkit = MagicMock()
     toolkit.get_ready_steps.return_value = frontier
@@ -105,9 +105,9 @@ def test_obsolete_pause_does_not_block_newer_completed_attempt():
     from lazymind.chat.workflow.workflow_manager import _input_required_result
     pending = {'question': '旧问题', 'request_sha256': 'a' * 64}
     state = {'attempt_history': {'revise_document': [
-        {'attempt': 1, 'status': 'cancelled', 'input_required': pending},
+        {'attempt': 1, 'status': 'canceled', 'input_required': pending},
         {'attempt': 2, 'status': 'succeeded'},
-        {'attempt': 3, 'status': 'cancelled', 'validity': 'stale', 'input_required': pending},
+        {'attempt': 3, 'status': 'canceled', 'validity': 'stale', 'input_required': pending},
     ]}}
     assert _input_required_result(state) is None
 
@@ -166,7 +166,7 @@ def test_mentioned_workflow_is_injected_as_authoritative_selection():
     assert 'LAST step' in _tool(contribution, 'advance_step_and_hand_off').__doc__
     assert list(inspect.signature(
         _tool(contribution, 'trigger_image_workflow'),
-    ).parameters) == ['request_context']
+    ).parameters) == ['request_context', 'clarification_extractions']
     assert 'prepare_workflow' not in _tool_names(contribution)
     assert 'list_workflow_attachments' not in _tool_names(contribution)
     assert 'bind_workflow_input' not in _tool_names(contribution)
@@ -461,6 +461,23 @@ def test_active_workflow_retains_missing_preference_clarification():
     assert contribution.runtime_policy == runtime
     assert 'default input binding is not a user answer' in contribution.runtime_context
     assert 'experiment_execution' in contribution.runtime_context
+
+
+def test_active_workflow_keeps_pinned_stage_guidance_on_continue():
+    guidance = 'Missing experiment data requires ask_user. Draft only from the confirmed outline.'
+    with patch('lazymind.chat.workflow.workflow_manager._client') as factory:
+        factory.return_value.get_state.return_value = {'session_id': 'session', 'status': 'active'}
+        factory.return_value.get_workflow.return_value.result = {'when_to_use': guidance}
+        contribution = resolve_workflow_injection(
+            {'session_id': 'session', 'workflow_id': 'paper-writing', 'revision_id': 'pinned'},
+            current_query='继续',
+            workflow_catalog=[{'workflow_id': 'paper-writing', 'workflow_ref': 'builtin:paper-writing',
+                               'revision_id': 'new-head', 'when_to_use': 'Different latest workflow rules.'}],
+        )
+    factory.return_value.get_workflow.assert_called_once_with('paper-writing', 'pinned')
+    assert guidance in contribution.runtime_context
+    assert 'Different latest workflow rules.' not in contribution.runtime_context
+    assert 'advance_step' in _tool_names(contribution)
 
 
 def test_fixed_startup_choice_policy_overrides_model_other_option():
@@ -1276,7 +1293,7 @@ def test_existing_session_tools_inject_protocol_and_concurrency_fields():
         )
 
     advance = _tool(contribution, 'advance_step')
-    assert list(inspect.signature(advance).parameters) == ['step_ids']
+    assert list(inspect.signature(advance).parameters) == ['step_ids', 'request_quote', 'repair_evidence', 'partial_indices']
     assert list(inspect.signature(_tool(contribution, 'get_workflow_state')).parameters) == []
     assert advance(['draft']) == {'status': 'succeeded'}
     args = toolkit.advance_step.call_args.args
@@ -1382,6 +1399,90 @@ def test_model_frontier_omits_package_prompts_but_preserves_routing_and_approval
     assert 'graph' not in frontier['projection']
 
 
+def test_adjusted_receipt_keeps_action_and_control_without_duplicate_projections():
+    from copy import deepcopy
+    from lazymind.chat.workflow.workflow_manager import _compact_model_frontier
+
+    state = {'state_version': 12, 'status': 'active',
+             'display': {'status': 'waiting', 'approval_step_id': 'review'},
+             'adaptive_run': {'result': 'running', 'acceptance': 'unknown'},
+             'projection': {'nodes': {'old': {'prompt': 'large' * 10000}}}}
+    receipt = {'outcome': 'workflow_adjusted', 'status': 'active', 'state_version': 9,
+               'workflow_state': state, 'projection': state['projection'],
+               'ready_steps': ['review'], 'ready_step_details': [
+                   {'step_id': 'review', 'mode': 'human', 'requires_approval': True}],
+               'superseded_attempts': ['old-attempt'],
+               'next_action': {'tool': 'advance_step_and_hand_off'},
+               'command_id': 'command'}
+    before = deepcopy(receipt)
+    result = _compact_model_frontier(receipt)
+    assert receipt == before
+    assert result['outcome'] == 'workflow_adjusted'
+    assert result['ready_steps'] == ['review']
+    assert result['ready_step_details'] == receipt['ready_step_details']
+    assert result['next_action'] == receipt['next_action']
+    assert result['workflow_state']['state_version'] == 12
+    assert result['workflow_state']['display'] == state['display']
+    assert result['workflow_state']['adaptive_run'] == state['adaptive_run']
+    assert result['superseded_attempts'] == ['old-attempt']
+    assert result['command_id'] == 'command'
+    assert len(str(result)) < 1500
+
+
+@pytest.mark.parametrize('status,source,query,expected', [
+    ('completed', None, '把结果表增加一列负责人', 'session-1'),
+    ('active', None, '把结果表增加一列负责人', ''),
+    ('stopped', None, '把结果表增加一列负责人', ''),
+    ('failed', None, '把结果表增加一列负责人', ''),
+    ('completed', 'driver', '继续处理', ''),
+    ('completed', 'adaptive_answer', '继续处理', ''),
+    ('completed', None, '', ''),
+])
+def test_new_revision_origin_uses_host_turn_start_boundary(status, source, query, expected):
+    with patch('lazymind.chat.workflow.workflow_manager._client') as factory:
+        factory.return_value.get_state.return_value = {'status': status, 'projection': {}}
+        result = resolve_workflow_injection(
+            {'session_id': 'session-1', 'workflow_id': 'generic-report', 'synthetic_source': source},
+            current_query=query,
+        )
+    assert result.agentic_config_patch['workflow_completed_user_turn'] == expected
+
+
+@pytest.mark.parametrize('handoff', [False, True])
+@pytest.mark.parametrize('bound_session', ['session-1', 'other-session'])
+def test_completed_user_revision_is_one_shot_and_preserves_content(handoff, bound_session):
+    from lazymind.chat.workflow import workflow_manager as workflows
+
+    query = '把结果表增加一列负责人，其余内容不变'
+    cfg = lazyllm.globals['agentic_config']
+    cfg['workflow_completed_user_turn'] = bound_session
+    frontier = {'state_version': 7, 'ready_steps': [], 'rewindable_steps': ['render']}
+    receipt = {'accepted': True, 'status': 'completed', 'outcome': 'workflow_completed'}
+    toolkit = MagicMock()
+    toolkit.get_ready_steps.return_value = frontier
+    toolkit.advance_step.return_value = receipt
+    with patch.object(workflows, '_client') as factory:
+        client = factory.return_value
+        client.get_ready_steps.return_value = frontier
+        client.advance.return_value.result = receipt
+        tool = (workflows._handoff_tool('session-1', user_input=query) if handoff else next(
+            t for t in workflows._safe_session_tools(toolkit, 'session-1', user_input=query)
+            if t.__name__ == 'advance_step'))
+        origins = []
+        for _ in range(2):
+            tool('render' if handoff else ['render'], partial_indices={'pages': [3], 'notes': [3]})
+            if handoff:
+                command = client.advance.call_args.args[0]
+                origins.append(command.retry_origin)
+                assert command.steps[0].user_input == query
+                assert command.steps[0].partial_indices == {'pages': [3], 'notes': [3]}
+            else:
+                origins.append(toolkit.advance_step.call_args.kwargs['retry_origin'])
+                assert toolkit.advance_step.call_args.args[2][0].user_input == query
+                assert toolkit.advance_step.call_args.args[2][0].partial_indices == {'pages': [3], 'notes': [3]}
+    assert origins == (['user', 'automatic'] if bound_session == 'session-1' else ['automatic', 'automatic'])
+
+
 @pytest.mark.parametrize('query', [
     '请重新执行步骤 outline',
     'Please re-run step outline',
@@ -1421,7 +1522,7 @@ def test_rerun_turn_preserves_session_intent_for_downstream_steps(query, handoff
             assert command.user_input == ('' if is_rerun else query)
             assert 'result' in command.runtime_instruction
             if is_rerun:
-                assert query in command.runtime_instruction
+                assert query not in command.runtime_instruction
 
 
 def test_completed_actions_are_opt_in_and_domain_neutral():
@@ -1518,7 +1619,7 @@ def test_trigger_routes_ppt_clarification_answers_to_analysis_context(selected):
         importer.return_value = {'resource_id': 'r1', 'revision': 1, 'content_hash': 'sha256:test'}
         factory.return_value.get_state.return_value = {'projection': {'ready': ['analyze_requirements']}}
         contribution = resolve_workflow_injection(
-            None, current_query='制作13页中国新年PPT，不生成AI底图',
+            None, current_query='制作13页中国新年PPT，面向小孩子，风格喜庆，不生成AI底图，直接输出原生 PPTX',
             allowed_workflow_refs=['builtin:ppt'] if selected else None,
             workflow_catalog=[{'workflow_ref': 'builtin:ppt', 'workflow_id': 'ppt', 'revision_id': 'r1'}],
             workflow_activations=[{'workflow_ref': 'builtin:ppt', 'workflow_id': 'ppt', 'revision_id': 'r1',
@@ -1528,12 +1629,17 @@ def test_trigger_routes_ppt_clarification_answers_to_analysis_context(selected):
             _tool(contribution, 'trigger_ppt_workflow')(input_bindings={'undeclared': 'value'})
         assert error.value.code == 'WORKFLOW_INPUT_NOT_EXPOSED'
         result = _tool(contribution, 'trigger_ppt_workflow')(
-            input_bindings={'topic': '中国新年', 'target_customer': '小孩子', 'visual_style': '喜庆'},
+            input_bindings={'topic': '中国新年', 'target_customer': '小孩子', 'visual_style': '喜庆',
+                            'generate_background_images': 'disabled', 'presentation_output_format': 'native_pptx'},
+            clarification_extractions={'slide_count': [{'value': '13', 'evidence': '制作13页中国新年PPT'}]},
         )
         assert result['session_id'] == 'session-1'
         importer.assert_called_once_with('topic', '中国新年')
         submitted = toolkit.prepare_workflow.call_args.kwargs
         assert submitted['input_bindings'] == {'topic': importer.return_value}
+        assert submitted['clarification_values']['slide_count'] == '13'
+        assert submitted['clarification_values']['presentation_output_format'] == 'native_pptx'
+        assert submitted['clarification_values']['generate_background_images'] == 'disabled'
         assert '制作13页中国新年PPT' in submitted['request_context']
         assert '小孩子' in submitted['request_context']
         assert '喜庆' in submitted['request_context']
@@ -1693,6 +1799,104 @@ def workflow_input_runtime():
         yield trigger, toolkit, holder, importer, resource
 
 
+@pytest.fixture
+def paper_research_launch(tmp_path):
+    filenames = ['previous.md', 'bert.md', 'roberta.md']
+    paths = [tmp_path / name for name in filenames]
+    for path in paths:
+        path.write_text(path.stem)
+    lazyllm.globals['agentic_config'].update({
+        'files': [str(path) for path in paths],
+        'current_turn_seq': 2,
+        'history_files_per_turn': {'1': [str(paths[0])], '2': [str(path) for path in paths[1:]]},
+    })
+    client, toolkit = MagicMock(), MagicMock()
+    client.get_workflow.return_value.result = {
+        'workflow_id': 'paper-writing', 'revision_id': 'pinned',
+        'compiled_graph': {
+            'material_types': {'research_materials': 'file'},
+            'material_producers': {'research_materials': {'kind': 'external'}},
+            'material_cardinalities': {'research_materials': 'list'},
+        },
+    }
+    toolkit.prepare_workflow.return_value = {'session_id': 'session'}
+    client.get_state.return_value = {'session_id': 'session', 'projection': {'ready': ['literature_review']}}
+    resources = {str(path): {'resource_id': path.stem, 'revision': 1, 'content_hash': f'sha256:{path.stem}'}
+                 for path in paths}
+
+    def trigger_for(request, holder=None):
+        return _workflow_trigger_tools([{
+            'workflow_id': 'paper-writing', 'workflow_ref': 'builtin:paper-writing',
+            'revision_id': 'pinned', 'tool_name': 'trigger_paper_writing_workflow',
+        }], {'builtin:paper-writing'}, request, 'conversation', holder if holder is not None else {})[0]
+
+    with patch('lazymind.chat.workflow.workflow_manager._client', return_value=client), patch(
+        'lazymind.chat.workflow.workflow_manager.HostWorkflowToolkit', return_value=toolkit,
+    ), patch(
+        'lazymind.chat.workflow.workflow_manager._import_attachment', side_effect=resources.__getitem__,
+    ) as importer:
+        yield trigger_for, toolkit, importer, resources
+
+
+@pytest.mark.parametrize('request_text,bindings', [
+    ('Compare roberta.md and bert.md.', {'research_materials': '["roberta.md", "bert.md"]'}),
+    ('Compare the papers. research_materials=["roberta.md", "bert.md"]', {}),
+    ('Compare the papers. research_materials=["roberta.md", "bert.md"]', {'research_materials': 'bert.md'}),
+])
+def test_paper_launch_keeps_order_of_current_research_files(paper_research_launch, tmp_path, request_text, bindings):
+    trigger_for, toolkit, importer, resources = paper_research_launch
+    result = trigger_for(request_text)(input_bindings=bindings)
+    paths = [str(tmp_path / 'roberta.md'), str(tmp_path / 'bert.md')]
+    assert [call.args[0] for call in importer.call_args_list] == paths
+    expected = {'research_materials': [resources[path] for path in paths]}
+    assert toolkit.prepare_workflow.call_args.kwargs['input_bindings'] == expected
+    assert result['input_bindings'] == expected
+
+
+def test_paper_launch_preserves_single_research_filename_binding(paper_research_launch, tmp_path):
+    trigger_for, toolkit, importer, resources = paper_research_launch
+    trigger_for('Write an outline using bert.md.')(input_bindings={'research_materials': 'bert.md'})
+    path = str(tmp_path / 'bert.md')
+    importer.assert_called_once_with(path)
+    assert toolkit.prepare_workflow.call_args.kwargs['input_bindings'] == {'research_materials': resources[path]}
+
+
+@pytest.mark.parametrize('names', [
+    ['bert.md', 'previous.md'], ['bert.md', 'unknown.md'], ['bert.md', 'robert'],
+    [], ['bert.md', 42], ['bert.md', ' bert.md '],
+])
+def test_paper_launch_rejects_invalid_research_list_before_import(paper_research_launch, names):
+    trigger_for, toolkit, importer, _ = paper_research_launch
+    encoded = json.dumps(names)
+    trigger = trigger_for(f'Compare these papers. research_materials={encoded}')
+    with pytest.raises(WorkflowClientError):
+        trigger(input_bindings={'research_materials': encoded})
+    importer.assert_not_called()
+    toolkit.prepare_workflow.assert_not_called()
+
+
+def test_paper_research_rebind_preserves_order_and_resumes_a_partial_recovery(paper_research_launch, tmp_path):
+    trigger_for, toolkit, _, resources = paper_research_launch
+    trigger = trigger_for('Use research_materials=["bert.md","roberta.md"]', {'session_id': 'session'})
+    first = {'MaterialID': 'research_materials', 'ContentHash': 'sha256:bert',
+             'CreatedByCommandID': 'paper-research:0'}
+    second = {'MaterialID': 'research_materials', 'ContentHash': 'sha256:roberta',
+              'CreatedByCommandID': 'paper-research:1'}
+    toolkit.list_workflow_inputs.return_value = {'inputs': [first]}
+    trigger()
+    toolkit.bind_workflow_input.assert_called_once_with(
+        'session', 'research_materials', resources[str(tmp_path / 'roberta.md')], command_id='paper-research:1',
+    )
+    toolkit.list_workflow_inputs.return_value = {'inputs': [first, second]}
+    trigger()
+    assert toolkit.bind_workflow_input.call_count == 1
+    toolkit.list_workflow_inputs.return_value = {'inputs': [second, first]}
+    with pytest.raises(WorkflowClientError, match='different content'):
+        trigger()
+    assert toolkit.bind_workflow_input.call_count == 1
+    toolkit.prepare_workflow.assert_not_called()
+
+
 def test_minimax_wire_schema_and_correction_preserve_input(workflow_input_runtime):
     trigger, toolkit, holder, importer, resource = workflow_input_runtime
     manager = ToolManager(tools=[trigger])
@@ -1710,7 +1914,7 @@ def test_minimax_wire_schema_and_correction_preserve_input(workflow_input_runtim
             'Write the paper', tools=manager.tools_description,
         )
     schema = captured['tools'][0]['function']['parameters']
-    assert set(schema['properties']) == {'input_bindings', 'request_context'}
+    assert set(schema['properties']) == {'input_bindings', 'request_context', 'clarification_extractions'}
     assert schema['additionalProperties'] is False
     bindings = {'paper_input': json.dumps({'topic': 'Synthetic', 'request': 'Write', 'charts': []})}
     _, failure = manager._validate_tool(trigger.__name__, {'inputBindings': bindings})
@@ -1783,3 +1987,20 @@ def test_workflow_waiting_notice_is_visible_in_the_rendered_preview(outcome):
     }, 'en')
     preview = re.search(r'<trp id="workflow-notice">(.*?)</trp>', frame, re.S).group(1)
     assert notice in preview
+
+
+@pytest.mark.parametrize('status', ['paused', 'running', 'waiting', 'failed'])
+def test_rerun_recovery_is_only_exposed_on_turn_start_pause(status):
+    with patch('lazymind.chat.workflow.workflow_manager._client') as client_factory:
+        client_factory.return_value.get_state.return_value = {
+            'session_id': 'session-1', 'state_version': 7, 'display': {'status': status},
+            'projection': {'rewindable': ['analysis'], 'retryable': ['draft']},
+        }
+        contribution = resolve_workflow_injection(
+            {'session_id': 'session-1', 'workflow_id': 'writer-workflow'}, current_query='重跑分析步骤',
+        )
+        assert ('resume_and_rerun_step' in _tool_names(contribution)) == (status == 'paused')
+        if status == 'paused':
+            # The real ToolManager must be able to expose the new function schema.
+            manager = ToolManager([_tool(contribution, 'resume_and_rerun_step')])
+            assert set(manager._tool_call['resume_and_rerun_step'].args) == {'step_id', 'request_quote', 'handoff'}

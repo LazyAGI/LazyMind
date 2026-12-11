@@ -7,8 +7,6 @@ import (
 	"io"
 	"path/filepath"
 
-	"lazymind/agentconnector/internal/assistantbridge"
-	"lazymind/agentconnector/internal/connectorconfig"
 	"lazymind/agentconnector/internal/credentials"
 	"lazymind/agentconnector/internal/mcpbridge"
 	"lazymind/agentconnector/internal/workflowhost"
@@ -43,17 +41,10 @@ func runCodexWorkflowPair(args []string, stdout, stderr io.Writer) error {
 	})
 }
 
-// Assistant Bridge owns the CDP worker; stdout remains exclusively MCP JSON-RPC.
+// Desktop supervises Codex control. This entry only serves MCP over stdio.
 func runCodexWorkflowMCP(ctx context.Context) error {
 	store, err := credentials.NewStore("", "")
 	if err != nil {
-		return err
-	}
-	address, err := connectorconfig.BridgeAddress()
-	if err != nil {
-		return err
-	}
-	if _, err := assistantbridge.Start(ctx, address); err != nil {
 		return err
 	}
 	bridge, err := mcpbridge.New(store)

@@ -6,22 +6,26 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
+	"regexp"
 	"sort"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"lazymind/agentconnector/internal/connectorconfig"
 	"lazymind/agentconnector/internal/coreapi"
+	"lazymind/agentconnector/internal/hostevidence"
 )
 
 const contractVersion = "workflow.v1"
 const ControlProtocol = "workflow.control.v1"
+
+var dshSessionPattern = regexp.MustCompile(`^[A-Za-z0-9_-]{1,256}$`)
 
 type StartOrigin struct {
 	ConversationID string
@@ -29,13 +33,15 @@ type StartOrigin struct {
 }
 
 type Client struct {
-	api                *coreapi.Client
-	origin             StartOrigin
-	HostProvider       string
-	RequireHostBinding bool
-	BindController     func(context.Context, string, string) error
-	ResolveDriver      func(context.Context, *mcp.CallToolRequest, string) (string, error)
-	EnsureHostReady    func(context.Context) error
+	api                 *coreapi.Client
+	origin              StartOrigin
+	HostProvider        string
+	RequireHostBinding  bool
+	BindController      func(context.Context, string, string) error
+	ResolveDriver       func(context.Context, *mcp.CallToolRequest, string) (string, error)
+	EnsureHostReady     func(context.Context) error
+	CollectHostEvidence func(context.Context, CompleteInput) (*hostevidence.Evidence, http.Header, error)
+	leaseRenewal        *stepLeaseRenewal
 }
 
 type executionReadinessKey struct{}
@@ -54,10 +60,12 @@ func (c *Client) executionContext(ctx context.Context) (context.Context, error) 
 }
 
 type Projection struct {
-	AgentInstruction string         `json:"agent_instruction,omitempty"`
-	Control          map[string]any `json:"control,omitempty"`
-	SessionID        string         `json:"session_id"`
-	StateVersion     int64          `json:"state_version"`
+	AdaptiveRun      map[string]string `json:"adaptive_run,omitempty"`
+	WebURL           string            `json:"web_url,omitempty"`
+	AgentInstruction string            `json:"agent_instruction,omitempty"`
+	Control          map[string]any    `json:"control,omitempty"`
+	SessionID        string            `json:"session_id"`
+	StateVersion     int64             `json:"state_version"`
 	Projection       struct {
 		Past       []string         `json:"past"`
 		Current    []string         `json:"current"`
@@ -74,12 +82,14 @@ type Projection struct {
 		Nodes      map[string]any   `json:"nodes,omitempty"`
 		Edges      []map[string]any `json:"edges,omitempty"`
 	} `json:"projection"`
-	Graph          map[string]any `json:"graph,omitempty"`
+	Graph          map[string]any `json:"-"`
 	AttemptHistory map[string]any `json:"attempt_history,omitempty"`
 	InputWitnesses map[string]any `json:"input_witnesses,omitempty"`
 }
 
 type StartInput struct {
+	AdaptiveEnabled     bool                     `json:"adaptive_enabled,omitempty" jsonschema:"Enable the existing Core dynamic optimizer, selective reruns and independent acceptance. Never submit acceptance on behalf of the evaluator."`
+	WorkflowMode        string                   `json:"workflow_mode,omitempty" jsonschema:"auto or dynamic; omitted preserves the current default and saved panel approval preference"`
 	WorkflowID          string                   `json:"workflow_id" jsonschema:"required,LazyMind Workflow identifier"`
 	RequestContext      string                   `json:"request_context,omitempty" jsonschema:"The user's task or desired outcome"`
 	RevisionID          string                   `json:"revision_id,omitempty" jsonschema:"Published Workflow revision; preserve the revision_id returned with needs_input when submitting answers"`
@@ -110,6 +120,8 @@ type StartResult struct {
 	Status                     string           `json:"status,omitempty"`
 	PreparationID              string           `json:"preparation_id"`
 	SessionID                  string           `json:"session_id,omitempty"`
+	IdempotencyKey             string           `json:"idempotency_key,omitempty"`
+	BindingStatus              string           `json:"binding_status,omitempty"`
 	WorkflowID                 string           `json:"workflow_id"`
 	RevisionID                 string           `json:"revision_id,omitempty"`
 	Questions                  []map[string]any `json:"questions,omitempty"`
@@ -150,15 +162,21 @@ type SessionLifecycleResult struct {
 }
 
 type BeginInput struct {
+	ContractDirectory  string `json:"contract_directory,omitempty" jsonschema:"Existing absolute Connector-local directory. Save full pinned step contract privately and return step_contract_file plus routing/output metadata; pass the file reference to workers without reading full Skills into the controller"`
 	RetryOrigin        string `json:"retry_origin,omitempty" jsonschema:"automatic by default; user only for recovery explicitly requested by the user"`
 	SessionID          string `json:"session_id" jsonschema:"required,Workflow session returned by workflow.start"`
 	StepID             string `json:"step_id" jsonschema:"required,One Runtime-returned ready, retryable or rewindable step"`
 	CommandID          string `json:"command_id,omitempty" jsonschema:"Stable retry key; generated when omitted"`
 	Objective          string `json:"objective,omitempty" jsonschema:"Optional runtime refinement which cannot replace the Workflow prompt"`
+	UserInput          string `json:"user_input,omitempty" jsonschema:"The user's actual current request for this step or explicit edit. Omit for automatic continuation; never invent a new request"`
 	RuntimeInstruction string `json:"runtime_instruction,omitempty" jsonschema:"Optional retry or execution note"`
 }
 
 type StepContract struct {
+	Execution               map[string]any    `json:"execution,omitempty"`
+	KnowledgeScope          map[string]any    `json:"knowledge_scope,omitempty"`
+	LaunchRequest           string            `json:"launch_request,omitempty"`
+	UserRequest             string            `json:"user_request,omitempty"`
 	DeclaredInputTypes      map[string]string `json:"declared_input_types,omitempty"`
 	DeclaredInputTransports map[string]string `json:"declared_input_transports,omitempty"`
 	DeclaredOutputTypes     map[string]string `json:"declared_output_types,omitempty"`
@@ -172,6 +190,7 @@ type StepContract struct {
 	AttemptNo               int               `json:"attempt_no"`
 	Operation               string            `json:"operation"`
 	Objective               string            `json:"objective,omitempty"`
+	ObjectiveRef            string            `json:"objective_ref,omitempty"`
 	Prompt                  string            `json:"prompt,omitempty"`
 	Acceptance              []string          `json:"acceptance_criteria,omitempty"`
 	Instruction             string            `json:"instruction,omitempty"`
@@ -187,13 +206,14 @@ type StepContract struct {
 }
 
 type Execution struct {
-	ExecutorHost        string       `json:"executor_host,omitempty"`
-	AttemptStatus       string       `json:"attempt_status,omitempty"`
-	ReviewAfterComplete bool         `json:"review_after_complete"`
-	ExecutionHandle     string       `json:"execution_handle,omitempty"`
-	ExecutionID         string       `json:"execution_id"`
-	LeaseExpires        string       `json:"lease_expires_at"`
-	StepContract        StepContract `json:"step_contract"`
+	StepContractFile    map[string]any `json:"step_contract_file,omitempty"`
+	ExecutorHost        string         `json:"executor_host,omitempty"`
+	AttemptStatus       string         `json:"attempt_status,omitempty"`
+	ReviewAfterComplete bool           `json:"review_after_complete"`
+	ExecutionHandle     string         `json:"execution_handle,omitempty"`
+	ExecutionID         string         `json:"execution_id"`
+	LeaseExpires        string         `json:"lease_expires_at"`
+	StepContract        StepContract   `json:"step_contract"`
 }
 
 type BeginResult struct {
@@ -202,15 +222,17 @@ type BeginResult struct {
 }
 
 type ResumeInput struct {
-	SessionID   string `json:"session_id" jsonschema:"required,Workflow session identifier"`
-	ExecutionID string `json:"execution_id" jsonschema:"required,Execution identifier returned by workflow.step.begin"`
+	ContractDirectory string `json:"contract_directory,omitempty" jsonschema:"Existing absolute Connector-local directory for full pinned step contract file transport"`
+	SessionID         string `json:"session_id" jsonschema:"required,Workflow session identifier"`
+	ExecutionID       string `json:"execution_id" jsonschema:"required,Execution identifier returned by workflow.step.begin"`
 }
 
 type Output struct {
 	Slot        string `json:"slot" jsonschema:"required,Declared Workflow output slot"`
 	ContentType string `json:"content_type,omitempty" jsonschema:"Slot type: text, json, image, file, or file_list"`
-	Value       any    `json:"value,omitempty" jsonschema:"Inline result: text, JSON, image URL, or file payload"`
-	LocalPath   string `json:"local_path,omitempty" jsonschema:"Local file path for a file slot; mutually exclusive with value"`
+	Value       any    `json:"value,omitempty" jsonschema:"Inline result: text, JSON, file payload, or image URL string/object with url. Use local_path for local images."`
+	LocalPath   string `json:"local_path,omitempty" jsonschema:"Local image or file to upload; mutually exclusive with value"`
+	ValueFile   string `json:"value_file,omitempty" jsonschema:"Absolute Connector-local UTF-8 file for a text or JSON slot; reads and publishes its value without echoing full content into controller context. Mutually exclusive with value and local_path"`
 	Caption     string `json:"caption,omitempty"`
 	Seq         int    `json:"seq,omitempty" jsonschema:"One-based idempotency sequence for list items or repeated revisions of one slot"`
 }
@@ -222,17 +244,20 @@ type CompleteInput struct {
 	Outcome         string `json:"outcome" jsonschema:"required,One of succeeded failed or cancelled"`
 	Summary         string `json:"summary,omitempty"`
 	ErrorCode       string `json:"error_code,omitempty"`
-	ExecutorRef     string `json:"executor_ref,omitempty" jsonschema:"Optional external Agent task or trace reference"`
+	ExecutorRef     string `json:"executor_ref,omitempty" jsonschema:"Optional real external task conversation or trace reference; a subagent is not required and this does not imply independent validation"`
 }
 
 type CompleteResult struct {
-	Control          map[string]any `json:"control,omitempty"`
-	Receipt          map[string]any `json:"receipt,omitempty"`
-	StateUnavailable bool           `json:"state_unavailable,omitempty"`
-	ExecutionID      string         `json:"execution_id"`
-	AttemptStatus    string         `json:"attempt_status"`
-	AlreadyTerminal  bool           `json:"already_terminal,omitempty"`
-	State            Projection     `json:"state"`
+	AssessmentError     string         `json:"assessment_error,omitempty"`
+	StateError          string         `json:"state_error,omitempty"`
+	EvidenceUnavailable string         `json:"evidence_unavailable,omitempty"`
+	Control             map[string]any `json:"control,omitempty"`
+	Receipt             map[string]any `json:"receipt,omitempty"`
+	StateUnavailable    bool           `json:"state_unavailable,omitempty"`
+	ExecutionID         string         `json:"execution_id"`
+	AttemptStatus       string         `json:"attempt_status"`
+	AlreadyTerminal     bool           `json:"already_terminal,omitempty"`
+	State               Projection     `json:"state"`
 }
 
 type Artifact struct {
@@ -273,12 +298,33 @@ func NewClient(api *coreapi.Client, origin StartOrigin) (*Client, error) {
 }
 
 func (c *Client) List(ctx context.Context) (map[string]any, error) {
-	var result map[string]any
-	err := c.api.DoJSON(ctx, http.MethodGet, "/workflow-runtime/v1/workflows", nil, &result)
-	return result, err
+	var result struct {
+		Workflows []map[string]any `json:"workflows"`
+	}
+	if err := c.api.DoJSON(ctx, http.MethodGet, "/workflow-runtime/v1/workflows", nil, &result); err != nil {
+		return nil, err
+	}
+	// Discovery needs routing and revision metadata, not every package's graph
+	// and implementation. Get supplies startup inputs; begin supplies full pinned
+	// instructions for the selected step. An allowlist also bounds future fields.
+	workflows := make([]map[string]any, 0, len(result.Workflows))
+	for _, pkg := range result.Workflows {
+		summary := map[string]any{}
+		for _, key := range []string{"resource_id", "workflow_ref", "workflow_id", "name", "description", "when_to_use", "source_type", "revision_id", "revision_no", "tree_hash", "graph_hash", "graph_schema_version", "contains_scripts"} {
+			if value, exists := pkg[key]; exists {
+				summary[key] = value
+			}
+		}
+		workflows = append(workflows, summary)
+	}
+	return map[string]any{"workflows": workflows}, nil
 }
 
 func (c *Client) Get(ctx context.Context, workflowID, revisionID string) (map[string]any, error) {
+	return c.getWorkflow(ctx, workflowID, revisionID, false)
+}
+
+func (c *Client) getWorkflow(ctx context.Context, workflowID, revisionID string, reference bool) (map[string]any, error) {
 	if strings.TrimSpace(workflowID) == "" {
 		return nil, errors.New("workflow_id is required")
 	}
@@ -291,7 +337,33 @@ func (c *Client) Get(ctx context.Context, workflowID, revisionID string) (map[st
 	if err != nil {
 		return nil, err
 	}
+	files := result["files"]
 	keepHostGetFiles(result)
+	if reference {
+		decoded := map[string]string{}
+		assets := []string{}
+		sources, ok := files.(map[string]any)
+		if !ok {
+			return nil, errors.New("workflow package files missing")
+		}
+		for path, raw := range sources {
+			encoded, ok := raw.(string)
+			if !ok {
+				return nil, errors.New("invalid workflow package file")
+			}
+			body, err := base64.StdEncoding.DecodeString(encoded)
+			if err != nil {
+				return nil, err
+			}
+			if utf8.Valid(body) {
+				decoded[path] = string(body)
+			} else {
+				assets = append(assets, path)
+			}
+		}
+		sort.Strings(assets)
+		result["files"], result["asset_paths"] = decoded, assets
+	}
 	return result, nil
 }
 
@@ -300,6 +372,13 @@ func keepHostGetFiles(pkg map[string]any) {
 		producers, _ := graph["material_producers"].(map[string]any)
 		types, _ := graph["material_types"].(map[string]any)
 		cardinalities, _ := graph["material_cardinalities"].(map[string]any)
+		expressions, hasExpressions := graph["input_expressions"].(map[string]any)
+		required := map[string]bool{}
+		for _, expression := range expressions {
+			collectStartupRequiredInputs(expression, required)
+		}
+		runtime, _ := graph["runtime"].(map[string]any)
+		contracts, _ := runtime["input_contracts"].(map[string]any)
 		ids := make([]string, 0, len(producers))
 		for id, raw := range producers {
 			if producer, ok := raw.(map[string]any); ok && producer["kind"] == "external" {
@@ -311,37 +390,42 @@ func keepHostGetFiles(pkg map[string]any) {
 		for _, id := range ids {
 			producer := producers[id].(map[string]any)
 			optional, _ := producer["optional"].(bool)
-			materials = append(materials, map[string]any{
-				"material_id": id, "type": types[id], "cardinality": cardinalities[id], "required": !optional,
-			})
+			material := map[string]any{
+				"material_id": id, "type": types[id], "cardinality": cardinalities[id], "required": !optional && (!hasExpressions || required[id]),
+			}
+			metadata, _ := contracts[id].(map[string]any)
+			for _, key := range []string{"description", "schema"} {
+				if value, exists := metadata[key]; exists {
+					material[key] = value
+				}
+			}
+			materials = append(materials, material)
 		}
 		contract := map[string]any{"revision_id": pkg["revision_id"], "input_materials": materials}
-		if runtime, ok := graph["runtime"].(map[string]any); ok {
+		if runtime != nil {
 			contract["clarification_fields"] = runtime["clarification_fields"]
+		}
+		if len(expressions) > 0 {
+			contract["input_requirements"] = expressions
 		}
 		pkg["startup_contract"] = contract
 	}
 	delete(pkg, "compiled_graph")
-	raw, _ := pkg["files"].(map[string]any)
-	if raw == nil {
-		return
+	// Runtime implementation stays on LazyMind. The execution grant delivers
+	// the pinned Skills and constraints for the current step, not every script.
+	delete(pkg, "files")
+}
+
+// Match Core preparation: all operands are required, any operands are alternatives.
+func collectStartupRequiredInputs(raw any, required map[string]bool) {
+	expression, _ := raw.(map[string]any)
+	if material, _ := expression["material"].(string); material != "" {
+		required[material] = true
 	}
-	out := map[string]string{}
-	for p, v := range raw {
-		if !strings.HasPrefix(p, "scripts/") || !strings.HasSuffix(p, ".py") || strings.Contains(p, "/tests/") {
-			continue
-		}
-		s, ok := v.(string)
-		if !ok {
-			continue
-		}
-		body, err := base64.StdEncoding.DecodeString(s)
-		if err != nil {
-			body = []byte(s)
-		}
-		out[p] = string(body)
+	all, _ := expression["all"].([]any)
+	for _, nested := range all {
+		collectStartupRequiredInputs(nested, required)
 	}
-	pkg["files"] = out
 }
 
 func (c *Client) State(ctx context.Context, sessionID string) (Projection, error) {
@@ -353,23 +437,11 @@ func (c *Client) State(ctx context.Context, sessionID string) (Projection, error
 	if err != nil {
 		return Projection{}, err
 	}
-	continuation, _ := state.Control["continuation"].(string)
-	admission, _ := state.Control["admission"].(map[string]any)
-	retries, _ := state.Control["automatic_retry_steps"].([]any)
-	if continuation == "continue" && admission["can_begin"] == true && len(retries) > 0 {
-		steps, _ := json.Marshal(retries)
-		state.AgentInstruction = "A step failed but automatic retry budget remains. Call workflow.step.begin for one step in control.automatic_retry_steps=" + string(steps) + " using the current state version. Keep this run; do not stop it or start a replacement run. Inspect the failure and adjust the retry instruction if needed."
-	} else if continuation == "stopped" {
-		state.AgentInstruction = "The Workflow is stopped. If the user explicitly asks to continue, call workflow.session.resume on this run. Inspect or claim any returned execution_id with workflow.step.claim instead of beginning a duplicate; otherwise read workflow.state again. Without a new user request, END this turn."
-	} else if continuation == "completed" || continuation == "failed" {
-		state.AgentInstruction = "END this turn unless the user explicitly requested recovery. For a requested change, use an exact projection.rewindable target with workflow.step.begin; for a requested retry, use an exact projection.retryable target and retry_origin=user. Core applies the same rules as the internal controller. Do not create a replacement Workflow."
-	} else {
-		if continuation, _ := state.Control["continuation"].(string); continuation == "awaiting_user" {
-			state.AgentInstruction = "Human review is required. Tell the user to review in the Workflow panel, then END this turn. Do not approve the review yourself, begin another step, or poll while waiting. Resume only on a new notification or explicit user input, and read workflow.state first."
-		} else if continuation == "awaiting_executor" || continuation == "draining" || continuation == "binding_required" {
-			state.AgentInstruction = "END this turn. Do not continue Workflow execution or poll while waiting. Resume only on a new notification or explicit user input, and read workflow.state first."
-		}
+	state.AgentInstruction = stateInstruction(state)
+	if base := strings.TrimRight(connectorconfig.Value("LAZYMIND_WEB_URL"), "/"); base != "" {
+		state.WebURL = base + "/workflow-runs/" + url.PathEscape(sessionID)
 	}
+
 	return state, nil
 }
 
@@ -482,13 +554,8 @@ func (c *Client) Start(ctx context.Context, input StartInput) (StartResult, erro
 	if err != nil {
 		return StartResult{}, err
 	}
-	if (c.HostProvider == "codex" || c.HostProvider == "workbuddy") && c.RequireHostBinding {
-		if !codexThreadPattern.MatchString(input.DriverSessionID) {
-			return StartResult{}, errors.New("Native driver session UUID is missing; use verified host identity, never the Workflow session_id")
-		}
-		if c.BindController == nil {
-			return StartResult{}, errors.New("Workflow host pairing is not configured")
-		}
+	if err := c.validateStartDriver(input.DriverSessionID); err != nil {
+		return StartResult{}, err
 	}
 	if input.IdempotencyKey == "" {
 		var err error
@@ -521,6 +588,7 @@ func (c *Client) Start(ctx context.Context, input StartInput) (StartResult, erro
 		"idempotency_key": input.IdempotencyKey, "workflow_id": input.WorkflowID,
 		"input_bindings": input.InputBindings, "origin_host": "external-agent", "origin_ref": "mcp",
 		"controller_host": "external-agent", "request_context": input.RequestContext,
+		"adaptive_enabled": input.AdaptiveEnabled, "workflow_mode": input.WorkflowMode,
 	}
 	if input.RevisionID != "" {
 		request["revision_id"] = input.RevisionID
@@ -528,22 +596,7 @@ func (c *Client) Start(ctx context.Context, input StartInput) (StartResult, erro
 	if len(input.ClarificationValues) > 0 {
 		request["clarification_values"] = input.ClarificationValues
 	}
-	origin := c.origin
-	if c.HostProvider == "workbuddy" && c.RequireHostBinding {
-		origin.ExternalRef = "workbuddy:" + input.DriverSessionID
-		origin.ConversationID = ""
-	}
-	if invocation, ok := coreapi.InvocationFromContext(ctx); ok && !(c.HostProvider == "workbuddy" && c.RequireHostBinding) {
-		if strings.TrimSpace(origin.ExternalRef) == "" {
-			origin.ExternalRef = strings.TrimSpace(invocation.ExternalRef)
-		}
-		if strings.TrimSpace(origin.ConversationID) == "" {
-			origin.ConversationID = strings.TrimSpace(invocation.ConversationID)
-		}
-	}
-	if origin.ExternalRef == "" && c.HostProvider == "codex" && c.RequireHostBinding {
-		origin.ExternalRef = "codex:" + input.DriverSessionID
-	}
+	origin := c.startOrigin(ctx, input.DriverSessionID)
 	if origin.ExternalRef != "" {
 		request["origin_ref"] = origin.ExternalRef
 	}
@@ -576,7 +629,7 @@ func (c *Client) Start(ctx context.Context, input StartInput) (StartResult, erro
 			WorkflowID: input.WorkflowID, RevisionID: revisionID,
 			Questions: prepared.Questions, ClarificationValues: prepared.ClarificationValues,
 			MissingClarificationFields: prepared.MissingClarificationFields, MissingInputs: prepared.MissingInputs,
-			AgentInstruction: "No Workflow session has been created. Ask the returned questions using their exact field IDs. Merge the returned clarification_values with the user's answers and submit them as clarification_values to workflow.start, preserving request_context and revision_id. Resolve missing_inputs with actual imported sources via inputs or input_bindings. Use a new idempotency_key when answers or inputs change; preserve the key only for unchanged-payload retries. Do not call workflow.step.begin or open a Workflow panel before a session_id is returned.",
+			AgentInstruction: "No Workflow session has been created. Ask the returned questions using their exact field IDs. When a question has recommended_choice, present that choice first and mark it as recommended. Wait for the user's selection and submit the original choice without the recommendation suffix. Merge the returned clarification_values with the user's answers and submit them as clarification_values to workflow.start, preserving request_context and revision_id. Resolve missing_inputs with actual imported sources via inputs or input_bindings. Use a new idempotency_key when answers or inputs change; preserve the key only for unchanged-payload retries. Do not call workflow.step.begin or open a Workflow panel before a session_id is returned.",
 		}, nil
 	case "", "ready":
 		// Older Core versions returned only preparation_id. Keep that contract
@@ -593,23 +646,49 @@ func (c *Client) Start(ctx context.Context, input StartInput) (StartResult, erro
 		map[string]any{"session_id": input.SessionID}, &consumed); err != nil {
 		return StartResult{}, err
 	}
-	if (c.HostProvider == "codex" || c.HostProvider == "workbuddy") && c.RequireHostBinding {
-		if err := c.BindController(ctx, consumed.SessionID, input.DriverSessionID); err != nil {
-			return StartResult{}, fmt.Errorf("workflow %s was created but controller binding failed: %w; retry workflow.start with idempotency_key=%s and session_id=%s", consumed.SessionID, err, input.IdempotencyKey, consumed.SessionID)
-		}
-	}
-	state, err := c.State(ctx, consumed.SessionID)
-	if err != nil {
-		return StartResult{}, err
+	if strings.TrimSpace(consumed.SessionID) == "" {
+		return StartResult{}, errors.New("Workflow preparation did not return a created session ID")
 	}
 	workflowID := strings.TrimSpace(consumed.WorkflowID)
 	if workflowID == "" {
 		workflowID = input.WorkflowID
 	}
-	return StartResult{
+	result := StartResult{
 		Status: "started", PreparationID: prepared.PreparationID, SessionID: consumed.SessionID, WorkflowID: workflowID,
-		RevisionID: strings.TrimSpace(consumed.RevisionID), State: &state,
-	}, nil
+		RevisionID: strings.TrimSpace(consumed.RevisionID),
+	}
+	if c.RequireHostBinding {
+		result.IdempotencyKey = input.IdempotencyKey
+		result.BindingStatus = "pending"
+		result.AgentInstruction = "The Workflow session was created. Reuse its session_id and idempotency_key with the same workflow.start arguments if binding needs a retry."
+	}
+	return c.finishStart(ctx, result, input.DriverSessionID)
+}
+
+func (c *Client) finishStart(ctx context.Context, result StartResult, driverID string) (StartResult, error) {
+	if c.RequireHostBinding && (c.HostProvider == "codex" || c.HostProvider == "workbuddy") {
+		if err := c.BindController(ctx, result.SessionID, driverID); err != nil {
+			// The successful consume receipt is the retry identity even when
+			// the separate host binding request failed.
+			return result, nil
+		}
+	}
+	state, err := c.State(ctx, result.SessionID)
+	if err != nil {
+		if c.RequireHostBinding {
+			return result, nil
+		}
+		return StartResult{}, err
+	}
+	result.State = &state
+	if c.RequireHostBinding {
+		binding, _ := state.Control["binding"].(map[string]any)
+		if binding["bound"] == true && binding["driver_session_id"] == driverID {
+			result.BindingStatus = "confirmed"
+			result.AgentInstruction = ""
+		}
+	}
+	return result, nil
 }
 
 func (c *Client) Begin(ctx context.Context, input BeginInput) (BeginResult, error) {
@@ -638,16 +717,17 @@ func (c *Client) Begin(ctx context.Context, input BeginInput) (BeginResult, erro
 		if err := c.api.DoJSON(ctx, http.MethodPost, "/workflow-sessions/"+url.PathEscape(input.SessionID)+"/executions:begin", map[string]any{
 			"command_id": input.CommandID, "step_id": input.StepID, "expected_state_version": state.StateVersion,
 			"objective": input.Objective, "runtime_instruction": input.RuntimeInstruction, "retry_origin": input.RetryOrigin,
+			"user_input": input.UserInput,
 		}, &grant); err != nil {
 			return BeginResult{}, err
 		}
-		return c.Claim(ctx, ResumeInput{SessionID: input.SessionID, ExecutionID: grant.Receipt.ExecutionID})
+		return c.begin(ctx, input.SessionID, grant.Receipt.ExecutionID, false, input.CommandID)
 	}
 	command := map[string]any{
 		"contract_version": contractVersion, "command_id": input.CommandID,
 		"tool": "advance_step_and_hand_off", "session_id": input.SessionID,
 		"expected_state_version": state.StateVersion, "retry_origin": input.RetryOrigin,
-		"steps": []map[string]any{{"step_id": input.StepID, "objective": input.Objective, "runtime_instruction": input.RuntimeInstruction}},
+		"steps": []map[string]any{{"step_id": input.StepID, "objective": input.Objective, "user_input": input.UserInput, "runtime_instruction": input.RuntimeInstruction}},
 	}
 	var advanced struct {
 		TaskID string `json:"task_id"`
@@ -669,19 +749,19 @@ func (c *Client) Begin(ctx context.Context, input BeginInput) (BeginResult, erro
 	if executionID == "" {
 		return BeginResult{}, errors.New("LazyMind accepted the step but returned no execution_id")
 	}
-	return c.begin(ctx, input.SessionID, executionID, false)
+	return c.begin(ctx, input.SessionID, executionID, false, input.CommandID)
 }
 
 // Claim acquires a previously created recovery grant without advancing the graph again.
 func (c *Client) Claim(ctx context.Context, input ResumeInput) (BeginResult, error) {
-	return c.begin(ctx, input.SessionID, input.ExecutionID, false)
+	return c.begin(ctx, input.SessionID, input.ExecutionID, false, "")
 }
 
 func (c *Client) Resume(ctx context.Context, input ResumeInput) (BeginResult, error) {
-	return c.begin(ctx, input.SessionID, input.ExecutionID, true)
+	return c.begin(ctx, input.SessionID, input.ExecutionID, true, "")
 }
 
-func (c *Client) begin(ctx context.Context, sessionID, executionID string, resume bool) (BeginResult, error) {
+func (c *Client) begin(ctx context.Context, sessionID, executionID string, resume bool, claimID string) (BeginResult, error) {
 	if strings.TrimSpace(sessionID) == "" || strings.TrimSpace(executionID) == "" {
 		return BeginResult{}, errors.New("session_id and execution_id are required")
 	}
@@ -694,12 +774,19 @@ func (c *Client) begin(ctx context.Context, sessionID, executionID string, resum
 	if resume {
 		action = ":resume"
 	}
+	payload := map[string]any{}
+	if claimID != "" {
+		payload["claim_id"] = claimID
+	}
 	var execution Execution
 	if err := c.api.DoJSON(ctx, http.MethodPost, "/workflow-sessions/"+url.PathEscape(sessionID)+
-		"/hosted-attempts/"+url.PathEscape(executionID)+action, map[string]any{}, &execution); err != nil {
+		"/hosted-attempts/"+url.PathEscape(executionID)+action, payload, &execution); err != nil {
 		return BeginResult{}, err
 	}
 	state, err := c.State(ctx, sessionID)
+	if err == nil {
+		c.trackStepLease(sessionID, execution)
+	}
 	return BeginResult{Execution: execution, State: state}, err
 }
 
@@ -712,20 +799,36 @@ func (c *Client) Complete(ctx context.Context, input CompleteInput) (CompleteRes
 		"executor_ref": input.ExecutorRef, "execution_handle": input.ExecutionHandle,
 	}
 	var result CompleteResult
-	err := c.api.DoJSON(ctx, http.MethodPost, "/workflow-sessions/"+url.PathEscape(input.SessionID)+
-		"/hosted-attempts/"+url.PathEscape(input.ExecutionID)+":complete", payload, &result)
+	var headers http.Header
+	var evidenceError string
+	if c.CollectHostEvidence != nil && input.Outcome == "succeeded" {
+		evidence, collectedHeaders, err := c.CollectHostEvidence(ctx, input)
+		if err != nil {
+			evidenceError = "Native execution evidence could not be verified; independent acceptance must keep unproven execution requirements unknown. Check the paired host and use a fresh worker with the exact step contract."
+		} else {
+			payload["host_evidence"], headers = evidence, collectedHeaders
+		}
+	}
+	err := c.api.DoJSONHeaders(ctx, http.MethodPost, "/workflow-sessions/"+url.PathEscape(input.SessionID)+
+		"/hosted-attempts/"+url.PathEscape(input.ExecutionID)+":complete", payload, &result, headers)
 	if err != nil {
 		return CompleteResult{}, err
 	}
+	c.stopStepLease(input.SessionID, input.ExecutionID, input.ExecutionHandle)
+	result.EvidenceUnavailable = evidenceError
 	result.State, err = c.State(ctx, input.SessionID)
-	if err != nil && result.Control != nil {
+	if err != nil && result.Receipt != nil {
 		// The terminal transaction succeeded. A read outage must not turn it into a failed tool.
 		result.StateUnavailable = true
-		result.State = Projection{SessionID: input.SessionID, Control: result.Control}
+		result.StateError = err.Error()
+		result.Control = nil
+		result.State = Projection{SessionID: input.SessionID}
+		result.State.AgentInstruction = "Completion was accepted. Read workflow.state to refresh the projection before further execution."
 		return result, nil
 	}
 	if result.State.Control != nil {
 		result.Control = result.State.Control
+		result.StateUnavailable, result.StateError = false, ""
 	}
 	return result, err
 }
@@ -779,7 +882,7 @@ type PublishInput struct {
 	SessionID       string `json:"session_id" jsonschema:"required,Workflow session identifier"`
 	ExecutionID     string `json:"execution_id" jsonschema:"required,Execution identifier"`
 	ExecutionHandle string `json:"execution_handle" jsonschema:"required,Unchanged execution handle from begin claim or resume"`
-	Output          Output `json:"output" jsonschema:"required,One artifact to publish immediately; use a stable positive seq per slot across calls"`
+	Output          Output `json:"output" jsonschema:"required,One artifact to publish in the step contract's required order; use a stable positive seq per slot across calls"`
 }
 
 func (c *Client) Publish(ctx context.Context, input PublishInput, artifact map[string]any) (map[string]any, error) {
@@ -790,4 +893,47 @@ func (c *Client) Publish(ctx context.Context, input PublishInput, artifact map[s
 	var result map[string]any
 	err := c.api.DoJSON(ctx, http.MethodPost, "/workflow-sessions/"+url.PathEscape(input.SessionID)+"/hosted-attempts/"+url.PathEscape(input.ExecutionID)+"/artifacts", payload, &result)
 	return result, err
+}
+
+func (c *Client) validateStartDriver(driverID string) error {
+	synchronousBinding := c.RequireHostBinding && (c.HostProvider == "codex" || c.HostProvider == "workbuddy")
+	dshBinding := c.RequireHostBinding && c.HostProvider == "deepseek-harness"
+	if dshBinding && !dshSessionPattern.MatchString(driverID) {
+		return errors.New("DeepSeek Harness must provide the issuing native session ID")
+	}
+	if synchronousBinding {
+		if !codexThreadPattern.MatchString(driverID) {
+			return errors.New("Native driver session UUID is missing; use verified host identity, never the Workflow session_id")
+		}
+		if c.BindController == nil {
+			return errors.New("Workflow host pairing is not configured")
+		}
+	}
+	return nil
+}
+
+func (c *Client) startOrigin(ctx context.Context, driverID string) StartOrigin {
+	dshBinding := c.RequireHostBinding && c.HostProvider == "deepseek-harness"
+	origin := c.origin
+	useNativeOrigin := dshBinding || c.HostProvider == "workbuddy" && c.RequireHostBinding
+	if useNativeOrigin {
+		origin.ExternalRef = c.HostProvider + ":" + driverID
+		origin.ConversationID = ""
+	}
+	if invocation, ok := coreapi.InvocationFromContext(ctx); ok {
+		if !useNativeOrigin && strings.TrimSpace(origin.ExternalRef) == "" {
+			origin.ExternalRef = strings.TrimSpace(invocation.ExternalRef)
+		}
+		// DSH keeps its native origin and the Core conversation from the verified invocation.
+		if (dshBinding || !useNativeOrigin) && strings.TrimSpace(origin.ConversationID) == "" {
+			origin.ConversationID = strings.TrimSpace(invocation.ConversationID)
+		}
+	}
+	if origin.ExternalRef == "" && c.HostProvider == "codex" && c.RequireHostBinding {
+		origin.ExternalRef = "codex:" + driverID
+	}
+	if origin.ExternalRef == "" {
+		origin.ExternalRef = "mcp"
+	}
+	return origin
 }

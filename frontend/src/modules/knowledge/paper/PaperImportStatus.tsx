@@ -3,6 +3,7 @@ import { Badge, Button, Empty, Popover, Tabs, Tooltip } from 'antd';
 import { BellOutlined, CloseOutlined, DownOutlined, RightOutlined } from '@ant-design/icons';
 import { getAcademicImportBatch, listAcademicImportBatches, type ImportBatchDetail, type ImportBatchPage, type ImportOperation, type ImportOperationItem, type ImportOperationFilter } from '../api/academicReferences';
 import { usePaperNotifications, type PaperNotification } from './usePaperNotifications';
+import { groupPdfImports } from './groupPdfImports';
 import { paperSourceProviderLabels, paperSourceVersionLabels } from './model';
 
 function conciseError(error = '', provider?: string) {
@@ -15,7 +16,7 @@ function conciseError(error = '', provider?: string) {
   if (/deadline exceeded|timed?\s*out|timeout/i.test(error)) return `${source}请求超时，请稍后重试`;
   return error.length > 140 ? `${error.slice(0, 140)}…` : error || '操作未完成，请查看详情';
 }
-const operationNames: Record<string, string> = { paper_expansion: '扩展导入', paper_link: '链接导入', pdf_upload: '上传 PDF', bibliography: '题录导入', zotero: 'Zotero 导入', library_backup: '备份恢复', single_reference: '参考文献导入', paper_references: '参考文献导入', collection_references: '参考文献导入', conversation_sources: '对话来源导入' };
+const operationNames: Record<string, string> = { paper_expansion: '扩展导入', paper_link: '链接导入', pdf_upload: '上传 PDF', bibliography: '题录导入', zotero: 'Zotero 导入', library_backup: '备份恢复', library_migration: '本地文献迁移', single_reference: '参考文献导入', paper_references: '参考文献导入', collection_references: '参考文献导入', conversation_sources: '对话来源导入' };
 const statusNames: Record<string, string> = { running: '处理中', failed: '失败', partial_failed: '部分失败', skipped: '已存在', metadata_only: '题录已保存', canceled: '已取消', succeeded: '已完成', removed: '已移出论文库', awaiting_association: '待关联' };
 const itemNames: Record<string, string> = { importing: '导入中', processing: '处理中', ready: '已入库', metadata_only: '题录已保存', skipped: '已存在', failed: '导入失败', processing_failed: '处理失败', canceled: '已取消', deleted: '文档已删除', removed: '已移出论文库', awaiting_association: 'PDF 已上传，待关联' };
 const enrichmentStages: Record<string, string> = { metadata: '补全元信息', pdf_lookup: '查找 PDF', acquire: '准备下载', download: '下载 PDF' };
@@ -57,6 +58,8 @@ export default function PaperImportStatus({ datasetId, page, currentPage, canWri
   const retryKeys = useRef(new Map<string, string>());
   const [expanded, setExpanded] = useState<string>();
   const [detail, setDetail] = useState<ImportBatchDetail>();
+  const detailRef = useRef(detail);
+  detailRef.current = detail;
   const [loading, setLoading] = useState(false);
   const [retrying, setRetrying] = useState<string>();
   const [acting, setActing] = useState<string>();
@@ -72,6 +75,12 @@ export default function PaperImportStatus({ datasetId, page, currentPage, canWri
   extraPagesRef.current = extraPages;
   const refreshRef = useRef<() => Promise<void>>(async () => {});
   const { notifications: requestErrors, notify, resolve } = usePaperNotifications(datasetId);
+  const loadDetail = async (operation: ImportOperation): Promise<ImportBatchDetail> => {
+    if (!operation.member_operations?.length) return getAcademicImportBatch(operation.id);
+    const parts = await Promise.all(operation.member_operations.map(item => getAcademicImportBatch(item.id)));
+    return { ...parts[0], operation: groupPdfImports(parts.map(part => part.operation))[0],
+      items: parts.flatMap(part => part.items), next_cursor: '' };
+  };
   useEffect(() => {
     const current = ++generation.current;
     return () => { if (generation.current === current) generation.current++; };
@@ -97,7 +106,9 @@ export default function PaperImportStatus({ datasetId, page, currentPage, canWri
       }
       if (!id || canceled || expandedRef.current !== id) return;
       try {
-        const refreshed = await Promise.all([getAcademicImportBatch(id), ...detailCursors.current.map(cursor => getAcademicImportBatch(id, cursor))]);
+        const refreshed = detailRef.current?.operation.member_operations?.length
+          ? [await loadDetail(detailRef.current.operation)]
+          : await Promise.all([getAcademicImportBatch(id), ...detailCursors.current.map(cursor => getAcademicImportBatch(id, cursor))]);
         if (!canceled && expandedRef.current === id) {
           setDetail({ ...refreshed[0], items: [...new Map(refreshed.flatMap(part => part.items).map(item => [item.item_id, item])).values()], next_cursor: refreshed[refreshed.length - 1].next_cursor });
           setSubmitted(ids => ids.filter(item => item !== id));
@@ -134,8 +145,8 @@ export default function PaperImportStatus({ datasetId, page, currentPage, canWri
   }, [open, currentPage, extraPages, notify, resolve, onRefresh]);
   const operationMap = new Map([...page.items, ...extraPages.filter(item => item.filter === 'all').flatMap(item => item.data.items)].map(item => [item.id, item]));
   for (const item of page.items) operationMap.set(item.id, item);
-  const operations = [...operationMap.values()];
-  const currentOperations = [...new Map([...retained, ...extraPages.filter(item => item.filter === 'current').flatMap(item => item.data.items), ...currentPage.items].map(item => [item.id, item])).values()];
+  const operations = groupPdfImports([...operationMap.values()]);
+  const currentOperations = groupPdfImports([...new Map([...retained, ...extraPages.filter(item => item.filter === 'current').flatMap(item => item.data.items), ...currentPage.items].map(item => [item.id, item])).values()]);
   const notices = [...new Map([...notifications, ...requestErrors, ...(syncError ? [{ id: 'imports-sync', title: '导入记录同步失败', message: syncError, action: onRefresh ? { label: '重新同步', onClick: onRefresh, disabled: refreshing } : undefined }] : [])].map(item => [item.id, item])).values()];
   const pendingBatches = new Set(currentOperations.filter(item => item.summary.needs_action > 0).map(item => item.id));
   const visibleBatches = new Set(currentOperations.map(item => item.id));
@@ -149,7 +160,7 @@ export default function PaperImportStatus({ datasetId, page, currentPage, canWri
   const toggle = (id: string) => {
     if (expanded === id) { setExpanded(undefined); return; }
     setExpanded(id); expandedRef.current = id; detailCursors.current = []; setDetail(undefined);
-    void run(async () => { const result = await getAcademicImportBatch(id); if (expandedRef.current === id) setDetail(result); }, `detail:${id}`, '导入详情加载失败', id);
+    void run(async () => { const operation = [...operations, ...currentOperations].find(item => item.id === id); if (!operation) return; const result = await loadDetail(operation); if (expandedRef.current === id) setDetail(result); }, `detail:${id}`, '导入详情加载失败', id);
   };
   const retry = async (id: string) => {
     if (retrying || busy.current) return;
@@ -158,14 +169,18 @@ export default function PaperImportStatus({ datasetId, page, currentPage, canWri
     try {
       const key = retryKeys.current.get(id) || crypto.randomUUID();
       retryKeys.current.set(id, key);
-      await onRetry(id, key);
+      const operation = [...operations, ...currentOperations].find(item => item.id === id);
+      const members = operation?.member_operations?.filter(item => item.summary.retryable > 0) || [];
+      if (members.length) await Promise.all(members.map(item => onRetry(item.id, `${key}:${item.id}`)));
+      else await onRetry(id, key);
       if (generation.current !== current) return;
       retryKeys.current.delete(id);
       setSubmitted(ids => [...ids.filter(item => item !== id), id]);
       resolve(`retry:${id}`);
       await run(async () => {
-        const result = await getAcademicImportBatch(id);
-        tracked.current.set(id, result.operation); setRetained([...tracked.current.values()]);
+        const result = await loadDetail(operation || detail?.operation || { id } as ImportOperation);
+        for (const item of result.operation.member_operations || [result.operation]) tracked.current.set(item.id, item);
+        setRetained([...tracked.current.values()]);
         setSubmitted(ids => ids.filter(item => item !== id));
         if (expandedRef.current === id) setDetail(result);
       }, `detail:${id}`, '导入详情加载失败', id);
@@ -189,8 +204,10 @@ export default function PaperImportStatus({ datasetId, page, currentPage, canWri
   </article>;
   const renderPaper = (item: ImportOperationItem) => {
     const message = item.current_state === 'processing_failed' ? item.current_document?.processing_error || item.error_message : item.error_message;
-    const errorSummary = item.current_state === 'processing_failed' ? 'PDF 已保存，正文处理失败' : conciseError(message, item.source_provider);
-    const errorDetail = item.error_detail || (message !== errorSummary ? message : '');
+    const enrichmentFailed = item.current_state === 'failed' && item.result_kind === 'enrichment' && !!item.library_paper_id && !item.current_document;
+    const errorSummary = enrichmentFailed ? '题录已保存，附件补全失败' : item.current_state === 'processing_failed' ? 'PDF 已保存，正文处理失败' : conciseError(message, item.source_provider);
+    const rawErrorDetail = item.error_detail || (message !== errorSummary ? message : '') || '';
+    const errorDetail = enrichmentFailed ? rawErrorDetail.replace(/[，,]?论文尚未入库/g, '') : rawErrorDetail;
     const failed = ['failed', 'processing_failed'].includes(item.current_state);
     const content = <Tooltip title={item.title}><span className="paper-library-import-paper-title">{item.title}</span></Tooltip>;
     return <li key={item.item_id} className={`paper-library-import-paper${item.resolved_later ? ' is-resolved' : ''}`}>
@@ -200,13 +217,13 @@ export default function PaperImportStatus({ datasetId, page, currentPage, canWri
           ? <button type="button" className="paper-library-import-title-link" onClick={() => { onOpenChange(false); onOpenPaper(item.library_paper_id!); }}>{content}</button>
           : content}
       <div className="paper-library-import-paper-meta"><span>{[paperSourceProviderLabels[item.source_provider || ''] || item.source_provider, paperSourceVersionLabels[item.source_version || ''] || item.source_version].filter(Boolean).join(' · ')}</span>
-        <Badge className="paper-library-import-status" status={failed && !item.resolved_later ? 'error' : ['importing', 'processing'].includes(item.current_state) ? 'processing' : ['ready', 'metadata_only'].includes(item.current_state) ? 'success' : 'default'} text={`${item.result_kind === 'enrichment' && item.current_state === 'importing' ? `文献信息已保存 · ${enrichmentStages[item.stage] || '后台补全中'}` : itemNames[item.current_state] || item.current_state}${failed && item.resolved_later ? '（已解决）' : ''}`} />
+        <Badge className="paper-library-import-status" status={failed && !item.resolved_later ? 'error' : ['importing', 'processing'].includes(item.current_state) ? 'processing' : ['ready', 'metadata_only'].includes(item.current_state) ? 'success' : 'default'} text={`${enrichmentFailed ? '题录已保存 · 附件补全失败' : item.result_kind === 'enrichment' && item.current_state === 'importing' ? `文献信息已保存 · ${enrichmentStages[item.stage] || '后台补全中'}` : itemNames[item.current_state] || item.current_state}${failed && item.resolved_later ? '（已解决）' : ''}`} />
       </div>
       {item.current_state === 'awaiting_association' && canWrite && onResumeAssociation && <Button size="small" type="link" onClick={() => { onOpenChange(false); onResumeAssociation(item); }}>继续关联</Button>}
       {item.current_state !== 'removed' && (item.resolved_later ? <p className="paper-library-import-note">已通过后续操作入库</p>
         : item.status === 'skipped' ? <p className="paper-library-import-note">{item.current_document ? '本次跳过，复用已有 PDF' : '本次跳过，题录已存在'}</p>
           : item.current_state === 'processing' ? <p className="paper-library-import-note">PDF 已保存 · 正文处理中</p> : null)}
-      {failed && message && <div className="paper-library-import-error"><p>{errorSummary}</p><p className="paper-library-import-note">{item.error_recovery || (item.current_state === 'processing_failed' ? '可重试正文处理，无需重新上传 PDF。' : '')}</p>
+      {failed && message && <div className="paper-library-import-error"><p>{errorSummary}</p><p className="paper-library-import-note">{enrichmentFailed ? '可重试补全或手动添加 PDF，无需重新导入题录。' : item.error_recovery || (item.current_state === 'processing_failed' ? '可重试正文处理，无需重新上传 PDF。' : '')}</p>
         {(errorDetail || item.error_code) && <details><summary>技术详情</summary>{errorDetail && <p>{errorDetail}</p>}<p>{[item.error_code && `错误码：${item.error_code}`, item.document_id && `文档编号：${item.document_id}`, `导入项：${item.item_id}`].filter(Boolean).join(' · ')}</p></details>}
       </div>}
     </li>;
@@ -272,7 +289,7 @@ export default function PaperImportStatus({ datasetId, page, currentPage, canWri
     </section>}>
     <Button type="text" className={`paper-library-tool paper-library-notification ${open ? 'is-active' : ''}`} aria-label={`通知：${summary}`} aria-haspopup="dialog" aria-expanded={open} aria-controls={open ? panelId : undefined} title={`通知：${summary}`}
       onKeyDown={(event: KeyboardEvent<HTMLButtonElement>) => { if (event.key === 'Escape') onOpenChange(false); }}>
-      <Badge count={pendingCount} dot={!pendingCount && page.notification.active > 0} color={pendingCount ? undefined : '#2858b8'} offset={[3, -2]}><BellOutlined /></Badge>
+      <Badge count={pendingCount} dot={!pendingCount && page.notification.active > 0} color={pendingCount ? undefined : '#2858b8'} offset={[2, 3]}><BellOutlined /></Badge>
     </Button>
   </Popover>;
 }

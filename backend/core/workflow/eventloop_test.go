@@ -15,6 +15,7 @@ import (
 	"gorm.io/gorm"
 	"lazymind/core/common/orm"
 	"lazymind/core/localworkspace"
+	"lazymind/core/state"
 	"lazymind/core/subagent"
 	"lazymind/core/workflow/displaystate"
 	"lazymind/core/workflow/graphengine"
@@ -241,6 +242,75 @@ func seedEventLoopRevision(t *testing.T, db *orm.DB, revisionID string) (string,
 // ──────────────────────────────────────────────
 // OnSubAgentDone — status routing
 // ──────────────────────────────────────────────
+
+func TestWorkflowTerminalPreservesActiveChatRuns(t *testing.T) {
+	for _, outcome := range []string{"succeeded", "failed", "legacy_end"} {
+		t.Run(outcome, func(t *testing.T) {
+			db := newTestDB(t)
+			cache, err := state.NewSQLiteStore(filepath.Join(t.TempDir(), "state.db"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = cache.Close() })
+			ctx := t.Context()
+			key := "rag/chat/status:terminal-chat"
+			entries := map[string]any{
+				"parent-reply":     `{"status":"generating","run_id":"parent-run"}`,
+				"concurrent-reply": `{"status":"generating","run_id":"concurrent-run"}`,
+				"finished-reply":   `{"status":"completed","run_id":"finished-run"}`,
+			}
+			if err := cache.HSet(ctx, key, entries, time.Hour); err != nil {
+				t.Fatal(err)
+			}
+			input := CreateSessionInput{SessionID: "terminal-session", ConversationID: "terminal-chat", WorkflowID: "test-workflow"}
+			if outcome != "legacy_end" {
+				hash, schema := seedEventLoopRevision(t, db, "terminal-revision")
+				graph := graphengine.CompiledStateGraph{
+					SchemaVersion: schema, GraphHash: hash, StartRoute: "work",
+					Nodes:        map[string]graphengine.CompiledNode{"work": {ID: "work"}},
+					ControlEdges: []graphengine.CompiledEdge{{From: "__start__", To: "work"}, {From: "work", To: "__end__"}},
+				}
+				if err := db.Model(&orm.WorkflowRevision{}).Where("id = ?", "terminal-revision").Update("compiled_graph", graph.JSON()).Error; err != nil {
+					t.Fatal(err)
+				}
+				input.WorkflowRevisionID, input.GraphHash, input.GraphSchemaVersion = "terminal-revision", hash, schema
+			}
+			if _, err := CreateSession(ctx, db.DB, input); err != nil {
+				t.Fatal(err)
+			}
+			if outcome == "legacy_end" {
+				_, _, completed, err := HandleWorkflowStepCreated(ctx, db.DB, cache, "terminal-chat", "parent-reply", "owner", "", "", "",
+					WorkflowStepParams{SessionID: "terminal-session", StepID: "__end__"}, nil, nil, nil, nil)
+				if err != nil || !completed {
+					t.Fatalf("legacy completion: completed=%v err=%v", completed, err)
+				}
+			} else {
+				if _, err := CreateSessionStep(ctx, db.DB, "terminal-session", "work", "terminal-task", 1); err != nil {
+					t.Fatal(err)
+				}
+				OnSubAgentDone(ctx, db.DB, cache, "terminal-task", outcome, "step ended", func(string, map[string]any) {},
+					&WorkflowChatContext{SessionID: "terminal-session", StepID: "work", ConvID: "terminal-chat", WorkflowMode: "dynamic"})
+			}
+			session, err := GetSession(ctx, db.DB, "terminal-session")
+			want := SessionStatusCompleted
+			if outcome == "failed" {
+				want = SessionStatusFailed
+			}
+			if err != nil || session.Status != want {
+				t.Fatalf("workflow did not settle: session=%+v err=%v", session, err)
+			}
+			actual, err := cache.HGetAll(ctx, key)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for historyID, expected := range entries {
+				if actual[historyID] != expected {
+					t.Errorf("workflow %s changed Chat run %s: got %q, want %q", outcome, historyID, actual[historyID], expected)
+				}
+			}
+		})
+	}
+}
 
 func TestOnSubAgentDonePublishesCompletedStateForDomainProjection(t *testing.T) {
 	db := newTestDB(t)
@@ -1001,5 +1071,63 @@ func TestStoppedStepKeepsItsFirstStopTimeOnRepeatedEvents(t *testing.T) {
 	}
 	if got.Status != StepStatusInterrupted || !got.UpdatedAt.Equal(before.UpdatedAt) {
 		t.Fatalf("stop changed after repeated events: %s %s", got.Status, got.UpdatedAt)
+	}
+}
+
+func TestOnSubAgentDoneAutomaticExplicitHandoffWaitsForUser(t *testing.T) {
+	db := newTestDB(t)
+	if err := db.AutoMigrate(&orm.Conversation{}); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Create(&orm.Conversation{ID: "boundary-conv", BaseModel: orm.BaseModel{CreateUserID: "user"}}).Error; err != nil {
+		t.Fatal(err)
+	}
+	hash, schema := seedEventLoopRevision(t, db, "user-boundary-revision")
+	if _, err := CreateSession(t.Context(), db.DB, CreateSessionInput{
+		SessionID: "user-boundary", ConversationID: "boundary-conv", WorkflowID: "image-workflow", WorkflowMode: "auto",
+		WorkflowRevisionID: "user-boundary-revision", GraphHash: hash, GraphSchemaVersion: schema,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Model(&orm.WorkflowSession{}).Where("id = ?", "user-boundary").Update("controller_host", "lazymind").Error; err != nil {
+		t.Fatal(err)
+	}
+	handoff := true
+	_, taskID, _, err := launchWorkflowAttempt(t.Context(), db.DB, nil, "boundary-conv", "", "user", "boundary-task", "analysis", "analysis", WorkflowStepParams{
+		WorkflowID: "image-workflow", SessionID: "user-boundary", StepID: "analyze_subject", RevisionID: "user-boundary-revision", HandOff: &handoff, WorkflowMode: "auto",
+	}, nil, nil, nil, nil, false, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var task orm.SubAgentTask
+	if err := db.Where("id = ?", taskID).First(&task).Error; err != nil {
+		t.Fatal(err)
+	}
+	var params struct {
+		WaitForUser bool `json:"wait_for_user"`
+	}
+	if err := json.Unmarshal(task.Params, &params); err != nil || !params.WaitForUser {
+		t.Fatalf("dispatch lost user boundary: %s err=%v", task.Params, err)
+	}
+	var waitReason string
+	OnSubAgentDone(t.Context(), db.DB, nil, taskID, subagent.StatusSucceeded, "analysis done", func(kind string, payload map[string]any) {
+		if kind == "step_waiting" {
+			waitReason, _ = payload["reason"].(string)
+		}
+	}, &WorkflowChatContext{SessionID: "user-boundary", WorkflowID: "image-workflow", StepID: "analyze_subject", ConvID: "boundary-conv", WorkflowMode: "auto", HandOff: &handoff})
+	session, err := GetSession(t.Context(), db.DB, "user-boundary")
+	if err != nil {
+		t.Fatal(err)
+	}
+	view, err := displaystate.Read(db.DB, *session)
+	if err != nil || session.Status != SessionStatusWaiting || view.Reason != "next_step_required" || waitReason != "next_step_required" {
+		t.Fatalf("session=%s view=%+v reason=%s err=%v", session.Status, view, waitReason, err)
+	}
+	if err := failIdleSession(t.Context(), db.DB, session.ID); err != nil {
+		t.Fatal(err)
+	}
+	after, err := GetSession(t.Context(), db.DB, session.ID)
+	if err != nil || after.Status != SessionStatusWaiting {
+		t.Fatalf("user wait treated as idle failure: session=%+v err=%v", after, err)
 	}
 }

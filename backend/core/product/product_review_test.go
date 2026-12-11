@@ -2,11 +2,13 @@ package product
 
 import (
 	"encoding/json"
-	"github.com/glebarez/sqlite"
-	"gorm.io/gorm"
-	"lazymind/core/common/orm"
+	"os"
+	"path/filepath"
+	"reflect"
 	"testing"
 	"time"
+
+	"lazymind/core/common/orm"
 )
 
 func reviewWorkspace() map[string]any {
@@ -87,9 +89,10 @@ func TestProductFinishPersistsProposedDecisionAndIsIdempotent(t *testing.T) {
 		t.Fatal(err)
 	}
 	second, err := repo.RelayProductStage(t.Context(), "owner", "session", req)
-	if err != nil || string(first) != string(second) {
-		t.Fatalf("retry: %s %v", second, err)
+	if err != nil {
+		t.Fatal(err)
 	}
+	assertProductJSONEqual(t, first, second)
 	_, workspace, _, err := repo.productRelayState(t.Context(), "owner", "session")
 	if err != nil {
 		t.Fatal(err)
@@ -116,9 +119,10 @@ func TestProductDecisionExplicitApprovalChecksHashAndRestoresAfterRefresh(t *tes
 		t.Fatal(err)
 	}
 	second, err := repo.DecideProductDecision(t.Context(), "owner", "session", "D1", req)
-	if err != nil || string(first) != string(second) {
-		t.Fatalf("retry: %s %v", second, err)
+	if err != nil {
+		t.Fatal(err)
 	}
+	assertProductJSONEqual(t, first, second)
 	_, workspace, _, err := repo.productRelayState(t.Context(), "owner", "session")
 	if err != nil {
 		t.Fatal(err)
@@ -149,17 +153,26 @@ func TestProductLegacyAutoApprovalIsReopened(t *testing.T) {
 	}
 }
 
+func assertProductJSONEqual(t *testing.T, first, second json.RawMessage) {
+	t.Helper()
+	var firstValue, secondValue any
+	if err := json.Unmarshal(first, &firstValue); err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(second, &secondValue); err != nil {
+		t.Fatal(err)
+	}
+	// PostgreSQL JSONB can change key order and whitespace on replay.
+	if !reflect.DeepEqual(firstValue, secondValue) {
+		t.Fatalf("retry changed response: first=%s second=%s", first, second)
+	}
+}
+
 func testRepo(t *testing.T) *Repository {
 	t.Helper()
-	db, err := gorm.Open(sqlite.Open("file:"+t.Name()+"?mode=memory&cache=shared"), &gorm.Config{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	repo := New(db)
+	db := orm.MigrateTestDB(t, &orm.WorkflowAttemptInputBinding{}, &orm.WorkflowRouteDecision{}, &orm.WorkflowApprovalPreference{})
+	repo := New(db.DB)
 	if err := repo.AutoMigrate(); err != nil {
-		t.Fatal(err)
-	}
-	if err := db.AutoMigrate(&orm.WorkflowAttemptInputBinding{}, &orm.WorkflowRouteDecision{}); err != nil {
 		t.Fatal(err)
 	}
 	return repo
@@ -228,5 +241,41 @@ func TestRelayKeepsPinnedPackageWhenNewHeadExists(t *testing.T) {
 		if binding.MaterialID == "word_target" {
 			t.Fatal("host injected business default")
 		}
+	}
+}
+
+func TestProductProjectPreviewsPortableSampleArtifact(t *testing.T) {
+	repo := seedReviewProduct(t)
+	if err := repo.db.AutoMigrate(&orm.WorkflowSessionStep{}); err != nil {
+		t.Fatal(err)
+	}
+	root := t.TempDir()
+	t.Setenv("LAZYMIND_UPLOAD_ROOT", root)
+	relative := "workflow-artifacts/session/attempt/design.html"
+	physicalPath := filepath.Join(root, filepath.FromSlash(relative))
+	if err := os.MkdirAll(filepath.Dir(physicalPath), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	content := "<!doctype html><h1>Product sample</h1>"
+	if err := os.WriteFile(physicalPath, []byte(content), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	attempt := orm.WorkflowSessionStep{ID: "attempt", SessionID: "session", StepID: "design", Attempt: 1, TaskID: "task", Status: "succeeded"}
+	if err := repo.db.Create(&attempt).Error; err != nil {
+		t.Fatal(err)
+	}
+	raw, err := json.Marshal(map[string]string{"path": "/var/lib/lazymind/uploads/" + relative})
+	if err != nil {
+		t.Fatal(err)
+	}
+	row := orm.WorkflowSlotRevision{ID: "preview", SessionID: "session", SlotID: "design_document_html",
+		Slot: "design_document_html", StepID: "design", Attempt: 1, ProducerAttemptID: attempt.ID,
+		Revision: 1, Selected: true, ContentSnapshot: raw, Validity: "effective", ChangeSource: "host"}
+	if err := repo.db.Create(&row).Error; err != nil {
+		t.Fatal(err)
+	}
+	result, err := repo.ProductProjectArtifact(t.Context(), "owner", "session", "design", "html")
+	if err != nil || result["content"] != content || result["content_format"] != "html" {
+		t.Fatalf("preview = %#v, %v", result, err)
 	}
 }

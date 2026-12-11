@@ -1,3 +1,4 @@
+from mimetypes import guess_type
 from typing import Any, Dict, List, Literal, Optional
 
 from urllib.parse import quote
@@ -57,18 +58,18 @@ def _build_reranker() -> Optional[Reranker]:
     )
 
 
-def _ensure_kb_search_runtime(
-    *, include_images: bool = True,
-) -> tuple[List[Retriever], Optional[Reranker], Optional[Retriever]]:
+def _ensure_kb_search_runtime(*, include_images: bool = True) -> tuple[
+    List[Retriever], Optional[Reranker], Optional[Retriever],
+]:
     global _kb_retrievers, _kb_image_retriever
     if _kb_retrievers is None:
         _kb_retrievers = [Retriever(DOCUMENT, **cfg) for cfg in _KB_RETRIEVER_CONFIGS]
-    # Model availability belongs to the current request, not the first search.
     image_retriever = None
     if include_images and is_model_role_available(EMBED_IMAGE):
         if _kb_image_retriever is None:
             _kb_image_retriever = Retriever(DOCUMENT, **_KB_IMAGE_RETRIEVER_CONFIG)
         image_retriever = _kb_image_retriever
+    # Model availability belongs to the current request, not the first search.
     return _kb_retrievers, _build_reranker(), image_retriever
 
 
@@ -111,15 +112,16 @@ def _serialize_doc_node_like(node: Any) -> Dict[str, Any]:
     )
     image_markdown = None
     # Prefer durable normalized JPEG over volatile OCR cache (.image_cache).
-    render_path = (
-        metadata.get('normalized_source_path')
-        or metadata.get('source_path')
-        or ''
-    )
-    if isinstance(render_path, str):
-        render_path = render_path.strip()
-    else:
-        render_path = ''
+    normalized_path = metadata.get('normalized_source_path')
+    render_path = normalized_path.strip() if isinstance(normalized_path, str) else ''
+    if not render_path:
+        # Text chunks also carry source_path as document provenance.
+        source_path = metadata.get('source_path')
+        if isinstance(source_path, str):
+            source_path = source_path.strip()
+            source_type, _ = guess_type(source_path)
+            if is_image or (source_type or '').startswith('image/'):
+                render_path = source_path
     if render_path:
         signed = static_file_url_from_any(render_path)
         text = signed
@@ -455,7 +457,7 @@ class KBToolkit:
             rerank_topk: Number of nodes the reranker keeps before adaptive-k
                 trimming. Defaults to 20.
             k_max: Hard upper bound on the adaptive-k stage. Defaults to 10.
-            image_topk: Top-k for the image retrieval branch. Defaults to 3. Use 0 for text-only retrieval.
+            image_topk: Top-k for the image retrieval branch. Defaults to 3; 0 disables it.
             filters: Metadata filters for retrieval, e.g.
                 {'file_name': 'report.pdf'}.
             kb_ids: Knowledge-base IDs. Overrides the knowledge bases selected
@@ -463,6 +465,8 @@ class KBToolkit:
         """
         agentic_config = lazyllm.globals['agentic_config']
         selected_ids = self._kb_ids(kb_ids)
+        if not is_model_role_available(EMBED_MAIN):
+            raise ToolExecutionError('知识库检索需要可用的文本向量模型，请在设置中的默认模型配置补全服务来源后重试。')
         image_topk = _DEFAULT_IMAGE_TOPK if image_topk is None else image_topk
         retrievers, reranker, image_retriever = _ensure_kb_search_runtime(include_images=image_topk > 0)
         effective_filters = dict(filters or agentic_config.get('filters') or {})
@@ -471,6 +475,9 @@ class KBToolkit:
             'query': query.strip(),
             'filters': effective_filters,
             'user_id': agentic_config.get('user_id', ''),
+            'llm_config': lazyllm.globals.get(
+                'lazymind_request_model_config', agentic_config.get('llm_config') or {},
+            ),
         }
 
         result = search_kb(

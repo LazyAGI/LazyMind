@@ -164,7 +164,7 @@ func TestNativeAndExternalProgressivePublication(t *testing.T) {
 
 func TestPartialOutputsSurviveFailureAndStopFencesPublication(t *testing.T) {
 	for _, native := range []bool{false, true} {
-		for _, outcome := range []string{"failed", "cancelled", "stopped"} {
+		for _, outcome := range []string{"failed", "canceled", "stopped"} {
 			t.Run(fmt.Sprintf("native=%v/%s", native, outcome), func(t *testing.T) {
 				s, db, grant := controlledService(t)
 				if err := db.AutoMigrate(&orm.SubAgentTask{}); err != nil {

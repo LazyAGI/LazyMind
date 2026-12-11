@@ -1,17 +1,19 @@
 import {act, fireEvent, render, screen, waitFor} from '@testing-library/react';
 import {Link, MemoryRouter, Route, Routes} from 'react-router-dom';
 import {afterEach, expect, it, vi} from 'vitest';
+import {AxiosError} from 'axios';
 import {axiosInstance} from '@/components/request';
 import type {Dataset} from '@/api/generated/knowledge-client';
 import {useDatasetPermissionStore} from '@/modules/knowledge/store/dataset_permission';
 import Detail from './index';
 vi.mock('react-pdf', () => ({pdfjs: {GlobalWorkerOptions: {}}, Document: () => null, Page: () => null}));
-const surfaces=vi.hoisted(()=>({viewer:{} as Record<string,unknown>,viewerRenders:0,chat:{} as Record<string,unknown>,vocabularyEnabled:false,vocabulary:{} as Record<string,unknown>,vocabularyModal:{} as Record<string,unknown>}));
-vi.mock('@/modules/knowledge/components/FileViewer', () => ({default: (props:Record<string,unknown>) => {surfaces.viewer=props;surfaces.viewerRenders++;return <div>{typeof props.pdfHeaderEnd === "function" ? (props.pdfHeaderEnd as (tools:null)=>React.ReactNode)(null) : props.pdfHeaderEnd as React.ReactNode}<div data-testid="file-viewer" data-file={String(props.file || "")} data-filename={String(props.fileName || "")}/></div>;}}));
-vi.mock('@/modules/knowledge/components/PdfTemporaryChat', () => ({default: (props:Record<string,unknown>) => {surfaces.chat=props;return null;}}));
+const surfaces=vi.hoisted(()=>({viewer:{} as Record<string,unknown>,viewerRenders:0,chat:{} as Record<string,unknown>,vocabularyEnabled:false,vocabulary:{} as Record<string,unknown>,vocabularyModal:{} as Record<string,unknown>,learningModal:{} as Record<string,unknown>}));
+vi.mock('@/modules/knowledge/components/FileViewer', async () => ({default: (await import('react')).forwardRef((_props:Record<string,unknown>, _ref) => { const props = _props; surfaces.viewer=props;surfaces.viewerRenders++;return <div>{typeof props.pdfHeaderEnd === "function" ? (props.pdfHeaderEnd as (tools:null)=>React.ReactNode)(null) : props.pdfHeaderEnd as React.ReactNode}<div data-testid="file-viewer" data-file={String(props.file || "")} data-filename={String(props.fileName || "")}/></div>;})}));
+vi.mock('@/modules/knowledge/components/PdfTemporaryChat', async () => ({default: (await import('react')).forwardRef((props:Record<string,unknown>, _ref) => {surfaces.chat=props;return null;})}));
 vi.mock('@/runtime/mode', async()=>({...await vi.importActual<any>('@/runtime/mode'),isVocabularyEnabled:()=>surfaces.vocabularyEnabled}));
 vi.mock('@/modules/vocabulary/DocumentVocabularyPanel',()=>({default:(props:Record<string,unknown>)=>{surfaces.vocabulary=props;return <div data-testid="document-vocabulary">Document vocabulary</div>;}}));
 vi.mock('@/modules/vocabulary/AddVocabularyModal',()=>({default:(props:Record<string,unknown>)=>{surfaces.vocabularyModal=props;return null;}}));
+vi.mock('@/modules/learning/AddLearningContentModal',()=>({default:(props:Record<string,unknown>)=>{surfaces.learningModal=props;return null;}}));
 const originalAdapter = axiosInstance.defaults.adapter;
 afterEach(() => {surfaces.vocabularyEnabled=false;surfaces.viewerRenders=0;sessionStorage.clear();localStorage.removeItem('paper-reader:assistant-width');axiosInstance.defaults.adapter = originalAdapter;useDatasetPermissionStore.getState().clearDataset();vi.unstubAllGlobals();});
 it('does not render the legacy document layout while file metadata is unresolved', () => {
@@ -21,9 +23,72 @@ it('does not render the legacy document layout while file metadata is unresolved
   expect(screen.getByRole('status')).toBeVisible();
 });
 
-function renderDocument() {
-  return render(<MemoryRouter initialEntries={['/doc/library/paper']}><Routes><Route path="/doc/:knowledgeBaseId/:knowledgeId" element={<Detail/>}/></Routes></MemoryRouter>);
+function renderDocument(path = '/doc/library/paper') {
+  return render(<MemoryRouter initialEntries={[path]}><Routes><Route path="/doc/:knowledgeBaseId/:knowledgeId" element={<Detail/>}/></Routes></MemoryRouter>);
 }
+
+it.each([
+  'group_name=block&segement_id=older-passage',
+  'segement_id=older-passage',
+])('keeps the current prebuilt document readable and explains a missing historical citation (%s)', async (query) => {
+  useDatasetPermissionStore.getState().setCurrentDataset({dataset_id: 'library', scene: 'general'} as Dataset);
+  const lookedUp = vi.fn();
+  axiosInstance.defaults.adapter = config => {
+    const path = new URL(config.url || '', window.location.origin).pathname;
+    if (path.endsWith('/documents/paper/segments/older-passage')) {
+      lookedUp();
+      return Promise.reject(new AxiosError('Segment not found', 'ERR_BAD_REQUEST', config, undefined, {
+        config, status: 404, statusText: 'Not Found', headers: {}, data: {message: 'segment not found'},
+      }));
+    }
+    if (path.endsWith('/documents/paper')) {
+      return Promise.resolve({config, status: 200, statusText: 'OK', headers: {}, data: {
+        display_name: 'current.md', file_url: '/static/current.md', prebuilt_source_path: 'paper.md',
+      }});
+    }
+    return new Promise(() => {});
+  };
+  renderDocument(`/doc/library/paper?${query}&from=chat`);
+  expect(await screen.findByTestId('file-viewer')).toHaveAttribute('data-filename', 'current.md');
+  await waitFor(() => expect(lookedUp).toHaveBeenCalledOnce());
+  expect(await screen.findByText(/无法定位原引用片段|Could not locate the original cited passage/)).toBeVisible();
+});
+
+it('keeps a valid citation selected when the previous lookup reports a late 404', async () => {
+  useDatasetPermissionStore.getState().setCurrentDataset({dataset_id: 'library', scene: 'general'} as Dataset);
+  let rejectOldCitation: (() => void) | undefined;
+  axiosInstance.defaults.adapter = config => {
+    const path = new URL(config.url || '', window.location.origin).pathname;
+    if (path.endsWith('/documents/paper/segments/older-passage')) {
+      return new Promise((_resolve, reject) => {
+        rejectOldCitation = () => reject(new AxiosError('Segment not found', 'ERR_BAD_REQUEST', config, undefined, {
+          config, status: 404, statusText: 'Not Found', headers: {}, data: {message: 'segment not found'},
+        }));
+      });
+    }
+    if (path.endsWith('/documents/paper/segments/current-passage')) {
+      return Promise.resolve({config, status: 200, statusText: 'OK', headers: {}, data: {segment_id: 'current-passage'}});
+    }
+    if (path.endsWith('/documents/paper')) {
+      return Promise.resolve({config, status: 200, statusText: 'OK', headers: {}, data: {
+        display_name: 'current.md', file_url: '/static/current.md', prebuilt_source_path: 'paper.md',
+      }});
+    }
+    return new Promise(() => {});
+  };
+  render(
+    <MemoryRouter initialEntries={['/doc/library/paper?group_name=block&segement_id=older-passage']}>
+      <Link to="/doc/library/paper?group_name=block&segement_id=current-passage">Open current citation</Link>
+      <Routes><Route path="/doc/:knowledgeBaseId/:knowledgeId" element={<Detail/>}/></Routes>
+    </MemoryRouter>,
+  );
+  await waitFor(() => expect(rejectOldCitation).toBeTypeOf('function'));
+  fireEvent.click(screen.getByRole('link', {name: 'Open current citation'}));
+  await waitFor(() => expect(surfaces.viewer.segment).toMatchObject({segment_id: 'current-passage'}));
+  await act(async () => rejectOldCitation?.());
+  expect(screen.queryByText(/无法定位原引用片段|Could not locate the original cited passage/)).not.toBeInTheDocument();
+  expect(surfaces.viewer.segment).toMatchObject({segment_id: 'current-passage'});
+});
 
 it('switches from the loading surface directly into the PDF workspace', async () => {
   useDatasetPermissionStore.getState().setCurrentDataset({dataset_id:'library',scene:'academic_papers'} as Dataset);
@@ -87,19 +152,19 @@ it('keeps an ordinary PDF in the document workspace with existing learning and c
   expect(container.querySelectorAll('.paper-workspace-dock button')).toHaveLength(3);
   expect(screen.queryByRole('button',{name:/Document details|文档详情/})).toBeNull();
   fireEvent.click(screen.getByRole('button',{name:/Document navigation|文档导航/}));
-  expect(screen.getByRole('tab',{name:/References|参考文献/})).toBeInTheDocument();
+  expect(screen.queryByRole('tab',{name:/References|参考文献/})).toBeNull();
+  expect(screen.getByRole('tab',{name:/Outline|目录/})).toBeVisible();
   fireEvent.click(screen.getByRole('button',{name:/Document navigation|文档导航/}));
   expect(surfaces.viewer.pdfIRTarget).toBeUndefined();
-  expect(surfaces.viewer.onImportReferenceSelection).toBeTypeOf('function');
+  expect(surfaces.viewer.onImportReferenceSelection).toBeUndefined();
+  expect(surfaces.viewer.onAddVocabularySelection).toBeUndefined();
   expect(surfaces.viewer.onPdfTranslateSelection).toBeTypeOf('function');
   expect(surfaces.viewer.onLearningSelection).toBeTypeOf('function');
   expect(container.querySelector('.paper-chat-pane.is-collapsed')).not.toBeNull();
   expect(surfaces.chat.paperMode).toBeUndefined();
   fireEvent.click(screen.getByRole('button',{name:/^Document assistant$|^文档助手$/}));
   await waitFor(()=>expect(surfaces.chat.paperMode).toBe(false));
-  act(()=>{(surfaces.viewer.onImportReferenceSelection as (selection:{text:string})=>void)({text:'Selected reference'});});
-  expect(screen.getByRole('tab',{name:/References|参考文献/})).toBeVisible();
-  expect(screen.getByRole('button',{name:/Document navigation|文档导航/})).toHaveAttribute('aria-pressed','true');
+
 });
 
 it('keeps non-PDF navigation available after the file type is known', async () => {
@@ -109,7 +174,8 @@ it('keeps non-PDF navigation available after the file type is known', async () =
   const {container} = renderDocument();
   await waitFor(() => expect(container.querySelector('.paper-workspace-dock')).not.toBeNull());
   fireEvent.click(screen.getByRole('button',{name:/Document navigation|文档导航/}));
-  expect(screen.getByRole('tab',{name:/References|参考文献/})).toBeVisible();
+  expect(screen.queryByRole('tab',{name:/References|参考文献/})).toBeNull();
+  expect(screen.getByRole('tab',{name:/Outline|目录/})).toBeVisible();
   expect(screen.queryByRole('status')).toBeNull();
 });
 
@@ -175,23 +241,45 @@ it('preserves an ordinary document translation draft when switching panels and r
 });
 
 
-it.each([false,true])('gates paper information vocabulary by the existing feature flag (%s)',async(enabled)=>{
+it.each([false,true])('gates the notes and vocabulary reader tool by the existing feature flag (%s)',async(enabled)=>{
   surfaces.vocabularyEnabled=enabled;
   useDatasetPermissionStore.getState().setCurrentDataset({dataset_id:'library',scene:'academic_papers'} as Dataset);
   axiosInstance.defaults.adapter = config => config.url?.endsWith('/documents/paper')
     ? Promise.resolve({config,status:200,statusText:'OK',headers:{},data:{display_name:'paper.pdf'}})
     : new Promise(()=>{});
   const {container}=renderDocument();
-  fireEvent.click(await screen.findByRole('button',{name:/^Notes$|^笔记$/}));
+  fireEvent.click(await screen.findByRole('button',{name:enabled?/^Notes & vocabulary$|^笔记和生词$/:/^Notes$|^笔记$/}));
   if(enabled){
     expect(await screen.findByTestId('document-vocabulary')).toBeInTheDocument();
     expect(surfaces.vocabulary).toEqual(expect.objectContaining({documentId:'paper',refreshToken:0}));
     act(()=>{(surfaces.vocabularyModal.onAdded as ()=>void)();});
     expect(surfaces.vocabulary).toEqual(expect.objectContaining({documentId:'paper',refreshToken:1}));
-    expect(container.querySelector('.paper-workspace-dock button[aria-pressed="true"]')).toHaveAccessibleName(/^Notes$|^笔记$/);
+    expect(container.querySelector('.paper-workspace-dock button[aria-pressed="true"]')).toHaveAccessibleName(/^Notes & vocabulary$|^笔记和生词$/);
+    expect(screen.getByRole('tab',{name:/^Vocabulary$|^生词$/})).toHaveAttribute('aria-selected','true');
+    expect(screen.getByTestId('document-vocabulary')).toBeVisible();
+    act(()=>{(surfaces.viewer.onPdfNoteHighlightClick as (id:string)=>void)('note-id');});
+    expect(screen.getByRole('tab',{name:/^Notes$|^笔记$/})).toHaveAttribute('aria-selected','true');
   }else expect(screen.queryByTestId('document-vocabulary')).not.toBeInTheDocument();
-  expect(container.querySelectorAll('.paper-workspace-dock button')).toHaveLength(3);
+  expect(screen.getByRole('button', {name: '研读结果'})).toBeVisible();
+  expect(container.querySelectorAll('.paper-workspace-dock button')).toHaveLength(4);
   expect(screen.queryByRole('button',{name:/Document details|文档详情/})).toBeNull();
+});
+
+it('opens the vocabulary panel after collecting a word before the reader details were opened',async()=>{
+  surfaces.vocabularyEnabled=true;
+  useDatasetPermissionStore.getState().setCurrentDataset({dataset_id:'library',scene:'academic_papers'} as Dataset);
+  axiosInstance.defaults.adapter=config=>config.url?.endsWith('/documents/paper')
+    ? Promise.resolve({config,status:200,statusText:'OK',headers:{},data:{display_name:'paper.pdf'}})
+    : new Promise(()=>{});
+  const {container}=renderDocument();
+  await screen.findByRole('button',{name:/^Notes & vocabulary$|^笔记和生词$/});
+  expect(screen.queryByTestId('document-vocabulary')).not.toBeInTheDocument();
+  expect(surfaces.learningModal.onAdded).toBeUndefined();
+  act(()=>{(surfaces.vocabularyModal.onAdded as ()=>void)();});
+  expect(await screen.findByRole('tab',{name:/^Vocabulary$|^生词$/})).toHaveAttribute('aria-selected','true');
+  expect(screen.getByTestId('document-vocabulary')).toBeVisible();
+  expect(surfaces.vocabulary.refreshToken).toBe(1);
+  expect(container.querySelector('.paper-workspace-dock button[aria-pressed="true"]')).toHaveAccessibleName(/^Notes & vocabulary$|^笔记和生词$/);
 });
 
 it('opens vocabulary from the paper reader with the selected word and source evidence',async()=>{
@@ -201,7 +289,7 @@ it('opens vocabulary from the paper reader with the selected word and source evi
     ? Promise.resolve({config,status:200,statusText:'OK',headers:{},data:{display_name:'paper.pdf'}})
     : new Promise(()=>{});
   renderDocument();
-  await screen.findByRole('button',{name:/^Notes$|^笔记$/});
+  await screen.findByRole('button',{name:/^Notes & vocabulary$|^笔记和生词$/});
   const selection={text:'resilient',context:'A resilient approach improves accuracy.',contextTranslation:'一种有韧性的方法提高了准确性。',page:3};
   act(()=>{(surfaces.viewer.onAddVocabularySelection as (value:typeof selection)=>void)(selection);});
   expect(surfaces.vocabularyModal).toEqual(expect.objectContaining({selection,datasetId:'library',documentId:'paper',context:selection.context}));
@@ -216,7 +304,7 @@ it('lets the paper reader choose a word from a phrase while retaining source con
     ? Promise.resolve({config,status:200,statusText:'OK',headers:{},data:{display_name:'paper.pdf'}})
     : new Promise(()=>{});
   renderDocument();
-  await screen.findByRole('button',{name:/^Notes$|^笔记$/});
+  await screen.findByRole('button',{name:/^Notes & vocabulary$|^笔记和生词$/});
   const selection={text:'resilient approach',context:'A resilient approach improves accuracy.',page:3};
   act(()=>{(surfaces.viewer.onAddVocabularySelection as (value:typeof selection)=>void)(selection);});
   expect(surfaces.vocabularyModal.selection).toBeNull();
@@ -438,4 +526,14 @@ it('resumes translation polling after cancellation fails and allows retry withou
  expect(surfaces.viewerRenders).toBe(renders);
  fireEvent.click(cancel);
  await waitFor(()=>expect(cancellationRequests).toBe(2));
+});
+
+it('provides document identity for unsupported notebook parsed previews without developer mode', async () => {
+  useDatasetPermissionStore.getState().setCurrentDataset({dataset_id:'library',scene:'general'} as Dataset);
+  axiosInstance.defaults.adapter = config => config.url?.endsWith('/documents/paper')
+    ? Promise.resolve({config,status:200,statusText:'OK',headers:{},data:{display_name:'Notebook.ipynb',file_url:'/files/Notebook.ipynb'}})
+    : new Promise(()=>{});
+  renderDocument();
+  await waitFor(()=>expect(surfaces.viewer.fileName).toBe('Notebook.ipynb'));
+  expect(surfaces.viewer.parsedFallbackTarget).toEqual({dataset:'library',document:'paper'});
 });

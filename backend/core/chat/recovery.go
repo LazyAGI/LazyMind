@@ -411,7 +411,8 @@ func RestoreConversation(w http.ResponseWriter, r *http.Request) {
 			} else if err != nil {
 				return err
 			}
-		} else if conversation.DeletedAt != nil {
+		}
+		if canParentSidechat(conversation) && conversation.DeletedAt != nil {
 			var childIDs []string
 			if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Model(&orm.Conversation{}).
 				Where(
@@ -477,6 +478,10 @@ func RestoreConversation(w http.ResponseWriter, r *http.Request) {
 }
 
 func purgeConversation(ctxDB *gorm.DB, conversationID, userID string) error {
+	return purgeConversationWithNotify(ctxDB, conversationID, userID, notifySessionEnvClear)
+}
+
+func purgeConversationWithNotify(ctxDB *gorm.DB, conversationID, userID string, notify func(...string)) error {
 	ctx := ctxDB.Statement.Context
 	if ctx == nil {
 		ctx = context.Background()
@@ -490,7 +495,7 @@ func purgeConversation(ctxDB *gorm.DB, conversationID, userID string) error {
 	}
 
 	family := []orm.Conversation{root}
-	if root.ParentConversationID == nil {
+	if canParentSidechat(root) {
 		var children []orm.Conversation
 		if err := ctxDB.Where(
 			"parent_conversation_id = ? AND create_user_id = ? AND relation_type = ?", root.ID, userID, conversationRelationSidechat,
@@ -537,7 +542,7 @@ func purgeConversation(ctxDB *gorm.DB, conversationID, userID string) error {
 		}
 		var lockedFamily []orm.Conversation
 		query := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("create_user_id = ?", userID)
-		if lockedRoot.ParentConversationID == nil {
+		if canParentSidechat(lockedRoot) {
 			query = query.Where("id = ? OR (parent_conversation_id = ? AND relation_type = ?)", lockedRoot.ID, lockedRoot.ID, conversationRelationSidechat)
 		} else {
 			query = query.Where("id = ?", lockedRoot.ID)
@@ -610,7 +615,7 @@ func purgeConversation(ctxDB *gorm.DB, conversationID, userID string) error {
 	if err != nil {
 		return err
 	}
-	notifySessionEnvClear(conversationIDs...)
+	notify(conversationIDs...)
 	// Only remove files after the database transaction commits. A rollback or
 	// process exit before commit therefore leaves every live conversation and its
 	// workspace intact; a post-commit interruption can only leave unreachable
@@ -879,7 +884,7 @@ func PurgeExpiredConversationTrash(ctx context.Context, db *gorm.DB, now time.Ti
 		return 0, 1
 	}
 	for _, row := range rows {
-		if err := purgeConversation(db.WithContext(ctx), row.ID, row.CreateUserID); errors.Is(err, errSidechatRequestBusy) {
+		if err := purgeConversationWithNotify(db.WithContext(ctx), row.ID, row.CreateUserID, notifySessionEnvClearAndWait); errors.Is(err, errSidechatRequestBusy) {
 			continue
 		} else if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
 			failed++

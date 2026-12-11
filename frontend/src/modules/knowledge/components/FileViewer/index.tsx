@@ -43,29 +43,36 @@ import { normalizePdfSelectionText } from "@/components/ui/pdfSelectionText";
 
 import "./index.scss";
 import "@/components/ui/PdfPaperReader.css";
+import ParsedDocumentPreview, { type ParsedPreviewTarget } from "./ParsedDocumentPreview";
 import type { ExcelSelection } from "./renderers/render-excel";
 
 export interface FileViewerRef {
   exportImagePdf: () => Promise<void>;
   getPdfData: () => ArrayBuffer | null;
+  getPdfVersion: () => object | null;
 }
 
 interface FileViewerProps {
+  parsedFallbackTarget?: ParsedPreviewTarget;
   paperMode?: boolean;
   pdfScrollSync?: PdfScrollSyncEndpoint;
-  pdfToolbarMode?: "full" | "navigation";
+  pdfToolbarMode?: "full" | "navigation" | "none";
   pdfSelectableText?: boolean;
   onPdfNoteSelection?: (selection: PdfTextSelection, note: string, color: PdfNoteColor, id: string) => Promise<void>;
   pdfNoteHighlights?: PdfNoteHighlight[];
   onPdfNoteHighlightClick?: (id:string) => void;
+  pdfHeaderCenter?: ReactNode;
   pdfHeaderStart?: ReactNode;
   pdfHeaderEnd?: ReactNode | ((tools: ReactNode) => ReactNode);
   onPdfStudyOpenChange?: (open: boolean) => void;
+  studyResultsHost?: HTMLElement | null;
+  onOpenStudyResults?: () => void;
   onPdfIRDocumentChange?: (document: import("@/modules/knowledge/api/pdfIR").PdfIRDocument | undefined) => void;
   onPdfOutlineChange?: (outline: import("@/modules/knowledge/api/pdfOutline").PdfNativeOutlineItem[]) => void;
   pdfNavigateTo?: {id: string; requestId: number};
+  pdfQuoteRequest?: {quote: string; requestId: number};
   pdfNavigateToPage?: {page: number; requestId: number};
-  pdfNavigateToPosition?: {page:number;progress:number;requestId:number};
+  pdfNavigateToPosition?: {page:number;progress:number;requestId:number;sourceLocator?:boolean;bbox?:number[]};
   pdfIRTarget?: import("@/modules/knowledge/api/pdfIR").PdfIRTarget;
   renderMarkdown?: (markdown: string) => ReactNode;
   data?: ArrayBuffer;
@@ -232,6 +239,8 @@ const FileViewer = forwardRef<FileViewerRef, FileViewerProps>((props, ref) => {
     return "unknown";
   }, [fileSuffix]);
 
+  const useParsedFallback = fileType === "unknown" && !!props.parsedFallbackTarget;
+
   const handlePreviewSelection = useCallback((event: React.MouseEvent<HTMLDivElement>) => {
     if (event.target instanceof Node && textSelectionActionRef.current?.contains(event.target)) return;
     if (props.paragraphSelectionMode) {
@@ -313,6 +322,10 @@ const FileViewer = forwardRef<FileViewerRef, FileViewerProps>((props, ref) => {
   );
 
   useEffect(() => {
+    if (useParsedFallback) {
+      setFileData(null); setLoading(false); setPreviewError(null);
+      return;
+    }
     if (props.data !== undefined) {
       setFileData(props.data); setLoading(false); setPreviewError(null);
       return;
@@ -342,7 +355,7 @@ const FileViewer = forwardRef<FileViewerRef, FileViewerProps>((props, ref) => {
         setFileData(null);
       });
     return () => { cancelled = true; };
-  }, [resolvedFileUrl, getFileData, props.data, onPreviewError]);
+  }, [resolvedFileUrl, getFileData, props.data, onPreviewError, useParsedFallback]);
 
   useEffect(() => {
     if (!fileData || (fileType !== "image" && fileType !== "video" && fileType !== "audio")) {
@@ -420,13 +433,16 @@ const FileViewer = forwardRef<FileViewerRef, FileViewerProps>((props, ref) => {
             pdfToolbarMode={props.pdfToolbarMode}
             pdfSelectableText={props.pdfSelectableText}
             pdfHeaderStart={props.pdfHeaderStart}
+            pdfHeaderCenter={props.pdfHeaderCenter}
             pdfHeaderEnd={props.pdfHeaderEnd}
             key={`${props.pdfIRTarget?.dataset || ""}:${props.pdfIRTarget?.document || ""}:${props.file || ""}`}
             onStudyOpenChange={props.onPdfStudyOpenChange}
             pdfIRTarget={props.pdfIRTarget}
+            studyResultsHost={props.studyResultsHost} onOpenStudyResults={props.onOpenStudyResults}
             onPdfIRDocumentChange={props.onPdfIRDocumentChange}
             onPdfOutlineChange={props.onPdfOutlineChange}
             pdfNavigateTo={props.pdfNavigateTo}
+            pdfQuoteRequest={props.pdfQuoteRequest}
             pdfNavigateToPage={props.pdfNavigateToPage}
             pdfNavigateToPosition={props.pdfNavigateToPosition}
             savedNoteHighlights={props.pdfNoteHighlights}
@@ -451,8 +467,6 @@ const FileViewer = forwardRef<FileViewerRef, FileViewerProps>((props, ref) => {
             translateSelectionLabel={t("knowledge.translateSelection")}
             translateSelectionDisabled={!props.translationConfigured}
             translateSelectionDisabledTip={t("knowledge.translationConfigureTip")}
-            translateSelectionConfigureLabel={t("knowledge.translationConfigureAction")}
-            translateSelectionConfigureUrl="/settings?section=model_defaults&service=translation"
             learningSelectionActions={props.learningSelectionActions}
             onLearningSelection={props.onLearningSelection}
             onPdfKindDetected={props.onPdfKindDetected}
@@ -551,14 +565,17 @@ const FileViewer = forwardRef<FileViewerRef, FileViewerProps>((props, ref) => {
     props.pdfToolbarMode,
     props.pdfSelectableText,
     props.paperMode,
+    props.studyResultsHost, props.onOpenStudyResults,
     props.onPdfIRDocumentChange,
     props.onPdfOutlineChange,
     props.pdfNavigateTo,
     props.pdfNavigateToPage,
+    props.pdfQuoteRequest,
     props.pdfNavigateToPosition,
     props.pdfNoteHighlights,
     props.onPdfNoteHighlightClick,
     props.pdfHeaderStart,
+    props.pdfHeaderCenter,
     props.pdfHeaderEnd,
     props.file,
     props.fileName,
@@ -608,6 +625,7 @@ const FileViewer = forwardRef<FileViewerRef, FileViewerProps>((props, ref) => {
     () => ({
       exportImagePdf,
       getPdfData: () => fileData && fileType === "pdf" ? fileData.slice(0) : null,
+      getPdfVersion: () => fileType === "pdf" ? fileData ?? null : null,
     }),
     [exportImagePdf, fileData, fileType],
   );
@@ -617,6 +635,7 @@ const FileViewer = forwardRef<FileViewerRef, FileViewerProps>((props, ref) => {
       {fileType === "pdf" && (loading || !fileData || !pdfPreviewData) && (props.pdfHeaderStart || props.pdfHeaderEnd) && <div className="pdf-reader-workspace" style={{flexShrink:0}}>
         <nav className="pdf-reader-modebar pdf-reader-header" aria-label={t("pdfReader.reading")}>
           <div className="pdf-reader-header-start">{props.pdfHeaderStart}</div>
+          {props.pdfHeaderCenter && <div className="paper-mode-switch-slot">{props.pdfHeaderCenter}</div>}
           <div />
           <div className="pdf-reader-header-end">{typeof props.pdfHeaderEnd === "function" ? props.pdfHeaderEnd(null) : props.pdfHeaderEnd}</div>
         </nav>
@@ -688,9 +707,14 @@ const FileViewer = forwardRef<FileViewerRef, FileViewerProps>((props, ref) => {
             >{action.label}</button>)}
           </span>
         ) : null}
-        {loading && renderLoading}
-        {!loading && !fileData && renderEmpty}
-        {!loading && fileData && renderFile}
+        {useParsedFallback && props.parsedFallbackTarget ? <ParsedDocumentPreview
+          key={`${props.parsedFallbackTarget.dataset}/${props.parsedFallbackTarget.document}`}
+          {...props.parsedFallbackTarget}
+        /> : <>
+          {loading && renderLoading}
+          {!loading && !fileData && renderEmpty}
+          {!loading && fileData && renderFile}
+        </>}
       </div>
     </div>
   );
