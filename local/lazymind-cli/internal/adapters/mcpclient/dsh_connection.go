@@ -95,6 +95,13 @@ func (a *Adapter) inspectDSHConnection(ctx context.Context, status *agentintegra
 		dshConnectionIssue(status, "configuration_unreadable")
 		return
 	}
+	if selected, err := workflowconnector.Read(a.home, workflowconnector.DSHHost); err == nil &&
+		(build.Release != selected.Release || build.Build != selected.Version) {
+		status.Connection.RuntimeState = "connection_required"
+		status.Connection.ControlReady = false
+		status.Message = "Reconnect DeepSeek Harness to install the selected LazyMind plugin build " + selected.Version + "."
+		return
+	}
 	if live, err := workflowhost.ReadRuntimeStatus(a.home, pair); err == nil {
 		if build.Build != "" && !build.matchesLoad(live) {
 			status.Connection.RuntimeState = "waiting"

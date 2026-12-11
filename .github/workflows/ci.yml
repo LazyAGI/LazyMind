@@ -281,7 +281,8 @@ jobs:
     needs: [lint, doc_check]
     name: Test local runtime (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 20
+    # Windows runs the connector suite serially after the native runtime tests.
+    timeout-minutes: ${{ matrix.os == 'windows-2025' && 30 || 20 }}
     strategy:
       fail-fast: false
       matrix:
