@@ -5077,6 +5077,8 @@ const enUS = {
     workflowExportingPptx: "Exporting…",
     workflowExportNoHtml: "No generated HTML slides are available to export.",
     workflowExportFailed: "PPT export failed.",
+    workflowExportSaved: "Presentation export saved.",
+    workflowExportSaveCanceled: "Presentation save cancelled.",
     workflowExportPageFailed: "Failed to export slide {{page}}.",
     workflowExportInvalidHtml: "Valid slide content could not be loaded. Reload and try again.",
     workflowExportSelectModeTitle: "Choose export format",
@@ -5091,6 +5093,9 @@ const enUS = {
     workflowLogsExport: "Export logs",
     workflowLogsPartial: "Some logs were exported. {{reason}}",
     workflowLogsExportFailed: "Log export failed. Please try again.",
+    workflowLogsSaved: "Logs saved.",
+    workflowLogsDownloadStarted: "Log download started.",
+    workflowLogsSaveCanceled: "Log save cancelled.",
     workflowLogsExternalAgent: "External Agent",
     workflowLogsHostEmpty: "No execution records for this run are available from {{host}}.",
     workflowLogsHostUnpaired: "The connection to the {{host}} session is unavailable.",
@@ -5449,6 +5454,8 @@ const enUS = {
     greetingMorning: "Good morning",
     greetingAfternoon: "Good afternoon",
     topicExplainer: {
+      toolCall: "Tool call",
+      toolResult: "Tool result",
       sourceLinks: "Article source links",
       backToChat: "Back to chat",
       tools: {

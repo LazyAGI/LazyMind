@@ -4997,6 +4997,8 @@ const zhCN = {
     workflowExportingPptx: "正在导出…",
     workflowExportNoHtml: "暂无可导出的 HTML 幻灯片。",
     workflowExportFailed: "PPT 导出失败。",
+    workflowExportSaved: "演示文件已保存。",
+    workflowExportSaveCanceled: "已取消保存演示文件。",
     workflowExportPageFailed: "第 {{page}} 页导出失败。",
     workflowExportInvalidHtml: "未能读取有效的幻灯片内容，请重新加载后重试。",
     workflowExportSelectModeTitle: "选择导出格式",
@@ -5011,6 +5013,9 @@ const zhCN = {
     workflowLogsExport: "导出日志",
     workflowLogsPartial: "部分日志已导出。{{reason}}",
     workflowLogsExportFailed: "日志导出失败，请重试。",
+    workflowLogsSaved: "日志已保存。",
+    workflowLogsDownloadStarted: "已发起日志下载。",
+    workflowLogsSaveCanceled: "已取消保存日志。",
     workflowLogsExternalAgent: "外部 Agent",
     workflowLogsHostEmpty: "{{host}} 暂无可读取的本次执行记录。",
     workflowLogsHostUnpaired: "{{host}} 的会话连接不可用。",
@@ -5368,6 +5373,8 @@ const zhCN = {
     greetingMorning: "上午好",
     greetingAfternoon: "下午好",
     topicExplainer: {
+      toolCall: "工具调用",
+      toolResult: "工具结果",
       sourceLinks: "文中来源链接",
       backToChat: "返回普通对话",
       tools: {

@@ -124,3 +124,55 @@ it("shows article content in chat and restores the reader navigation when enlarg
   expect(expanded).not.toContain("<style data-lm-thumbnail>");
   expect(expanded).toContain("<summary>目录</summary>");
 });
+
+it("routes allowed reader links through the host for each active preview frame", async () => {
+  const navigation = await import("@/runtime/externalNavigation");
+  const open = vi.spyOn(navigation, "openExternalUrl").mockResolvedValue(undefined);
+  const source = html.replace("</body>",
+    '<a href="https://example.org/paper">Original paper</a><a href="//example.org/related">Related paper</a><a href="#part">Jump</a></body>');
+  const view = render(<TopicExplainerPreviewContext.Provider value="topic_explainer">
+    <HtmlBlock code={source} />
+  </TopicExplainerPreviewContext.Provider>);
+  const frame = view.container.querySelector("iframe")!;
+  const send = (iframe: HTMLIFrameElement, url: string, source = iframe.contentWindow, nonce?: string) => {
+    const actualNonce = iframe.srcdoc.match(/nonce: "([a-f\d]+)"/)?.[1];
+    expect(actualNonce).toBeTruthy();
+    window.dispatchEvent(new MessageEvent("message", {
+      origin: "null", source, data: { type: "lazymind-preview-link", nonce: nonce ?? actualNonce, url },
+    }));
+  };
+  try {
+    send(frame, "https://example.org/paper", window);
+    send(frame, "https://example.org/paper", frame.contentWindow, "wrong");
+    send(frame, "https://unlisted.example/paper");
+    send(frame, "file:///tmp/paper");
+    expect(open).not.toHaveBeenCalled();
+    send(frame, "https://example.org/paper");
+    fireEvent.click(view.getByRole("button", { name: "全屏预览" }));
+    const expanded = view.getByRole("dialog").querySelector("iframe")!;
+    send(expanded, "//example.org/related");
+    expect(expanded).toHaveAttribute("sandbox", "allow-scripts");
+    expect(open.mock.calls).toEqual([["https://example.org/paper"], [new URL("//example.org/related", location.href).href]]);
+  } finally {
+    open.mockRestore();
+  }
+});
+
+
+it("hands off protocol-relative links from the ordinary static HTML preview", async () => {
+  const navigation = await import("@/runtime/externalNavigation");
+  const open = vi.spyOn(navigation, "openExternalUrl").mockResolvedValue(undefined);
+  const view = render(<HtmlBlock code={'<p><a href="//example.org/static">Static source</a></p>'} />);
+  const frame = view.container.querySelector("iframe")!;
+  const doc = frame.contentDocument!;
+  const links = vi.spyOn(doc, "addEventListener");
+  fireEvent.load(frame);
+  const click = links.mock.calls.find(([type]) => type === "click")?.[1] as EventListener;
+  const anchor = doc.createElement("a");
+  anchor.setAttribute("href", "//example.org/static");
+  const preventDefault = vi.fn();
+  click({ type: "click", isTrusted: true, button: 0, target: anchor, preventDefault } as unknown as Event);
+  expect(preventDefault).toHaveBeenCalledOnce();
+  expect(open).toHaveBeenCalledWith(new URL("//example.org/static", location.href).href);
+  open.mockRestore();
+});
