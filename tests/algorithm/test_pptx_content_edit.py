@@ -157,3 +157,51 @@ def test_sdk_passes_draft_version(monkeypatch):
     monkeypatch.setattr(client, '_decode', lambda r: r)
     client.patch_artifact('r1', 3, {'text': 'x'}, base_draft_version=2)
     assert transport.patch.call_args.kwargs['json']['base_draft_version'] == 2
+
+
+def test_bound_pptx_second_edit_uses_latest_public_file(deck, tmp_path, monkeypatch):
+    import base64
+
+    from pptx.dml.color import RGBColor
+    from lazymind.chat.engine.subagent import tools
+    from lazymind.chat.engine.tools.file_resources.attachment_edit import AttachmentEditDraft
+
+    uploads = tmp_path / 'uploads'
+    relative = 'workflow-artifacts/session/revision-2/file.pptx'
+    published = uploads / relative
+    published.parent.mkdir(parents=True)
+    monkeypatch.setenv('LAZYMIND_UPLOAD_ROOT', str(uploads))
+    selected = {'artifact_id': 'revision-1', 'revision': 1, 'draft_version': 1, 'slot': 'native_pptx',
+                'selected': True, 'validity': 'effective', 'value': {'path': str(deck)}}
+    monkeypatch.setattr(tools, '_public_workflow_artifacts', lambda *_: [selected])
+    monkeypatch.setattr(AttachmentEditDraft, 'for_current_conversation', lambda _: SimpleNamespace(
+        root=str(tmp_path), effective_path=str(deck), draft_path=str(tmp_path / 'draft.pptx')))
+    client = Mock()
+    monkeypatch.setattr(tools, '_workflow_client', lambda: client)
+
+    def publish(artifact_id, revision, value, **kwargs):
+        assert (artifact_id, revision) == (f'revision-{revision}', selected['revision'])
+        assert kwargs['base_draft_version'] == selected['draft_version']
+        published.write_bytes(base64.b64decode(value['content_base64']))
+        selected.update(artifact_id=f'revision-{revision + 1}', revision=revision + 1,
+                        draft_version=1, value={'url': f'/static-files/{relative}?expires=123&sig=test'})
+        return SimpleNamespace(result=selected)
+
+    client.patch_artifact.side_effect = publish
+    bound = {'workflow_session_id': 'session'}
+    source = tools.edit_presentation('native_pptx', 'inspect_content', **bound)
+    tools.edit_presentation('native_pptx', 'edit_content', source_sha256=source['sha256'],
+                            text_edits=[{'page': 2, 'expected_text': 'Results', 'text': 'Short'}], **bound)
+    revised = tools.edit_presentation('native_pptx', 'inspect_content', **bound)
+    assert revised['sha256'] != source['sha256']
+    slot = next(slot for slot in revised['pages'][1]['slots'] if slot['text'] == 'Short')
+    tools.edit_presentation('native_pptx', 'edit_content', source_sha256=revised['sha256'],
+                            style_edits=[{'pages': [2], 'slot_ids': [slot['id']], 'text_color': '#007C78'}], **bound)
+
+    result = Presentation(published)
+    assert result.slides[1].shapes.title.text == 'Short'
+    assert result.slides[1].shapes.title.text_frame.paragraphs[0].runs[0].font.color.rgb == RGBColor.from_string('007C78')
+    assert result.slides[1].notes_slide.notes_text_frame.text == 'Existing notes'
+    with ZipFile(deck) as initial, ZipFile(published) as final:
+        assert final.read('ppt/slides/slide1.xml') == initial.read('ppt/slides/slide1.xml')
+    assert selected['revision'] == 3

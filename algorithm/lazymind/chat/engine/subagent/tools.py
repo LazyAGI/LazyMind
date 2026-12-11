@@ -1988,7 +1988,13 @@ def edit_presentation(
         if len(selected) != 1:
             raise ToolExecutionError('Expected exactly one selected native_pptx revision')
         native_artifact = selected[0]
-        matched = (native_artifact.get('value') or {}).get('path', '')
+        locator = native_artifact.get('value') or {}
+        matched = _materialize_local_path(locator.get('path', ''))
+        if not os.path.isfile(matched):
+            # A revision published by the editor exposes a managed URL instead of a path.
+            url = str(locator.get('url') or '')
+            if url.startswith(('/static-files/', '/api/core/static-files/')):
+                matched = local_path_from_static_file_url(url.removeprefix('/api/core'))
         if action not in ('inspect_content', 'edit_content', 'replace_fonts', 'inspect', 'format_text'):
             raise ToolExecutionError('For the selected native_pptx use content or font editing')
     else:

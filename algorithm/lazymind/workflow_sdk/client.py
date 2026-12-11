@@ -416,6 +416,19 @@ class WorkflowClient:
     def read_artifact(self, artifact_id: str) -> WorkflowResponse:
         return self._read(f'/workflow-artifacts/{quote(artifact_id, safe="")}')
 
+    def patch_ppt_page(self, session_id: str, list_index: int, revision: int, html: str,
+                       *, draft_version: Optional[int] = None) -> WorkflowResponse:
+        """Checkpoint one existing PPT preview by its stable index and revision."""
+        slide: Dict[str, Any] = {'revision': revision, 'text': html}
+        if draft_version is not None:
+            slide['draft_version'] = draft_version
+        return self._decode(self.transport.patch(
+            f'{self.base_url}/workflow-sessions/{quote(session_id, safe="")}'
+            f'/slots/preview_html/items/idx/{list_index}',
+            json={'ppt_page_edit': {'slide': slide}},
+            headers=self._headers(), timeout=self.timeout,
+        ))
+
     def patch_artifact(self, artifact_id: str, base_revision: int, value: Any,
                        content_type: str = 'json', caption: str = '',
                        command_id: str = '', base_draft_version: Optional[int] = None) -> WorkflowResponse:
