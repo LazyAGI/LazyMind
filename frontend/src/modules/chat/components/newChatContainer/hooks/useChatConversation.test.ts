@@ -7,7 +7,7 @@ import {
   ChatConversationsResponseFinishReasonEnum,
 } from "@/api/generated/chatbot-client";
 import { RoleTypes } from "@/modules/chat/constants/common";
-import { CHAT_WORKFLOW_STEP_FEEDBACK_EVENT } from "@/modules/chat/constants/chat";
+import { CHAT_AUTO_ADVANCE_EVENT, CHAT_WORKFLOW_STEP_FEEDBACK_EVENT } from "@/modules/chat/constants/chat";
 import type { ChatInputImperativeProps } from "../../ChatInput";
 import { useChatConversation } from "./useChatConversation";
 import { useTaskCenterStore } from "@/modules/chat/store/taskCenter";
@@ -526,6 +526,94 @@ describe("useChatConversation regeneration recovery", () => {
   afterEach(() => {
     vi.useRealTimers();
     vi.restoreAllMocks();
+  });
+
+  it.each([true, false])("resumes the system turn without a user message (generating: %s)", async (isGenerating) => {
+    const conversationId = `auto-ppt-${isGenerating}`;
+    const { stream } = createMockStream();
+    const onOpenResumeSSE = vi.fn(() => stream);
+    const { result, unmount } = renderConversation({ onOpenResumeSSE });
+    const request = { id: "original", seq: 1, query: "制作 PPT", result: "大纲已生成" };
+    const automatic = {
+      id: "automatic", seq: 2, query: "接受当前版本，继续生成",
+      synthetic_source: "driver", result: "正在生成 PPT",
+    };
+    getHistoryMock.mockResolvedValue({ data: { history: [
+      { ...automatic, run_status: isGenerating ? "generating" : "completed" },
+      request,
+    ] } });
+    act(() => result.current.replaceMessageList(conversationId, buildChatMessageListFromHistory([request])));
+
+    await act(async () => {
+      window.dispatchEvent(new CustomEvent(CHAT_AUTO_ADVANCE_EVENT, { detail: { conversationId, automaticTurn: true } }));
+    });
+    expect(onOpenResumeSSE).toHaveBeenCalledWith(conversationId, {}, { historyId: undefined, afterSequence: 0 });
+    expect(result.current.messageList.map(({ role, history_id }) => [role, history_id])).toEqual([
+      [RoleTypes.USER, "original"],
+      [RoleTypes.ASSISTANT, "original"],
+      [RoleTypes.SYSTEM, "automatic"],
+      [RoleTypes.ASSISTANT, "automatic"],
+    ]);
+
+    unmount();
+    streamManager.closeAndCleanup(conversationId);
+  });
+
+  it.each(["completed", "generating"])("preserves the previous %s reply while automatic history catches up", async (runStatus) => {
+    const conversationId = "auto-ppt-history-lag";
+    const { stream, listeners } = createMockStream();
+    const onOpenSSE = vi.fn();
+    const { result, unmount } = renderConversation({ onOpenSSE, onOpenResumeSSE: () => stream });
+    const request = { id: "original", seq: 1, query: "制作 PPT", result: "大纲已生成" };
+    getHistoryMock.mockResolvedValue({ data: { history: [{ ...request, run_status: runStatus }] } });
+    act(() => result.current.replaceMessageList(conversationId, buildChatMessageListFromHistory([request])));
+
+    await act(async () => {
+      window.dispatchEvent(new CustomEvent(CHAT_AUTO_ADVANCE_EVENT, { detail: { conversationId, automaticTurn: true } }));
+    });
+    await act(async () => listeners.get("message")?.({ data: JSON.stringify({ result: {
+      conversation_id: conversationId, history_id: "automatic", seq: 2, delta: "PPT 已生成",
+      runtime_event: { type: "run_finished", run_id: "auto-run", data: { status: "completed" } },
+    } }) }));
+
+    expect(result.current.messageList.map(({ role, delta }) => [role, delta])).toEqual([
+      [RoleTypes.USER, "制作 PPT"],
+      [RoleTypes.ASSISTANT, "大纲已生成"],
+      [RoleTypes.ASSISTANT, "PPT 已生成"],
+    ]);
+    expect(result.current.isStreaming).toBe(false);
+    await act(async () => { expect(await result.current.regenerate()).toBe(false); });
+    expect(onOpenSSE).not.toHaveBeenCalled();
+    unmount();
+    streamManager.closeAndCleanup(conversationId);
+  });
+
+  it("reconnects to the automatic turn when the stream breaks before its first frame", async () => {
+    vi.useFakeTimers();
+    const conversationId = "auto-ppt-first-frame-recovery";
+    const first = createMockStream();
+    const resumed = createMockStream();
+    const onOpenResumeSSE = vi.fn().mockReturnValueOnce(first.stream).mockReturnValueOnce(resumed.stream);
+    const { result, unmount } = renderConversation({ onOpenResumeSSE });
+    const previous = { id: "previous", seq: 1, query: "制作 PPT", result: "大纲已生成", run_status: "completed" };
+    getHistoryMock.mockResolvedValue({ data: { history: [previous] } });
+    act(() => result.current.replaceMessageList(conversationId, buildChatMessageListFromHistory([previous])));
+    await act(async () => {
+      window.dispatchEvent(new CustomEvent(CHAT_AUTO_ADVANCE_EVENT, { detail: { conversationId, automaticTurn: true } }));
+    });
+    act(() => first.listeners.get("error")?.({ type: "error", status: 0 }));
+    await act(async () => { await vi.advanceTimersByTimeAsync(1_000); });
+    expect(onOpenResumeSSE).toHaveBeenNthCalledWith(2, conversationId, {}, { historyId: undefined, afterSequence: 0 });
+    await act(async () => resumed.listeners.get("message")?.({ data: JSON.stringify({ result: {
+      conversation_id: conversationId, history_id: "automatic", seq: 2, delta: "PPT 已生成",
+    } }) }));
+    expect(result.current.messageList.map(({ role, history_id }) => [role, history_id])).toEqual([
+      [RoleTypes.USER, "previous"],
+      [RoleTypes.ASSISTANT, "previous"],
+      [RoleTypes.ASSISTANT, "automatic"],
+    ]);
+    unmount();
+    streamManager.closeAndCleanup(conversationId);
   });
 
   it.each([zhCN, enUS])("reuses the five-second notice for live task switches without announcing snapshot history", async (messages) => {

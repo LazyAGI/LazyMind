@@ -2491,7 +2491,7 @@ func handleStreamChat(
 			replyChatTerminalError(w, err.Error(), http.StatusConflict, terminal, persistedID)
 			return
 		}
-		if (control.Kind == "resume" || control.Kind == "approve") && isExactWorkflowContinue(query) {
+		if (control.Kind == "resume" || control.Kind == "approve" || control.Kind == "continue") && isExactWorkflowContinue(query) {
 			workflowContext, _ := reqBody["workflow_context"].(map[string]any)
 			if workflowContext != nil {
 				workflowContext["native_continuation"] = control.Kind

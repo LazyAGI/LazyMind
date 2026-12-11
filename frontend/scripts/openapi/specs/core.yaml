@@ -4553,6 +4553,8 @@ components:
                         properties: {}
                         type: object
                     type: array
+                synthetic_source:
+                    type: string
                 thinking_activity:
                     type: string
                 thinking_time_s:

@@ -364,8 +364,9 @@ export function buildChatMessageListFromHistory(
       ? stripCitationFromText(rawQuery)
       : rawQuery;
 
+    const automaticTurn = record.synthetic_source === "driver" || record.synthetic_source === "auto_continue";
     list.push({
-      role: RoleTypes.USER,
+      role: automaticTurn ? RoleTypes.SYSTEM : RoleTypes.USER,
       mail_confirmation: mailConfirmationMetadata(record.mail_confirmation),
       history_id: record.id,
       seq: record.seq,

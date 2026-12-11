@@ -626,10 +626,6 @@ const ChatContainerComponent = forwardRef<ChatImperativeProps, ChatContainerProp
       openResumeSSE: onOpenResumeSSE
         ? conversation.openResumeSSE
         : undefined,
-      appendAutoAdvanceTurn: onOpenResumeSSE
-        ? conversation.appendAutoAdvanceTurn
-        : undefined,
-      ensureAutoAdvanceUserTurn: conversation.ensureAutoAdvanceUserTurn,
       focusInput: () => chatInputRef.current?.focus(),
     }));
 

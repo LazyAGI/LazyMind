@@ -26,6 +26,7 @@ export interface StreamRecoveryViewState {
 }
 
 export interface StreamRecoveryEntry {
+  latestTurn?: boolean;
   attempt: number;
   status: "resuming" | "failed";
   timer: ReturnType<typeof setTimeout> | null;
