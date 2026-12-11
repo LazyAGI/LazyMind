@@ -14,6 +14,7 @@ import (
 	"lazymind/core/common"
 	"lazymind/core/common/orm"
 	"lazymind/core/store"
+	"lazymind/core/systemdeps"
 )
 
 type EmbeddingClearRequest struct {
@@ -30,6 +31,7 @@ type EmbeddingClearResponse struct {
 
 var errEmbeddingIndexBusy = errors.New("embedding_index_busy")
 var errEmbeddingCleanupFailed = errors.New("embedding_cleanup_failed")
+var errEmbeddingRAGUnavailable = errors.New("embedding_rag_unavailable")
 
 // ClearEmbeddingChunks owns the confirmed cleanup and target activation. Once
 // accepted, both steps finish independently of the browser connection. A retry
@@ -109,6 +111,10 @@ func clearEmbeddingChunks(ctx context.Context, db *gorm.DB, previous orm.Embeddi
 }
 
 func resetEmbeddingChunks(ctx context.Context, db *gorm.DB, previous orm.EmbeddingIndexState, modelID, source, signature string, emptyOnly bool, activation *embeddingSwitchActivation) error {
+	// Reject before fencing readers or incrementing the index generation.
+	if !systemdeps.PythonComponentActive("rag") {
+		return errEmbeddingRAGUnavailable
+	}
 	// A generation fences late submissions/callbacks even after a process restart.
 	next := previous
 	next.Scope, next.Phase, next.Generation = globalEmbeddingScope, "clearing", previous.Generation+1

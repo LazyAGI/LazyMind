@@ -21,8 +21,16 @@ when_to_use: >
   require a new experimental question. F1/F2 entries reuse the accumulated question and evidence. F3 returns
   final results for F4. Never separately run generated code through Chat tools. For an existing manuscript to
   review or revise, bind the exact attachment filename to manuscript_file; do not first summarize or copy the
-  manuscript through Chat. Bind pasted manuscript text to manuscript_text; paper_topic and review_request are
-  optional. Choose the entry stage by the user's requested unfinished work, never by attachment format.
+  manuscript through Chat. Bind pasted manuscript text to manuscript_text. For review of an existing manuscript,
+  bind paper_writing_scope to peer_review and any explicitly named venue to target_venue. If the venue is missing,
+  ask only for the intended conference or journal. Bind review_request only for explicit review instructions. Choose the entry stage by the user's requested unfinished work, never by attachment format.
+  Before starting a new full manuscript, classify paper_writing_scope and extract the submission target,
+  concrete research direction, manuscript language, length, and reference count already stated in the user's
+  initial request. Bind those values directly and let the workflow ask only for missing requirements.
+  A broad topic alone is unresolved. When the user gives no reference count, offer the configured default range.
+  When research_direction is suggest_topics, begin at research_topic to propose options for the original theme.
+  Standalone research, literature review, outline, experiment, analysis, manuscript review and revision use
+  their existing entry rules. Structured writing briefs can supply the requirements directly.
   Requested literature search/review precedes requested data preparation/analysis, then outlining and drafting.
   A new-paper request for literature retrieval and analysis of existing results starts at literature_review,
   then experiment (organize supplied results), data_analysis, write_outline and write_document. Markdown
@@ -70,6 +78,111 @@ when_to_use: >
   user_notice messages from tools.
 
 runtime:
+  clarification_fields:
+    - id: paper_writing_scope
+      question: 本次是否需要撰写新论文？
+      type: single
+      choice_policy: fixed
+      choices: [new_paper, existing_task, peer_review]
+      resolution: model
+      ask_when: >
+        Routing only. Always bind new_paper for a new full manuscript, including drafting from an
+        outline and requests with preparatory steps. Bind peer_review for a requested review of an existing
+        manuscript, including review followed by revision. Bind existing_task for direct edits and other standalone steps.
+        Infer only this routing value. Never ask the user to choose it.
+    - id: target_venue
+      question: 这篇论文计划投哪个会议或期刊？
+      reason: 投稿目标决定写作时的格式与篇幅，也决定模拟审稿采用的评审标准。
+      type: single
+      choice_policy: fixed
+      resolution: model
+      required: true
+      allow_other: true
+      choices:
+        - '暂无特定目标（按通用学术标准）'
+        - NeurIPS
+        - ICML
+        - ICLR
+        - ACL
+        - EMNLP
+        - CVPR
+        - ICCV
+        - ECCV
+        - 'IEEE / ACM Transactions'
+        - 'Nature / Science'
+        - '医学/临床顶刊（NEJM / Lancet 等）'
+        - '中文核心期刊（CSCD / CSSCI）'
+      value_aliases: {'暂无特定目标（按通用学术标准）': general}
+      applies_when: {field: paper_writing_scope, not_equals: existing_task}
+      ask_when: >
+        Bind the exact name of a journal, conference, course, or other submission target explicitly named in the initial
+        request. Bind general if the user explicitly says there is no target or asks for general academic
+        standards. Leave the field unset when the request does not identify the target.
+    - id: research_direction
+      question: 这篇论文具体要研究什么？
+      reason: 研究问题或范围决定选题、检索内容和正文结构。
+      type: text
+      resolution: model
+      required: true
+      applies_when: {field: paper_writing_scope, equals: new_paper}
+      ask_when: >
+        Bind the user's concrete research question, focused direction, or sufficiently specific title from the
+        initial request or structured brief. A broad discipline, technology, or theme without a concrete problem,
+        objective, comparison, or application is unresolved. Ask the user to choose or write a direction in that case.
+        Respect explicit delegation to propose topics as suggest_topics.
+    - id: research_direction_options
+      question: 可供本次任务选择的研究方向
+      type: text
+      resolution: model
+      applies_when: {field: paper_writing_scope, equals: new_paper}
+      ask_when: >
+        Card suggestions only. If research_direction is unresolved, pass a JSON array string with
+        two or three short, distinct research directions tailored to the actual topic and useful with
+        the available materials. Do not bind any suggestion as an answer or ask this field separately.
+        Each suggestion must describe a concrete direction the user could choose to investigate.
+    - id: paper_language
+      question: 论文正文用什么语言写？
+      reason: 正文语言会贯穿大纲、起草和交付。
+      type: single
+      resolution: model
+      required: true
+      allow_other: true
+      choices: [中文, 英文]
+      value_aliases: {中文: zh-CN, 汉语: zh-CN, 英文: en, 英语: en, Chinese: zh-CN, English: en, chinese: zh-CN, english: en}
+      applies_when: {field: paper_writing_scope, equals: new_paper}
+      ask_when: >
+        Bind zh-CN for Chinese, en for English, or the user's explicit custom requirement. Use a
+        supported default only when the user delegates the choice. The language of the request,
+        attachments, abstract or review is not by itself the manuscript language.
+    - id: word_target
+      question: 论文全文大概多长？
+      reason: 全文篇幅决定各章篇幅和论证深度。
+      type: single
+      resolution: model
+      required: true
+      allow_other: true
+      choices: ['约 3000', '6000–8000', '1 万以上']
+      applies_when: {field: paper_writing_scope, equals: new_paper}
+      ask_when: >
+        Bind the requested full-paper length exactly, retaining units, bounds and ranges, or the
+        stated delegation to choose an appropriate length. Use the structured word_target if
+        provided. Do not use section or abstract counts. An explicitly requested page count
+        stays in pages. If only language or length is missing, omit only that missing value.
+    - id: reference_count
+      question: 参考文献需要多少篇？
+      reason: 文献数量影响综述的覆盖范围和耗时。
+      type: single
+      resolution: model
+      required: true
+      allow_other: true
+      choices: ['使用默认范围']
+      value_aliases: {'使用默认范围': default}
+      applies_when: {field: paper_writing_scope, equals: new_paper}
+      ask_when: >
+        Extract an explicit final reference count or range from the initial request, such as 30 or 25–35.
+        Count cited academic papers, including retained papers. Do not infer a count or use a page count,
+        a temporary search limit, or the number of attached documents. Omit the binding if unspecified so
+        the card can offer the configured default range and larger counts.
   execution:
     version: '1'
     skills:
@@ -79,6 +192,10 @@ runtime:
       never ask for model responses.
     - Read the full pinned contract, actual input versions and both launch/current requests; preserve user scope and
       approval checkpoints.
+    - Apply the confirmed writing requirements for a new paper throughout topic selection, outline and manuscript.
+      A confirmed answer supersedes the corresponding detail in the original request. Treat general as general
+      academic standards and suggest_topics as permission to propose directions using the original topic.
+      Preserve the confirmed length unit and range.
     - Register actual host-retrieved sources with paper_import_sources; use paper_search as fallback, never merely for receipts.
     - Use audited paper tools for sources and actual computations; publish the exact validated artifact bundle. Program
       checks are not scientific/visual checks.
@@ -290,8 +407,13 @@ runtime:
           source: package
         - name: paper_prepare_candidate
           source: package
-  trigger_inputs: [research_materials, manuscript_file, manuscript_text, paper_topic, review_request, paper_input, experiment_execution, experiment_question]
+  trigger_inputs: [research_materials, manuscript_file, manuscript_text, paper_topic, review_request, target_venue, paper_input, experiment_execution, experiment_question]
   input_contracts:
+    target_venue:
+      description: >
+        Target conference, journal, or submission venue (e.g., NeurIPS, ACL, IEEE TPAMI or Nature).
+        New manuscripts and standalone peer review confirm this venue at startup. Use general for
+        an explicit choice of general academic standards.
     research_materials:
       description: >
         Raw research/background/data attachments (Markdown, TXT, PDF or DOCX), in source order.
@@ -380,7 +502,7 @@ runtime:
                 type: object
                 additionalProperties: false
                 properties:
-                  paper_language: {enum: [zh-CN, en]}
+                  paper_language: {type: string, pattern: '\S'}
                   word_target: {type: [integer, 'null'], minimum: 1}
                   paper_type: {enum: [null, research, empirical, literature_review, theoretical, case_study, conference]}
                   citation_style: {enum: ['APA 7', 'Chicago Author-Date', 'MLA 9', IEEE, Vancouver, 'GB/T 7714']}
@@ -609,6 +731,7 @@ slots:
   - {id: manuscript_text, label: 论文正文, type: text, cardinality: single, external: true, exposed: false}
   - {id: paper_topic, label: 论文主题, type: text, cardinality: single, external: true, exposed: false}
   - {id: review_request, label: 审稿要求, type: text, cardinality: single, external: true, exposed: false}
+  - {id: target_venue, label: 目标会议/期刊, type: text, cardinality: single, external: true, exposed: false}
   - {id: paper_input, type: json, cardinality: single, external: true, exposed: false}
   - {id: experiment_execution, label: 实验运行偏好, type: text, cardinality: single, external: true, exposed: false}
   - {id: recovery_experiment_pool, type: file, cardinality: single, external: true, exposed: false}
@@ -813,6 +936,7 @@ i18n:
       manuscript_text: {label: Manuscript Text}
       paper_topic: {label: Paper Topic}
       review_request: {label: Review Request}
+      target_venue: {label: Target Venue}
       experiment_execution: {label: Experiment Execution Preference}
       research_materials: {label: Original Research Materials}
       seed_pool: {label: Input Materials Pool}

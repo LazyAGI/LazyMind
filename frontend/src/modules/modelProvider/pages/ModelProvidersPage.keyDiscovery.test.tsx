@@ -7,7 +7,7 @@ import ModelProviderPage, { type AddedProvider, type ProviderOption } from "./Mo
 setupAntdStaticCleanup();
 
 const mocks = vi.hoisted(() => ({
-  providers: vi.fn(), withGroups: vi.fn(), groups: vi.fn(), models: vi.fn(),
+  providers: vi.fn(), withGroups: vi.fn(), groups: vi.fn(), models: vi.fn(), selectableModels: vi.fn(),
   remote: vi.fn(), check: vi.fn(), add: vi.fn(), remove: vi.fn(), finished: vi.fn(), failed: vi.fn(), lookup: vi.fn(),
   current: true,
   translate: (key: string, options?: { name?: string }) => options?.name ? `${key}:${options.name}` : key,
@@ -20,6 +20,7 @@ vi.mock("../api", () => ({
   modelProvidersApi: {
     apiCoreModelProvidersGet: mocks.providers,
     apiCoreModelProvidersWithGroupsGet: mocks.withGroups,
+    apiCoreModelProvidersModelsGet: mocks.selectableModels,
     apiCoreModelProvidersModelProviderIdGroupsGet: mocks.groups,
     apiCoreModelProvidersModelProviderIdGroupsGroupIdModelsGet: mocks.models,
     apiCoreModelProvidersModelProviderIdGroupsGroupIdCheckPost: mocks.check,
@@ -36,6 +37,7 @@ vi.mock("../api", () => ({
 vi.mock("../components/ProviderWorkspace", () => ({ ProviderWorkspace: (props: {
   providers: ProviderOption[];
   configuredProviders: AddedProvider[];
+  highlightedSupplierIds?: ReadonlySet<string>;
   loading: boolean;
   modelsLoading: Record<string, boolean>;
   onKeySaved?: (provider: AddedProvider, groupId: string, isCurrent: () => boolean) => Promise<void>;
@@ -59,6 +61,7 @@ vi.mock("../components/ProviderWorkspace", () => ({ ProviderWorkspace: (props: {
     <button disabled={!provider || !group || props.loading} onClick={() => {
       if (provider && group) props.onCheck(provider, group);
     }}>Check connection</button>
+    <output data-testid="highlighted-suppliers">{[...props.highlightedSupplierIds || []].sort().join(",")}</output>
     <output data-testid="group-models">{JSON.stringify(group?.models || [])}</output>
     <output data-testid="group-model-count">{group?.modelCount ?? group?.models.length ?? 0}</output>
     <output data-testid="discovery-state">{provider && group && props.modelsLoading[provider.id + ":" + group.id] ? "loading" : "ready"}</output>
@@ -99,6 +102,25 @@ async function discoverAfterKeySave() {
   await startDiscoveryAfterKeySave();
   await waitFor(() => expect(mocks.finished).toHaveBeenCalledTimes(1));
 }
+
+it("highlights suppliers with an explicitly supported embedding model", async () => {
+  mocks.providers.mockResolvedValue({ data: { providers: [
+    supplier,
+    { ...supplier, id: "custom-empty", model_types: ["embed"] },
+    { id: "siliconflow", name: "SiliconFlow", model_types: ["embedding"] },
+    { id: "deepseek", name: "DeepSeek", model_types: ["llm", "embed"] },
+    { id: "openai", name: "OpenAI", model_types: ["multimodal_embedding"] },
+  ] } });
+  mocks.selectableModels.mockResolvedValue({ data: { models: [
+    { provider_id: supplier.id, source: "own" },
+    { provider_id: "openai", source: "cloud" },
+  ] } });
+
+  render(<ConfigProvider><ModelProviderPage highlightModelTypes={["embed_main"]} /></ConfigProvider>);
+
+  await waitFor(() => expect(screen.getByTestId("highlighted-suppliers")).toHaveTextContent(/^siliconflow,supplier$/));
+  expect(mocks.selectableModels).toHaveBeenCalledWith({ modelType: "embed_main" }, expect.objectContaining({ silentError: true }));
+});
 
 describe("model discovery after verified key save", () => {
   it("fetches an unverified keyless custom endpoint without requiring a key or verification", async () => {

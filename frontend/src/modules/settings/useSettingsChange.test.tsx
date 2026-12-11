@@ -55,11 +55,11 @@ describe("settings disable confirmation", () => {
     expect(github.readLocalCapability).not.toHaveBeenCalled();
   });
 
-  it("checks the existing connection and enables developer mode without a confirmation dialog", async () => {
+  it("checks the existing connection and enables developer mode after confirmation", async () => {
     const saved = vi.fn();
     render(<Fixture saved={saved} setting="developer_mode_active" />);
     fireEvent.click(screen.getByText("enable"));
-    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    fireEvent.click(screen.getByText("settingsPage.confirmEnable"));
     expect(github.listConnections).toHaveBeenCalledTimes(1);
     await waitFor(() => expect(saved).toHaveBeenCalledWith({ key: "developer_mode_active", enabled: true }));
     expect(api.applySettingsChange).toHaveBeenCalledTimes(1);
@@ -74,6 +74,7 @@ describe("settings disable confirmation", () => {
     const saved = vi.fn();
     render(<Fixture saved={saved} setting="developer_mode_active" />);
     fireEvent.click(screen.getByText("enable"));
+    fireEvent.click(screen.getByText("settingsPage.confirmEnable"));
     await screen.findByText("settingsPage.developer.githubGuideDescription");
     expect(github.listConnections).toHaveBeenCalledTimes(1);
     expect(github.readLocalCapability).toHaveBeenCalledTimes(1);
@@ -93,7 +94,7 @@ describe("settings disable confirmation", () => {
     const connect = vi.fn();
     render(<Fixture saved={saved} connect={connect} setting="developer_mode_active" />);
     fireEvent.click(screen.getByText("enable"));
-    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    fireEvent.click(screen.getByText("settingsPage.confirmEnable"));
     await waitFor(() => expect(saved).toHaveBeenCalledWith({ key: "developer_mode_active", enabled: true }));
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
     expect(github.readLocalCapability).toHaveBeenCalledTimes(1);
@@ -107,6 +108,7 @@ describe("settings disable confirmation", () => {
     const saved = vi.fn();
     render(<Fixture saved={saved} setting="developer_mode_active" />);
     fireEvent.click(screen.getByText("enable"));
+    fireEvent.click(screen.getByText("settingsPage.confirmEnable"));
     await waitFor(() => expect(saved).toHaveBeenCalledWith({ key: "developer_mode_active", enabled: true }));
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
     expect(github.readLocalCapability).toHaveBeenCalledTimes(1);
@@ -119,6 +121,7 @@ describe("settings disable confirmation", () => {
     const saved = vi.fn();
     render(<Fixture saved={saved} setting="developer_mode_active" />);
     fireEvent.click(screen.getByText("enable"));
+    fireEvent.click(screen.getByText("settingsPage.confirmEnable"));
     await screen.findByText("settingsPage.developer.githubCheckFailed");
     expect(api.applySettingsChange).not.toHaveBeenCalled();
     fireEvent.click(screen.getByText("settingsPage.retry"));
@@ -133,10 +136,11 @@ describe("settings disable confirmation", () => {
     const view = render(<Fixture setting="developer_mode_active" />);
     const enable = screen.getByText("enable");
     fireEvent.click(enable);
-    fireEvent.click(enable);
+    const confirm = screen.getByText("settingsPage.confirmEnable");
+    fireEvent.click(confirm);
+    fireEvent.click(confirm);
     await waitFor(() => expect(github.readLocalCapability).toHaveBeenCalledTimes(1));
     expect(github.listConnections).toHaveBeenCalledTimes(1);
-    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
     expect(api.applySettingsChange).not.toHaveBeenCalled();
     view.unmount();
     await act(async () => finish({ repository: "LazyAGI/LazyMind", eligible: true }));
@@ -148,6 +152,7 @@ describe("settings disable confirmation", () => {
     const saved = vi.fn();
     render(<Fixture saved={saved} setting="developer_mode_active" />);
     fireEvent.click(screen.getByText("enable"));
+    fireEvent.click(screen.getByText("settingsPage.confirmEnable"));
     await screen.findByText("settingsPage.developer.githubCheckFailed");
     expect(api.applySettingsChange).not.toHaveBeenCalled();
     expect(saved).not.toHaveBeenCalled();
@@ -162,15 +167,18 @@ describe("settings disable confirmation", () => {
     const connect = vi.fn();
     render(<Fixture saved={saved} connect={connect} setting="developer_mode_active" />);
     fireEvent.click(screen.getByText("enable"));
+    fireEvent.click(screen.getByText("settingsPage.confirmEnable"));
     fireEvent.click(await screen.findByText("settingsPage.developer.githubGuideConnect"));
     expect(connect).toHaveBeenCalledTimes(1);
     expect(api.applySettingsChange).not.toHaveBeenCalled();
     fireEvent.click(screen.getByText("enable"));
+    fireEvent.click(screen.getByText("settingsPage.confirmEnable"));
     await screen.findByText("settingsPage.developer.githubGuideDescription");
     expect(saved).not.toHaveBeenCalled();
     github.listConnections.mockResolvedValue({ data: { items: [{ provider: "github", status: "ACTIVE" }] } });
     fireEvent.click(screen.getByText("settingsPage.developer.githubGuideCancel"));
     fireEvent.click(screen.getByText("enable"));
+    fireEvent.click(screen.getByText("settingsPage.confirmEnable"));
     await waitFor(() => expect(saved).toHaveBeenCalledTimes(1));
     expect(github.listConnections).toHaveBeenCalledTimes(3);
     expect(api.applySettingsChange).toHaveBeenCalledTimes(1);
@@ -182,9 +190,10 @@ describe("settings disable confirmation", () => {
     const view = render(<Fixture setting="developer_mode_active" />);
     const enable = screen.getByText("enable");
     fireEvent.click(enable);
-    fireEvent.click(enable);
+    const confirm = screen.getByText("settingsPage.confirmEnable");
+    fireEvent.click(confirm);
+    fireEvent.click(confirm);
     expect(github.listConnections).toHaveBeenCalledTimes(1);
-    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
     expect(api.applySettingsChange).not.toHaveBeenCalled();
     view.unmount();
     await act(async () => finish({ data: { items: [{ provider: "github", status: "ACTIVE" }] } }));
@@ -208,10 +217,13 @@ describe("settings disable confirmation", () => {
     await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
   });
 
-  it("disables developer mode directly when there are no running tasks", async () => {
+  it("confirms before disabling developer mode when there are no running tasks", async () => {
     const saved = vi.fn();
     render(<Fixture saved={saved} setting="developer_mode_active" />);
     fireEvent.click(screen.getByText("disable"));
+    await screen.findByText("settingsPage.confirm.developerDisableContent");
+    expect(api.applySettingsChange).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByText("settingsPage.confirmDisable"));
     await waitFor(() => expect(saved).toHaveBeenCalledWith({ key: "developer_mode_active", enabled: false }));
     expect(tasks.listTasks).toHaveBeenCalledWith({ status: "running", page_size: 1 });
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
@@ -240,11 +252,9 @@ describe("settings disable confirmation", () => {
     expect(saved).not.toHaveBeenCalled();
     fireEvent.click(screen.getByText("settingsPage.retry"));
     await waitFor(() => expect(tasks.listTasks).toHaveBeenCalledTimes(2));
-    if (total > 0) {
-      await screen.findByText("settingsPage.change.developerConsequence");
-      expect(api.applySettingsChange).not.toHaveBeenCalled();
-      fireEvent.click(screen.getByText("settingsPage.confirmDisable"));
-    }
+    await screen.findByText(total ? "settingsPage.change.developerConsequence" : "settingsPage.confirm.developerDisableContent");
+    expect(api.applySettingsChange).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByText("settingsPage.confirmDisable"));
     await waitFor(() => expect(saved).toHaveBeenCalledWith({ key: "developer_mode_active", enabled: false }));
   });
 
@@ -259,10 +269,11 @@ describe("settings disable confirmation", () => {
     expect(tasks.listTasks).toHaveBeenCalledTimes(1);
     expect(api.applySettingsChange).not.toHaveBeenCalled();
     await act(async () => finish({ items: [], total: 0 }));
-    expect(saved).toHaveBeenCalledTimes(1);
+    expect(saved).not.toHaveBeenCalled();
+    expect(screen.getByText("settingsPage.confirmDisable")).toBeInTheDocument();
   });
 
-  it("closes the status-check error before saving after an idle retry", async () => {
+  it("replaces the status-check error with confirmation after an idle retry", async () => {
     tasks.listTasks.mockRejectedValueOnce(new Error("offline"));
     let finish!: (value: { key: SettingsChangeKey; enabled: boolean }) => void;
     api.applySettingsChange.mockReturnValue(new Promise((resolve) => { finish = resolve; }));
@@ -271,8 +282,8 @@ describe("settings disable confirmation", () => {
     fireEvent.click(screen.getByText("disable"));
     await screen.findByText("settingsPage.change.taskCheckFailed");
     fireEvent.click(screen.getByText("settingsPage.retry"));
-    await waitFor(() => expect(api.applySettingsChange).toHaveBeenCalledTimes(1));
-    await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+    fireEvent.click(await screen.findByText("settingsPage.confirmDisable"));
+    expect(api.applySettingsChange).toHaveBeenCalledTimes(1);
     expect(saved).not.toHaveBeenCalled();
     await act(async () => finish({ key: "developer_mode_active", enabled: false }));
     expect(saved).toHaveBeenCalledTimes(1);

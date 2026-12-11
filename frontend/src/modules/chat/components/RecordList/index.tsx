@@ -1467,7 +1467,7 @@ const RecordList = forwardRef<RecordListImperativeProps, IRecordList>(
       </div>
     );
 
-    const showOrganizerEntry = compact && !showBatchExport && conversationFilters.filter === "normal";
+    const showOrganizerEntry = compact && !showBatchExport;
     return (
       <DndContext sensors={sensors} collisionDetection={sameSectionCollision} onDragEnd={(event: DragEndEvent) => { setActiveDragId(""); setDropPlacement(null); return handleReorder(event); }}
         onDragStart={(event: DragStartEvent) => setActiveDragId(String(event.active.id))}
@@ -1550,7 +1550,7 @@ const RecordList = forwardRef<RecordListImperativeProps, IRecordList>(
                 <div className="list-title">
                   {compact ? t("chat.conversationGroupRecent") : title || t("chat.chatHistory")}
                 </div>
-                {showOrganizerEntry && <ConversationGroups mode="organizer" onChanged={emitConversationGroupsChanged} />}
+                {showOrganizerEntry && <ConversationGroups key={conversationFilters.filter} isTaskConv={conversationFilters.filter === "task"} mode="organizer" onChanged={emitConversationGroupsChanged} />}
                 {!compact && toolbarActions}
               </div>
             )}

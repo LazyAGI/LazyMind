@@ -409,7 +409,11 @@ func main(){if len(os.Args)!=2||os.Args[1]!="verify-identity"{os.Exit(2)};exe,e:
 		var out bytes.Buffer
 		cli := NewCLI(&out, &out, &fakeRunner{t: t}, "fixture-manager")
 		args := []string{"update-bootstrap", "--action", action, "--transaction-id", r.TransactionID, "--profile", "desktop", "--repo-root", f.cfg.RepoRoot, "--runtime-root", f.paths.RuntimeRoot, "--resources-root", f.paths.ResourcesRoot, "--owner-token", f.cfg.OwnerToken}
-		actionCtx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+		// This whole CLI action also verifies the installed identity, measures
+		// storage and queries the OS boot session. Its deadline must cover the
+		// verifier's own budget. The optional worker stays blocked until target
+		// completion, so waiting for it still fails regardless of machine speed.
+		actionCtx, cancel := context.WithTimeout(t.Context(), nativeIdentityTimeout+10*time.Second)
 		defer cancel()
 		if err := cli.Run(actionCtx, append(args, extra...)); err != nil {
 			t.Fatalf("%s: %v %s", action, err, out.String())
