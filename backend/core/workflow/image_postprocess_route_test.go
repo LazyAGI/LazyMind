@@ -133,13 +133,15 @@ func TestResolveImagePostprocessControl(t *testing.T) {
 		slotRevID := "slot-skip"
 		hash := saveRouting(t, slotRevID, "WORKFLOW: CREATE_NEW\n")
 		cases := []struct {
-			name    string
-			mutate  func(*orm.WorkflowSession, *executor.AttemptContext)
+			name   string
+			mutate func(*orm.WorkflowSession, *executor.AttemptContext)
 		}{
 			{"other workflow", func(s *orm.WorkflowSession, _ *executor.AttemptContext) { s.WorkflowRef = "builtin:ppt-workflow" }},
 			{"other step", func(_ *orm.WorkflowSession, a *executor.AttemptContext) { a.StepID = "analyze_request" }},
 			{"non-external host", func(_ *orm.WorkflowSession, a *executor.AttemptContext) { a.Metadata["executor_host"] = "hosted" }},
-			{"missing terminal tool", func(s *orm.WorkflowSession, _ *executor.AttemptContext) { s.WorkflowRevisionID = "rev-no-terminal-tool" }},
+			{"missing terminal tool", func(s *orm.WorkflowSession, _ *executor.AttemptContext) {
+				s.WorkflowRevisionID = "rev-no-terminal-tool"
+			}},
 		}
 		for _, tc := range cases {
 			s := baseSession()
