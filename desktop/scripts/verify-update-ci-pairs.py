@@ -104,7 +104,8 @@ def verify_core_published_pair(tools, output, platform, target_dir, old, scratch
     return source, report
 
 
-def windows_metadata_pairs(tools, plan, output, target_dir, target, target_components, resources, temp, core_forward):
+def windows_metadata_pairs(tools, plan, output, target_dir, target, target_components, resources, temp, core_forward,
+                           defer_format_change):
     delta = tools['load_script']('desktop-update-delta.py')
     config, release = target['config'], target['release']
     target_files = {item['path']: item['sha256'] for item in tools['windows_manifest_inventory'](resources, release)}
@@ -132,6 +133,8 @@ def windows_metadata_pairs(tools, plan, output, target_dir, target, target_compo
     output.mkdir(parents=True)
     profile = target['formatProfile']
     older_classes = published_source_classes(edges, profile, target_components)
+    direct_trial = defer_format_change and config['policyURL'] == tools['load_script'](
+        'publish-desktop-update.py').WINDOWS_TRIAL_BRANCH_POLICY_URL
     groups = {}
     for pair in pairs:
         old = pair['sourceRelease']
@@ -151,6 +154,9 @@ def windows_metadata_pairs(tools, plan, output, target_dir, target, target_compo
             for edge in edges
         )
         matching_format = files.get(recipe) == target_files[recipe] or known_profile
+        if defer_format_change and not matching_format and (pair['baseline'] or direct_trial):
+            print(f'Windows update publication deferred: {sid} has a different data format.', flush=True)
+            return None
         if not set(old_components) <= set(target_components) or (not matching_format and not core_forward):
             if pair['baseline'] or core_forward:
                 raise ValueError('Cannot verify Windows source against the new data format and components')
@@ -174,7 +180,8 @@ def windows_metadata_pairs(tools, plan, output, target_dir, target, target_compo
     return groups
 
 
-def prepare_windows_trial_pairs(plan, current, output, app, *, core_forward=False, target_components_dir=None):
+def prepare_windows_trial_pairs(plan, current, output, app, *, core_forward=False, target_components_dir=None,
+                                defer_format_change=False):
     tools = runpy.run_path(str(Path(__file__).with_name('verify-update-format.py')))
     delta = tools['load_script']('desktop-update-delta.py')
     target_dir, = (record.parent for record in current.glob('*/release.json'))
@@ -189,7 +196,10 @@ def prepare_windows_trial_pairs(plan, current, output, app, *, core_forward=Fals
                      else tools['materialized_app'](package, release, temp / 'target-app', False,
                                                      mode=config['mode'], windows_metadata=True))
         with installed as resources:
-            groups = windows_metadata_pairs(tools, plan, output, target_dir, target, target_components, resources, temp, core_forward)
+            groups = windows_metadata_pairs(tools, plan, output, target_dir, target, target_components, resources, temp,
+                                            core_forward, defer_format_change)
+        if groups is None:
+            return
 
         core_proof_cache = {}
         for group in groups.values():
@@ -342,17 +352,22 @@ if __name__ == '__main__':
     parser.add_argument('--windows-metadata', action='store_true')
     parser.add_argument('--macos-metadata', action='store_true')
     parser.add_argument('--core-forward', action='store_true')
+    parser.add_argument('--defer-windows-format-change', action='store_true')
     arguments = vars(parser.parse_args())
     app = arguments.pop('windows_trial_app')
     windows_metadata = arguments.pop('windows_metadata')
     mac_metadata = arguments.pop('macos_metadata')
     core_forward = arguments.pop('core_forward')
+    defer_format_change = arguments.pop('defer_windows_format_change')
+    if defer_format_change and (arguments['platform'] != 'windows' or app is None or core_forward or mac_metadata):
+        parser.error('Deferring a format change requires Windows build metadata')
     options = {'core_forward': core_forward, 'target_components_dir': arguments['target_components_dir']}
     if mac_metadata and not windows_metadata and app is None and arguments['platform'] == 'macos':
         prepare_macos_metadata(arguments['plan'], arguments['current'], arguments['output'], arguments['unsigned_test'], **options)
     elif app is None and not mac_metadata and not windows_metadata and not core_forward:
         verify_pairs(**arguments)
     elif not mac_metadata and (app is not None or windows_metadata) and arguments['platform'] == 'windows' and not arguments['unsigned_test']:
-        prepare_windows_trial_pairs(arguments['plan'], arguments['current'], arguments['output'], app, **options)
+        prepare_windows_trial_pairs(arguments['plan'], arguments['current'], arguments['output'], app,
+                                    defer_format_change=defer_format_change, **options)
     else:
         parser.error('Expected macOS package metadata or a sealed Windows build')

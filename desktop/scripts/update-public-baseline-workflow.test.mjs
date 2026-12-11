@@ -22,8 +22,8 @@ test("publishing verifies the signed baseline without a historical installation 
   assert.match(plan.run, /cmp .*expected-policy-sha256/);
 });
 
-test("cross-format verification consumes published build artifacts outside installer builds", () => {
-  for (const platform of ["windows", "macos"]) {
+test("macOS cross-format verification consumes published build artifacts outside the installer build", () => {
+  for (const platform of ["macos"]) {
     const source = yaml.load(fs.readFileSync(new URL(`../../.github/workflows/${platform}-installer.yml`, import.meta.url), "utf8"));
     const buildID = `build-${platform}-installer`;
     const build = source.jobs[buildID];

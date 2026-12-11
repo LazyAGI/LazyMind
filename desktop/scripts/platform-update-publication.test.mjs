@@ -252,7 +252,10 @@ for (const [label, event, selected, protectedRef, tagRef, published] of [
       const run = manualTagRelease(platform, selected);
       run.github.event_name = event;
       run.github.ref_protected = protectedRef;
-      for (const installerPlatform of platforms) run.needs[installerPlatform] ??= { result: "success" };
+      for (const installerPlatform of platforms) {
+        run.needs[installerPlatform] ??= { result: "success" };
+        run.needs[installerPlatform].outputs ??= { publication_metadata: "success" };
+      }
       if (!tagRef) Object.assign(run.github, { ref: "refs/heads/main", ref_type: "branch", ref_name: "main" });
       for (const job of [...calls(release).map(([, job]) => job), release.jobs.release]) {
         assert.equal(ready(job, run), published, `${label}: ${job.name}`);
@@ -324,7 +327,7 @@ for (const platform of platforms) {
     assert.equal(installer.on.workflow_dispatch.inputs.git_ref.required, false);
     const verification = platform === "macos"
       ? ["installer_ready", "native_evidence_ready", "publish_macos_update"]
-      : ["test-windows-installer", "verify-windows-publication", "publish-windows-branch"];
+      : ["test-windows-installer", "publish-windows-branch"];
     assert.deepEqual(Object.keys(installer.jobs).sort(), [
       `build-${platform}-installer`, `mirror-${platform}-installer`, `publish-${platform}-rag`, ...verification,
     ].sort());
@@ -333,7 +336,7 @@ for (const platform of platforms) {
     const release = workflow("desktop-release");
     for (const result of ["skipped","failure"]) {
       const tag = manualTagRelease(platform, true);
-      tag.needs[platform] = { result: "success" }; tag.needs[other] = { result };
+      tag.needs[platform].result = "success"; tag.needs[other] = { result };
       const direct = calls(release).filter(([, j]) => needs(j).includes(platform) && !needs(j).includes(other) && enabled(j, tag));
       const nested = admittedOfficialCalls(installer, { ...tag, inputs: calledInputs(installer, release.jobs[platform], tag) });
       assert.equal(direct.length + nested.length, 1, `tag must publish ${platform} once with ${other} ${result}`);
@@ -370,14 +373,19 @@ for (const platform of platforms) {
     const publish = spec.jobs.publish;
     const artifactRun = platform === "macos" ? "81-2" : "81";
     const downloads = publish.steps.filter(step => step.uses?.startsWith("actions/download-artifact@") && enabled(step, ctx));
-    const verifier = installer.jobs[platform === "macos" ? "native_evidence_ready" : "verify-windows-publication"];
+    const verifier = installer.jobs[platform === "macos" ? "native_evidence_ready" : "build-windows-installer"];
     const verificationSteps = verifier.steps;
     const metadata = verificationSteps.find(step => step.run?.includes("verify-update-ci-pairs.py"));
     const upload = verificationSteps.find(step => step.with?.name?.includes("desktop-format-evidence-"));
     assert.ok(metadata && upload && verificationSteps.indexOf(metadata) < verificationSteps.indexOf(upload));
-    assert.ok(needs(verifier).includes(`build-${platform}-installer`));
-    assert.match(metadata.run, platform === "macos" ? /--macos-metadata/ : /--windows-metadata/);
-    assert.match(metadata.run, /--core-forward/);
+    if (platform === "macos") {
+      assert.ok(needs(verifier).includes("build-macos-installer"));
+      assert.match(metadata.run, /--macos-metadata --core-forward/);
+    } else {
+      assert.match(metadata.run, /--windows-trial-app/);
+      assert.match(metadata.run, /--defer-windows-format-change/);
+      assert.doesNotMatch(metadata.run, /--core-forward/);
+    }
     assert.equal(upload.with["if-no-files-found"], "error");
     assert.equal(value(upload.with.name, ctx), `desktop-format-evidence-${platform}-${artifactRun}`);
     assert.ok(enabled(publish, ctx));
@@ -408,11 +416,12 @@ function completedInstaller(platform, track, ref) {
   const releaseTag = track === "tag" ? ref : "";
   const steps = { update_config: { outcome: "success" }, release: { outputs: { tag: releaseTag, release_tag: releaseTag, is_tag: String(!!releaseTag),
     official_release: String(!!releaseTag) } }, test_artifact: { outputs: { available: "true", name: "LazyMind-fixture.dmg" } },
-    checkout: { outputs: { commit: dispatch.github.sha } }, native_rag: { outcome: "success", outputs: { catalog_sha256: "c".repeat(64) } } };
+    checkout: { outputs: { commit: dispatch.github.sha } }, native_rag: { outcome: "success", outputs: { catalog_sha256: "c".repeat(64) } },
+    upload_publication_metadata: { outcome: "success" } };
   Object.assign(dispatch.steps, steps);
   const outputs = {};
   for (const [key, expr] of Object.entries(installer.jobs[build].outputs))
-    if (["release_tag", "is_release", "installer_available", "official_release", "update_track", "update_config_result"].includes(key))
+    if (["release_tag", "is_release", "installer_available", "official_release", "update_track", "update_config_result", "publication_metadata"].includes(key))
       outputs[key] = value(expr, { steps });
   dispatch.needs[build] = { result: "success", outputs };
   if (platform === "macos") {
@@ -427,7 +436,7 @@ function completedInstaller(platform, track, ref) {
   }
   const callOutputs = {};
   for (const [key, declaration] of Object.entries(installer.on.workflow_call.outputs))
-    if (["official_release", "release_tag", "update_track"].includes(key))
+    if (["official_release", "release_tag", "update_track", "publication_metadata"].includes(key))
       callOutputs[key] = value(declaration.value, { jobs: { [build]: { outputs } } });
   dispatch.needs[platform] = { result: "success", outputs: callOutputs };
   return dispatch;

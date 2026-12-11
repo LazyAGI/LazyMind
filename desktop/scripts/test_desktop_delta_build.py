@@ -39,8 +39,11 @@ class DesktopDeltaBuild(unittest.TestCase):
     def test_windows_branch_stops_when_an_older_group_fails_the_native_probe(self):
         self.check_windows_trial_metadata(7, None, set(), forward=True, fail_source='r4')
 
+    def test_windows_metadata_only_defers_a_format_change_without_native_verification(self):
+        self.check_windows_trial_metadata(7, None, set(), forward=True, defer_format_change=True)
+
     def check_windows_trial_metadata(self, source_count, revoked, expected_deltas, *, forward=False,
-                                     fail_source=None, differing_input='python_runtime'):
+                                     fail_source=None, differing_input='python_runtime', defer_format_change=False):
         probes = runpy.run_path(str(SCRIPT.with_name('verify-update-format.py')))
         verify_pairs = runpy.run_path(str(SCRIPT.with_name('verify-update-ci-pairs.py')))
         overlay = probes['load_script']('desktop_delta_feed.py').overlay
@@ -163,6 +166,11 @@ class DesktopDeltaBuild(unittest.TestCase):
                         'generate_evidence': native_evidence,
                     }):
                 prepare = verify_pairs['prepare_windows_trial_pairs']
+                if defer_format_change:
+                    prepare(plan, current, output, app, defer_format_change=True)
+                    self.assertEqual(probed, [])
+                    self.assertFalse((output / 'windows-target.json').exists())
+                    return
                 options = {'core_forward': True, 'target_components_dir': root / 'components'} if forward else {}
                 if fail_source:
                     with self.assertRaisesRegex(ValueError, 'native compatibility verification'):
