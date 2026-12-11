@@ -40,6 +40,10 @@ func paperReadingOpenAPIPaths() map[string]any {
 		if block {
 			op["parameters"] = []any{map[string]any{"name": "block", "in": "path", "required": true, "schema": strSchema()}}
 		}
+		if schema == "PDFVisualExplanationEnvelope" {
+			op["parameters"] = append(op["parameters"].([]any), map[string]any{"name": "cached_only", "in": "query", "description": "Only retrieve the current user's saved explanation. Return 204 on a miss without running the model.", "schema": boolSchema()})
+			op["responses"].(map[string]any)["204"] = map[string]any{"description": "No saved explanation for this figure or table."}
+		}
 		return map[string]any{"post": op}
 	}
 	return map[string]any{

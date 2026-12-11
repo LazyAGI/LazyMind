@@ -2063,7 +2063,7 @@ const enUS = {
       savePolicy: "Save Policy",
       parsingCategoryTitle: "Document Parsing",
       activeParser: "Active parsing service",
-      activeParserHint: "Only one default parsing service is active. Saving configuration does not change the selection. Verify credentials before choosing a service.",
+      activeParserHint: "Your first available parsing service is selected automatically. You can switch here after adding another service.",
       parserSetupRequired: "Configure and verify MinerU or PaddleOCR first.",
       parsingCategoryDesc: "Manage document parsing services such as MinerU and PaddleOCR for converting files into indexable text.",
       dependencyCategoryTitle: "Dependency Installation",

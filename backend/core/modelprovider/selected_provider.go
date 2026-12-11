@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 
 	"lazymind/core/common"
 	"lazymind/core/common/orm"
@@ -215,6 +216,25 @@ func SetSelectedProvider(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	common.ReplyOK(w, selectedProvidersResponse{Selections: out})
+}
+
+// selectSoleVerifiedOCR runs in the configuration write transaction so the
+// parser is usable as soon as the first successful setup returns.
+func selectSoleVerifiedOCR(tx *gorm.DB, group orm.UserModelProviderGroup) error {
+	groups, err := loadVerifiedGroupsForUser(tx.Statement.Context, tx, group.CreateUserID, "ocr", "")
+	if err != nil {
+		return err
+	}
+	if len(groups) != 1 || groups[0].GroupID != group.ID {
+		return nil
+	}
+	selection := orm.UserSelectedProvider{
+		UserID:                   group.CreateUserID,
+		UserName:                 group.CreateUserName,
+		Category:                 "ocr",
+		UserModelProviderGroupID: group.ID,
+	}
+	return tx.Clauses(clause.OnConflict{DoNothing: true}).Create(&selection).Error
 }
 
 func saveSelectedProviders(ctx context.Context, db *gorm.DB, userID, userName string, selectionByCategory map[string]string) error {

@@ -72,6 +72,22 @@ describe("provider key controls", () => {
     expect(current.onCreate).toHaveBeenCalledWith("new-supplier-key");
   });
 
+  it("discards an additional key without creating it and reopens an empty draft", () => {
+    const current = { ...props(), onCreate: vi.fn() };
+    render(<ProviderKeyManager {...current} />);
+    const add = screen.getByRole("button", { name: "modelProvider.workspace.addKey" });
+    fireEvent.click(add);
+    const input = screen.getByLabelText("modelProvider.apiKeyLabel");
+    fireEvent.change(input, { target: { value: "discard-me" } });
+    fireEvent.blur(input);
+    fireEvent.click(screen.getByRole("button", { name: "common.cancel" }));
+    expect(input).not.toBeInTheDocument();
+    expect(screen.getByText("****1234")).toBeVisible();
+    fireEvent.click(add);
+    expect(screen.getByLabelText("modelProvider.apiKeyLabel")).toHaveValue("");
+    expect(current.onCreate).not.toHaveBeenCalled();
+  });
+
   it("shows the saved key after inline creation gives an unconfigured supplier its first storage", async () => {
     const create = vi.fn().mockResolvedValue(true);
     function Harness() {

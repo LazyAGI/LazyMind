@@ -1109,3 +1109,24 @@ func TestPaperGuideRegeneratesWithVerifiedSnapshotAfterFrozenFileCorruption(t *t
 		t.Fatalf("generate with no verified frozen file: status=%d jobs=%d body=%s", out.Code, jobs, out.Body)
 	}
 }
+
+func TestPaperGuideGenerateWithoutMinerUReportsConfiguration(t *testing.T) {
+	db, hash, _ := guideHTTPFixture(t)
+	if err := db.AutoMigrate(&orm.UserSelectedProvider{}); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Where("id = ?", "guide-ir").Delete(&orm.AsyncJob{}).Error; err != nil {
+		t.Fatal(err)
+	}
+	w := httptest.NewRecorder()
+	GeneratePaperGuide(w, guideRequest("POST", `{"expected_source_hash":"`+hash+`","model_ref":"own:a"}`, "owner", nil))
+	var result struct {
+		Code int
+		Data struct {
+			ErrorCode string `json:"error_code"`
+		}
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &result); err != nil || w.Code != 409 || result.Code != 2004418 || result.Data.ErrorCode != "paper_guide_mineru_configuration_required" {
+		t.Fatalf("missing parser: %d %s", w.Code, w.Body)
+	}
+}

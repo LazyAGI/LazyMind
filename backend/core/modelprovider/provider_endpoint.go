@@ -256,5 +256,8 @@ func updateConnectionSafely(tx *gorm.DB, parent *orm.UserModelProvider, row *orm
 	if result.RowsAffected == 0 {
 		return errConnectionChanged
 	}
+	if parent.Category == "ocr" && !row.IsVerified && updates["is_verified"] == true {
+		return selectSoleVerifiedOCR(tx, *row)
+	}
 	return nil
 }

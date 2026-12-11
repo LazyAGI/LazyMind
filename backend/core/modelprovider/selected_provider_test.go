@@ -1,6 +1,7 @@
 package modelprovider
 
 import (
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -8,6 +9,7 @@ import (
 	"time"
 
 	"github.com/glebarez/sqlite"
+	"github.com/gorilla/mux"
 	"gorm.io/gorm"
 
 	"lazymind/core/common/orm"
@@ -292,5 +294,76 @@ func TestOCRProvidersAreMutuallyExclusive(t *testing.T) {
 		if len(rows) != 1 || rows[0].UserModelProviderGroupID != group {
 			t.Fatalf("expected only %s, got %#v", group, rows)
 		}
+	}
+}
+
+func TestFirstConfiguredOCRBecomesDefault(t *testing.T) {
+	for _, tc := range []struct {
+		name                       string
+		existing, selected, addKey bool
+	}{
+		{"first verified service", false, false, false},
+		{"first key on an existing empty connection", false, false, true},
+		{"keep chosen default", true, true, false},
+		{"multiple without default", true, false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			db := setupSelectedProviderTestDB(t)
+			t.Setenv("LAZYMIND_MODEL_PROVIDER_SECRET_KEY", "ocr-selection-test")
+			t.Cleanup(func() { store.Init(nil, nil, nil) })
+			if tc.existing {
+				seedProviderGroup(t, db, "user-1", "paddle", "existing", "PaddleOCR", "ocr")
+			}
+			if tc.selected {
+				if rec := performSetSelectedProvider(`{"selections":[{"category":"ocr","group_id":"existing"}]}`); rec.Code != http.StatusOK {
+					t.Fatal(rec.Body.String())
+				}
+			}
+			endpoint := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { _, _ = w.Write([]byte(`{"code":0,"data":{}}`)) }))
+			defer endpoint.Close()
+			parent := orm.UserModelProvider{ID: "mineru", Name: "MinerU", Category: "ocr", BaseURL: endpoint.URL, BaseModel: orm.BaseModel{CreateUserID: "user-1"}}
+			if err := db.Create(&parent).Error; err != nil {
+				t.Fatal(err)
+			}
+			payload := map[string]any{"name": "MinerU", "base_url": endpoint.URL}
+			if !tc.addKey {
+				payload["api_key"], payload["verify"] = "fixture", true
+			}
+			body, err := json.Marshal(payload)
+			if err != nil {
+				t.Fatal(err)
+			}
+			req := httptest.NewRequest(http.MethodPost, "/groups", strings.NewReader(string(body)))
+			req.Header.Set("X-User-Id", "user-1")
+			rec := httptest.NewRecorder()
+			CreateGroup(rec, mux.SetURLVars(req, map[string]string{"model_provider_id": parent.ID}))
+			if rec.Code != http.StatusOK {
+				t.Fatalf("create: %d %s", rec.Code, rec.Body.String())
+			}
+			if tc.addKey {
+				var group orm.UserModelProviderGroup
+				if err := db.Take(&group, "user_model_provider_id = ?", parent.ID).Error; err != nil {
+					t.Fatal(err)
+				}
+				add := httptest.NewRequest(http.MethodPost, "/keys", strings.NewReader(`{"api_key":"fixture"}`))
+				add.Header.Set("X-User-Id", "user-1")
+				response := httptest.NewRecorder()
+				AddKey(response, mux.SetURLVars(add, map[string]string{"model_provider_id": parent.ID, "group_id": group.ID}))
+				if response.Code != http.StatusOK {
+					t.Fatalf("add: %d %s", response.Code, response.Body.String())
+				}
+			}
+			selected, err := loadSelectedProviders(t.Context(), db, "user-1")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if tc.existing && !tc.selected {
+				if len(selected) != 0 {
+					t.Fatalf("unexpected default: %+v", selected)
+				}
+			} else if len(selected) != 1 || (tc.selected && selected[0].GroupID != "existing") || (!tc.selected && selected[0].ProviderName != "MinerU") {
+				t.Fatalf("wrong default after configuration: %+v", selected)
+			}
+		})
 	}
 }

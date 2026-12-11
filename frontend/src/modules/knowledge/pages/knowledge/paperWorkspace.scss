@@ -458,6 +458,9 @@
 .paper-reading-workspace .paper-guide-empty button { border-color: var(--paper-accent); color: var(--paper-surface); background: var(--paper-accent); padding: 10px 24px; border-radius: 9px; font-weight: 500; }
 .paper-reading-workspace .paper-guide-empty button:disabled { opacity: .5; cursor: not-allowed; }
 .paper-reading-workspace .guide-error-notice { display: flex; align-items: flex-start; gap: 10px; padding: 16px 20px; margin: 16px 20px 0; border: 1px solid var(--paper-border); border-radius: 12px; font-size: 14px; line-height: 1.7; }
+.paper-reading-workspace .guide-mineru-config-notice { flex: none; display: block; margin: 8px 12px; padding: 8px 12px; }
+.guide-mineru-config-notice a { white-space: nowrap; }
+
 .paper-reading-workspace .paper-guide-status { gap: 12px; padding: 12px 20px; font-size: 13px; }
 .paper-reading-workspace .paper-guide-status button { border-radius: 8px; }
 @media(min-width:721px) { .paper-reading-workspace .paper-guide-reader.is-flashpapers:not(.is-comparing) .paper-guide-outline { flex-basis: 232px; padding: 28px 16px; } }

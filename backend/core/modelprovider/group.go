@@ -389,6 +389,11 @@ func CreateGroup(w http.ResponseWriter, r *http.Request) {
 		if err := tx.Create(&row).Error; err != nil {
 			return err
 		}
+		if parent.Category == "ocr" && row.IsVerified {
+			if err := selectSoleVerifiedOCR(tx, row); err != nil {
+				return err
+			}
+		}
 		seededModels, err := seedGroupModelsFromDefaults(tx, r.Context(), &row, &parent, baseURL, userID, userName, now)
 		if err != nil {
 			return err

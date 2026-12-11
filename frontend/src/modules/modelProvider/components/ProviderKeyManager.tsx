@@ -324,7 +324,7 @@ export function ProviderKeyManager(props: ProviderKeyManagerProps) {
                 }}
                 onBlur={() => { if (!adding) void saveInline(); }}
               />
-              {adding && (
+              {adding && <>
                 <Button
                   type="text"
                   autoInsertSpace={false}
@@ -335,7 +335,12 @@ export function ProviderKeyManager(props: ProviderKeyManagerProps) {
                 >
                   {t("common.confirm")}
                 </Button>
-              )}
+                <Button type="text" disabled={busy} onClick={() => {
+                  setInlineValue("");
+                  setInlineError("");
+                  setAdding(false);
+                }}>{t("common.cancel")}</Button>
+              </>}
               {inlineError ? <p id={inlineErrorId} role="alert">{inlineError}</p> : null}
             </div> : <p className="provider-workspace-key-empty">{workspace("noKeys")}</p>
           )}
