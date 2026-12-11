@@ -7,6 +7,7 @@ import { useTranslation } from 'react-i18next';
 import { listShowcaseCases, type ShowcaseCase } from '@/modules/showcase/api';
 import { matchesShowcaseEntryType, showcasePagePath } from '@/modules/showcase/classification';
 import { useFeaturedCapabilityBinding } from '@/modules/showcase/useFeaturedCapabilityBinding';
+import { showBuiltinSkillInstallDetails } from '@/modules/memory/skillInstallFeedback';
 import { useFeaturedSelectionStore } from '@/modules/chat/store/featuredSelection';
 import type { ShowcaseSelection } from './index';
 import type { ChatMention } from './MentionEditor';
@@ -120,6 +121,7 @@ export default function FeaturedCapabilityMenu({ menuHeight, selectionKey, contr
           {level === 'case' && !options.length ? <p>{t('chat.mentionNoResults')}</p> : null}
         </div>}
       {binding.status === 'failed' ? <button className='chat-featured-retry' type='button' onClick={binding.retry}>{t('showcase.retryCapabilityPrepare')}</button> : null}
+      {binding.status === 'failed' && binding.installError != null ? <button className='chat-featured-retry' type='button' onClick={() => showBuiltinSkillInstallDetails(binding.installError)}>{t('admin.memoryBuiltinSkillDownloadDetails')}</button> : null}
       {selection || level === 'case' && (!controls || controls.skill.onMore) ? <div className='chat-featured-footer'>
         {level === 'case' && controls?.skill.onMore ? <button className='chat-featured-explore' type='button' onClick={() => { controls.skill.onMore?.(); onOpenChange(false); }}>{controls.skill.moreLabel}<ArrowRightOutlined aria-hidden /></button> : null}
         {level === 'case' && !controls ? <a className='chat-featured-explore' href={`/agent/chat/cases?showcase_entry=${runInBackground ? 'work' : 'chat'}`}>{t('showcase.exploreMoreCapabilities')}<ArrowRightOutlined aria-hidden /></a> : null}
