@@ -28,6 +28,8 @@ export default function SkillAdminPublishModal({
 }: SkillAdminPublishModalProps) {
   const navigate = useNavigate();
   const [publishMethod, setPublishMethod] = useState<PublishMethod>("url");
+  const [displayName, setDisplayName] = useState("");
+  const [displayDescription, setDisplayDescription] = useState("");
   const [repoUrl, setRepoUrl] = useState("");
   const [selectedFile, setSelectedFile] = useState<File | null>(null);
   const [urlImportError, setUrlImportError] = useState<unknown>(null);
@@ -63,6 +65,8 @@ export default function SkillAdminPublishModal({
   const resetForm = () => {
     setPublishMethod("url");
     setRepoUrl("");
+    setDisplayName("");
+    setDisplayDescription("");
     setSelectedFile(null);
     setUrlImportError(null);
   };
@@ -101,6 +105,11 @@ export default function SkillAdminPublishModal({
       message.warning(t("admin.memorySkillAdminPublishFileMissing"));
       return;
     }
+    if (!displayName.trim() || !displayDescription.trim()) {
+      message.warning(t("admin.memorySkillMarketDisplayRequired"));
+      return;
+    }
+    const presentation = { display_name: displayName.trim(), display_description: displayDescription.trim() };
     setUrlImportError(null);
     await start(async ({ signal, setUploadProgress }) => {
       if (publishMethod === "file" && selectedFile) {
@@ -112,6 +121,7 @@ export default function SkillAdminPublishModal({
           setUploadProgress(null);
           await publishSkillToMarket({
             source: { type: "uploaded_zip", uploadId },
+            ...presentation,
           }, { signal, silentError: true });
         } catch (error) {
           if (uploadId) await abortSkillTempUpload(uploadId);
@@ -120,6 +130,7 @@ export default function SkillAdminPublishModal({
       } else {
         await publishSkillToMarket({
           source: { type: "url", url: normalizedRepoUrl },
+          ...presentation,
         }, { signal, silentError: true });
       }
     });
@@ -143,6 +154,14 @@ export default function SkillAdminPublishModal({
     >
       <p className="memory-skill-admin-publish-desc">{t("admin.memorySkillAdminPublishDesc")}</p>
       <div className="memory-skill-admin-publish-form">
+        <div className="memory-skill-field">
+          <label htmlFor="marketDisplayName">{t("admin.memorySkillMarketDisplayName")}</label>
+          <Input id="marketDisplayName" value={displayName} aria-required="true" disabled={submitting} maxLength={200} onChange={(event) => setDisplayName(event.target.value)} />
+        </div>
+        <div className="memory-skill-field">
+          <label htmlFor="marketDisplayDescription">{t("admin.memorySkillMarketDisplayDescription")}</label>
+          <Input.TextArea id="marketDisplayDescription" value={displayDescription} aria-required="true" disabled={submitting} maxLength={2000} onChange={(event) => setDisplayDescription(event.target.value)} autoSize={{ minRows: 2, maxRows: 6 }} />
+        </div>
         <Tabs
           activeKey={publishMethod}
           onChange={(key) => {

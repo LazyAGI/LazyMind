@@ -1,3 +1,4 @@
+import { useTranslation } from "react-i18next";
 import { getLocalizedErrorMessage } from "@/components/request";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Alert, Button, Input, message, Modal, Popover, Segmented, Select, Space, Tooltip } from "antd";
@@ -17,7 +18,7 @@ import {
   getSkillMarketItem,
   installSkillFromMarket,
   listBuiltinSkills,
-  listSkillMarketTags,
+  listSkillMarketTagCatalog,
   organizeSkills,
   type SkillOrganizeDepth,
   type SkillOrganizeTaskStatus,
@@ -111,6 +112,10 @@ export default function SkillManagementSection() {
   const [marketCatalogAssets, setMarketCatalogAssets] = useState<MarketSkillAsset[]>([]);
   const [marketTags, setMarketTags] = useState<string[]>([]);
   // Use a ref for the builtin cache so updating it never triggers useCallback/useEffect rebuilds.
+  const { i18n } = useTranslation();
+  const marketLocale = i18n.resolvedLanguage || i18n.language;
+  const marketBuiltinLocaleRef = useRef(marketLocale);
+  const [marketTagLabels, setMarketTagLabels] = useState<Record<string, string>>({});
   const marketBuiltinCacheRef = useRef<MarketSkillAsset[]>([]);
   // Keep a state copy only for rendering (installedSkills comparison in SkillMarketView).
   const [marketBuiltinAssets, setMarketBuiltinAssets] = useState<MarketSkillAsset[]>([]);
@@ -243,16 +248,22 @@ export default function SkillManagementSection() {
   }, [debouncedMarketKeyword, marketCategory, marketMajorCategory, marketSkillSource, marketListPageSize, marketColumns]);
 
   const ensureMarketBuiltins = useCallback(async (forceRefresh = false) => {
+    if (marketBuiltinLocaleRef.current !== marketLocale) {
+      marketBuiltinCacheRef.current = [];
+      marketBuiltinLocaleRef.current = marketLocale;
+    }
     if (!forceRefresh && marketBuiltinCacheRef.current.length) {
       return marketBuiltinCacheRef.current;
     }
     const records = await listBuiltinSkills();
     const assets = records.map(mapMarketSkillRecordToAsset);
-    marketBuiltinCacheRef.current = assets;
-    setMarketBuiltinAssets(assets);
+    if (marketBuiltinLocaleRef.current === marketLocale) {
+      marketBuiltinCacheRef.current = assets;
+      setMarketBuiltinAssets(assets);
+    }
     return assets;
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  }, [marketLocale]);
 
   const includeAdminMarketSkills = marketSkillSource !== "builtin";
   const loadMarketCatalog = useCallback(async (forceRefreshBuiltins = false) => {
@@ -296,12 +307,17 @@ export default function SkillManagementSection() {
 
   const loadMarketTags = useCallback(async () => {
     try {
-      setMarketTags(await listSkillMarketTags());
+      const catalog = await listSkillMarketTagCatalog();
+      if (marketBuiltinLocaleRef.current !== marketLocale) return;
+      setMarketTags(catalog.tags);
+      setMarketTagLabels(catalog.tagLabels);
     } catch (error) {
       console.error("Load skill plaza tags failed:", error);
+      if (marketBuiltinLocaleRef.current !== marketLocale) return;
       setMarketTags([]);
+      setMarketTagLabels({});
     }
-  }, []);
+  }, [marketLocale]);
 
   useEffect(() => {
     if (skillView !== "market") {
@@ -835,6 +851,7 @@ export default function SkillManagementSection() {
         groups={marketPage.groups}
         onChange={(value) => { setMarketMajorCategory(value); setMarketListPage(1); }}
         tags={marketFilterTags}
+        tagLabels={Object.assign({}, ...marketBuiltinAssets.map(asset => asset.tag_labels || {}), marketTagLabels)}
         tag={marketCategory}
         onTagChange={(value) => { setMarketCategory(value); setMarketListPage(1); }}
       />

@@ -4048,3 +4048,6 @@ CREATE TABLE IF NOT EXISTS paper_draft_sections (
     metadata TEXT NOT NULL,
     PRIMARY KEY (scope_id, section_id)
 );
+
+-- +migrate Dialect postgres,sqlite
+ALTER TABLE skill_market_items ADD COLUMN display_i18n JSON NOT NULL DEFAULT '{}';

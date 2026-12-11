@@ -11,7 +11,7 @@ const skillApiMocks = vi.hoisted(() => ({
     ["completed", "done", "failed", "skipped"].includes(status),
   listBuiltinSkills: vi.fn(),
   listSkillMarketPage: vi.fn(),
-  listSkillMarketTags: vi.fn(),
+  listSkillMarketTagCatalog: vi.fn(),
   organizeSkills: vi.fn(),
   cancelSkillOrganizeTask: vi.fn(),
   listSkillOrganizeTasks: vi.fn(),
@@ -74,6 +74,7 @@ vi.mock("@/modules/workflow/components/NewWorkflowModal", () => ({
 }));
 
 import SkillManagementSection from ".";
+import i18n from "@/i18n";
 import { listPendingSkillDrafts } from "./skillDraftReview";
 
 const refreshSkillAssets = vi.fn();
@@ -134,6 +135,23 @@ describe("SkillManagementSection organize task recovery", () => {
     await waitFor(() => expect(listPendingSkillDrafts).toHaveBeenCalledTimes(1));
   });
 
+  it("reloads cached builtin presentation when the locale changes", async () => {
+    skillApiMocks.listBuiltinSkills.mockResolvedValue([{id: "builtin", tags: [], name: "browser"}]);
+    skillApiMocks.listSkillMarketTagCatalog.mockResolvedValue({tags: [], tagLabels: {}});
+    skillApiMocks.listSkillMarketPage.mockResolvedValue({records: [], total: 0});
+    const context = contextMocks.useMemoryManagementOutletContext();
+    contextMocks.useMemoryManagementOutletContext.mockReturnValue({...context, skillView: "market", marketSkillSource: "builtin"});
+    await i18n.changeLanguage("en-US");
+    const view = render(<MemoryRouter><SkillManagementSection /></MemoryRouter>);
+    await waitFor(() => expect(skillApiMocks.listBuiltinSkills).toHaveBeenCalledTimes(1));
+    view.rerender(<MemoryRouter><SkillManagementSection /></MemoryRouter>);
+    expect(skillApiMocks.listBuiltinSkills).toHaveBeenCalledTimes(1);
+    await act(async () => { await i18n.changeLanguage("zh-CN"); });
+    view.rerender(<MemoryRouter><SkillManagementSection /></MemoryRouter>);
+    await waitFor(() => expect(skillApiMocks.listBuiltinSkills).toHaveBeenCalledTimes(2));
+    await act(async () => { await i18n.changeLanguage("en-US"); });
+  });
+
   it("sorts builtin and admin skills together before paging and scopes pages to the selected major category", async () => {
     const record = (id: string, category: string, marketSource = "builtin") => ({
       id, name: id, category, description: id, tags: [], content: "", marketSource,
@@ -145,7 +163,7 @@ describe("SkillManagementSection organize task recovery", () => {
       records: [record("admin-finder", "research", "admin"), record("admin-writer", "writing", "admin")],
       total: 2, page: 1, pageSize: 100,
     });
-    skillApiMocks.listSkillMarketTags.mockResolvedValue([]);
+    skillApiMocks.listSkillMarketTagCatalog.mockResolvedValue({tags:[], tagLabels:{}});
     contextMocks.useMemoryManagementOutletContext.mockReturnValue({
       ...contextMocks.useMemoryManagementOutletContext(), skillView: "market",
     });
@@ -194,7 +212,7 @@ describe("SkillManagementSection organize task recovery", () => {
     }));
     skillApiMocks.listBuiltinSkills.mockResolvedValue(records);
     skillApiMocks.listSkillMarketPage.mockRejectedValue(new Error("Admin catalog unavailable"));
-    skillApiMocks.listSkillMarketTags.mockResolvedValue([]);
+    skillApiMocks.listSkillMarketTagCatalog.mockResolvedValue({tags:[], tagLabels:{}});
     contextMocks.useMemoryManagementOutletContext.mockReturnValue({
       ...contextMocks.useMemoryManagementOutletContext(), skillView: "market", marketSkillSource: "builtin",
     });
@@ -214,7 +232,7 @@ describe("SkillManagementSection organize task recovery", () => {
     skillApiMocks.listBuiltinSkills.mockResolvedValue([builtin]);
     let rejectAdmin!: (error: Error) => void;
     skillApiMocks.listSkillMarketPage.mockReturnValue(new Promise((_, reject) => { rejectAdmin = reject; }));
-    skillApiMocks.listSkillMarketTags.mockResolvedValue([]);
+    skillApiMocks.listSkillMarketTagCatalog.mockResolvedValue({tags:[], tagLabels:{}});
     contextMocks.useMemoryManagementOutletContext.mockReturnValue({
       ...contextMocks.useMemoryManagementOutletContext(), skillView: "market",
     });
@@ -252,13 +270,14 @@ describe("SkillManagementSection organize task recovery", () => {
     }));
     skillApiMocks.listBuiltinSkills.mockResolvedValue(records);
     skillApiMocks.listSkillMarketPage.mockResolvedValue({ records: [], total: 0, page: 1, pageSize: 100 });
-    skillApiMocks.listSkillMarketTags.mockResolvedValue(["report"]);
+    skillApiMocks.listSkillMarketTagCatalog.mockResolvedValue({tags:["report"], tagLabels:{report:"报告"}});
     contextMocks.useMemoryManagementOutletContext.mockReturnValue({
       ...contextMocks.useMemoryManagementOutletContext(), skillView: "market", marketCategory: "report",
     });
     render(<MemoryRouter><SkillManagementSection /></MemoryRouter>);
     await waitFor(() => expect(viewMocks.market.total).toBe(1));
     fireEvent.click(screen.getByRole("button", { name: "admin.memorySkillMarketTags" }));
+    expect(await screen.findByRole("menuitem", {name:"报告"})).toBeInTheDocument();
     fireEvent.click(await screen.findByRole("menuitem", { name: /admin.memorySkillMarketCategories.writing/ }));
     fireEvent.click(screen.getByRole("button", { name: "admin.memorySkillMarketSearchPlaceholder" }));
     const search = await screen.findByPlaceholderText("admin.memorySkillMarketSearchPlaceholder");

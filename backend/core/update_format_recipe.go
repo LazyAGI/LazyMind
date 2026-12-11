@@ -2,6 +2,6 @@
 package main
 
 const (
-	expectedCoreFormatSHA      = "adb1b429c34a9fe439c512ff29b3a8fac8de5ade0853f81d9d4b3d14b9326cb1"
+	expectedCoreFormatSHA      = "8345f5888012f6d225ba5923a867e41d93f21742887d2e0d1894c825c3b5e509"
 	expectedCoreStateFormatSHA = "f7dbfbac6032c813b85d62cbcfba322939c2e1dce55fb54a909f510e6c4e0cd2"
 )

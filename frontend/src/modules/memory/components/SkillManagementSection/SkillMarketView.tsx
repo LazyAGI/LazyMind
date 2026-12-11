@@ -1,8 +1,8 @@
-import { useLayoutEffect, useRef } from "react";
+import { useLayoutEffect, useRef, useState } from "react";
 import { Button, Empty, Pagination, Select, Tooltip } from "antd";
 import { CheckOutlined, PlusOutlined } from "@ant-design/icons";
 import type { StructuredAsset } from "../../shared";
-import { getMarketSource } from "./skillMarketMockData";
+import { getMarketDisplayName, getMarketDisplayDescription, getMarketSource } from "./skillMarketMockData";
 import { isMarketSkillInstalled } from "./skillHelpers";
 import SkillIcon from "./SkillIcon";
 import { getMarketSkillIcon } from "./skillMarketIcons";
@@ -50,23 +50,28 @@ export default function SkillMarketView({
 }: SkillMarketViewProps) {
   const groups = groupMarketSkills(skillAssets);
   const scrollRef = useRef<HTMLDivElement>(null);
+  const [scrollbarWidth, setScrollbarWidth] = useState(0);
   useLayoutEffect(() => {
     const content = scrollRef.current;
-    if (!content || loading || !skillAssets.length) return;
+    if (!content) return;
     const measure = () => {
+      // Stable scrollbar gutters vary by browser and OS settings. Extend only
+      // the scroll viewport so the visible card edges match the toolbar.
+      setScrollbarWidth(Math.max(0, content.offsetWidth - content.clientWidth));
       const grid = content.querySelector('.memory-skill-recommend-grid');
       if (!grid) return;
       const tracks = getComputedStyle(grid).gridTemplateColumns;
       if (tracks && tracks !== 'none') onColumnsChange(tracks.split(/\s+/).length);
     };
     measure();
-    const observer = new ResizeObserver(measure);
-    observer.observe(content);
-    return () => observer.disconnect();
+    const observer = typeof ResizeObserver === "undefined" ? undefined : new ResizeObserver(measure);
+    observer?.observe(content);
+    window.addEventListener("resize", measure);
+    return () => { observer?.disconnect(); window.removeEventListener("resize", measure); };
   }, [loading, skillAssets.length, onColumnsChange]);
   return (
     <div className="memory-skill-market">
-      <div className="memory-skill-market-scroll" ref={scrollRef}>
+      <div className="memory-skill-market-scroll" ref={scrollRef} style={{marginInlineEnd: -scrollbarWidth}}>
         {loading ? (
           <div className="memory-skill-market-loading">
             <SkillModuleState tone="loading">{t("common.loading")}</SkillModuleState>
@@ -112,13 +117,13 @@ export default function SkillMarketView({
                           <span className="memory-skill-tile-icon" aria-hidden="true">
                             <SkillIcon name={getMarketSkillIcon(item)} size={20} />
                           </span>
-                          <Tooltip title={item.name} mouseEnterDelay={1} trigger={["hover", "focus"]}>
+                          <Tooltip title={getMarketDisplayName(item)} mouseEnterDelay={1} trigger={["hover", "focus"]}>
                             <button type="button" className="memory-skill-tile-name" onClick={() => onDetail(item)}>
-                              {item.name}
+                              {getMarketDisplayName(item)}
                             </button>
                           </Tooltip>
-                          <Tooltip title={item.description}>
-                            <p className="memory-skill-tile-desc">{item.description}</p>
+                          <Tooltip title={getMarketDisplayDescription(item)}>
+                            <p className="memory-skill-tile-desc">{getMarketDisplayDescription(item)}</p>
                           </Tooltip>
                           <div className="memory-skill-tile-foot">
                             <Tooltip title={sourceLabel}>

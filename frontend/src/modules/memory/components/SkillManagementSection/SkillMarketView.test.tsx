@@ -37,6 +37,17 @@ const props = () => ({
 });
 
 describe("SkillMarketView", () => {
+  it('shows translated copy while retaining canonical installation identity and category grouping', () => {
+    const item = {...skill('browser-tool'), display_name:'网页助手', display_description:'操作网页并整理内容'};
+    const callbacks = props();
+    render(<SkillMarketView {...callbacks} skillAssets={[item]} installedSkills={[{...skill('browser-tool'), id:'installed-copy'}]} total={1} />);
+    expect(screen.getByRole('button', {name:'网页助手'})).toBeInTheDocument();
+    expect(screen.getByText('操作网页并整理内容')).toBeInTheDocument();
+    expect(screen.getByRole('button', {name:'已安装'})).toBeDisabled();
+    fireEvent.click(screen.getByRole('button', {name:'网页助手'}));
+    expect(callbacks.onDetail).toHaveBeenCalledWith(expect.objectContaining({name:'browser-tool', display_name:'网页助手'}));
+  });
+
   it('uses the actual page count while showing the actual skill total and retaining the page-size target', () => {
     const callbacks = props();
     render(<SkillMarketView {...callbacks} skillAssets={[skill('writer')]} total={89} pageCount={6} />);
@@ -48,6 +59,30 @@ describe("SkillMarketView", () => {
     fireEvent.mouseDown(screen.getByRole('combobox', { name: '每页数量' }));
     fireEvent.click(screen.getByText('20 条起/页'));
     expect(callbacks.onPageChange).toHaveBeenCalledWith(1, 20);
+  });
+
+  it('compensates the measured scrollbar gutter and clears compensation for overlay scrollbars', () => {
+    const callbacks = props();
+    let gutter = 15;
+    let resize!: () => void;
+    vi.stubGlobal('ResizeObserver', class {
+      constructor(private callback: () => void) {}
+      observe(element: Element) {
+        Object.defineProperty(element, 'offsetWidth', {configurable:true, get:()=>300});
+        Object.defineProperty(element, 'clientWidth', {configurable:true, get:()=>300-gutter});
+        resize=this.callback;
+      }
+      disconnect() {}
+    });
+    try {
+      const {container,unmount}=render(<SkillMarketView {...callbacks} skillAssets={[skill('writer')]} />);
+      act(()=>resize());
+      expect(container.querySelector('.memory-skill-market-scroll')).toHaveStyle({marginInlineEnd:'-15px'});
+      gutter=0;
+      act(()=>resize());
+      expect(container.querySelector('.memory-skill-market-scroll')).toHaveStyle({marginInlineEnd:'0px'});
+      unmount();
+    } finally {vi.unstubAllGlobals();}
   });
 
   it('reports the actual CSS grid column count initially and after resizing, then disconnects', () => {
