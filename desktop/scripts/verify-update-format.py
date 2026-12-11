@@ -357,16 +357,21 @@ def install_windows_default(package, *, simple=False):
     return windows_default_install_paths(local_app_data)[0]
 
 
-def remove_empty_install_tree(directory):
+def remove_empty_install_tree(directory, *, allowed_file=None):
     try:
         info = directory.lstat()
     except FileNotFoundError:
         return
-    require(stat.S_ISDIR(info.st_mode) and not (getattr(info, 'st_file_attributes', 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT),
-            'Windows uninstall left a file or a reparse point')
+    unexpected = f'Windows uninstall left a file or a reparse point: {directory}'
+    require(not (getattr(info, 'st_file_attributes', 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT), unexpected)
+    if directory == allowed_file:
+        require(stat.S_ISREG(info.st_mode) and info.st_nlink == 1, unexpected)
+        directory.unlink()
+        return
+    require(stat.S_ISDIR(info.st_mode), unexpected)
     for child in directory.iterdir():
-        remove_empty_install_tree(child)
-    directory.rmdir()  # Never unlink files, even if one appears during the check.
+        remove_empty_install_tree(child, allowed_file=allowed_file)
+    directory.rmdir()  # Refuse any unrecognized files, even if they appear during cleanup.
 
 
 @contextmanager
@@ -399,7 +404,11 @@ def materialized_app(package, release, directory, unsigned_test, *, mode='offici
         split_storage = (install_dir / '.lazymind-installed').is_file()
         probe(role + '.uninstall', run_windows_installer, uninstall, '/S --purge-lazymind-local-data', timeout=300)
         probe(role + '.cleanup-empty-directories', remove_empty_install_tree, install_dir.parent if split_storage else install_dir)
-        probe(role + '.cleanup-legacy-data', remove_empty_install_tree, Path(os.environ['LOCALAPPDATA']) / 'LazyMind')
+        legacy = Path(os.environ['LOCALAPPDATA']) / 'LazyMind'
+        # Preflight logs to the legacy root before a fresh split-layout install is registered.
+        # The hosted account had no legacy tree at entry, so only this installer trace is disposable.
+        probe(role + '.cleanup-legacy-data', remove_empty_install_tree, legacy,
+              allowed_file=legacy / 'Logs/desktop/installer-maintenance.log')
 
 
 def format_profile(runtime):

@@ -56,6 +56,7 @@ class EvidenceArtifactTests(unittest.TestCase):
         local = self.root / 'User With Spaces'
         installed = local / 'Programs/LazyMind'
         data = local / 'LazyMind'
+        maintenance_log = data / 'Logs/desktop/installer-maintenance.log'
         uninstall = installed / 'Uninstall LazyMind.exe'
         manifest = installed / 'resources/installed-manifest.json'
         manifest_bytes = b'installed manifest fixture'
@@ -67,12 +68,13 @@ class EvidenceArtifactTests(unittest.TestCase):
                 (installed / 'LazyMind.exe').unlink()
                 manifest.unlink()
                 uninstall.unlink()  # NSIS can leave an empty resources directory.
-                if flags == '/S --purge-lazymind-local-data' and data.exists():
+                if flags == '/S --purge-lazymind-local-data' and (data / 'test-warmup.db').exists():
                     (data / 'test-warmup.db').unlink()
                 return
             self.assertEqual(flags, '/S --simple-install' if exe.name == 'metadata.exe' else '/S --full-install')
+            maintenance_log.parent.mkdir(parents=True)
+            maintenance_log.write_text('installer preflight passed', encoding='utf-8')
             if flags == '/S --full-install':
-                data.mkdir(parents=True)
                 (data / 'test-warmup.db').touch()
             (installed / 'resources').mkdir(parents=True)
             (installed / 'LazyMind.exe').touch()
@@ -155,6 +157,18 @@ class EvidenceArtifactTests(unittest.TestCase):
         with self.assertRaises((ValueError, OSError)):
             PROBE['remove_empty_install_tree'](directory)
         self.assertTrue(link.is_symlink() and outside.is_dir())
+
+    def test_cleanup_rejects_a_link_at_the_maintenance_log_path(self):
+        data = self.root / 'LazyMind'
+        log = data / 'Logs/desktop/installer-maintenance.log'
+        log.parent.mkdir(parents=True)
+        outside = self.root / 'log-outside-the-fixture'
+        outside.write_bytes(b'unchanged')
+        os.link(outside, log)
+        with self.assertRaises(ValueError):
+            PROBE['remove_empty_install_tree'](data, allowed_file=log)
+        self.assertEqual(outside.read_bytes(), b'unchanged')
+        self.assertTrue(log.exists())
 
     def test_app_zip_requires_paths_and_links_inside_the_bundle(self):
         package = self.root / 'package.zip'
