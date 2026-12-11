@@ -173,7 +173,8 @@ class PptExportPage(BaseModel):
 
 
 class PptExportRequest(BaseModel):
-    pages: List[PptExportPage]
+    pages: List[PptExportPage] = Field(default_factory=list)
+    content_base64: Optional[str] = None
     filename: Optional[str] = None
     embed_fonts: bool = True
 
@@ -582,7 +583,41 @@ async def ppt_export_capabilities() -> dict:
     }
 
 
-@router.post('/api/workflow/ppt/export', summary='Convert HTML slides to editable PPTX on demand')
+async def _final_pptx_response(source: Path, filename: str):
+    """The HTTP adapter has no executing model: preserve bytes, never invent approval."""
+    import asyncio
+    from fastapi.responses import FileResponse
+    from starlette.background import BackgroundTask
+    from lazymind.chat.engine.tools.file_resources.pptx_delivery_review import DeliveryReview
+
+    session = DeliveryReview(source, source.parent / 'final-review')
+    await asyncio.to_thread(session.run)
+    temp_file = tempfile.NamedTemporaryFile(suffix='.pptx', delete=False)
+    temp_path = Path(temp_file.name)
+    temp_file.close()
+    try:
+        shutil.copy2(session.selected, temp_path)
+    except BaseException:
+        temp_path.unlink(missing_ok=True)
+        raise
+    filename = Path(filename).name.strip() or 'presentation.pptx'
+    if not filename.lower().endswith('.pptx'):
+        filename += '.pptx'
+    review = session.receipt()
+    headers = {
+        'X-LazyMind-Pptx-Quality': review['quality_status'],
+        'X-LazyMind-Pptx-Sha256': review['final_sha256'],
+        'X-LazyMind-Pptx-Review-Cost': json.dumps(review['cost'], separators=(',', ':')),
+    }
+    return FileResponse(
+        path=str(temp_path), status_code=200 if review['quality_status'] == 'passed' else 422,
+        headers=headers, filename=filename,
+        media_type='application/vnd.openxmlformats-officedocument.presentationml.presentation',
+        background=BackgroundTask(temp_path.unlink, missing_ok=True),
+    )
+
+
+@router.post('/api/workflow/ppt/export', summary='Export or check the final PPTX; retain non-passed fallbacks')
 async def export_ppt_from_html(req: PptExportRequest):
     """Write preview HTML into a temporary deck and invoke the configured exporter."""
     import asyncio
@@ -592,8 +627,18 @@ async def export_ppt_from_html(req: PptExportRequest):
     import urllib.request
     import uuid
 
-    from fastapi.responses import FileResponse
-    from starlette.background import BackgroundTask
+    if req.content_base64 is not None:
+        from lazymind.chat.workflow.external_ppt_tools import ppt_inspect_pptx, ExternalToolError
+        try:
+            if req.pages:
+                raise ValueError('Supply either final PPTX bytes or HTML pages, not both')
+            ppt_inspect_pptx(req.content_base64)
+            with tempfile.TemporaryDirectory(prefix='pptx-final-export-') as directory:
+                source = Path(directory) / 'presentation.pptx'
+                source.write_bytes(base64.b64decode(req.content_base64, validate=True))
+                return await _final_pptx_response(source, Path(req.filename or 'presentation.pptx').name)
+        except (ExternalToolError, ValueError) as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
 
     if not editable_pptx_enabled():
         local = (os.environ.get('LAZYMIND_RUNTIME_MODE') or '').strip().lower() == 'local'
@@ -714,27 +759,13 @@ async def export_ppt_from_html(req: PptExportRequest):
         shutil.rmtree(deck_dir, ignore_errors=True)
         raise HTTPException(status_code=502, detail=detail or 'PPTX not produced')
 
-    filename = (req.filename or f'{job_id}.pptx').strip()
+    filename = Path((req.filename or f'{job_id}.pptx').strip()).name
     if not filename.lower().endswith('.pptx'):
         filename += '.pptx'
-    temp_file = tempfile.NamedTemporaryFile(suffix='.pptx', delete=False)
-    temp_path = Path(temp_file.name)
-    temp_file.close()
-    shutil.copy2(pptx_path, temp_path)
-    shutil.rmtree(deck_dir, ignore_errors=True)
-
-    def cleanup(path: str) -> None:
-        try:
-            Path(path).unlink(missing_ok=True)
-        except OSError:
-            pass
-
-    return FileResponse(
-        path=str(temp_path),
-        media_type='application/vnd.openxmlformats-officedocument.presentationml.presentation',
-        filename=filename,
-        background=BackgroundTask(cleanup, str(temp_path)),
-    )
+    try:
+        return await _final_pptx_response(pptx_path, filename)
+    finally:
+        shutil.rmtree(deck_dir, ignore_errors=True)
 
 
 class WorkflowOptimizeRequest(BaseModel):

@@ -789,14 +789,20 @@ steps:
       - Check overflow, clipping, text/graphic collisions, font readability, image
       presence, aspect ratios and chart labels. Preserve natural glyph widths;
       never stretch text/images with unequal scale to fill a box.
-      - Use the supplied review/repair prompts only for this phase. Allow changes to any visible content or styling in native PPTX and HTML,
-      including fonts, colors, images, charts, tables, backgrounds and structure.
-      Re-render and review each candidate with no fixed repair-round limit. Stop on
-      passed review, cancellation, unavailable checks, model failure or repeated
-      versions. Preserve factual meaning and the last usable version. Record findings and any unavailable checks without claiming approval.
-      - For native PPTX, visual findings or unavailable rendering/vision are advisory:
-      keep a structurally valid, usable delivered file and disclose limitations.
-      Do not turn optional visual repair into failure or a parent-chat follow-up task.
+      - For a PPTX deliverable, follow runtime/prompts/final_pptx_review.md on
+      the FINAL PPTX bytes, including after HTML conversion. Prefer the host's
+      own renderer, visual review and local editing capabilities. Keep the same
+      agent assignment. ppt_review_pptx is an optional capability fallback, not
+      a required server-side generation bridge.
+      - Use the same bounded local geometry repair policy for every final PPTX
+      route. Re-render and inspect candidates, preserve the original fallback,
+      and record all review, repair and replay costs. Unavailable checks or
+      unresolved findings are not accepted outcomes and must not trigger a
+      successful terminal result merely because a file was published.
+      - Use the supplied review/repair prompts during HTML review or native
+      authoring before final-file acceptance. Broader content and styling edits
+      remain in that authoring phase. Final delivery must not start another
+      unrestricted full-deck authoring loop.
 
       Edits and recovery:
       - Read the current selected artifacts, not the original template or stale disk
@@ -892,11 +898,12 @@ steps:
       For the native branch: native_pptx must be a published non-empty PPTX file
       with the exact requested number of slides. Repeat or omit source layouts
       when needed; preserve the original count only if requested. HTML pages and notes slots are
-      not required for this branch. A successful native publication completes
-      the step; do not invoke HTML generation afterward.
-      Visual findings, missing screenshot/vision support, and unsuccessful
-      optional layout repairs are advisory. They must never fail a step that
-      already delivered a usable native_pptx; keep the last published version.
+      not required for this branch. Native publication completes the step only
+      after the final PPTX passes runtime/prompts/final_pptx_review.md;
+      do not invoke HTML generation afterward.
+      Unavailable screenshot/vision support, unresolved visual findings or an
+      exhausted repair budget retain the last usable PPTX as a fallback, but
+      must not count as successful completion.
       For a full HTML run: the exact requested number of preview_html HTML pages must
       be saved (DOCTYPE/html documents), with matching preview_notes sort_order.
       After page-level checks, publish each page and its matching notes in approved

@@ -283,6 +283,49 @@ artifact-size limits still apply; large fonts can cause an explicit size error.
   its dependency bundle is detected; container deployments use
   `LAZYMIND_OUTPUT_EDITABLE_PPT=true`.
 
+### Final PPTX quality checks
+
+The algorithm image includes LibreOffice Impress and language fonts for final
+PPTX rendering. Rebuild the environment image when adopting this dependency
+change. Local/Desktop deployments need LibreOffice on PATH, the standard macOS
+application, or an explicit `LAZYMIND_LIBREOFFICE_PATH` executable. Missing
+renderers return `unavailable` with the original fallback; HTML preview alone
+cannot satisfy final PPTX quality acceptance.
+
+Every final PPTX path follows `runtime/prompts/final_pptx_review.md`: render the
+exact final bytes, review actual pixels, allow at most two geometry-only repair
+attempts on problem pages, and re-render/review before adoption. Text, fonts,
+notes, data and unrelated package parts remain unchanged. The native publishers,
+HTML export, external native text writer, on-demand HTTP export and optional external adapter share one
+`DeliveryReview` implementation. Only frozen, reviewed bytes can be adopted.
+Picture and group resizing must preserve aspect ratios, including grouped text.
+Unsuccessful native terminal tools retain the original file and raise the
+existing typed tool error, so publication alone cannot complete quality review.
+
+External executors prefer their own renderer, vision and local editing
+capabilities. `ppt_review_pptx` is optional when those capabilities are missing;
+its pending response contains actual PNGs and a hash-bound model request. The
+host supplies its own responses. The adapter never selects another provider.
+Both routes use the same prompts, repair scope and maximum budget.
+External builders without a pixel reviewer return unaccepted fallback files;
+the host must review them before publishing an accepted delivery.
+
+An HTTP/panel export without an active review executor performs deterministic
+render checks but cannot certify pixels or run model-driven repairs. It returns
+the retained PPTX with HTTP 422 and `X-LazyMind-Pptx-Quality` (`needs_revision` or
+`unavailable`), file SHA-256 and review costs. Core preserves these bytes and
+outcomes; it does not perform model-based quality judgment. The panel offers an
+explicit unaccepted-file download instead of automatic accepted delivery. This
+also covers selected native files and browser-built raster PPTX. Existing-file
+checks use `content_base64` and `?review_only=true`, without installing the HTML
+converter. Missing quality metadata from older deployments remains unavailable.
+
+Rendered geometry contributes conservative overflow, cross-object overlap and
+opaque-rectangle findings. Rotated/vertical text, ambiguous ownership and complex
+graphics remain for pixel inspection rather than unsupported hard judgments.
+Render/replay time and request counts are reported; provider usage and charges
+belong to the executing host's ledger and remain unknown when not supplied.
+
 
 ## Cloud font and presentation asset libraries
 

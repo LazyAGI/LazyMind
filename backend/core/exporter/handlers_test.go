@@ -1,9 +1,12 @@
 package exporter
 
 import (
+	"bytes"
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/gorilla/mux"
@@ -100,5 +103,66 @@ func TestExportPreparationFailureStaysInRequestAndCanRetry(t *testing.T) {
 		if recorder.Header().Get("Location") != "" {
 			t.Fatal("preparation failure must not navigate away")
 		}
+	}
+}
+
+func TestFinalPPTXReviewResponsePreservesFallbackBytesAndStatus(t *testing.T) {
+	for _, quality := range []string{"needs_revision", "unavailable", "passed", "legacy"} {
+		t.Run(quality, func(t *testing.T) {
+			file := bytes.Repeat([]byte("PK\x00retained-final-pptx\xff"), 300)
+			requestBody := `{"content_base64":"native-bytes","filename":"native.pptx"}`
+			status := http.StatusUnprocessableEntity
+			if quality == "passed" {
+				status = http.StatusOK
+			}
+			upstreamStatus := status
+			if quality == "legacy" {
+				upstreamStatus = http.StatusOK
+			}
+			chat := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path != "/api/workflow/ppt/export" {
+					t.Errorf("unexpected path %s", r.URL.Path)
+				}
+				raw, _ := io.ReadAll(r.Body)
+				if string(raw) != requestBody {
+					t.Errorf("input bytes changed: %s", raw)
+				}
+				w.Header().Set("Content-Type", "application/vnd.openxmlformats-officedocument.presentationml.presentation")
+				w.Header().Set("Content-Disposition", `attachment; filename="native.pptx"`)
+				if quality != "legacy" {
+					w.Header().Set("X-LazyMind-Pptx-Quality", quality)
+					w.Header().Set("X-LazyMind-Pptx-Sha256", strings.Repeat("a", 64))
+					w.Header().Set("X-LazyMind-Pptx-Review-Cost", `{"render_calls":1,"model_requests":0}`)
+				}
+				w.WriteHeader(upstreamStatus)
+				_, _ = w.Write(file)
+			}))
+			defer chat.Close()
+			// Checking an existing final file must not require installing the HTML
+			// converter, even when the native runtime lacks that optional bundle.
+			t.Setenv("LAZYMIND_RUNTIME_MODE", "local")
+			t.Setenv("LAZYMIND_RUNTIME_ROOT", t.TempDir())
+			t.Setenv("LAZYMIND_NODE_EXECUTABLE", "/nonexistent/presentation-node")
+			t.Setenv("LAZYMIND_CHAT_SERVICE_URL", chat.URL)
+			request := exporterRequest(http.MethodPost, "/exporters/html-presentation:export?review_only=true")
+			request.Body = io.NopCloser(strings.NewReader(requestBody))
+			recorder := httptest.NewRecorder()
+			Export(recorder, request)
+			if recorder.Code != status || !bytes.Equal(recorder.Body.Bytes(), file) {
+				t.Fatalf("fallback changed: status=%d bytes=%d", recorder.Code, recorder.Body.Len())
+			}
+			if quality == "legacy" {
+				if recorder.Header().Get("X-LazyMind-Pptx-Quality") != "unavailable" ||
+					recorder.Header().Get("X-LazyMind-Pptx-Review-Cost") != "" {
+					t.Fatal("missing review must stay unknown, not accepted or priced as free")
+				}
+				return
+			}
+			for _, header := range []string{"X-LazyMind-Pptx-Quality", "X-LazyMind-Pptx-Sha256", "X-LazyMind-Pptx-Review-Cost"} {
+				if recorder.Header().Get(header) == "" || !strings.Contains(recorder.Header().Get("Access-Control-Expose-Headers"), header) {
+					t.Fatalf("review metadata not accessible to panel: %s", header)
+				}
+			}
+		})
 	}
 }

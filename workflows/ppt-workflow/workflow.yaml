@@ -127,6 +127,7 @@ runtime:
         - runtime/prompts/page_html_rewrite.md
         - runtime/prompts/refine_review.md
         - runtime/prompts/refine_apply.md
+        - runtime/prompts/final_pptx_review.md
         tools:
         - name: builtin:multimodal
           source: global
@@ -137,6 +138,8 @@ runtime:
         - name: ppt_render_html
           source: package
         - name: ppt_inspect_pptx
+          source: package
+        - name: ppt_review_pptx
           source: package
   trigger_inputs: [template_pptx, uploaded_materials]
   publisher_owned_slots:
@@ -541,6 +544,8 @@ tool_scripts:
     functions: [ppt_prepare_page, ppt_compute_timing, ppt_order_papers]
   - path: scripts/external_tools.py
     functions: [ppt_inspect_pptx, ppt_render_html]
+  - path: scripts/external_ppt_review_tools.py
+    functions: [ppt_review_pptx]
   - path: scripts/tools.py
     functions:
       - ppt_source_connections

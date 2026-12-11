@@ -13,18 +13,20 @@ ROOT = Path(__file__).resolve().parents[4]
 
 
 @pytest.fixture
-def tools(monkeypatch, tmp_path):
+def tools(monkeypatch, tmp_path, ppt_delivery_review_host):
     spec = importlib.util.spec_from_file_location('ppt_delivery_tools', ROOT / 'workflows/ppt-workflow/scripts/tools.py')
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     monkeypatch.setattr(module, '_require_html_output', lambda: None)
     monkeypatch.setattr(module, '_conversation_root', lambda: tmp_path)
+    ppt_delivery_review_host(module)
     monkeypatch.setattr(module, 'require_context', lambda: SimpleNamespace())
     return module
 
 
-@pytest.mark.parametrize('outcome', ['ok', 'missing_page', 'failed'])
+@pytest.mark.parametrize('outcome', ['ok', 'missing_page', 'failed', 'review_unavailable'])
 def test_requested_pptx_exports_selected_order_and_notes_before_publication(tools, monkeypatch, tmp_path, outcome):
+    import hashlib
     monkeypatch.setattr(tools, '_ui_slot_order_list',
                         lambda slot: [4, 2] if slot in {'preview_html', 'preview_notes'} else [])
     current = {
@@ -54,12 +56,25 @@ def test_requested_pptx_exports_selected_order_and_notes_before_publication(tool
         }))
 
     monkeypatch.setattr(tools.subprocess, 'run', exporter)
+    if outcome == 'review_unavailable':
+        monkeypatch.setattr(tools, '_material_vision_role', lambda: '')
+        with pytest.raises(tools.ToolExecutionError, match='PPTX_QUALITY_NOT_PASSED') as error:
+            tools.ppt_export_deck()
+        review = json.loads(str(error.value).split('; meta=', 1)[1])
+        assert review['quality_status'] == 'unavailable'
+        assert review['fallback_preserved'] and len(saved) == 1
+        assert review['final_sha256'] == hashlib.sha256(Path(saved[0]['value']).read_bytes()).hexdigest()
+        return
     if outcome == 'ok':
         result = tools.ppt_export_deck()
         assert result['published'] is True and result['page_count'] == 2
-        assert result['visual_validation'] == 'not_performed'
+        assert result['visual_validation'] == 'rendered_model_review'
         assert len(saved) == 1 and saved[0]['key'] == 'native_pptx'
         assert len(Presentation(saved[0]['value']).slides) == 2
+        review = result['visual_review']
+        assert review['quality_status'] == 'passed' and review['cost']['model_requests'] == 1
+        assert review['checks'][-1]['pptx_sha256'] == review['final_sha256']
+        assert review['final_sha256'] == hashlib.sha256(Path(saved[0]['value']).read_bytes()).hexdigest()
     else:
         with pytest.raises(tools.ToolExecutionError, match='page count|conversion failed'):
             tools.ppt_export_deck()
