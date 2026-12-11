@@ -171,13 +171,32 @@ def _extract_length_constraints(query: str) -> dict[str, int]:
         return {}
     multiplier = {'万': 10000, '千': 1000}.get(match.group('unit'), 1)
     target_chars = int(float(match.group('value')) * multiplier)
-    approximate = match.group('prefix') in {'约', '大约', '大概'} or match.group(
-        'suffix'
-    ) in {'左右', '上下'}
-    return {
-        'target_chars': target_chars,
-        'max_chars': target_chars * 11 // 10 if approximate else target_chars,
-    }
+    constraints = {'target_chars': target_chars}
+    if match.group('prefix') in {'不超过', '至多', '最多'} or match.group('suffix') in {'以内', '以下'}:
+        constraints['max_chars'] = target_chars
+    return constraints
+
+
+def _bind_section_length_targets(instructions: list[dict], task: dict) -> None:
+    """Carry a document's preferred length into independently generated sections.
+
+    Package-authored section plans can bypass WriterPlanningTools. Preserve their
+    declared relative budgets; unspecified sections get the mean declared weight
+    (equal shares when none are declared). A preferred target never creates a cap.
+    This changes only the in-memory plan used by generation and checkpoint keys.
+    """
+    target = (task.get('constraints') or {}).get('target_chars')
+    if not isinstance(target, int) or isinstance(target, bool) or target <= 0 or not instructions:
+        return
+    declared = [item.get('meta', {}).get('target_chars') for item in instructions]
+    valid = [value for value in declared if isinstance(value, (int, float))
+             and not isinstance(value, bool) and value > 0]
+    default_weight = sum(valid) / len(valid) if valid else 1
+    weights = [value if isinstance(value, (int, float)) and not isinstance(value, bool) and value > 0
+               else default_weight for value in declared]
+    targets = WriterPlanningTools._allocate_by_weight(target, weights)
+    for instruction, length in zip(instructions, targets):
+        instruction.setdefault('meta', {})['target_chars'] = length
 
 
 _STRUCTURE_CLASSIFIER_PROMPT = """Classify the final presentation structure for a new
@@ -358,7 +377,7 @@ _MARKDOWN_NO_MEDIA_PATTERNS = (
         r'(?:任何\s*)?(?:图片|图像|插图|配图|视觉(?:素材|内容)?)'
         r'|不(?:使用|添加|插入|生成|展示|显示)\s*(?:任何\s*)?'
         r'(?:图片|图像|插图|配图|视觉(?:素材|内容)?)'
-        r'|不插图|无图',
+        r'|不配图|不插图|无图',
     ),
     re.compile(
         r'\b(?:no|without)\s+(?:any\s+)?(?:images?|pictures?|illustrations?|visuals?)\b'
@@ -2203,6 +2222,7 @@ class WriterWritingCapabilities:
         )
         if not isinstance(instructions, list):
             raise TypeError('section_instructions_json must contain instructions.')
+        _bind_section_length_targets(instructions, _json_loads(writing_task_json, {}))
         _bind_document_cross_reference_targets(instructions)
 
         def forward_delta(delta: str) -> None:

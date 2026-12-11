@@ -119,7 +119,7 @@ func RefreshReviews(tx *gorm.DB, session *orm.WorkflowSession) error {
 		return nil
 	}
 	var reviews []orm.WorkflowReviewCheckpoint
-	if err := tx.Where("session_id = ? AND status IN ?", session.ID, []string{"pending", "accepted"}).Find(&reviews).Error; err != nil {
+	if err := tx.Where("session_id = ? AND status IN ?", session.ID, []string{"pending", "accepted", "superseded"}).Find(&reviews).Error; err != nil {
 		return err
 	}
 	for _, review := range reviews {
@@ -141,10 +141,17 @@ func RefreshReviews(tx *gorm.DB, session *orm.WorkflowSession) error {
 		if err != nil {
 			return err
 		}
-		if hash == review.ManifestHash {
+		if hash == review.ManifestHash && review.Status != "superseded" {
 			continue
 		}
-		if err := tx.Model(&review).Updates(map[string]any{"status": "pending", "manifest_json": manifest, "manifest_hash": hash,
+		if hash == review.ManifestHash && review.AcceptedAt != nil {
+			// A rollback/reuse restored the exact immutable output the user accepted.
+			if err := tx.Model(&review).Updates(map[string]any{"status": "accepted", "version": gorm.Expr("version + 1")}).Error; err != nil {
+				return err
+			}
+			continue
+		}
+		if err := tx.Model(&review).Updates(map[string]any{"status": "pending", "manifest_json": manifest, "manifest_hash": hash, "accepted_at": nil, "accepted_by": "", "decision_command_id": "",
 			"version": gorm.Expr("version + 1"), "updated_at": time.Now().UTC()}).Error; err != nil {
 			return err
 		}

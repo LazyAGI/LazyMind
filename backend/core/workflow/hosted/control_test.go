@@ -75,7 +75,7 @@ func TestControlSnapshotSharesNativeDocumentCapabilities(t *testing.T) {
 	oldDB, oldState := corestore.DB(), corestore.State()
 	corestore.Init(db, db, nil)
 	t.Cleanup(func() { corestore.Init(oldDB, oldDB, oldState) })
-	read := func(handler http.HandlerFunc) []map[string]any {
+	read := func(handler http.HandlerFunc, external bool) []map[string]any {
 		t.Helper()
 		r := httptest.NewRequest(http.MethodGet, "/workflow-sessions/session-1", nil)
 		r = mux.SetURLVars(r, map[string]string{"session_id": "session-1"})
@@ -89,16 +89,40 @@ func TestControlSnapshotSharesNativeDocumentCapabilities(t *testing.T) {
 			Data struct {
 				Session struct {
 					Slots []map[string]any `json:"slots"`
+					Steps []struct {
+						ID        string `json:"id"`
+						SessionID string `json:"session_id"`
+						Ordinary  *struct {
+							Title          string            `json:"title"`
+							StageArtifacts []json.RawMessage `json:"stage_artifacts"`
+							Pages          struct {
+								StageArtifacts struct {
+									Total int `json:"total"`
+								} `json:"stage_artifacts"`
+							} `json:"pages"`
+						} `json:"ordinary"`
+					} `json:"steps"`
+					Runs []json.RawMessage `json:"ordinary_runs"`
 				} `json:"session"`
 			} `json:"data"`
 		}
 		if err := json.Unmarshal(w.Body.Bytes(), &result); err != nil {
 			t.Fatal(err)
 		}
+		if external {
+			session := result.Data.Session
+			if len(session.Steps) != 1 || session.Steps[0].ID != "attempt-1" || session.Steps[0].SessionID != "session-1" {
+				t.Fatalf("external execution history lost identity: %+v", session.Steps)
+			}
+			step := session.Steps[0]
+			if step.Ordinary == nil || step.Ordinary.Title == "" || len(step.Ordinary.StageArtifacts) != 1 || step.Ordinary.Pages.StageArtifacts.Total != 1 || len(session.Runs) != 1 {
+				t.Fatalf("external snapshot lost public execution evidence: %+v", session)
+			}
+		}
 		return result.Data.Session.Slots
 	}
-	native := read(workflowcore.GetSessionDetail)
-	external := read((workflowcore.WorkflowControlHandler{Service: workflowcore.WorkflowControlService{DB: db}}).Read)
+	native := read(workflowcore.GetSessionDetail, false)
+	external := read((workflowcore.WorkflowControlHandler{Service: workflowcore.WorkflowControlService{DB: db}}).Read, true)
 	if len(native) != 1 || len(external) != 1 {
 		t.Fatalf("slots: native=%v external=%v", native, external)
 	}

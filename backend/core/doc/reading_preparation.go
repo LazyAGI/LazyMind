@@ -203,6 +203,10 @@ func PrepareReading(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	job, err := enqueueReadingPayload(r.Context(), store.DB(), row, store.UserID(r), p)
+	if errors.Is(err, errReadingDocumentDeleted) {
+		common.ReplyErr(w, err.Error(), http.StatusConflict)
+		return
+	}
 	if err != nil {
 		common.ReplyErr(w, err.Error(), 500)
 		return
@@ -222,11 +226,22 @@ func enqueueReadingPayload(ctx context.Context, db *gorm.DB, row orm.Document, u
 		kind = "reading_automatic"
 		key = "automatic:v2:" + user + ":" + pdfIRResource(row.DatasetID, row.ID) + ":" + hash + ":" + strings.Join(sorted, ",")
 	}
-	enqueue := asyncjob.Enqueue
-	if automatic {
-		enqueue = asyncjob.EnqueueInTransaction
+	var job *orm.AsyncJob
+	enqueue := func(tx *gorm.DB) error {
+		if err := lockReadingDocument(tx, row.DatasetID, row.ID); err != nil {
+			return err
+		}
+		var err error
+		job, err = asyncjob.EnqueueInTransaction(ctx, tx, asyncjob.EnqueueRequest{JobType: ReadingPreparationJob, ResourceType: kind, ResourceID: user, IdempotencyKey: pdfir.Digest(key), Payload: p, MaxAttempts: 1, SkipSucceeded: !automatic, CreateUserID: user})
+		return err
 	}
-	return enqueue(ctx, db, asyncjob.EnqueueRequest{JobType: ReadingPreparationJob, ResourceType: kind, ResourceID: user, IdempotencyKey: pdfir.Digest(key), Payload: p, MaxAttempts: 1, SkipSucceeded: !automatic, CreateUserID: user})
+	// Automatic enrollment already owns the transaction and policy lock.
+	if automatic {
+		err := enqueue(db)
+		return job, err
+	}
+	err := common.TransactionWithSQLiteBusyRetry(ctx, db, enqueue)
+	return job, err
 }
 
 // Enrollment is durable and bounded. Only documents newer than the saved policy
@@ -304,7 +319,7 @@ func enrollReadingPreparation(ctx context.Context, db *gorm.DB, cursors map[stri
 					if category == readingpolicy.AIStudy {
 						scopes = []string{readingpolicy.Formula, readingpolicy.Figure, readingpolicy.Table}
 					}
-					if _, err := enqueueReadingPreparation(ctx, tx, row, stored.UserID, scopes, true, hash, 0); err != nil {
+					if _, err := enqueueReadingPreparation(ctx, tx, row, stored.UserID, scopes, true, hash, 0); err != nil && !errors.Is(err, errReadingDocumentDeleted) {
 						return err
 					}
 				}
@@ -375,6 +390,9 @@ func runReadingPreparation(ctx context.Context, job asyncjob.Job, reporter async
 			details = map[string]any{}
 		}
 		details["model_requests"] = counter.calls
+		if errors.Is(resultErr, errReadingDocumentDeleted) {
+			result.ErrorCode = readingDocumentDeletedCode
+		}
 		if errors.Is(resultErr, errReadingStructureRequired) {
 			result.Permanent = false
 			result.ErrorCode = "reading_structure_required"
@@ -391,6 +409,9 @@ func runReadingPreparation(ctx context.Context, job asyncjob.Job, reporter async
 	}()
 	var p readingPreparationPayload
 	if err := json.Unmarshal(job.PayloadJSON, &p); err != nil {
+		return result, err
+	}
+	if err := checkReadingDocument(store.DB().WithContext(ctx), p.DatasetID, p.DocumentID); err != nil {
 		return result, err
 	}
 	counter.hash = p.SourceSHA256
@@ -446,13 +467,20 @@ func runReadingPreparation(ctx context.Context, job asyncjob.Job, reporter async
 				return result, err
 			}
 			resource := pdfIRResource(row.DatasetID, row.ID)
-			parseJob, e := enqueuePDFIR(ctx, store.DB(), asyncjob.EnqueueRequest{JobType: pdfIRJobType, ResourceType: "document_pdf_ir", ResourceID: resource, IdempotencyKey: pdfir.Digest(resource + hash + pdfir.Revision), Payload: pdfIRPayload{Revision: pdfir.Revision, DatasetID: p.DatasetID, DocumentID: p.DocumentID, SourceSHA256: hash, Automatic: p.Automatic}, CreateUserID: job.CreateUserID, MaxAttempts: 2, SkipSucceeded: true}, p.Automatic)
+			parseJob, e := enqueuePDFIR(ctx, store.DB(), row, asyncjob.EnqueueRequest{JobType: pdfIRJobType, ResourceType: "document_pdf_ir", ResourceID: resource, IdempotencyKey: pdfir.Digest(resource + hash + pdfir.Revision), Payload: pdfIRPayload{Revision: pdfir.Revision, DatasetID: p.DatasetID, DocumentID: p.DocumentID, SourceSHA256: hash, Automatic: p.Automatic}, CreateUserID: job.CreateUserID, MaxAttempts: 2, SkipSucceeded: true}, p.Automatic)
 			if e != nil {
 				return result, e
 			}
 			waitCtx, cancel := context.WithTimeout(ctx, 30*time.Minute)
 			defer cancel()
 			for {
+				if e = checkReadingDocument(store.DB().WithContext(waitCtx), p.DatasetID, p.DocumentID); e != nil {
+					if errors.Is(e, errReadingDocumentDeleted) {
+						_, cancelErr := asyncjob.CancelResourceJobs(waitCtx, store.DB(), pdfIRJobType, pdfIRJobType, resource, e.Error())
+						e = errors.Join(e, cancelErr)
+					}
+					return result, e
+				}
 				var current orm.AsyncJob
 				if e = store.DB().WithContext(waitCtx).Where("id=?", parseJob.ID).Take(&current).Error; e != nil {
 					return result, e

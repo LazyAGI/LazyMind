@@ -37,7 +37,8 @@ func TestAdaptivePlanRejectsUnaffordableInsertionAtomically(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := db.Model(&run).Update("execution_limit", 2).Error; err != nil {
+	// Only the insertion and its changed consumer need execution; the producer is retained.
+	if err := db.Model(&run).Update("execution_limit", 1).Error; err != nil {
 		t.Fatal(err)
 	}
 	proposal := insertProposal()
@@ -79,7 +80,7 @@ func TestAdaptiveCommittedPlanKeepsItsAllowanceAfterOptimizationStops(t *testing
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := db.Model(&run).Update("execution_limit", 3).Error; err != nil {
+	if err := db.Model(&run).Update("execution_limit", 2).Error; err != nil {
 		t.Fatal(err)
 	}
 	proposal := insertProposal()
@@ -95,7 +96,7 @@ func TestAdaptiveCommittedPlanKeepsItsAllowanceAfterOptimizationStops(t *testing
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(reserved) != 3 || !reserved["a"] || !reserved["b"] || !reserved["check"] {
+	if len(reserved) != 2 || reserved["a"] || !reserved["b"] || !reserved["check"] {
 		t.Fatalf("incomplete reservation: %v", reserved)
 	}
 	if err := db.First(&s, "id=?", s.ID).Error; err != nil {
@@ -112,7 +113,7 @@ func TestAdaptiveCommittedPlanKeepsItsAllowanceAfterOptimizationStops(t *testing
 		t.Fatal(response.Body.String())
 	}
 	db.First(&s, "id=?", s.ID)
-	for _, step := range []string{"a", "check", "b"} {
+	for _, step := range []string{"check", "b"} {
 		if err := reserveAdaptiveExecutions(db, s, []string{step}); err != nil {
 			t.Fatalf("committed %s was blocked: %v", step, err)
 		}
@@ -122,7 +123,7 @@ func TestAdaptiveCommittedPlanKeepsItsAllowanceAfterOptimizationStops(t *testing
 	if err != nil {
 		t.Fatal(err)
 	}
-	if run.ExtraExecutions != 3 || len(reserved) != 0 {
+	if run.ExtraExecutions != 2 || len(reserved) != 0 {
 		t.Fatalf("reservation consumption: %+v", run)
 	}
 	if err := reserveAdaptiveExecutions(db, s, []string{"a"}); !errors.Is(err, errAdaptiveBudget) {
@@ -201,14 +202,14 @@ func TestAdaptiveRejectedRewindDoesNotCancelAnApprovedContinuation(t *testing.T)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := db.Model(&run).Update("execution_limit", 3).Error; err != nil {
+	if err := db.Model(&run).Update("execution_limit", 2).Error; err != nil {
 		t.Fatal(err)
 	}
-	changed, affected, err := applyAdaptivePatch(files, insertProposal())
+	changed, affected, err := applyAdaptivePatch(files, updateProposal())
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := commitAdaptiveOptimization(t.Context(), db, s, parent, changed, affected, insertProposal()); err != nil {
+	if err := commitAdaptiveOptimization(t.Context(), db, s, parent, changed, affected, updateProposal()); err != nil {
 		t.Fatal(err)
 	}
 	db.First(&s, "id=?", s.ID)
@@ -221,7 +222,7 @@ func TestAdaptiveRejectedRewindDoesNotCancelAnApprovedContinuation(t *testing.T)
 	if err := db.Create(&orm.WorkflowSlotRevision{ID: "source2", SessionID: s.ID, SlotID: "source", Slot: "source", StepID: "a", Attempt: 2, Revision: 2, ProducerAttemptID: "a2", Selected: true, Validity: "effective", ContentSnapshot: json.RawMessage(`"new source"`)}).Error; err != nil {
 		t.Fatal(err)
 	}
-	if err := db.Create(&orm.WorkflowRouteDecision{ID: "route2", SessionID: s.ID, FromStepID: "a", SourceAttemptID: "a2", ActivatedJSON: json.RawMessage(`["check"]`), PrunedJSON: json.RawMessage(`[]`), BypassedJSON: json.RawMessage(`[]`), WitnessJSON: json.RawMessage(`[]`), Validity: "effective"}).Error; err != nil {
+	if err := db.Create(&orm.WorkflowRouteDecision{ID: "route2", SessionID: s.ID, FromStepID: "a", SourceAttemptID: "a2", ActivatedJSON: json.RawMessage(`["b"]`), PrunedJSON: json.RawMessage(`[]`), BypassedJSON: json.RawMessage(`[]`), WitnessJSON: json.RawMessage(`[]`), Validity: "effective"}).Error; err != nil {
 		t.Fatal(err)
 	}
 	response, status := transitionWorkflowSession(t.Context(), db, s.ID, transitionCommandRequest{CommandID: "unexpected-rewind", TaskID: "unexpected", TargetStepID: "a", Operation: "rewind", ExpectedStateVersion: s.StateVersion, GraphHash: s.GraphHash})
@@ -233,7 +234,7 @@ func TestAdaptiveRejectedRewindDoesNotCancelAnApprovedContinuation(t *testing.T)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if run.Result != "running" || !reserved["check"] || !reserved["b"] {
+	if run.Result != "running" || !reserved["b"] {
 		t.Fatalf("unplanned retry cancelled promised work: %+v", run)
 	}
 	var current orm.WorkflowSessionStep
@@ -241,7 +242,7 @@ func TestAdaptiveRejectedRewindDoesNotCancelAnApprovedContinuation(t *testing.T)
 	if current.Validity != "effective" {
 		t.Fatal("rejected rewind damaged successful predecessor")
 	}
-	if err := reserveAdaptiveExecutions(db, s, []string{"check", "b"}); err != nil {
+	if err := reserveAdaptiveExecutions(db, s, []string{"b"}); err != nil {
 		t.Fatal("approved flow cannot finish: " + err.Error())
 	}
 }

@@ -254,31 +254,62 @@ describe('shared workflow compact layout', () => {
     expect(within(panel).queryByText('正在等待步骤结果…')).not.toBeInTheDocument();
   });
 
-  it.each(['missing', 'stale', 'composite', 'hidden'])(
-    'uses the saved step name for rollback with a %s result tab and targets the stable ID', async (tabKind) => {
-      const stepId = 'step_dfb9f0';
-      const tab: TabDef = { id: 'auxiliary', step_id: stepId, label: '旧页签名称', slots: [] };
-      if (tabKind === 'stale') fixture.ui.tabs!.push(tab);
-      if (tabKind === 'composite') fixture.ui.tabs!.push({ ...tab, step_id: undefined, status_step_ids: [stepId, 'write_document'] });
-      if (tabKind === 'hidden') fixture.ui.tabs!.push({ ...tab, slots: [{ id: 'internal', type: 'text', user_visible: false }] });
-      fixture.ui = hydrateWorkflowUI({
-        steps: [{ id: stepId, label: '整理辅助文档' }], ui: fixture.ui,
-      });
-      fixture.session.steps!.push({ ...fixture.session.steps![0], id: stepId, step_id: stepId });
-      fixture.session.projection!.past!.push(stepId);
-      const send = vi.fn();
-      render(<WorkflowPanel conversationId='layout-test' onSendMessage={send} />);
-      await screen.findByRole('tab', { name: '成稿' });
-      const shortcuts = screen.getByRole('group', { name: '回退到步骤：' });
-      const rollback = within(shortcuts).getByRole('button', { name: '整理辅助文档' });
-      expect(within(shortcuts).queryByRole('button', { name: stepId })).not.toBeInTheDocument();
-      expect(within(shortcuts).queryByRole('button', { name: '旧页签名称' })).not.toBeInTheDocument();
-      fireEvent.click(rollback);
-      await waitFor(() => expect(send).toHaveBeenCalledWith('请重新执行步骤 整理辅助文档', {
-        session_id: 'layout-test', kind: 'rewind', step_id: stepId, expected_state_version: 0,
-      }));
-    },
-  );
+  it.each([false, true])('reruns the real producer of a visible stage (grouped=%s)', async grouped => {
+    const stepId = 'step_dfb9f0';
+    const tab: TabDef = { id: 'auxiliary', label: '辅助文档', slots: [{ id: 'document', label: '文档', type: 'text' }],
+      ...(grouped ? { status_step_ids: ['unexecuted_branch', stepId] } : { step_id: stepId }) };
+    fixture.ui.tabs!.push(tab);
+    fixture.ui = hydrateWorkflowUI({ steps: [{ id: stepId, label: '整理辅助文档' }], ui: fixture.ui });
+    fixture.session.steps!.push({ ...fixture.session.steps![0], id: stepId, step_id: stepId });
+    fixture.session.projection!.past!.push(stepId);
+    const send = vi.fn();
+    render(<WorkflowPanel conversationId='layout-test' onSendMessage={send} />);
+    fireEvent.click(await screen.findByRole('tab', { name: /辅助文档/ }));
+    expect(send).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', { name: '重新执行' }));
+    await waitFor(() => expect(send).toHaveBeenCalledWith('从「整理辅助文档」开始重新执行，并继续执行后续步骤。', {
+      session_id: 'layout-test', kind: 'rewind', step_id: stepId, expected_state_version: 0,
+    }));
+  });
+
+  it('reruns the current step of a workflow with no stage tabs', async () => {
+    fixture.ui.tabs = [];
+    const send = vi.fn();
+    render(<WorkflowPanel conversationId='layout-test' onSendMessage={send} />);
+    fireEvent.click(await screen.findByRole('button', { name: '重新执行' }));
+    await waitFor(() => expect(send).toHaveBeenCalledWith(i18n.t('chat.workflowRerunFromStage', { stage: '成稿' }), {
+      session_id: 'layout-test', kind: 'rewind', step_id: 'write_document', expected_state_version: 0,
+    }));
+  });
+
+  it.each([false, true])('can rerun an earlier step without a result tab even if the final step is hidden (partial tabs=%s)', async partial => {
+    fixture.ui.tabs = partial ? [fixture.ui.tabs![1]] : [];
+    fixture.ui.task_presentation = { hidden_steps: ['finish'] };
+    fixture.session.current_step_id = 'finish';
+    fixture.session.steps!.push({ ...fixture.session.steps![0], id: 'finish', step_id: 'finish' });
+    fixture.session.projection!.past!.push('stale_step', 'finish');
+    const send = vi.fn();
+    render(<WorkflowPanel conversationId='layout-test' onSendMessage={send} />);
+    fireEvent.click(await screen.findByRole('button', { name: '选择重跑阶段' }));
+    const menu = within(await screen.findByRole('menu'));
+    expect(menu.getAllByRole('menuitem')).toHaveLength(partial ? 1 : 2);
+    fireEvent.click(menu.getByRole('menuitem', { name: '写作准备' }));
+    await waitFor(() => expect(send).toHaveBeenCalledWith(i18n.t('chat.workflowRerunFromStage', { stage: '写作准备' }), {
+      session_id: 'layout-test', kind: 'rewind', step_id: 'prepare', expected_state_version: 0,
+    }));
+  });
+
+  it('retries the failed producer in a grouped stage with an earlier completed step', async () => {
+    fixture.ui.tabs = [{ ...fixture.ui.tabs![1], step_id: 'prepare', status_step_ids: ['prepare', 'write_document'] }];
+    fixture.session.status = 'failed';
+    fixture.session.projection!.display!.status = 'failed';
+    fixture.session.projection!.past = ['prepare'];
+    fixture.session.steps![1].status = 'failed';
+    const execute = vi.fn(async () => {});
+    render(<WorkflowPanel conversationId='layout-test' embedded controlAdapter={{ execute }} />);
+    fireEvent.click(await screen.findByRole('button', { name: '重新执行' }));
+    await waitFor(() => expect(execute).toHaveBeenCalledWith({ kind: 'retry', stepId: 'write_document' }));
+  });
 
   it('keeps the running stage marker beside its label when switching tabs', async () => {
     fixture.session.status = 'active';
@@ -303,44 +334,48 @@ describe('shared workflow compact layout', () => {
 
   it('preserves a tab selected before the initial follow effect runs', async () => {
     fixture.ui.tabs!.push({ id: 'optional', label: '可选步骤', slots: [] });
-    fixture.session.projection!.nodes = { optional: {
-      execution: 'none', branch: 'pruned', validity: 'effective', requires_approval: false, reachability: 'unreachable', readiness: 'not_applicable',
-    } };
-    // Select the newly mounted tab before passive effects synchronize runtime progress.
+    // Select a visible future tab before passive effects synchronize runtime progress.
     fixture.onSlotMount.mockImplementationOnce(() => {
       screen.getByRole('tab', { name: /可选步骤/ }).click();
     });
     render(<WorkflowPanel conversationId='layout-test' />);
 
-    const panel = await screen.findByRole('tabpanel', { name: /可选步骤/ });
-    expect(within(panel).getByText('本次流程的分支决策跳过了此步骤，无需等待执行结果。')).toBeVisible();
+    expect(await screen.findByRole('tabpanel', { name: /可选步骤/ })).toBeVisible();
     expect(screen.getByRole('button', { name: '自由浏览' })).toHaveAttribute('aria-pressed', 'false');
   });
 
-  it.each(['pruned', 'bypassed'])('explains a %s step in native Chat without waiting for nonexistent output', async branch => {
+  it.each(['pruned', 'bypassed'])('hides an unexecuted %s branch even when the package opts out', async branch => {
+    fixture.ui.hide_skipped_steps = false;
     fixture.ui.tabs!.push({ id: 'prompts', step_id: 'plan_prompts', label: '每页提示词', layout: 'composite', slots: [{ id: 'prompts', label: '每页提示词', type: 'text' }],
       skip_reason: '本次选择了快速生成，因此跳过提示词规划，直接生成幻灯片。' });
     fixture.session.projection!.nodes = { plan_prompts: {
       execution: 'none', branch, validity: 'effective', requires_approval: false, reachability: 'unreachable', readiness: 'not_applicable',
     } };
     render(<WorkflowPanel conversationId='layout-test' />);
-    const tab = await screen.findByRole('tab', { name: /每页提示词/ });
-    expect(tab.querySelector('.workflow-panel__step-status')).toBeNull();
-    fireEvent.click(tab);
-    const panel = screen.getByRole('tabpanel', { name: /每页提示词/ });
-    expect(within(panel).getByText('已跳过')).toBeVisible();
-    expect(within(panel).getByText(/本次选择了快速生成/)).toBeVisible();
-    expect(within(panel).queryByText('正在等待步骤结果…')).not.toBeInTheDocument();
+    await screen.findByRole('tab', { name: '成稿' });
+    expect(screen.queryByRole('tab', { name: /每页提示词/ })).not.toBeInTheDocument();
+    expect(screen.queryByText('已跳过')).not.toBeInTheDocument();
+    expect(fixture.session.projection!.nodes!.plan_prompts.branch).toBe(branch);
+    expect(fixture.pause).not.toHaveBeenCalled();
   });
 
-  it('explains skipped steps with a generic branch reason when the pinned package has no custom reason', async () => {
+  it('removes a selected branch when excluded and restores it when the runtime reopens it', async () => {
+    fixture.ui.hide_skipped_steps = false;
     fixture.ui.tabs!.push({ id: 'optional', label: '可选步骤', slots: [] });
-    fixture.session.projection!.nodes = { optional: {
-      execution: 'none', branch: 'pruned', validity: 'effective', requires_approval: false, reachability: 'unreachable', readiness: 'not_applicable',
-    } };
-    render(<WorkflowPanel conversationId='layout-test' />);
+    const view = render(<WorkflowPanel conversationId='layout-test' />);
     fireEvent.click(await screen.findByRole('tab', { name: /可选步骤/ }));
-    expect(within(screen.getByRole('tabpanel', { name: /可选步骤/ })).getByText('本次流程的分支决策跳过了此步骤，无需等待执行结果。')).toBeVisible();
+    expect(screen.getByRole('tabpanel', { name: /可选步骤/ })).toBeVisible();
+    fixture.session = { ...fixture.session, projection: { ...fixture.session.projection, nodes: { optional: {
+      execution: 'none', branch: 'pruned', validity: 'effective', requires_approval: false, reachability: 'unreachable', readiness: 'not_applicable',
+    } } } };
+    view.rerender(<WorkflowPanel conversationId='layout-test' />);
+    await waitFor(() => expect(screen.queryByRole('tab', { name: /可选步骤/ })).not.toBeInTheDocument());
+    expect(screen.queryByRole('tabpanel', { name: /可选步骤/ })).not.toBeInTheDocument();
+    expect(screen.getByRole('tab', { selected: true })).toBeVisible();
+    fixture.session = { ...fixture.session, projection: { ...fixture.session.projection, nodes: {} } };
+    view.rerender(<WorkflowPanel conversationId='layout-test' />);
+    expect(await screen.findByRole('tab', { name: /可选步骤/ })).toBeVisible();
+    expect(fixture.pause).not.toHaveBeenCalled();
   });
 
   it.each(['research_topic', 'peer_review'])('matches the paper stage list and task progress from %s', async entry => {
@@ -675,10 +710,15 @@ describe('shared workflow compact layout', () => {
 
   it('excludes internal control steps from rewind without hiding business stages', async () => {
     fixture.ui.task_presentation = { hidden_steps: ['prepare'] };
-    render(<WorkflowPanel conversationId='layout-test' />);
-    await screen.findByRole('tab', { name: '成稿' });
-    expect(screen.queryByRole('button', { name: '写作准备' })).not.toBeInTheDocument();
-    expect(screen.getByRole('button', { name: '成稿' })).toBeVisible();
+    const send = vi.fn();
+    render(<WorkflowPanel conversationId='layout-test' onSendMessage={send} />);
+    await screen.findByRole('tab', { name: '成稿', selected: true });
+    expect(screen.getByRole('button', { name: '重新执行' })).toBeEnabled();
+    fireEvent.click(screen.getByRole('tab', { name: '写作准备' }));
+    const rerun = screen.getByRole('button', { name: '重新执行' });
+    expect(rerun).toBeDisabled();
+    fireEvent.click(rerun);
+    expect(send).not.toHaveBeenCalled();
   });
 
   it('keeps a replacement document action when the previous registration cleans up', async () => {
@@ -711,13 +751,13 @@ describe('shared workflow compact layout', () => {
       document: { representation: 'markdown', editable, capabilities: ['convert_document'] },
     } as SlotRevision);
     fixture.session.slots = [doc('chapters'), doc('report')];
-    const view = render(<WorkflowPanel conversationId='layout-test' />);
+    const view = render(<WorkflowPanel conversationId='layout-test' onSendMessage={vi.fn()} />);
     await screen.findByRole('tab', { name: '成稿', selected: true });
     expect(screen.getByText('正文 chapters')).toBeVisible();
     expect(screen.queryByRole('button', { name: '生成过程' })).not.toBeInTheDocument();
 
     fixture.session = { ...fixture.session, slots: [doc('document', true), ...fixture.session.slots!] };
-    view.rerender(<WorkflowPanel conversationId='layout-test' />);
+    view.rerender(<WorkflowPanel conversationId='layout-test' onSendMessage={vi.fn()} />);
     expect(screen.getByText('正文 document')).toBeVisible();
     const toggle = screen.getByRole('button', { name: '生成过程' });
     expect(toggle).toHaveAttribute('aria-expanded', 'false');
@@ -736,11 +776,11 @@ describe('shared workflow compact layout', () => {
 
     // A normal refresh preserves the user's expanded view.
     fixture.session = { ...fixture.session, slots: [...fixture.session.slots!] };
-    view.rerender(<WorkflowPanel conversationId='layout-test' />);
+    view.rerender(<WorkflowPanel conversationId='layout-test' onSendMessage={vi.fn()} />);
     expect(toggle).toHaveAttribute('aria-expanded', 'true');
     // If the full result is invalidated, progress is visible again.
     fixture.session = { ...fixture.session, slots: [doc('chapters'), doc('report')] };
-    view.rerender(<WorkflowPanel conversationId='layout-test' />);
+    view.rerender(<WorkflowPanel conversationId='layout-test' onSendMessage={vi.fn()} />);
     expect(screen.queryByRole('button', { name: '生成过程' })).not.toBeInTheDocument();
     expect(screen.getByText('正文 chapters')).toBeVisible();
   });
@@ -768,7 +808,7 @@ describe('shared workflow compact layout', () => {
       document: { representation: 'markdown', editable, capabilities: ['convert_document'] },
     } as SlotRevision);
     fixture.session.slots = [doc('document', -1, true), ...Array.from({ length: 7 }, (_, i) => doc('chapters', i)), doc('report', -1)];
-    const view = render(<WorkflowPanel conversationId='layout-test' />);
+    const view = render(<WorkflowPanel conversationId='layout-test' onSendMessage={vi.fn()} />);
     await screen.findByRole('tab', { name: '成稿', selected: true });
     const footer = within(screen.getByRole('group', { name: '工作流会话操作' }));
     const main = within(await screen.findByRole('group', { name: '论文初稿' }));
@@ -795,7 +835,7 @@ describe('shared workflow compact layout', () => {
     expect(within(await screen.findByRole('group', { name: '论文初稿' })).getByRole('button', { name: '下载' })).toBeVisible();
     // Revisions of the same document update without accumulating old actions.
     fixture.session = { ...fixture.session, slots: fixture.session.slots!.map(slot => ({ ...slot, revision: 2 })) };
-    view.rerender(<WorkflowPanel conversationId='layout-test' />);
+    view.rerender(<WorkflowPanel conversationId='layout-test' onSendMessage={vi.fn()} />);
     expect(screen.getAllByRole('button', { name: '复制内容' })).toHaveLength(9);
   });
 
@@ -810,7 +850,7 @@ describe('shared workflow compact layout', () => {
       artifact_id: slot, artifact_value: { text: slot },
       document: { representation: 'markdown', editable: slot === 'outline', capabilities: ['convert_document'] },
     } as SlotRevision));
-    render(<WorkflowPanel conversationId='layout-test' />);
+    render(<WorkflowPanel conversationId='layout-test' onSendMessage={vi.fn()} />);
     const outline = within(await screen.findByRole('group', { name: '论文大纲' }));
     const report = within(screen.getByRole('group', { name: '大纲检查报告' }));
     fireEvent.click(outline.getByRole('button', { name: '下载' }));
@@ -915,15 +955,12 @@ describe('shared workflow compact layout', () => {
     // asserting the save-before-rerun contract.
     await act(async () => { render(<WorkflowPanel conversationId='layout-test' onSendMessage={send} />); });
     await screen.findByRole('button', { name: '发布' });
-    const shortcuts = screen.getByRole('group', { name: '回退到步骤：' });
-    expect(shortcuts).toBeVisible();
-    expect(within(shortcuts).getByRole('button', { name: '整理验收清单' })).toBeVisible();
-    fireEvent.click(within(shortcuts).getByRole('button', { name: '成稿' }));
-    await waitFor(() => expect(send).toHaveBeenCalledWith('请重新执行步骤 成稿', {
+    expect(screen.queryByRole('group', { name: '回退到步骤：' })).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: '重新执行' }));
+    await waitFor(() => expect(send).toHaveBeenCalledWith('从「成稿」开始重新执行，并继续执行后续步骤。', {
       session_id: 'layout-test', kind: 'rewind', step_id: 'write_document', expected_state_version: 0,
     }));
     expect(fixture.flush).toHaveBeenCalledOnce();
-    expect(within(shortcuts).queryByRole('button', { name: 'stale_step' })).not.toBeInTheDocument();
   });
 
   it.each(['completed', 'failed'] as const)('lets users review a PPT stage before explicitly retrying it in a %s run', async status => {
@@ -944,8 +981,8 @@ describe('shared workflow compact layout', () => {
     }));
   });
 
-  it('reruns a browsed PPT step and its successors from a paused native session', async () => {
-    fixture.session.workflow_id = 'ppt-workflow';
+  it.each(['ppt-workflow', 'writer-workflow'])('reruns a browsed %s step and its successors from a paused native session', async workflowId => {
+    fixture.session.workflow_id = workflowId;
     fixture.session.status = 'waiting';
     fixture.session.projection!.display!.status = 'paused';
     const send = vi.fn();
@@ -1005,7 +1042,7 @@ describe('shared workflow compact layout', () => {
     const send = vi.fn();
     await act(async () => { render(<WorkflowPanel conversationId='layout-test' onSendMessage={send} />); });
     await screen.findByRole('button', { name: '发布' });
-    fireEvent.click(within(screen.getByRole('group', { name: '回退到步骤：' })).getByRole('button', { name: '成稿' }));
+    fireEvent.click(screen.getByRole('button', { name: '重新执行' }));
     await waitFor(() => expect(fixture.flush).toHaveBeenCalledOnce());
     expect(send).not.toHaveBeenCalled();
   });
@@ -1023,13 +1060,12 @@ describe('shared workflow compact layout', () => {
     expect(fixture.flush).toHaveBeenCalledOnce();
   });
 
-  it('keeps shortcuts available for completed workflows without document footer actions', async () => {
+  it('keeps rerun available for completed workflows without document footer actions', async () => {
     fixture.session.slots = [];
-    render(<WorkflowPanel conversationId='layout-test' />);
+    render(<WorkflowPanel conversationId='layout-test' onSendMessage={vi.fn()} />);
     await screen.findByRole('tab', { name: '成稿' });
     const footer = screen.getByRole('group', { name: '工作流会话操作' });
-    expect(within(footer).getByRole('button', { name: '写作准备' })).toBeVisible();
-    expect(within(footer).getByRole('button', { name: '成稿' })).toBeVisible();
+    expect(within(footer).getByRole('button', { name: '重新执行' })).toBeEnabled();
   });
 
   it.each([
@@ -1051,7 +1087,11 @@ describe('shared workflow compact layout', () => {
     render(<WorkflowPanel conversationId='layout-test' />);
     const trigger = screen.getByRole('button', { name: '工作流操作' });
     fireEvent.click(trigger);
-    fireEvent.click(await screen.findByRole('menuitem', { name: /用户意图/ }));
+    const intentItem = await screen.findByRole('menuitem', { name: /用户意图/ });
+    const exportItem = screen.getByRole('menuitem', { name: /导出日志/ });
+    expect(exportItem.compareDocumentPosition(intentItem) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(screen.queryByRole('button', { name: '导出日志' })).not.toBeInTheDocument();
+    fireEvent.click(intentItem);
     const dialog = screen.getByRole('dialog', { name: '用户意图' });
     expect(dialog).toHaveTextContent('保留原文和图片');
     // The panel clips its contents even when no artifacts have given it height.
@@ -1793,16 +1833,19 @@ describe('external workflow surface boundary', () => {
     const execute = vi.fn(async () => {});
     const view = render(<WorkflowPanel conversationId='layout-test' onSendMessage={send} />);
     fireEvent.click(await screen.findByRole('tab', { name: '写作准备' }));
-    const retry = screen.getByRole('button', { name: '重试' });
-    expect(retry).toBeEnabled();
-    fireEvent.click(retry);
-    await waitFor(() => expect(send).toHaveBeenCalledWith(i18n.t('chat.workflowRetry'), {
-      session_id: 'layout-test', kind: paused ? 'resume' : 'retry', expected_state_version: 0,
-    }));
+    if (!paused) {
+      expect(screen.getByRole('button', { name: '重新执行' })).toBeDisabled();
+      fireEvent.click(screen.getByRole('tab', { name: /^成稿/ }));
+    }
+    const name = paused ? '重试' : '重新执行';
+    fireEvent.click(screen.getByRole('button', { name }));
+    await waitFor(() => expect(send).toHaveBeenCalledWith(
+      paused ? i18n.t('chat.workflowRetry') : i18n.t('chat.workflowRerunFromStage', { stage: '成稿' }), {
+        session_id: 'layout-test', expected_state_version: 0,
+        ...(paused ? { kind: 'resume' } : { kind: 'retry', step_id: 'write_document' }),
+      }));
     view.rerender(<WorkflowPanel conversationId='layout-test' embedded controlAdapter={panelAdapter(control, execute)} />);
-    expect(screen.getByRole('tab', { name: '写作准备' })).toHaveAttribute('aria-selected', 'true');
-    expect(screen.getByRole('button', { name: '重试' })).toBeEnabled();
-    fireEvent.click(screen.getByRole('button', { name: '重试' }));
+    fireEvent.click(screen.getByRole('button', { name }));
     await waitFor(() => expect(execute).toHaveBeenCalledWith(paused
       ? { kind: 'resume' } : { kind: 'retry', stepId: 'write_document' }));
   });
@@ -1848,7 +1891,7 @@ describe('external workflow surface boundary', () => {
         delivery: scenario === 'delivery-pending' ? { kind: 'continue', status: 'accepted' } : null,
         available_actions: ['save', 'continue', 'resume', 'rewind', 'retry', 'confirm', 'confirm_and_continue'],
       } as WorkflowControlView;
-      const view = render(<WorkflowPanel conversationId='layout-test' />);
+      const view = render(<WorkflowPanel conversationId='layout-test' onSendMessage={vi.fn()} />);
       await screen.findByRole('button', { name: '发布' });
       if (interrupted) {
         expect(view.container.querySelector('.workflow-panel__step-status--paused')).toHaveAttribute('title', '已暂停');
@@ -1998,13 +2041,13 @@ describe('external workflow surface boundary', () => {
     render(<WorkflowPanel conversationId='layout-test' embedded onRefresh={vi.fn(async () => {})}
       controlAdapter={panelAdapter(control, execute)} />);
     await screen.findByRole('button', { name: '发布' });
-    const shortcuts = screen.getByRole('group', { name: '回退到步骤：' });
-    expect(within(shortcuts).getByRole('button', { name: '成稿' })).toBeVisible();
+    const rerun = screen.getByRole('button', { name: '重新执行' });
+    expect(rerun).toBeVisible();
     expect(screen.queryByRole('button', { name: '展开工作流面板' })).not.toBeInTheDocument();
     // Author styles such as display:flex can override the HTML hidden attribute.
     // A host without expansion support must not mount an inert button at all.
     expect(document.querySelector('.workflow-panel__expand-btn')).toBeNull();
-    fireEvent.click(within(shortcuts).getByRole('button', { name: '成稿' }));
+    fireEvent.click(rerun);
     await waitFor(() => expect(execute).toHaveBeenCalledWith({ kind: 'rewind', stepId: 'write_document' }));
     expect(fixture.flush).toHaveBeenCalledOnce();
     expect(fixture.flush.mock.invocationCallOrder[0]).toBeLessThan(execute.mock.invocationCallOrder[0]);
@@ -2047,7 +2090,7 @@ describe('external workflow surface boundary', () => {
     render(<WorkflowPanel conversationId='layout-test'
       controlAdapter={panelAdapter(control, execute)} />);
     await screen.findByRole('button', { name: '发布' });
-    fireEvent.click(within(screen.getByRole('group', { name: '回退到步骤：' })).getByRole('button', { name: '成稿' }));
+    fireEvent.click(screen.getByRole('button', { name: '重新执行' }));
     await waitFor(() => expect(fixture.flush).toHaveBeenCalledOnce());
     expect(execute).not.toHaveBeenCalled();
   });
@@ -2205,7 +2248,7 @@ it('keeps saved output visible after execution fails and retries through externa
   expect(screen.queryByRole('button', { name: String(i18n.t('chat.workflowContinueExecution')) })).not.toBeInTheDocument();
   expect(write).not.toHaveBeenCalled();
 
-  fireEvent.click(screen.getByRole('button', { name: String(i18n.t('chat.workflowRetry')) }));
+  fireEvent.click(screen.getByRole('button', { name: String(i18n.t('chat.workflowRerun')) }));
   await waitFor(() => expect(write).toHaveBeenCalledWith({
     command_id: 'retry-command', kind: 'retry', expected_state_version: 5, step_id: 'write_document',
   }));
@@ -2630,6 +2673,28 @@ it.each([false, true])('shows the scientific plan, code and error instead of too
   expect(screen.getByText('def analyze(tables, plan, rng): return missing_value')).toBeInTheDocument();
   expect(screen.queryByText('paper_analyze')).not.toBeInTheDocument();
   expect(screen.queryByText(/次工具调用/)).not.toBeInTheDocument();
+});
+
+it('resumes the analysis phase clock from the last result and ticks between snapshots', async () => {
+  fixture.ui = { tabs: [{ id: 'data_analysis', step_id: 'data_analysis', label: '数据分析', layout: 'list', slots: [] }] };
+  fixture.session = { ...fixture.session, workflow_id: 'paper-writing', status: 'active', current_step_id: 'data_analysis',
+    projection: { current: ['data_analysis'] }, slots: [],
+    steps: [{ id: 'analysis-attempt', session_id: 'layout-test', step_id: 'data_analysis', task_id: 'owner',
+      attempt: 1, status: 'running', created_at: '2026-12-09T10:00:00Z', updated_at: '' }] };
+  fixture.getPaperProgress.mockResolvedValue({ data: { task_id: 'owner', execution_id: 'run', revision: 4, status: 'running',
+    process_steps: [{ step_id: 'f4-agent-4', order: 4, title: '准备下一阶段分析内容', status: 'running',
+      started_at: '2026-12-09T10:01:30Z', finished_at: null, elapsed_ms: null }],
+    timing: { started_at: '2026-12-09T10:00:00Z', measured_at: '2026-12-09T10:01:35Z', finished_at: null } } });
+  vi.useFakeTimers();
+  try {
+    await act(async () => { render(<WorkflowPanel conversationId='layout-test' />); });
+    expect(screen.getByText('本阶段已用时 5 秒')).toBeVisible();
+    expect(screen.getByText('总耗时 1 分 35 秒')).toBeVisible();
+    await act(async () => { await vi.advanceTimersByTimeAsync(2000); });
+    expect(screen.getByText('本阶段已用时 7 秒')).toBeVisible();
+  } finally {
+    vi.useRealTimers();
+  }
 });
 
 it('places the analysis empty state outside the narrow timeline marker column', async () => {

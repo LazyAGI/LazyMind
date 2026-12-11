@@ -17,9 +17,19 @@ type Identifiers struct {
 	DOI   string `json:"doi,omitempty"`
 	Arxiv string `json:"arxiv,omitempty"`
 }
+
+const (
+	MetadataSourceFilename = "filename"
+	MetadataSourceMissing  = "missing"
+	MetadataSourcePDF      = "pdf"
+	MetadataSourceManual   = "manual"
+)
+
 type Metadata struct {
 	Title         string      `json:"title"`
 	Authors       []string    `json:"authors"`
+	TitleSource   string      `json:"titleSource,omitempty"`
+	AuthorsSource string      `json:"authorsSource,omitempty"`
 	Venue         string      `json:"venue"`
 	Year          int         `json:"year"`
 	Abstract      string      `json:"abstract,omitempty"`

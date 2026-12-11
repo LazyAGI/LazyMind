@@ -586,12 +586,22 @@ describe("compact provider workspace", () => {
     const standard = { ...provider, id: "ark-standard", name: "Doubao", brandKey: "Doubao", serviceKey: "standard", groups: [] };
     const coding = { ...provider, id: "ark-coding", name: "DoubaoCodingPlan", brandKey: "Doubao", serviceKey: "coding", groups: [] };
     const onLoadModels = vi.fn();
-    setup({ providers: [provider, standard, coding], configuredProviders: [provider, standard, coding], onLoadModels, highlightProviderId: "openai" });
+    setup({
+      providers: [provider, standard, coding],
+      configuredProviders: [provider, standard, coding],
+      onLoadModels,
+      highlightProviderId: "openai",
+      highlightedSupplierIds: new Set([standard.id]),
+    });
     const nav = screen.getByRole("navigation", { name: "modelProvider.workspace.suppliers" });
     const brand = within(nav).getByRole("button", { name: "Volcengine" });
     expect(brand).toHaveAttribute("aria-expanded", "false");
+    expect(brand).toHaveClass("is-capability-match");
     fireEvent.click(brand);
     expect(brand).toHaveAttribute("aria-expanded", "true");
+    expect(brand).not.toHaveClass("is-capability-match");
+    expect(within(nav).getByRole("button", { name: "Standard API" })).toHaveClass("is-capability-match");
+    expect(within(nav).getByRole("button", { name: "Coding Plan" })).not.toHaveClass("is-capability-match");
     expect(screen.getByRole("heading", { name: "OpenAI" })).toBeInTheDocument();
     fireEvent.click(within(nav).getByRole("button", { name: "Coding Plan" }));
     expect(screen.getByRole("heading", { name: "Volcengine · Coding Plan" })).toBeInTheDocument();

@@ -859,7 +859,8 @@ export function useChatConversation({
         (e as any).status,
       );
       if (mappedError && !(isResume && mappedError.terminal.reason === "runtime_failure")) {
-        confirmPendingClientConversation(errorConversationId);
+        // A pre-creation rejection can include an error code but has no saved turn.
+        if (mappedError.historyId) confirmPendingClientConversation(errorConversationId);
         if (!conversationHasAuthoritativeTerminal(errorConversationId)) {
           markStructuredChatFailure(
             errorConversationId,
