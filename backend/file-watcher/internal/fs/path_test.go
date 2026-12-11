@@ -53,6 +53,26 @@ func TestEnsureAllowedAcceptsDirectChild(t *testing.T) {
 	}
 }
 
+func TestEnsureAllowedAcceptsChildOfFilesystemRoot(t *testing.T) {
+	t.Parallel()
+
+	child := filepath.Join(t.TempDir(), "a.txt")
+	if err := os.WriteFile(child, []byte("ok"), 0o644); err != nil {
+		t.Fatalf("write child file: %v", err)
+	}
+	resolved, err := filepath.EvalSymlinks(child)
+	if err != nil {
+		t.Fatalf("resolve child: %v", err)
+	}
+	// "/" on POSIX, "C:\" on Windows: filepath.Clean keeps the trailing separator.
+	root := filepath.VolumeName(resolved) + string(filepath.Separator)
+
+	validator := NewPathValidator([]string{root})
+	if err := validator.EnsureAllowed(child); err != nil {
+		t.Fatalf("expected path under filesystem root %q to be allowed, got error: %v", root, err)
+	}
+}
+
 func TestReplaceAllowedRootsAppliesAtomicallyAndCollapsesChildren(t *testing.T) {
 	base := t.TempDir()
 	first := filepath.Join(base, "first")
