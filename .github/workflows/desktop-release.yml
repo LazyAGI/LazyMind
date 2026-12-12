@@ -63,7 +63,7 @@ jobs:
 
   publish_windows_update:
     name: Publish signed Windows update
-    if: github.event_name == 'workflow_dispatch' && inputs.publish && vars.LAZYMIND_DESKTOP_UPDATES_ENABLED != 'false' && vars.LAZYMIND_DESKTOP_UPDATE_PUBLICATION_ENABLED != 'false' && github.ref_type == 'tag' && github.ref_protected
+    if: github.event_name == 'workflow_dispatch' && inputs.publish && vars.LAZYMIND_DESKTOP_UPDATES_ENABLED != 'false' && vars.LAZYMIND_DESKTOP_UPDATE_PUBLICATION_ENABLED != 'false' && github.ref_type == 'tag' && github.ref_protected && needs.windows && needs.windows.outputs && needs.windows.outputs.publication_metadata == 'success'
     needs: windows
     permissions:
       actions: read

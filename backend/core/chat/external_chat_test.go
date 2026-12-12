@@ -16,6 +16,7 @@ import (
 	"sync"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/gorilla/mux"
 	"gorm.io/gorm"
@@ -56,6 +57,13 @@ func newExternalChatTestApplication(t *testing.T) (*externalChatApplication, *go
 		t.Fatalf("create conversation: %v", err)
 	}
 	return newExternalChatApplication(db), db
+}
+
+func reportTestExternalChatHost(ctx context.Context, app *externalChatApplication, owner, provider, hostID string, installed, ready bool, reason string, version uint16) error {
+	return app.reportHost(ctx, orm.ExternalChatHost{
+		ActorUserID: owner, Provider: provider, HostID: hostID, Installed: installed,
+		Ready: ready, UnavailableReason: reason, ReportVersion: version,
+	})
 }
 
 func seedExternalConversationPolicy(t *testing.T, db *gorm.DB, userID string, enableWorkflow bool, workflowMode string, enableSubagent bool) {
@@ -148,7 +156,7 @@ func TestExternalExecutionProjectionJoinsAuthoritiesWithoutOwningState(t *testin
 			t.Fatal(err)
 		}
 	}
-	if err := app.reportHost(ctx, "user-1", ChatExecutorCodex, "host-1", true, true, ""); err != nil {
+	if err := reportTestExternalChatHost(ctx, app, "user-1", ChatExecutorCodex, "host-1", true, true, "", 0); err != nil {
 		t.Fatal(err)
 	}
 
@@ -1613,7 +1621,7 @@ func TestExternalChatExpiredLeaseCanBeReclaimedAndFencesOldHost(t *testing.T) {
 		invocation.ErrorCode != "EXTERNAL_RUN_RECLAIMED" || !invocation.Retryable {
 		t.Fatalf("abandoned invocation was not closed: %#v err=%v", invocation, err)
 	}
-	if _, err := app.heartbeat(ctx, "user-1", first.RunID, "host-1", first.LeaseToken); !errors.Is(err, errExternalChatLeaseLost) {
+	if _, err := app.heartbeat(ctx, "user-1", first.RunID, "host-1", first.LeaseToken, externalChatHostReport{}); !errors.Is(err, errExternalChatLeaseLost) {
 		t.Fatalf("old heartbeat error=%v", err)
 	}
 	if _, err := app.appendEvent(ctx, "user-1", first.RunID, "host-1", first.LeaseToken,
@@ -1712,7 +1720,7 @@ func TestExternalChatStopIsDurableAndPropagatesToLeaseOwner(t *testing.T) {
 		externalChatEvent{EventID: "late-failure", Type: "failed", Error: "late failure"}); !errors.Is(err, errExternalChatLeaseLost) {
 		t.Fatalf("late failure after stop err=%v, want lease lost", err)
 	}
-	stop, err := app.heartbeat(ctx, "user-1", job.RunID, "host-1", job.LeaseToken)
+	stop, err := app.heartbeat(ctx, "user-1", job.RunID, "host-1", job.LeaseToken, externalChatHostReport{})
 	if err != nil || !stop {
 		t.Fatalf("stopped heartbeat: stop=%v err=%v", stop, err)
 	}
@@ -1731,7 +1739,7 @@ func TestExternalChatHostStatusUsesDurableTTLProjection(t *testing.T) {
 	clock := time.Now().UTC()
 	app.now = func() time.Time { return clock }
 	ctx := context.Background()
-	if err := app.reportHost(ctx, "user-1", ChatExecutorCursor, "missing", false, false, "cursor-agent not found"); err != nil {
+	if err := reportTestExternalChatHost(ctx, app, "user-1", ChatExecutorCursor, "missing", false, false, "cursor-agent not found", 0); err != nil {
 		t.Fatalf("report unavailable Host: %v", err)
 	}
 	status, err := app.hostStatus(ctx, "user-1", ChatExecutorCursor)
@@ -1753,7 +1761,7 @@ func TestExternalChatHostStatusUsesDurableTTLProjection(t *testing.T) {
 		{true, "Could not read login status", "unavailable"},
 	} {
 		clock = clock.Add(time.Millisecond)
-		if err := app.reportHost(ctx, "user-1", ChatExecutorCursor, "checking", tc.installed, false, tc.reason); err != nil {
+		if err := reportTestExternalChatHost(ctx, app, "user-1", ChatExecutorCursor, "checking", tc.installed, false, tc.reason, 0); err != nil {
 			t.Fatal(err)
 		}
 		status, err = app.hostStatus(ctx, "user-1", ChatExecutorCursor)
@@ -1761,7 +1769,7 @@ func TestExternalChatHostStatusUsesDurableTTLProjection(t *testing.T) {
 			t.Fatalf("reason %q: status=%#v, error=%v", tc.reason, status, err)
 		}
 	}
-	if err := app.reportHost(ctx, "user-1", ChatExecutorCursor, "ready", true, true, ""); err != nil {
+	if err := reportTestExternalChatHost(ctx, app, "user-1", ChatExecutorCursor, "ready", true, true, "", 0); err != nil {
 		t.Fatalf("report ready Host: %v", err)
 	}
 	status, err = app.hostStatus(ctx, "user-1", ChatExecutorCursor)
@@ -1774,12 +1782,135 @@ func TestExternalChatHostStatusUsesDurableTTLProjection(t *testing.T) {
 		t.Fatalf("expired status=%#v err=%v", status, err)
 	}
 	clock = clock.Add(4*app.hostTTL + time.Second)
-	if err := app.reportHost(ctx, "user-1", ChatExecutorCursor, "replacement", true, true, ""); err != nil {
+	if err := reportTestExternalChatHost(ctx, app, "user-1", ChatExecutorCursor, "replacement", true, true, "", 0); err != nil {
 		t.Fatalf("report replacement Host: %v", err)
 	}
 	var hostCount int64
 	if err := db.Model(&orm.ExternalChatHost{}).Count(&hostCount).Error; err != nil || hostCount != 1 {
 		t.Fatalf("stale Host projections were not pruned: count=%d err=%v", hostCount, err)
+	}
+}
+
+func TestExternalChatLegacyReportsCannotOverwriteLiveCurrentHost(t *testing.T) {
+	app, _ := newExternalChatTestApplication(t)
+	clock := time.Now().UTC()
+	app.now = func() time.Time { return clock }
+	ctx := t.Context()
+	const owner, hostID = "user-1", "host-1"
+	const legacy, current = 0, 1
+
+	report := func(version uint16, ready bool, reason string) {
+		t.Helper()
+		if err := reportTestExternalChatHost(ctx, app, owner, ChatExecutorCodex, hostID, true, ready, reason, version); err != nil {
+			t.Fatal(err)
+		}
+	}
+	wantStatus := func(available bool, reasonCode string) {
+		t.Helper()
+		status, err := app.hostStatus(ctx, owner, ChatExecutorCodex)
+		if err != nil || !status.HostOnline || !status.Installed || status.Available != available || status.UnavailableReasonCode != reasonCode {
+			t.Fatalf("wanted availability %t (%q), got %#v, error %v", available, reasonCode, status, err)
+		}
+	}
+
+	report(legacy, false, "Codex CLI is not signed in; run codex login")
+	wantStatus(false, "login_required")
+	report(current, true, "")
+	clock = clock.Add(time.Second)
+	report(legacy, false, "Codex CLI is not signed in; run codex login")
+	wantStatus(true, "")
+
+	// A real policy change from the current Host still takes effect.
+	report(current, false, "Disabled in LazyMind settings")
+	clock = clock.Add(time.Second)
+	report(legacy, true, "")
+	wantStatus(false, "not_activated")
+
+	// A shadowed report must not prolong the newer Host's presence.
+	clock = clock.Add(app.hostTTL)
+	report(legacy, true, "")
+	wantStatus(true, "")
+	report(current, false, "Disabled in LazyMind settings")
+	wantStatus(false, "not_activated")
+}
+
+func TestExternalChatLegacyRunHeartbeatDoesNotRefreshCurrentHostPresence(t *testing.T) {
+	app, db := newExternalChatTestApplication(t)
+	clock := time.Now().UTC()
+	app.now = func() time.Time { return clock }
+	ctx := t.Context()
+	const owner, hostID = "user-1", "host-1"
+	createExternalChatTestRun(t, app, "run-host-heartbeat")
+	job, err := app.claim(ctx, owner, ChatExecutorCodex, hostID)
+	if err != nil || job == nil {
+		t.Fatalf("claim test run: job=%#v, error=%v", job, err)
+	}
+	ready := true
+	current := externalChatHostReport{Installed: &ready, Ready: &ready, ReportVersion: 1}
+	if err := app.reportHost(ctx, current.host(owner, ChatExecutorCodex, hostID)); err != nil {
+		t.Fatal(err)
+	}
+	lastCurrentReport := clock
+	clock = clock.Add(time.Second)
+	if _, err := app.heartbeat(ctx, owner, job.RunID, hostID, job.LeaseToken, externalChatHostReport{}); err != nil {
+		t.Fatalf("legacy job must be able to renew its lease: %v", err)
+	}
+	var presence orm.ExternalChatHost
+	if err := db.Take(&presence).Error; err != nil || !presence.LastSeen.Equal(lastCurrentReport) {
+		t.Fatalf("legacy heartbeat refreshed current presence: %#v, error=%v", presence, err)
+	}
+	clock = clock.Add(time.Second)
+	if _, err := app.heartbeat(ctx, owner, job.RunID, hostID, job.LeaseToken, current); err != nil {
+		t.Fatalf("current job must be able to renew its lease: %v", err)
+	}
+	if err := db.Take(&presence).Error; err != nil || !presence.LastSeen.Equal(clock) {
+		t.Fatalf("current heartbeat did not refresh presence: %#v, error=%v", presence, err)
+	}
+
+	// A current run can survive a lost heartbeat window longer than presence TTL.
+	clock = clock.Add(app.hostTTL + time.Second)
+	if err := reportTestExternalChatHost(ctx, app, owner, ChatExecutorCodex, hostID, true, false, "Codex CLI is not signed in; run codex login", 0); err != nil {
+		t.Fatal(err)
+	}
+	if status, err := app.hostStatus(ctx, owner, ChatExecutorCodex); err != nil || status.UnavailableReasonCode != "login_required" {
+		t.Fatalf("legacy report must take over after expiry: %#v, error=%v", status, err)
+	}
+	if _, err := app.heartbeat(ctx, owner, job.RunID, hostID, job.LeaseToken, current); err != nil {
+		t.Fatalf("recover current run heartbeat: %v", err)
+	}
+	status, err := app.hostStatus(ctx, owner, ChatExecutorCodex)
+	if err != nil || !status.Available {
+		t.Fatalf("current job heartbeat did not restore presence: %#v, error=%v", status, err)
+	}
+}
+
+func TestExternalChatHeartbeatAcceptsUnicodeDiagnostic(t *testing.T) {
+	app, db := newExternalChatTestApplication(t)
+	clock := time.Now().UTC().Truncate(time.Millisecond)
+	app.now = func() time.Time { return clock }
+	ctx := t.Context()
+	const owner, hostID, runID = "user-1", "host-1", "run-unicode-heartbeat"
+	createExternalChatTestRun(t, app, runID)
+	job, err := app.claim(ctx, owner, ChatExecutorCodex, hostID)
+	if err != nil || job == nil {
+		t.Fatalf("claim test run: job=%#v, error=%v", job, err)
+	}
+	clock = clock.Add(time.Second)
+	installed, ready := true, false
+	report := externalChatHostReport{
+		Installed: &installed, Ready: &ready, ReportVersion: 1,
+		UnavailableReason: strings.Repeat("a", 510) + "中\x00文" + strings.Repeat("路", 520),
+	}
+	if _, err := app.heartbeat(ctx, owner, runID, hostID, job.LeaseToken, report); err != nil {
+		t.Fatalf("renew lease with Unicode diagnostic: %v", err)
+	}
+	var run orm.ExternalChatRun
+	if err := db.Take(&run, "id = ?", runID).Error; err != nil || run.LeaseExpiresAt == nil || !run.LeaseExpiresAt.Equal(clock.Add(app.leaseTTL)) {
+		t.Fatalf("lease not renewed: expiry=%v, error=%v", run.LeaseExpiresAt, err)
+	}
+	status, err := app.hostStatus(ctx, owner, ChatExecutorCodex)
+	if err != nil || status.Available || !utf8.ValidString(status.UnavailableReason) || status.UnavailableReason != strings.Repeat("a", 510)+"中文" {
+		t.Fatalf("invalid diagnostic: valid UTF-8=%t, rune count=%d, error=%v", utf8.ValidString(status.UnavailableReason), utf8.RuneCountInString(status.UnavailableReason), err)
 	}
 }
 

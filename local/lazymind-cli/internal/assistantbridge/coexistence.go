@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"maps"
 	"net"
 	"net/http"
 	"net/http/httputil"
@@ -27,11 +28,13 @@ import (
 	"time"
 
 	"lazymind/agentconnector/internal/connectorconfig"
+	"lazymind/agentconnector/internal/desktopsetup"
 	"lazymind/agentconnector/internal/localfile"
 	"lazymind/agentconnector/internal/workflowconnector"
 )
 
 const bridgeProtocol = "v12"
+const localBridgeChildProtocol = "v13"
 const bridgeProduct = "lazymind-assistant-bridge"
 const managementHeader = "X-LazyMind-Bridge-Control"
 const foregroundLauncherJobEnv = "LAZYMIND_CONNECTOR_LAUNCHER_JOB"
@@ -214,7 +217,16 @@ func bridgeMatchesScope(status map[string]any, home string, isolated bool) bool 
 }
 
 func compatibleBridge(status map[string]any, home string, isolated bool) bool {
-	return status["version"] == bridgeProtocol && status["scope"] == developerScope() && bridgeMatchesScope(status, home, isolated)
+	scope := developerScope()
+	return status["version"] == bridgeVersion(scope, isolated) && status["scope"] == scope && bridgeMatchesScope(status, home, isolated)
+}
+
+func bridgeVersion(scope string, isolated bool) string {
+	if scope == "local" && isolated {
+		// Earlier Local brokers must not adopt or stop replacement children.
+		return localBridgeChildProtocol
+	}
+	return bridgeProtocol
 }
 
 func currentDeveloperBridge(status map[string]any, home string, isolated bool) bool {
@@ -281,6 +293,7 @@ func launchBridgeProcess(ctx context.Context, executable, home, address string, 
 	}
 	defer log.Close()
 	command := exec.Command(executable, "assistant", "serve", "--listen", address)
+	command.Dir = home
 	command.Env = bridgeEnvironment(home, isolated)
 	var launchID string
 	if upgrade != "" {
@@ -365,31 +378,58 @@ func StartWithClient(ctx context.Context, address string, options ClientOptions)
 		return nil, err
 	}
 	candidates = append(candidates, address)
-	if address == DefaultAddress || strings.HasPrefix(address, "127.0.0.1:1909") {
-		for port := 19091; port <= 19100; port++ {
-			candidates = append(candidates, "127.0.0.1:"+strconv.Itoa(port))
+	explicitCandidates := len(candidates)
+	local := developerScope() == "local"
+	fallback := address == DefaultAddress || strings.HasPrefix(address, "127.0.0.1:1909")
+	if local {
+		for _, candidate := range candidates {
+			if literal := ipv4LoopbackAlias(candidate); literal != "" {
+				candidates = append(candidates, literal)
+			}
 		}
+	}
+	if fallback || local {
+		candidates = append(candidates, standardBridgeAddresses()...)
 	}
 	seen := map[string]bool{}
 	var available []string
 	var selected string
 	var status, legacy map[string]any
-	for _, candidate := range candidates {
+	type bridgeInstance struct {
+		address string
+		status  map[string]any
+	}
+	var localInstances []bridgeInstance
+	localPIDs := map[string]float64{}
+	for index, candidate := range candidates {
 		if seen[candidate] {
 			continue
 		}
 		seen[candidate] = true
 		current, err := Health(ctx, candidate)
 		if err != nil {
-			available = append(available, candidate)
+			if local && unresponsiveStagedLocalBridge(ctx, root, candidate) {
+				return nil, fmt.Errorf("cannot verify startup: a staged Local Assistant Bridge still listens at %s without a usable health response", candidate)
+			}
+			if index < explicitCandidates || fallback {
+				available = append(available, candidate)
+			}
 			continue
 		}
-		if current["upgrade_pending"] != true && currentDeveloperBridge(current, root, false) && (executable == "" || usesBridgeExecutable(current, executable)) {
+		if selected == "" && current["upgrade_pending"] != true && currentDeveloperBridge(current, root, false) &&
+			(executable == "" || usesBridgeExecutable(current, executable)) &&
+			(!local || candidate == registeredAddress || verifiedLocalListener(ctx, candidate, root, current)) {
 			selected, status = candidate, current
-			break
+			if !local {
+				break
+			}
 		}
-		if candidate == registeredAddress && developerScope() == "local" && current["scope"] == "local" && releasableBridge(current, root) {
-			legacy = current
+		if local && current["scope"] == "local" && bridgeMatchesScope(current, root, false) {
+			localInstances = append(localInstances, bridgeInstance{candidate, current})
+			localPIDs[candidate], _ = current["pid"].(float64)
+			if candidate == registeredAddress && releasableBridge(current, root) {
+				legacy = current
+			}
 		}
 	}
 	if err := ctx.Err(); err != nil {
@@ -399,6 +439,40 @@ func StartWithClient(ctx context.Context, address string, options ClientOptions)
 	// connectors keep their home and only reconnect to its refreshed endpoint.
 	if selected == "" && legacy != nil {
 		selected = registeredAddress
+	}
+	chosen := status
+	if chosen == nil {
+		chosen = legacy
+	}
+	retireDisplaced := func(previousClients map[string]ClientOptions) error {
+		var retirementErr error
+		restoreClients := false
+		for _, instance := range localInstances {
+			if instance.address == selected {
+				continue
+			}
+			// The same broker can be reachable under localhost and its literal address.
+			pid, _ := instance.status["pid"].(float64)
+			if pid > 0 && (chosen["pid"] == pid || localPIDs[ipv4LoopbackAlias(instance.address)] == pid) {
+				continue
+			}
+			restoreClients = status != nil
+			if err := releaseDisplacedLocalBridge(ctx, instance.address, root, token, client, instance.status, previousClients); err != nil {
+				retirementErr = fmt.Errorf("Local Assistant Bridge at %s blocks startup: %w", instance.address, err)
+				break
+			}
+		}
+		if restoreClients {
+			// Legacy release can write the shared registry. Republish the selected
+			// broker's live registrations even if the peer retained other clients.
+			restoreCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Second)
+			err := manageBridge(restoreCtx, selected, token, "persist-clients", client, nil)
+			cancel()
+			if err != nil {
+				retirementErr = errors.Join(retirementErr, fmt.Errorf("persist active Local Bridge clients: %w", err))
+			}
+		}
+		return retirementErr
 	}
 	if selected == "" {
 		for _, candidate := range available {
@@ -424,6 +498,9 @@ func StartWithClient(ctx context.Context, address string, options ClientOptions)
 	}
 	replaced := status == nil && legacy != nil
 	if !replaced {
+		if err := retireDisplaced(nil); err != nil {
+			return nil, err
+		}
 		provision()
 	}
 	if status == nil {
@@ -434,7 +511,7 @@ func StartWithClient(ctx context.Context, address string, options ClientOptions)
 			}
 		}
 		if replaced {
-			status, err = replaceLocalBridge(ctx, executable, selected, root, token, client, legacy)
+			status, err = replaceLocalBridge(ctx, executable, selected, root, token, client, legacy, retireDisplaced)
 		} else {
 			status, err = launchBridge(ctx, executable, root, selected, false)
 		}
@@ -451,7 +528,7 @@ func StartWithClient(ctx context.Context, address string, options ClientOptions)
 			return nil, err
 		}
 	}
-	if developerScope() == "local" {
+	if local {
 		if err := retirePreviousLocalHome(ctx, root, client); err != nil {
 			log.Printf("Previous Local Assistant Bridge was preserved: %v", err)
 		}
@@ -459,14 +536,153 @@ func StartWithClient(ctx context.Context, address string, options ClientOptions)
 	return status, nil
 }
 
+func ipv4LoopbackAlias(address string) string {
+	host, port, err := net.SplitHostPort(address)
+	if err == nil && strings.EqualFold(host, "localhost") {
+		return net.JoinHostPort("127.0.0.1", port)
+	}
+	return ""
+}
+
+func releaseDisplacedLocalBridge(ctx context.Context, address, root, token string, client ClientOptions, previous map[string]any, previousClients map[string]ClientOptions) error {
+	if !releasableBridge(previous, root) || previous["upgrade_pending"] == true {
+		return errors.New("the existing instance must be stopped by its owner before continuing")
+	}
+	if !verifiedLocalListener(ctx, address, root, previous) {
+		return errors.New("the listener's Local Bridge ownership could not be verified")
+	}
+	// A legacy broker's private, in-memory leases may differ from the file
+	// already written by the replacement. Legacy release also deletes every
+	// browser lease sharing the requested home. Only the default Local home
+	// has no browser origin of its own, so displaced origin-scoped brokers
+	// must be stopped through their original owner.
+	identity, err := connectorconfig.EnvironmentIdentity(client.Home)
+	if err != nil || client.ServerURL != "" || identity != "desktop" {
+		return errors.New("could not verify the displaced instance's same-home browser registrations; stop it through its original owner")
+	}
+	registered, err := readBridgeClients(root)
+	if err != nil {
+		return err
+	}
+	for id, item := range registered {
+		if item.Home == client.Home && strings.HasPrefix(id, "browser:") {
+			return errors.New("could not verify the displaced instance's same-home browser registrations; stop it through its original owner")
+		}
+	}
+	saved, ok := registered[client.ID]
+	if !ok {
+		// Replacing the published broker can clear the shared file before
+		// we retire its displaced peer. Keep that verified snapshot.
+		saved, ok = previousClients[client.ID]
+	}
+	if !ok || saved.ID != client.ID || saved.Home != client.Home {
+		return errors.New("could not verify a recoverable Local registration for the displaced instance; stop it through its original owner")
+	}
+	recovery := []ClientOptions{saved}
+	// Use the legacy broker's in-memory registration. The endpoint and the
+	// on-disk client registry may already describe the replacement.
+	released, err := releaseBridgeClient(ctx, address, token, client)
+	if err != nil {
+		return errors.Join(err, restoreDisplacedRegistrations(ctx, address, root, token, previous, recovery))
+	}
+	if !released.Running {
+		return waitBridgeStopped(ctx, address, root, previous)
+	}
+	if !released.Released {
+		return errors.New("the existing instance has no matching Local registration")
+	}
+	retirementErr := errors.New("the existing instance still has clients")
+	if released.RemainingClients != nil && *released.RemainingClients == 1 {
+		// A successful release persists the old process's live registration
+		// map. Only attempt to release this deployment's own browser origin.
+		clients, err := readBridgeClients(root)
+		identity, _ := connectorconfig.OriginIdentity(localClientOrigin(client))
+		if browser, ok := clients["browser:"+identity]; err == nil && identity != "" && ok && len(clients) == 1 {
+			recovery = append(recovery, browser)
+			result, err := releaseBridgeClient(ctx, address, token, browser)
+			if err != nil {
+				retirementErr = errors.Join(retirementErr, err)
+			} else if !result.Running {
+				return waitBridgeStopped(ctx, address, root, previous)
+			}
+		}
+	}
+	return errors.Join(retirementErr, restoreDisplacedRegistrations(ctx, address, root, token, previous, recovery))
+}
+
+func restoreDisplacedRegistrations(ctx context.Context, address, root, token string, previous map[string]any, clients []ClientOptions) error {
+	if len(clients) == 0 {
+		return nil
+	}
+	pid, _ := previous["pid"].(float64)
+	restoreCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Second)
+	defer cancel()
+	if current, err := Health(restoreCtx, address); err != nil || current["pid"] != pid ||
+		!verifiedLocalListener(restoreCtx, address, root, current) {
+		return errors.New("could not verify the existing instance to restore its Local registrations")
+	}
+	var restoreErr error
+	for _, client := range clients {
+		restoreErr = errors.Join(restoreErr, manageBridge(restoreCtx, address, token, "acquire", client, nil))
+	}
+	return restoreErr
+}
+
+func verifiedLocalListener(ctx context.Context, address, root string, status map[string]any) bool {
+	host, portText, err := net.SplitHostPort(address)
+	if err != nil || host != "127.0.0.1" {
+		return false
+	}
+	pid, _ := status["pid"].(float64)
+	port, _ := strconv.Atoi(portText)
+	executable, err := previousBridgeExecutable(root, status)
+	return err == nil && pid > 0 && desktopsetup.ListenerProcessMatches(ctx, executable, int(pid), port)
+}
+
+func unresponsiveStagedLocalBridge(ctx context.Context, root, address string) bool {
+	host, portText, err := net.SplitHostPort(address)
+	if err != nil || host != "127.0.0.1" || listenerAbsent(address) {
+		return false
+	}
+	port, _ := strconv.Atoi(portText)
+	image := desktopsetup.LoopbackListenerExecutable(ctx, port)
+	_, err = previousBridgeExecutable(root, map[string]any{"executable": image})
+	return err == nil
+}
+
+func standardBridgeAddresses() []string {
+	addresses := make([]string, 0, 10)
+	for port := 19091; port <= 19100; port++ {
+		addresses = append(addresses, "127.0.0.1:"+strconv.Itoa(port))
+	}
+	return addresses
+}
+
+func localClientOrigin(client ClientOptions) string {
+	if client.ServerURL != "" {
+		return client.ServerURL
+	}
+	if strings.HasPrefix(client.ID, "local:") {
+		portText := client.ID[strings.LastIndexByte(client.ID, ':')+1:]
+		if port, err := strconv.Atoi(portText); err == nil && port > 0 && port <= 65535 {
+			return "http://127.0.0.1:" + portText
+		}
+	}
+	return ""
+}
+
 func registerBridgeClient(ctx context.Context, address, root, token string, client ClientOptions, status map[string]any) error {
 	var registered struct {
-		URL string `json:"url"`
+		URL    string `json:"url"`
+		Broker string `json:"broker,omitempty"`
 	}
 	if err := manageBridge(ctx, address, token, "acquire", client, &registered); err != nil {
 		return err
 	}
-	broker := "http://" + address
+	broker := registered.Broker
+	if broker == "" {
+		broker = "http://" + address
+	}
 	endpoint := connectorconfig.BridgeEndpoint{URL: registered.URL, Broker: broker}
 	if err := connectorconfig.WriteBridgeEndpoint(client.Home, endpoint); err != nil {
 		return err
@@ -505,7 +721,7 @@ func previousBridgeExecutable(root string, status map[string]any) (string, error
 	return executable, nil
 }
 
-func replaceLocalBridge(ctx context.Context, executable, address, root, token string, client ClientOptions, legacy map[string]any) (map[string]any, error) {
+func replaceLocalBridge(ctx context.Context, executable, address, root, token string, client ClientOptions, legacy map[string]any, retireDisplaced func(map[string]ClientOptions) error) (map[string]any, error) {
 	previous, err := previousBridgeExecutable(root, legacy)
 	if err != nil {
 		return nil, fmt.Errorf("upgrade Local Assistant Bridge: %w", err)
@@ -515,6 +731,9 @@ func replaceLocalBridge(ctx context.Context, executable, address, root, token st
 		return nil, fmt.Errorf("upgrade Local Assistant Bridge: %w", upgradeErr)
 	}
 	var status map[string]any
+	if upgradeErr == nil {
+		upgradeErr = retireDisplaced(clients)
+	}
 	if upgradeErr == nil {
 		status, upgradeErr = launchBridgeProcess(ctx, executable, root, address, false, "true", func(status map[string]any) bool {
 			return currentDeveloperBridge(status, root, false)
@@ -597,14 +816,7 @@ func retireLocalBridge(ctx context.Context, address, root, token string, client 
 	if err != nil || ownerRoot != root {
 		return nil, errors.New("the previous Local registration belongs to a different connector directory")
 	}
-	origin := client.ServerURL
-	if origin == "" && strings.HasPrefix(client.ID, "local:") {
-		portText := client.ID[strings.LastIndexByte(client.ID, ':')+1:]
-		if port, err := strconv.Atoi(portText); err == nil && port > 0 && port <= 65535 {
-			origin = "http://127.0.0.1:" + portText
-		}
-	}
-	identity, _ := connectorconfig.OriginIdentity(origin)
+	identity, _ := connectorconfig.OriginIdentity(localClientOrigin(client))
 	var browsers []ClientOptions
 	for id, registered := range clients {
 		if id == owner.ID {
@@ -616,34 +828,38 @@ func retireLocalBridge(ctx context.Context, address, root, token string, client 
 		}
 		browsers = append(browsers, registered)
 	}
+	var releaseErr error
 	for _, browser := range browsers {
-		if err := manageBridge(ctx, address, token, "release", browser, nil); err != nil {
-			return nil, err
+		if releaseErr = manageBridge(ctx, address, token, "release", browser, nil); releaseErr != nil {
+			break
 		}
 	}
-	var released struct {
-		Running bool `json:"running"`
-	}
-	err = manageBridge(ctx, address, token, "release", owner, &released)
-	if err != nil || released.Running {
-		if err == nil {
-			err = errors.New("the running service acquired another client during upgrade")
+	if releaseErr == nil {
+		var released ClientRelease
+		released, releaseErr = releaseBridgeClient(ctx, address, token, owner)
+		if releaseErr == nil && released.Running {
+			releaseErr = errors.New("the running service acquired another client during upgrade")
 		}
+	}
+	if releaseErr != nil {
 		restoreCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Second)
 		defer cancel()
 		current, probeErr := Health(restoreCtx, address)
 		if probeErr == nil && bridgeMatchesScope(current, root, false) && current["scope"] == "local" &&
 			current["pid"] == status["pid"] && current["executable"] == status["executable"] {
-			if restoreErr := manageBridge(restoreCtx, address, token, "acquire", owner, nil); restoreErr == nil {
-				return nil, err
-			} else {
-				err = errors.Join(err, fmt.Errorf("restore the Local registration: %w", restoreErr))
+			var restoreErr error
+			for _, registration := range append([]ClientOptions{owner}, browsers...) {
+				restoreErr = errors.Join(restoreErr, manageBridge(restoreCtx, address, token, "acquire", registration, nil))
 			}
+			if restoreErr == nil {
+				return nil, releaseErr
+			}
+			releaseErr = errors.Join(releaseErr, fmt.Errorf("restore the Local registrations: %w", restoreErr))
 		}
 		if stopErr := waitBridgeStopped(context.WithoutCancel(ctx), address, root, status); stopErr != nil {
-			return nil, errors.Join(err, stopErr)
+			return nil, errors.Join(releaseErr, stopErr)
 		}
-		return clients, err
+		return clients, releaseErr
 	}
 	if err := waitBridgeStopped(context.WithoutCancel(ctx), address, root, status); err != nil {
 		return nil, err
@@ -721,43 +937,96 @@ func manageBridge(ctx context.Context, address, token, action string, client Cli
 	return err
 }
 
+type ClientRelease struct {
+	OK               bool `json:"ok"`
+	Released         bool `json:"released"`
+	Running          bool `json:"running"`
+	RemainingClients *int `json:"remaining_clients,omitempty"`
+}
+
+func releaseBridgeClient(ctx context.Context, address, token string, client ClientOptions) (ClientRelease, error) {
+	var response struct {
+		Running          *bool `json:"running"`
+		RemainingClients *int  `json:"remaining_clients"`
+	}
+	if err := manageBridge(ctx, address, token, "release", client, &response); err != nil {
+		return ClientRelease{}, err
+	}
+	if response.Running == nil {
+		return ClientRelease{}, errors.New("Assistant Bridge did not report whether it is still running")
+	}
+	return ClientRelease{
+		OK: true, Running: *response.Running, RemainingClients: response.RemainingClients,
+		// A running legacy broker omits the count when it did not recognize the client.
+		Released: !*response.Running || response.RemainingClients != nil,
+	}, nil
+}
+
 func ReleaseClient(ctx context.Context, options ClientOptions) error {
+	_, err := ReleaseClientStatus(ctx, options)
+	return err
+}
+
+func ReleaseClientStatus(ctx context.Context, options ClientOptions) (ClientRelease, error) {
+	inactive := ClientRelease{OK: true}
 	client, root, err := currentClient(options)
 	if err != nil {
-		return err
+		return ClientRelease{}, err
 	}
 	endpoint, err := connectorconfig.ReadBridgeEndpoint(root)
 	if errors.Is(err, os.ErrNotExist) {
-		return nil
+		return verifyLocalBridgeRelease(ctx, root, "", 0, inactive)
 	}
 	if err != nil {
-		return err
+		return ClientRelease{}, err
 	}
 	u, _ := url.Parse(endpoint.Broker)
 	status, err := Health(ctx, u.Host)
 	if err != nil {
 		if listenerAbsent(u.Host) {
-			return nil
+			return verifyLocalBridgeRelease(ctx, root, u.Host, 0, inactive)
 		}
-		return fmt.Errorf("cannot verify Assistant Bridge before release; service was preserved: %w", err)
+		return ClientRelease{}, fmt.Errorf("cannot verify Assistant Bridge before release; service was preserved: %w", err)
 	}
 	if !releasableBridge(status, root) {
-		return errors.New("existing Assistant Bridge is not managed by this installation; it was preserved")
+		return ClientRelease{}, errors.New("existing Assistant Bridge is not managed by this installation; it was preserved")
 	}
 	token, err := bridgeControlToken(root)
 	if err != nil {
-		return err
+		return ClientRelease{}, err
 	}
-	var released struct {
-		Running bool `json:"running"`
+	released, err := releaseBridgeClient(ctx, u.Host, token, client)
+	if err != nil {
+		return ClientRelease{}, err
 	}
-	if err := manageBridge(ctx, u.Host, token, "release", client, &released); err != nil {
-		return err
+	if !released.Running {
+		if err := waitBridgeStopped(ctx, u.Host, root, status); err != nil {
+			return ClientRelease{}, err
+		}
 	}
-	if released.Running {
-		return nil
+	pid, _ := status["pid"].(float64)
+	return verifyLocalBridgeRelease(ctx, root, u.Host, pid, released)
+}
+
+func verifyLocalBridgeRelease(ctx context.Context, root, published string, publishedPID float64, result ClientRelease) (ClientRelease, error) {
+	if developerScope() != "local" {
+		return result, nil
 	}
-	return waitBridgeStopped(ctx, u.Host, root, status)
+	for _, address := range standardBridgeAddresses() {
+		if address == published {
+			continue
+		}
+		status, err := Health(ctx, address)
+		if err != nil && unresponsiveStagedLocalBridge(ctx, root, address) {
+			return result, fmt.Errorf("cannot verify shutdown: a staged Local Assistant Bridge still listens at %s without a usable health response", address)
+		}
+		pid, _ := status["pid"].(float64)
+		if err == nil && status["scope"] == "local" && bridgeMatchesScope(status, root, false) &&
+			(publishedPID == 0 || pid != publishedPID) {
+			return result, fmt.Errorf("another Local Assistant Bridge still listens at %s; rerun startup to reconcile it or stop it through its owner", address)
+		}
+	}
+	return result, ctx.Err()
 }
 
 func waitBridgeStopped(ctx context.Context, address, root string, status map[string]any) error {
@@ -893,9 +1162,11 @@ func (b *sharedBridge) endpoint(ctx context.Context, home string) (string, error
 	}
 	previous := b.children[home]
 	upgrading := b.upgradePending.Load()
+	var savedEndpoint connectorconfig.BridgeEndpoint
 	if !upgrading {
-		if saved, err := connectorconfig.ReadBridgeEndpoint(home); err == nil && saved.URL != previous.url {
-			previous = bridgeChild{url: saved.URL}
+		savedEndpoint, _ = connectorconfig.ReadBridgeEndpoint(home)
+		if savedEndpoint.URL != "" && savedEndpoint.URL != previous.url {
+			previous = bridgeChild{url: savedEndpoint.URL}
 		}
 	}
 	if previous.url != "" {
@@ -903,6 +1174,16 @@ func (b *sharedBridge) endpoint(ctx context.Context, home string) (string, error
 		if status, err := Health(ctx, u.Host); err == nil && compatibleBridge(status, home, true) &&
 			(previous.pid == 0 || status["pid"] == float64(previous.pid) && status["upgrade_launch"] == previous.launchID) &&
 			(status["upgrade_pending"] == true) == upgrading {
+			// A Local broker holds the root lifetime lock, and legacy brokers
+			// cannot own a child with the new Local child protocol. A verified
+			// child can therefore survive a move to another broker port.
+			broker := "http://" + b.server.address
+			if !upgrading && b.server.scope == "local" && savedEndpoint.Broker != broker {
+				endpoint := connectorconfig.BridgeEndpoint{URL: previous.url, Broker: broker}
+				if err := connectorconfig.WriteBridgeEndpoint(home, endpoint); err != nil {
+					return "", err
+				}
+			}
 			b.children[home] = previous
 			return previous.url, nil
 		}
@@ -968,6 +1249,16 @@ func (b *sharedBridge) handleManagement(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	switch r.URL.Path {
+	case "/v1/clients/persist-clients":
+		if b.server.scope != "local" || b.upgradePending.Load() {
+			writeJSON(w, http.StatusConflict, map[string]string{"error": "Local Assistant Bridge is not active"})
+			return
+		}
+		if err := b.saveClients(); err != nil {
+			writeError(w, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 	case "/v1/clients/commit-upgrade", "/v1/clients/abort-upgrade":
 		if !b.upgradePending.Load() || client.OwnerPID != os.Getpid() {
 			writeJSON(w, http.StatusConflict, map[string]string{"error": "no matching Assistant Bridge upgrade"})
@@ -1005,7 +1296,7 @@ func (b *sharedBridge) handleManagement(w http.ResponseWriter, r *http.Request) 
 			writeError(w, err)
 			return
 		}
-		writeJSON(w, http.StatusOK, map[string]string{"url": endpoint})
+		writeJSON(w, http.StatusOK, map[string]string{"url": endpoint, "broker": "http://" + b.server.address})
 	case "/v1/clients/release":
 		if _, ok := b.clients[client.ID]; !ok {
 			writeJSON(w, http.StatusOK, map[string]any{"ok": true, "running": true})
@@ -1015,7 +1306,7 @@ func (b *sharedBridge) handleManagement(w http.ResponseWriter, r *http.Request) 
 			writeJSON(w, http.StatusForbidden, map[string]string{"error": "bridge client ownership mismatch"})
 			return
 		}
-		releasedClient := b.clients[client.ID]
+		before := maps.Clone(b.clients)
 		delete(b.clients, client.ID)
 		// Browser leases belong to the deployment being explicitly stopped, not to other deployments.
 		for id, consumer := range b.clients {
@@ -1024,14 +1315,14 @@ func (b *sharedBridge) handleManagement(w http.ResponseWriter, r *http.Request) 
 			}
 		}
 		if err := b.saveClients(); err != nil {
+			b.clients = before
 			writeError(w, err)
 			return
 		}
 		if len(b.clients) == 0 {
 			if err := b.stopChildren(r.Context()); err != nil {
-				b.clients[client.ID] = releasedClient
-				_ = b.saveClients()
-				writeError(w, err)
+				b.clients = before
+				writeError(w, errors.Join(err, b.saveClients()))
 				return
 			}
 			b.stopping = true

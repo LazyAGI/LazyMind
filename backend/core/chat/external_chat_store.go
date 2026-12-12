@@ -174,32 +174,31 @@ func (a *externalChatApplication) findRunByRequest(
 	return &run, err
 }
 
-func (a *externalChatApplication) reportHost(
-	ctx context.Context,
-	owner, provider, hostID string,
-	installed, ready bool,
-	reason string,
-) error {
+func (a *externalChatApplication) reportHost(ctx context.Context, host orm.ExternalChatHost) error {
 	now := a.now()
-	host := orm.ExternalChatHost{
-		ActorUserID: owner, Provider: provider, HostID: hostID,
-		Installed: installed, Ready: ready, UnavailableReason: reason,
-		LastSeen: now, UpdatedAt: now,
-	}
 	return a.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		// Host IDs identify process instances. Prune projections long after
-		// their availability TTL so ordinary restarts cannot grow this table.
+		// Prune expired projections, including those from removed installations.
 		if err := tx.Where("last_seen < ?", now.Add(-4*a.hostTTL)).Delete(&orm.ExternalChatHost{}).Error; err != nil {
 			return err
 		}
-		return tx.Clauses(clause.OnConflict{
-			Columns: []clause.Column{{Name: "actor_user_id"}, {Name: "provider"}, {Name: "host_id"}},
-			DoUpdates: clause.Assignments(map[string]any{
-				"installed": installed, "ready": ready, "unavailable_reason": reason,
-				"last_seen": now, "updated_at": now,
-			}),
-		}).Create(&host).Error
+		return a.upsertHost(tx, host, now)
 	})
+}
+
+func (a *externalChatApplication) upsertHost(tx *gorm.DB, host orm.ExternalChatHost, now time.Time) error {
+	host.LastSeen, host.UpdatedAt = now, now
+	// Legacy and current Bridges can share a persistent Host ID. A
+	// lower-version report can take over only after the live report expires.
+	return tx.Clauses(clause.OnConflict{
+		Columns: []clause.Column{{Name: "actor_user_id"}, {Name: "provider"}, {Name: "host_id"}},
+		DoUpdates: clause.AssignmentColumns([]string{
+			"installed", "ready", "unavailable_reason", "report_version", "last_seen", "updated_at",
+		}),
+		Where: clause.Where{Exprs: []clause.Expression{clause.Or(
+			clause.Lte{Column: clause.Column{Table: host.TableName(), Name: "report_version"}, Value: host.ReportVersion},
+			clause.Lt{Column: clause.Column{Table: host.TableName(), Name: "last_seen"}, Value: now.Add(-a.hostTTL)},
+		)}},
+	}).Create(&host).Error
 }
 
 func (a *externalChatApplication) claim(
@@ -277,6 +276,7 @@ func (a *externalChatApplication) claim(
 func (a *externalChatApplication) heartbeat(
 	ctx context.Context,
 	owner, runID, hostID, leaseToken string,
+	report externalChatHostReport,
 ) (bool, error) {
 	var stop bool
 	err := a.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
@@ -302,8 +302,13 @@ func (a *externalChatApplication) heartbeat(
 		}).Error; err != nil {
 			return err
 		}
+		if report.ReportVersion != 0 && report.Installed != nil && report.Ready != nil {
+			// Restore presence after reconnect even if a legacy report replaced
+			// the expired row while this Host was still working on its run.
+			return a.upsertHost(tx, report.host(owner, run.Provider, hostID), now)
+		}
 		return tx.Model(&orm.ExternalChatHost{}).
-			Where("actor_user_id = ? AND provider = ? AND host_id = ?", owner, run.Provider, hostID).
+			Where("actor_user_id = ? AND provider = ? AND host_id = ? AND report_version = ?", owner, run.Provider, hostID, report.ReportVersion).
 			Updates(map[string]any{"last_seen": now, "updated_at": now}).Error
 	})
 	return stop, err

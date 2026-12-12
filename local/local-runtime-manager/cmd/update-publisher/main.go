@@ -41,6 +41,12 @@ type edgePlan struct {
 	DataProfile          string                                `json:"dataProfile"`
 	RequiredComponents   map[string]string                     `json:"requiredComponents"`
 }
+type coreMigrationEvidence struct {
+	SourcePackageSHA256      string `json:"sourcePackageSHA256"`
+	TargetPackageSHA256      string `json:"targetPackageSHA256"`
+	ProofSourcePackageSHA256 string `json:"proofSourcePackageSHA256,omitempty"`
+}
+
 type plan struct {
 	ReleaseMetadata                  bool                      `json:"releaseMetadata,omitempty"`
 	WindowsTrialMinimumSourceVersion string                    `json:"windowsTrialMinimumSourceVersion,omitempty"`
@@ -140,8 +146,20 @@ func assemble(p plan, records map[string]record) (update.Policy, update.Config, 
 				if err := verifyReleaseMetadata(source, target, edge); err != nil {
 					return policy, config, err
 				}
-			} else if err := verifyFormatEvidence(edge.FormatEvidence, edge.Source, edge.Target, source.FormatProfile, target.FormatProfile, target.Release.Components.SHA256, edge.ComponentTransitions["rag"].SourceClasses); err != nil {
-				return policy, config, err
+			} else {
+				var core *coreMigrationEvidence
+				if (p.ReleaseMetadata || windowsTrial) && source.FormatProfile != target.FormatProfile {
+					core = &coreMigrationEvidence{SourcePackageSHA256: source.Release.Package.SHA256,
+						TargetPackageSHA256: target.Release.Package.SHA256}
+				}
+				err := verifyFormatEvidence(edge.FormatEvidence, edge.Source, edge.Target, source.FormatProfile, target.FormatProfile,
+					target.Release.Components.SHA256, edge.ComponentTransitions["rag"].SourceClasses, core)
+				if err != nil {
+					if target.Release.Platform == "windows" && errors.Is(err, errCoreMigrationEvidence) {
+						err = fmt.Errorf("Windows %w", err)
+					}
+					return policy, config, err
+				}
 			}
 			migration := "format-v2"
 			if source.FormatProfile != target.FormatProfile {
@@ -162,7 +180,7 @@ func assemble(p plan, records map[string]record) (update.Policy, update.Config, 
 				return policy, config, errors.New("repair requires verified same-format release records")
 			}
 			key := acceptance.SourceID + "/" + acceptance.FailedTargetID + "/" + acceptance.RepairID
-			if err := verifyFormatEvidence(p.RepairFormatEvidence[key], acceptance.SourceID, acceptance.RepairID, acceptance.SourceDataProfile, acceptance.TargetDataProfile, target.Release.Components.SHA256, acceptance.ComponentTransitions["rag"].SourceClasses); err != nil {
+			if err := verifyFormatEvidence(p.RepairFormatEvidence[key], acceptance.SourceID, acceptance.RepairID, acceptance.SourceDataProfile, acceptance.TargetDataProfile, target.Release.Components.SHA256, acceptance.ComponentTransitions["rag"].SourceClasses, nil); err != nil {
 				return policy, config, err
 			}
 		}
@@ -537,9 +555,11 @@ func main() {
 	}
 }
 
+var errCoreMigrationEvidence = errors.New("Core migration evidence does not match the selected upgrade packages")
+
 // The report is an offline release gate, not a remotely executable migration.
 // It must come from the native old-index/new-environment verification job.
-func verifyFormatEvidence(filename, source, target, sourceProfile, targetProfile, componentsSHA string, classes []update.ComponentSourceClass) error {
+func verifyFormatEvidence(filename, source, target, sourceProfile, targetProfile, componentsSHA string, classes []update.ComponentSourceClass, core *coreMigrationEvidence) error {
 	var evidence struct {
 		SourceClasses []update.ComponentSourceClass `json:"sourceClasses"`
 		Source        string                        `json:"sourceReleaseId"`
@@ -550,6 +570,7 @@ func verifyFormatEvidence(filename, source, target, sourceProfile, targetProfile
 		FixtureSHA    string                        `json:"fixtureSHA256"`
 		Passed        bool                          `json:"passed"`
 		ReadOnly      bool                          `json:"readOnly"`
+		CoreMigration *coreMigrationEvidence        `json:"coreMigration,omitempty"`
 	}
 	if filename == "" || readJSON(filename, &evidence) != nil || evidence.Source != source || evidence.Target != target || evidence.Profile != targetProfile || evidence.ComponentsSHA != componentsSHA || len(evidence.FixtureSHA) != 64 || !evidence.Passed || !evidence.ReadOnly || !reflect.DeepEqual(classes, evidence.SourceClasses) {
 		return errors.New("native same-index format evidence is required before signing")
@@ -561,6 +582,10 @@ func verifyFormatEvidence(filename, source, target, sourceProfile, targetProfile
 	}
 	if measuredSource != sourceProfile {
 		return errors.New("native source format evidence differs from the release record")
+	}
+	if core != nil && (evidence.CoreMigration == nil || evidence.CoreMigration.SourcePackageSHA256 != core.SourcePackageSHA256 ||
+		evidence.CoreMigration.TargetPackageSHA256 != core.TargetPackageSHA256) {
+		return errCoreMigrationEvidence
 	}
 	return nil
 }

@@ -42,7 +42,8 @@ func TestBridgeBootstrapInWindowsPowerShell(t *testing.T) {
 			payload, err := json.Marshal(map[string]any{
 				"executable":  executable,
 				"arguments":   []string{"-test.run=^TestBridgeBootstrapFixture$", "-test.v"},
-				"environment": []string{"LAZYMIND_BRIDGE_BOOTSTRAP_TEST=one=two", "=C:=C:\\temp"},
+				"environment": []string{"LAZYMIND_BRIDGE_BOOTSTRAP_TEST=one=two", "LAZYMIND_BRIDGE_BOOTSTRAP_DIR=" + dir, "=C:=C:\\temp"},
+				"directory":   dir,
 			})
 			if err != nil {
 				t.Fatal(err)
@@ -77,6 +78,10 @@ func TestBridgeBootstrapFixture(t *testing.T) {
 	}
 	if value != "one=two" {
 		t.Fatalf("bootstrap did not preserve an environment value containing '='")
+	}
+	dir, err := os.Getwd()
+	if err != nil || !strings.EqualFold(dir, os.Getenv("LAZYMIND_BRIDGE_BOOTSTRAP_DIR")) {
+		t.Fatalf("bootstrap working directory = %q, err = %v", dir, err)
 	}
 	t.Log("bootstrap environment verified")
 }

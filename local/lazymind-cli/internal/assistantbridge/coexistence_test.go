@@ -143,6 +143,31 @@ func TestSharedBridgeReleasePreservesOtherDeployment(t *testing.T) {
 	assertShutdownResponse(t, w, `{"ok":true,"remaining_clients":0,"running":false}`)
 }
 
+func TestSharedBridgeReleaseRestoresSameHomeLeasesWhenPersistenceFails(t *testing.T) {
+	s, b := sharedTestServer(t)
+	for _, id := range []string{"local:fixture:8090", "browser:origin:http://127.0.0.1:8090", "manual:other"} {
+		if w := lifecycleRequest(s, b, "acquire", ClientOptions{ID: id, Home: b.root}); w.Code != http.StatusOK {
+			t.Fatal(w.Body.String())
+		}
+	}
+	registry := filepath.Join(b.root, "bridge-clients.json")
+	if err := os.Remove(registry); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(registry, 0700); err != nil {
+		t.Fatal(err)
+	}
+	released := ClientOptions{ID: "local:fixture:8090", Home: b.root}
+	if w := lifecycleRequest(s, b, "release", released); w.Code == http.StatusOK {
+		t.Fatal("release reported success with an unwritable registry")
+	}
+	for _, id := range []string{released.ID, "browser:origin:http://127.0.0.1:8090", "manual:other"} {
+		if b.clients[id].ID != id {
+			t.Errorf("lost registration %q after a failed release", id)
+		}
+	}
+}
+
 func TestIsolatedBridgeFlushesShutdownResponseBeforeStop(t *testing.T) {
 	_, b := sharedTestServer(t)
 	home, err := connectorconfig.EnvironmentHome(b.root, "desktop")
@@ -235,7 +260,7 @@ func TestUpgradeChildShutdownCannotStopAReplacementListener(t *testing.T) {
 		if r.URL.Path == "/v1/health" {
 			// The original child answered health. The replacement receives shutdown.
 			writeJSON(w, http.StatusOK, map[string]any{
-				"service": bridgeProduct, "version": bridgeProtocol, "scope": "local", "platform": runtime.GOOS,
+				"service": bridgeProduct, "version": localBridgeChildProtocol, "scope": "local", "platform": runtime.GOOS,
 				"home": home, "isolated": true, "pid": os.Getpid(), "upgrade_launch": "old-launch",
 			})
 			return
@@ -295,7 +320,7 @@ func TestBrowserSessionsRouteToIndependentStores(t *testing.T) {
 	child.isolated = true
 	childHTTP := httptest.NewServer(child.routes())
 	defer childHTTP.Close()
-	if err := connectorconfig.WriteBridgeEndpoint(home, connectorconfig.BridgeEndpoint{URL: childHTTP.URL, Broker: "http://127.0.0.1:19091"}); err != nil {
+	if err := connectorconfig.WriteBridgeEndpoint(home, connectorconfig.BridgeEndpoint{URL: childHTTP.URL, Broker: "http://" + s.address}); err != nil {
 		t.Fatal(err)
 	}
 	for _, method := range []string{http.MethodPost, http.MethodDelete} {

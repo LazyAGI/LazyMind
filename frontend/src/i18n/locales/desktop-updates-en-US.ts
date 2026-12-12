@@ -8,6 +8,7 @@ export default {
   bridge: "Reaching {{version}} requires {{count}} updates. Compatibility is checked again at each step.",
   downloadSize: "Download size: {{size}}",
   available: "Version {{version}} is available",
+  availableVia: "Version {{targetVersion}} is available. Update to {{version}} first.",
   check: "Check for updates",
   checking: "Checking for updates…",
   upToDate: "No compatible update is currently available.",

@@ -120,8 +120,9 @@ jobs:
           # A platform joining a previously published channel has an envelope
           # digest but no historical records. Empty directories do not survive artifact upload.
           if [[ -d verification/records ]]; then historical+=(--history verification/records); fi
+          if [[ -d verification/evidence ]]; then historical+=(--evidence verification/evidence); fi
           uv run --no-project --python 3.11 python desktop/scripts/prepare-update-ci-plan.py \
-            --release-metadata --current publication "${historical[@]+"${historical[@]}"}" --validator "${RUNNER_TEMP}/update-publisher" --repo "${UPDATE_REPO}" \
+            --release-metadata --core-forward --current publication "${historical[@]+"${historical[@]}"}" --validator "${RUNNER_TEMP}/update-publisher" --repo "${UPDATE_REPO}" \
             --output-dir "${RUNNER_TEMP}/update-ci-plan" "${plan_flags[@]+"${plan_flags[@]}"}"
           cmp "${RUNNER_TEMP}/update-ci-plan/expected-policy-sha256" "verification/${PLATFORM}-policy-sha256"
       - name: Assemble and sign explicit update policy

@@ -40,6 +40,8 @@ on:
         value: ${{ jobs.build-windows-installer.outputs.artifact_name }}
       release_tag:
         value: ${{ jobs.build-windows-installer.outputs.release_tag }}
+      publication_metadata:
+        value: ${{ jobs.build-windows-installer.outputs.publication_metadata }}
   workflow_dispatch:
     inputs:
       artifact_only:
@@ -102,6 +104,7 @@ jobs:
       installer_sha256: ${{ steps.package.outputs.installer_sha256 }}
       is_release: ${{ steps.release.outputs.is_tag }}
       update_enabled: ${{ steps.release.outputs.update_enabled }}
+      publication_metadata: ${{ steps.upload_publication_metadata.outcome }}
 
     steps:
       - name: Check for an existing alternate-source record
@@ -591,46 +594,6 @@ jobs:
           if-no-files-found: error
           retention-days: 30
 
-      - name: Prepare Windows publication metadata from the sealed build
-        id: publication_metadata
-        if: >-
-          env.LAZYMIND_WINDOWS_UPDATE_ENABLED == 'true' &&
-          vars.LAZYMIND_DESKTOP_UPDATE_PUBLICATION_ENABLED != 'false' &&
-          github.event_name == 'workflow_dispatch' &&
-          ((github.ref_type == 'branch' && steps.release.outputs.is_tag == 'false') ||
-           (github.ref_type == 'tag' && github.ref_protected && inputs.publish_release))
-        shell: pwsh
-        env:
-          APP_ROOT: ${{ steps.windows_policy_stage.outputs.app_root }}
-          UPDATE_REPO: ${{ vars.LAZYMIND_UPDATE_MODELSCOPE_REPO }}
-        run: |
-          $ErrorActionPreference = 'Stop'
-          $PSNativeCommandUseErrorActionPreference = $true
-          $validator = Join-Path $env:RUNNER_TEMP 'update-publisher.exe'
-          $plan = Join-Path $env:RUNNER_TEMP 'windows-source-plan'
-          Push-Location local/local-runtime-manager
-          try {
-            go build -o $validator ./cmd/update-publisher
-          } finally {
-            Pop-Location
-          }
-          python -B desktop/scripts/prepare-update-ci-plan.py `
-            --verify-source-only --current desktop/dist/update-publication `
-            --validator $validator --repo "$env:UPDATE_REPO" --output-dir $plan
-          python -B desktop/scripts/verify-update-ci-pairs.py `
-            --plan $plan --current desktop/dist/update-publication --platform windows --windows-trial-app "$env:APP_ROOT" `
-            --output desktop/dist/windows-publication-verification
-
-      - name: Upload Windows publication metadata
-        id: upload_publication_metadata
-        if: steps.publication_metadata.outcome == 'success'
-        uses: actions/upload-artifact@v7
-        with:
-          name: desktop-format-evidence-windows-${{ github.run_id }}
-          path: desktop/dist/windows-publication-verification/
-          if-no-files-found: error
-          retention-days: 14
-
       - name: Upload Windows RAG ZIP directly
         id: upload_rag
         uses: actions/upload-artifact@v7
@@ -698,9 +661,57 @@ jobs:
           "@ | Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY
 
 
+      - name: Prepare Windows publication metadata from the sealed build
+        id: publication_metadata
+        if: >-
+          env.LAZYMIND_WINDOWS_UPDATE_ENABLED == 'true' &&
+          vars.LAZYMIND_DESKTOP_UPDATE_PUBLICATION_ENABLED != 'false' &&
+          github.event_name == 'workflow_dispatch' &&
+          ((github.ref_type == 'branch' && steps.release.outputs.is_tag == 'false') ||
+           (github.ref_type == 'tag' && github.ref_protected && inputs.publish_release))
+        continue-on-error: true
+        shell: pwsh
+        env:
+          APP_ROOT: ${{ steps.windows_policy_stage.outputs.app_root }}
+          UPDATE_REPO: ${{ vars.LAZYMIND_UPDATE_MODELSCOPE_REPO }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          $env:GOWORK = 'off'
+          $validator = Join-Path $env:RUNNER_TEMP 'update-publisher.exe'
+          $plan = Join-Path $env:RUNNER_TEMP 'windows-source-plan'
+          Push-Location local/local-runtime-manager
+          try {
+            go build -mod=readonly -o $validator ./cmd/update-publisher
+          } finally {
+            Pop-Location
+          }
+          python -B desktop/scripts/prepare-update-ci-plan.py `
+            --verify-source-only --current desktop/dist/update-publication --validator $validator --repo "$env:UPDATE_REPO" --output-dir $plan
+          python -B desktop/scripts/verify-update-ci-pairs.py `
+            --plan $plan --current desktop/dist/update-publication --platform windows --windows-trial-app "$env:APP_ROOT" `
+            --defer-windows-format-change --output verification
+          if (Test-Path -LiteralPath 'verification/windows-target.json' -PathType Leaf) {
+            'ready=true' >> $env:GITHUB_OUTPUT
+          } else {
+            '### Automatic update publication deferred' >> $env:GITHUB_STEP_SUMMARY
+            'The signed installer is available above for manual testing.' >> $env:GITHUB_STEP_SUMMARY
+          }
+
+      - name: Upload Windows publication metadata
+        id: upload_publication_metadata
+        if: steps.publication_metadata.outcome == 'success' && steps.publication_metadata.outputs.ready == 'true'
+        continue-on-error: true
+        uses: actions/upload-artifact@v7
+        with:
+          name: desktop-format-evidence-windows-${{ github.run_id }}
+          path: verification/
+          if-no-files-found: error
+          retention-days: 14
+
   publish-windows-branch:
     name: Publish Windows branch update
-    if: github.event_name == 'workflow_dispatch' && !inputs.artifact_only && github.ref_type == 'branch' && needs['build-windows-installer'] && needs['build-windows-installer'].result == 'success' && needs['build-windows-installer'].outputs.is_release == 'false' && vars.LAZYMIND_DESKTOP_UPDATE_PUBLICATION_ENABLED != 'false'
+    if: github.event_name == 'workflow_dispatch' && !inputs.artifact_only && github.ref_type == 'branch' && needs['build-windows-installer'] && needs['build-windows-installer'].result == 'success' && needs['build-windows-installer'].outputs.is_release == 'false' && needs['build-windows-installer'].outputs.publication_metadata == 'success' && vars.LAZYMIND_DESKTOP_UPDATE_PUBLICATION_ENABLED != 'false'
     needs: [build-windows-installer, test-windows-installer, publish-windows-rag]
     permissions:
       actions: read

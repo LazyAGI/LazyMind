@@ -2,6 +2,7 @@
 
 import argparse
 import base64
+from contextlib import nullcontext
 from functools import cache
 import gzip
 import hashlib
@@ -13,6 +14,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+from types import SimpleNamespace
 from urllib.error import HTTPError
 from urllib.request import build_opener
 import zipfile
@@ -82,15 +84,30 @@ def write_source_record(tools, output, platform, config, release, profile, compo
                                  'manifestSHA256': manifest_sha256, 'componentDescriptor': component})
 
 
-def prepare_windows_trial_pairs(plan, current, output, app):
-    tools = runpy.run_path(str(Path(__file__).with_name('verify-update-format.py')))
+def verify_core_published_pair(tools, output, platform, target_dir, old, scratch, unsigned_test,
+                               target_components_dir, core_proof_cache):
+    sid = old['releaseId']
+    published = scratch / 'source.json'
+    tools['write_json'](published, old)
+    record = output / 'records' / platform / sid / 'release.json'
+    evidence = output / 'evidence' / platform / (sid + '.json')
+    record.parent.mkdir(parents=True, exist_ok=True)
+    evidence.parent.mkdir(parents=True, exist_ok=True)
+    tools['generate_evidence'](SimpleNamespace(
+        source=None, target=target_dir, output=evidence, published_source=published, source_record_output=record,
+        source_components_dir=None, target_components_dir=target_components_dir, unsigned_test=unsigned_test,
+        core_forward=True, core_proof_cache=core_proof_cache,
+    ))
+    source, report = tools['load_json'](record), tools['load_json'](evidence)
+    if source['release'] != old or report.get('passed') is not True or not report.get('coreMigration'):
+        raise ValueError(f'{sid} did not pass native compatibility verification')
+    return source, report
+
+
+def windows_metadata_pairs(tools, plan, output, target_dir, target, target_components, resources, temp, core_forward,
+                           defer_format_change):
     delta = tools['load_script']('desktop-update-delta.py')
-    target_dir, = (record.parent for record in current.glob('*/release.json'))
-    target, _, _, target_components = tools['release_inputs'](target_dir, False)
     config, release = target['config'], target['release']
-    if config['mode'] != 'windows-policy':
-        raise ValueError('Windows publication requires a sealed policy installer')
-    resources = app.resolve(strict=True) / 'resources'
     target_files = {item['path']: item['sha256'] for item in tools['windows_manifest_inventory'](resources, release)}
     recipe = 'resources/runtime/config/update-format-v2.json'
     runtime = 'resources/runtime/python-runtime.zip'
@@ -116,44 +133,95 @@ def prepare_windows_trial_pairs(plan, current, output, app):
     output.mkdir(parents=True)
     profile = target['formatProfile']
     older_classes = published_source_classes(edges, profile, target_components)
-    with tempfile.TemporaryDirectory(prefix='lm-windows-publication-') as temp:
-        for pair in pairs:
-            old = pair['sourceRelease']
-            sid = old['releaseId']
-            if sid not in recent and (component := older_classes.get(sid)) is not None:
-                write_source_record(tools, output, 'windows', config, old, profile, component)
-                continue
-            scratch = Path(temp) / sid
-            scratch.mkdir()
-            _, catalog = tools['download_source'](old, target, scratch, include_feed=sid in recent,
-                                                 include_package=False)
-            files = {item['path']: item['sha256'] for item in tools['windows_manifest_inventory'](scratch, old)}
-            old_components, component = tools['release_catalog'](catalog, old)
-            known_profile = any(
-                (edge['sourceReleaseId'] == sid and profile in edge['sourceDataProfiles'])
-                or (edge['targetReleaseId'] == sid and profile == edge['targetDataProfile'])
-                for edge in edges
-            )
-            matching_format = files.get(recipe) == target_files[recipe] or known_profile
-            if not matching_format or not set(old_components) <= set(target_components):
-                if pair['baseline']:
-                    raise ValueError('Cannot verify the latest Windows source against the new data format and components')
-                continue
+    direct_trial = defer_format_change and config['policyURL'] == tools['load_script'](
+        'publish-desktop-update.py').WINDOWS_TRIAL_BRANCH_POLICY_URL
+    groups = {}
+    for pair in pairs:
+        old = pair['sourceRelease']
+        sid = old['releaseId']
+        if sid not in recent and (component := older_classes.get(sid)) is not None:
+            write_source_record(tools, output, 'windows', config, old, profile, component)
+            continue
+        scratch = temp / sid
+        scratch.mkdir()
+        _, catalog = tools['download_source'](old, target, scratch, include_feed=sid in recent,
+                                             include_package=False)
+        files = {item['path']: item['sha256'] for item in tools['windows_manifest_inventory'](scratch, old)}
+        old_components, component = tools['release_catalog'](catalog, old)
+        known_profile = any(
+            (edge['sourceReleaseId'] == sid and profile in edge['sourceDataProfiles'])
+            or (edge['targetReleaseId'] == sid and profile == edge['targetDataProfile'])
+            for edge in edges
+        )
+        matching_format = files.get(recipe) == target_files[recipe] or known_profile
+        if defer_format_change and not matching_format and (pair['baseline'] or direct_trial):
+            print(f'Windows update publication deferred: {sid} has a different data format.', flush=True)
+            return None
+        if not set(old_components) <= set(target_components) or (not matching_format and not core_forward):
+            if pair['baseline'] or core_forward:
+                raise ValueError('Cannot verify Windows source against the new data format and components')
+            continue
+        if matching_format:
             write_source_record(tools, output, 'windows', config, old, profile, component,
                                 files['resources/runtime/manifest.json'])
-            if sid in recent and files.get(runtime) == target_files[runtime]:
-                archives = output / 'delta' / release['releaseId'] / 'deltas'
-                tools['build_windows_pair_delta'](archives, scratch, old, release, resources, target_dir)
-                archive = archives / (sid + '.zip')
-                if archive.is_file() and archive.stat().st_size >= release['package']['size']:
-                    archive.unlink()
+        else:
+            migrations = tuple(sorted((path, sha) for path, sha in files.items() if path.startswith(
+                'resources/runtime/app/backend/core/migrations/') and path.endswith('.sql')))
+            if not files.get(recipe) or not files.get(runtime) or not migrations:
+                raise ValueError('Windows source lacks signed Core or Python inputs')
+            key = (files[recipe], migrations, files[runtime], json.dumps(old_components, sort_keys=True))
+            groups.setdefault(key, []).append((old, scratch, component, files['resources/runtime/manifest.json']))
+        if sid in recent and files.get(runtime) == target_files[runtime]:
+            archives = output / 'delta' / release['releaseId'] / 'deltas'
+            tools['build_windows_pair_delta'](archives, scratch, old, release, resources, target_dir)
+            archive = archives / (sid + '.zip')
+            if archive.is_file() and archive.stat().st_size >= release['package']['size']:
+                archive.unlink()
+    return groups
+
+
+def prepare_windows_trial_pairs(plan, current, output, app, *, core_forward=False, target_components_dir=None,
+                                defer_format_change=False):
+    tools = runpy.run_path(str(Path(__file__).with_name('verify-update-format.py')))
+    delta = tools['load_script']('desktop-update-delta.py')
+    target_dir, = (record.parent for record in current.glob('*/release.json'))
+    target, package, _, target_components = tools['release_inputs'](target_dir, False)
+    config, release = target['config'], target['release']
+    if config['mode'] != 'windows-policy':
+        raise ValueError('Windows publication requires a sealed policy installer')
+
+    with tempfile.TemporaryDirectory(prefix='lm-windows-publication-') as temp:
+        temp = Path(temp).resolve()
+        installed = (nullcontext(app.resolve(strict=True) / 'resources') if app is not None
+                     else tools['materialized_app'](package, release, temp / 'target-app', False,
+                                                     mode=config['mode'], windows_metadata=True))
+        with installed as resources:
+            groups = windows_metadata_pairs(tools, plan, output, target_dir, target, target_components, resources, temp,
+                                            core_forward, defer_format_change)
+        if groups is None:
+            return
+
+        core_proof_cache = {}
+        for group in groups.values():
+            representative, scratch, _, _ = max(group, key=lambda item: delta.semver(item[0]['version']))
+            source, report = verify_core_published_pair(tools, output, 'windows', target_dir, representative, scratch,
+                                                        False, target_components_dir, core_proof_cache)
+            for old, _, component, manifest in group:
+                sid = old['releaseId']
+                if old == representative:
+                    continue
+                write_source_record(tools, output, 'windows', config, old, source['formatProfile'], component, manifest)
+                proof = {**report['coreMigration'], 'sourcePackageSHA256': old['package']['sha256'],
+                         'proofSourcePackageSHA256': representative['package']['sha256']}
+                tools['write_json'](output / 'evidence' / 'windows' / (sid + '.json'),
+                                    {**report, 'sourceReleaseId': sid, 'coreMigration': proof})
 
     shutil.copyfile(plan / 'expected-policy-sha256', output / 'windows-policy-sha256')
     target_record = tools['load_script']('desktop_delta_feed.py').finalize(current, output, 'windows', windows_trial_metadata=True)
     tools['write_json'](output / 'windows-target.json', target_record)
 
 
-def prepare_macos_metadata(plan, current, output, unsigned_test):
+def prepare_macos_metadata(plan, current, output, unsigned_test, *, core_forward=False, target_components_dir=None):
     tools = runpy.run_path(str(Path(__file__).with_name('verify-update-format.py')))
     delta = tools['load_script']('desktop-update-delta.py')
     publisher = tools['load_script']('publish-desktop-update.py')
@@ -227,12 +295,20 @@ def prepare_macos_metadata(plan, current, output, unsigned_test):
                 or (edge['targetReleaseId'] == sid and profile == edge['targetDataProfile'])
                 for edge in edges
             ))
-            if not compatible or not set(old_components) <= set(target_components):
+            if not set(old_components) <= set(target_components):
                 if pair['baseline']:
                     raise ValueError('The latest macOS release has no trusted evidence for the new data format and components')
                 continue
-            write_source_record(tools, output, 'macos', config, old, profile, component,
-                                (prior or {}).get('manifestSHA256', ''))
+            if compatible:
+                write_source_record(tools, output, 'macos', config, old, profile, component,
+                                    (prior or {}).get('manifestSHA256', ''))
+            elif pair['baseline'] and core_forward:
+                verify_core_published_pair(tools, output, 'macos', target_dir, old, scratch, unsigned_test,
+                                           target_components_dir, {})
+            elif pair['baseline']:
+                raise ValueError('The latest macOS release has no trusted evidence for the new data format and components')
+            else:
+                continue  # Older Mac releases keep their signed compatibility routes.
             if sid not in recent or not prior or 'macInventory' not in prior:
                 continue
             descriptor = prior['macInventory']
@@ -273,15 +349,25 @@ if __name__ == '__main__':
     parser.add_argument('--target-components-dir', type=Path)
     parser.add_argument('--unsigned-test', action='store_true')
     parser.add_argument('--windows-trial-app', type=Path)
+    parser.add_argument('--windows-metadata', action='store_true')
     parser.add_argument('--macos-metadata', action='store_true')
+    parser.add_argument('--core-forward', action='store_true')
+    parser.add_argument('--defer-windows-format-change', action='store_true')
     arguments = vars(parser.parse_args())
     app = arguments.pop('windows_trial_app')
+    windows_metadata = arguments.pop('windows_metadata')
     mac_metadata = arguments.pop('macos_metadata')
-    if mac_metadata and app is None and arguments['platform'] == 'macos':
-        prepare_macos_metadata(arguments['plan'], arguments['current'], arguments['output'], arguments['unsigned_test'])
-    elif app is None and not mac_metadata:
+    core_forward = arguments.pop('core_forward')
+    defer_format_change = arguments.pop('defer_windows_format_change')
+    if defer_format_change and (arguments['platform'] != 'windows' or app is None or core_forward or mac_metadata):
+        parser.error('Deferring a format change requires Windows build metadata')
+    options = {'core_forward': core_forward, 'target_components_dir': arguments['target_components_dir']}
+    if mac_metadata and not windows_metadata and app is None and arguments['platform'] == 'macos':
+        prepare_macos_metadata(arguments['plan'], arguments['current'], arguments['output'], arguments['unsigned_test'], **options)
+    elif app is None and not mac_metadata and not windows_metadata and not core_forward:
         verify_pairs(**arguments)
-    elif not mac_metadata and app is not None and arguments['platform'] == 'windows' and not arguments['unsigned_test'] and arguments['target_components_dir'] is None:
-        prepare_windows_trial_pairs(arguments['plan'], arguments['current'], arguments['output'], app)
+    elif not mac_metadata and (app is not None or windows_metadata) and arguments['platform'] == 'windows' and not arguments['unsigned_test']:
+        prepare_windows_trial_pairs(arguments['plan'], arguments['current'], arguments['output'], app,
+                                    defer_format_change=defer_format_change, **options)
     else:
         parser.error('Expected macOS package metadata or a sealed Windows build')

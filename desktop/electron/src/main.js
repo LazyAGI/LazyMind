@@ -3003,6 +3003,13 @@ registerUpdateIPC({ ipcMain, updater: { ...desktopUpdater, install: (...args) =>
 });
 desktopUpdater.subscribe((state) => sendUpdateState(mainWindow, notificationFrontendOrigin(), state));
 app.on("will-quit", () => desktopUpdater.dispose());
+ipcMain.handle("lazymind:workflowAskDraft", (event, scope, answers) => {
+  if (!isTrustedNotificationSender(event, mainWindow, notificationFrontendOrigin())) {
+    throw new Error("Workflow question draft is unavailable");
+  }
+  const { accessWorkflowAskDraft } = require("./workflow-ask-draft");
+  return accessWorkflowAskDraft(path.join(app.getPath("userData"), "workflow-ask-drafts"), scope, answers);
+});
 let nativeRecordingOwner = null;
 const nativeRecording = process.platform === "darwin" ? createRecordingHelper({
   source: app.isPackaged ? path.join(process.resourcesPath, "recording-helper", "LazyMind Recorder.app") : path.resolve(__dirname, "../../build/recording-helper/LazyMind Recorder.app"),

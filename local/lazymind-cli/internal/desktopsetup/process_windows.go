@@ -80,18 +80,49 @@ func listenerTable(ctx context.Context) ([]byte, error) {
 }
 
 func ListenerMatches(ctx context.Context, application string, port int) bool {
+	return listenerMatches(ctx, application, 0, port)
+}
+
+func ListenerProcessMatches(ctx context.Context, executable string, pid, port int) bool {
+	return listenerMatches(ctx, executable, uint32(pid), port)
+}
+
+func listenerMatches(ctx context.Context, application string, pid uint32, port int) bool {
+	pids := loopbackListenerPIDs(ctx, port)
+	for _, listenerPID := range pids {
+		if pid != 0 && listenerPID != pid {
+			return false
+		}
+		image, err := processImage(listenerPID)
+		if err != nil || !strings.EqualFold(image, application) || ctx.Err() != nil {
+			return false
+		}
+	}
+	return len(pids) > 0
+}
+
+func LoopbackListenerExecutable(ctx context.Context, port int) string {
+	pids := loopbackListenerPIDs(ctx, port)
+	if len(pids) != 1 {
+		return ""
+	}
+	image, _ := processImage(pids[0])
+	return image
+}
+
+func loopbackListenerPIDs(ctx context.Context, port int) []uint32 {
 	if port < 1 || port > 65535 {
-		return false
+		return nil
 	}
 	table, err := listenerTable(ctx)
 	if err != nil || ctx.Err() != nil {
-		return false
+		return nil
 	}
 	count := int(binary.LittleEndian.Uint32(table[:4]))
 	if count > (len(table)-4)/24 {
-		return false
+		return nil
 	}
-	found := false
+	var pids []uint32
 	for i := 0; i < count; i++ {
 		row := table[4+i*24 : 4+(i+1)*24]
 		if int(binary.BigEndian.Uint16(row[8:10])) != port {
@@ -102,11 +133,7 @@ func ListenerMatches(ctx context.Context, application string, port int) bool {
 		if addr != 0 && addr != 0x0100007f {
 			continue
 		}
-		image, err := processImage(binary.LittleEndian.Uint32(row[20:24]))
-		if err != nil || !strings.EqualFold(image, application) || ctx.Err() != nil {
-			return false
-		}
-		found = true
+		pids = append(pids, binary.LittleEndian.Uint32(row[20:24]))
 	}
-	return found
+	return pids
 }
