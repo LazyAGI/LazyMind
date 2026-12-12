@@ -323,7 +323,8 @@ for (const platform of platforms) {
   const other = platforms.find(p => p !== platform);
   const installer = workflow(platform + "-installer");
   test(`${platform} tag updates publish once when ${other} was never built or failed`, () => {
-    assert.deepEqual(Object.keys(installer.on.workflow_dispatch.inputs).sort(), ["artifact_only", "git_ref"]);
+    const manualInputs = platform === "macos" ? ["artifact_only", "git_ref", "use_local_runner"] : ["artifact_only", "git_ref"];
+    assert.deepEqual(Object.keys(installer.on.workflow_dispatch.inputs).sort(), manualInputs);
     assert.equal(installer.on.workflow_dispatch.inputs.git_ref.required, false);
     const verification = platform === "macos"
       ? ["installer_ready", "native_evidence_ready", "publish_macos_update"]
@@ -485,6 +486,26 @@ test("artifact-only Windows dispatch tests and mirrors the installer without pub
   assert.equal(enabled(wf.jobs["test-windows-installer"], ctx), true);
   assert.ok(needs(wf.jobs["publish-windows-branch"]).includes("test-windows-installer"));
   assert.notEqual(...groups, "a CI-only dispatch must not cancel a normal publisher");
+});
+
+test("macOS DMG builds select an authorized self-hosted runner only when requested manually", () => {
+  const wf = workflow("macos-installer");
+  const input = wf.on.workflow_dispatch.inputs.use_local_runner;
+  assert.equal(input.type, "boolean");
+  assert.equal(input.default, false);
+  assert.equal(wf.on.workflow_call.inputs.use_local_runner, undefined);
+  const runsOn = wf.jobs["build-macos-installer"]["runs-on"];
+  for (const repository of ["fork/LazyMind", "LazyAGI/LazyMind"]) {
+    const ctx = context("macos", "workflow_dispatch");
+    ctx.github.repository = repository;
+    assert.deepEqual(value(runsOn, ctx), ["macos-15"]);
+    ctx.inputs.use_local_runner = false;
+    assert.deepEqual(value(runsOn, ctx), ["macos-15"]);
+    ctx.inputs.use_local_runner = true;
+    assert.deepEqual(value(runsOn, ctx), ["self-hosted", "macOS", "ARM64", "lazymind-mac-build"]);
+    ctx.github.event_name = "push";
+    assert.deepEqual(value(runsOn, ctx), ["macos-15"]);
+  }
 });
 
 test("artifact-only macOS dispatch tests and mirrors the installer without publishing updates", () => {

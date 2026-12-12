@@ -49,6 +49,10 @@ on:
         value: ${{ jobs.build-macos-installer.outputs.release_tag }}
   workflow_dispatch:
     inputs:
+      use_local_runner:
+        description: "使用本机 runner"
+        type: boolean
+        default: false
       artifact_only:
         description: "Build, test and mirror the installer for manual download without publishing an automatic update"
         type: boolean
@@ -204,7 +208,9 @@ jobs:
   build-macos-installer:
     name: Build macOS arm64 DMG
     environment: mac_dev
-    runs-on: macos-15
+    runs-on: >-
+      ${{ fromJSON(github.event_name == 'workflow_dispatch' && inputs.use_local_runner &&
+          '["self-hosted","macOS","ARM64","lazymind-mac-build"]' || '["macos-15"]') }}
     timeout-minutes: 360
     outputs:
       installer_artifact_name: ${{ steps.test_artifact.outputs.name }}
