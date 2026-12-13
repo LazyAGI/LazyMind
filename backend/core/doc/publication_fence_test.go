@@ -11,6 +11,7 @@ import (
 )
 
 func TestProcessingPublicationRetriesSQLiteBusy(t *testing.T) {
+	t.Setenv("TEST_DB_DRIVER", orm.DriverSQLite)
 	db := newDocumentTestDB(t)
 	now := time.Now().UTC()
 	seedDocumentServiceDatasetWithKBAndAlgo(t, db, "dataset", "dataset", "general_algo", "owner", now)
