@@ -33,6 +33,7 @@ knowledge_market_items:
     tags: [法律, 法律法规]
     package_url: https://github.com/lawtext/laws.git
     package_revision: main
+    prebuilt_release_url: https://modelscope.cn/datasets/sunjh2222/lazymind-knowledge-market-corpus/resolve/master/lawtext-laws/latest.json
     online_access_url: https://github.com/lawtext/laws
     data_source: GitHub lawtext/laws
     source_adapter: generic_markdown
@@ -72,6 +73,7 @@ knowledge_market_items:
     tags: [法律, 现行法律]
     package_url: https://github.com/ImCa0/just-laws.git
     package_revision: master
+    prebuilt_release_url: https://modelscope.cn/datasets/sunjh2222/lazymind-knowledge-market-corpus/resolve/master/just-laws/latest.json
     online_access_url: https://github.com/ImCa0/just-laws
     data_source: GitHub ImCa0/just-laws
     source_adapter: generic_markdown
@@ -97,6 +99,7 @@ knowledge_market_items:
     icon: 🏛
     domain: 政务
     tags: [税务, 政策法规, 政务]
+    prebuilt_release_url: https://modelscope.cn/datasets/sunjh2222/lazymind-knowledge-market-corpus/resolve/master/chinatax-policy/latest.json
     package_url: https://huggingface.co/datasets/salpt/chinatax-policy-corpus/resolve/main/data/train-00000-of-00001.parquet
     package_revision: main
     online_access_url: https://huggingface.co/datasets/salpt/chinatax-policy-corpus
@@ -143,6 +146,7 @@ knowledge_market_items:
     tags: [生成式AI, RAG, Agent, 课程]
     package_url: https://github.com/microsoft/generative-ai-for-beginners.git
     package_revision: main
+    prebuilt_release_url: https://modelscope.cn/datasets/sunjh2222/lazymind-knowledge-market-corpus/resolve/master/generative-ai-for-beginners/latest.json
     online_access_url: https://microsoft.github.io/generative-ai-for-beginners/
     data_source: GitHub microsoft/generative-ai-for-beginners
     source_adapter: generic_file_copy
@@ -179,6 +183,7 @@ knowledge_market_items:
     tags: [互联网, Java, 开发知识, 中文]
     package_url: https://github.com/Snailclimb/JavaGuide.git
     package_revision: main
+    prebuilt_release_url: https://modelscope.cn/datasets/sunjh2222/lazymind-knowledge-market-corpus/resolve/master/java-guide/latest.json
     online_access_url: https://javaguide.cn/
     data_source: GitHub Snailclimb/JavaGuide
     source_adapter: generic_markdown
@@ -211,6 +216,7 @@ knowledge_market_items:
     tags: [医疗, 临床指南, 慢性病]
     package_url: https://huggingface.co/datasets/chenhaodev/chronic-guideline-wiki-zh.git
     package_revision: main
+    prebuilt_release_url: https://modelscope.cn/datasets/sunjh2222/lazymind-knowledge-market-corpus/resolve/master/chronic-disease-guidelines/latest.json
     online_access_url: https://huggingface.co/datasets/chenhaodev/chronic-guideline-wiki-zh
     data_source: HuggingFace chenhaodev/chronic-guideline-wiki-zh
     source_adapter: generic_tabular
@@ -239,6 +245,7 @@ knowledge_market_items:
     tags: [互联网, 网络安全, 应用安全, 英文]
     package_url: https://github.com/OWASP/CheatSheetSeries.git
     package_revision: master
+    prebuilt_release_url: https://modelscope.cn/datasets/sunjh2222/lazymind-knowledge-market-corpus/resolve/master/owasp-cheatsheets/latest.json
     online_access_url: https://cheatsheetseries.owasp.org/
     data_source: GitHub OWASP/CheatSheetSeries
     source_adapter: generic_markdown
@@ -264,6 +271,7 @@ knowledge_market_items:
     tags: [教育, 高考, 志愿填报, 招生数据]
     package_url: https://huggingface.co/datasets/choucsan/Gaokao-Compass-11M.git
     package_revision: main
+    prebuilt_release_url: https://modelscope.cn/datasets/sunjh2222/lazymind-knowledge-market-corpus/resolve/master/gaokao-compass/latest.json
     online_access_url: https://huggingface.co/datasets/choucsan/Gaokao-Compass-11M
     data_source: HuggingFace choucsan/Gaokao-Compass-11M
     source_adapter: generic_file_copy
@@ -313,6 +321,7 @@ knowledge_market_items:
     tags: [评测集, 财报, 金融, 英文]
     package_url: https://github.com/patronus-ai/financebench.git
     package_revision: main
+    prebuilt_release_url: https://modelscope.cn/datasets/sunjh2222/lazymind-knowledge-market-corpus/resolve/master/financebench/latest.json
     online_access_url: https://github.com/patronus-ai/financebench
     data_source: GitHub patronus-ai/financebench
     source_adapter: generic_file_copy
@@ -336,6 +345,7 @@ knowledge_market_items:
     tags: [评测集, 论文, RAG, 英文]
     package_url: https://huggingface.co/datasets/vectara/open_ragbench.git
     package_revision: main
+    prebuilt_release_url: https://modelscope.cn/datasets/sunjh2222/lazymind-knowledge-market-corpus/resolve/master/open-ragbench/latest.json
     online_access_url: https://huggingface.co/datasets/vectara/open_ragbench
     data_source: HuggingFace vectara/open_ragbench
     source_adapter: generic_file_copy
@@ -357,6 +367,7 @@ knowledge_market_items:
     icon: 📚
     domain: 通用
     tags: [评测集, RAG, 语料, 英文]
+    prebuilt_release_url: https://modelscope.cn/datasets/sunjh2222/lazymind-knowledge-market-corpus/resolve/master/flashrag-domainrag/latest.json
     package_url: https://huggingface.co/datasets/RUC-NLPIR/FlashRAG_datasets/resolve/main/retrieval-corpus/domainrag_text_corpus.jsonl
     package_revision: main
     online_access_url: https://huggingface.co/datasets/RUC-NLPIR/FlashRAG_datasets
@@ -386,6 +397,7 @@ knowledge_market_items:
     tags: [评测集, 维基百科, RAG, 英文]
     package_url: https://huggingface.co/datasets/qinchuanhui/UDA-QA/resolve/main/src_doc_files/wiki_nq_docs.zip
     package_revision: main
+    prebuilt_release_url: https://modelscope.cn/datasets/sunjh2222/lazymind-knowledge-market-corpus/resolve/master/uda-qa-wiki-nq/latest.json
     online_access_url: https://huggingface.co/datasets/qinchuanhui/UDA-QA
     data_source: HuggingFace qinchuanhui/UDA-QA
     source_adapter: generic_file_copy
@@ -406,6 +418,7 @@ knowledge_market_items:
     tags: [评测集, 维基百科, RAG, 英文]
     package_url: https://huggingface.co/datasets/qinchuanhui/UDA-QA/resolve/main/src_doc_files/wiki_feta_docs.zip
     package_revision: main
+    prebuilt_release_url: https://modelscope.cn/datasets/sunjh2222/lazymind-knowledge-market-corpus/resolve/master/uda-qa-wiki-feta/latest.json
     online_access_url: https://huggingface.co/datasets/qinchuanhui/UDA-QA
     data_source: HuggingFace qinchuanhui/UDA-QA
     source_adapter: generic_file_copy
@@ -426,6 +439,7 @@ knowledge_market_items:
     tags: [评测集, 财报, 金融, 英文]
     package_url: https://huggingface.co/datasets/qinchuanhui/UDA-QA/resolve/main/src_doc_files/tat_docs.zip
     package_revision: main
+    prebuilt_release_url: https://modelscope.cn/datasets/sunjh2222/lazymind-knowledge-market-corpus/resolve/master/uda-qa-tat-docs/latest.json
     online_access_url: https://huggingface.co/datasets/qinchuanhui/UDA-QA
     data_source: HuggingFace qinchuanhui/UDA-QA
     source_adapter: generic_file_copy
@@ -467,6 +481,7 @@ knowledge_market_items:
     tags: [评测集, 财报, 金融, 英文]
     package_url: https://huggingface.co/datasets/qinchuanhui/UDA-QA/resolve/main/src_doc_files/fin_docs.zip
     package_revision: main
+    prebuilt_release_url: https://modelscope.cn/datasets/sunjh2222/lazymind-knowledge-market-corpus/resolve/master/uda-qa-fin-docs/latest.json
     online_access_url: https://huggingface.co/datasets/qinchuanhui/UDA-QA
     data_source: HuggingFace qinchuanhui/UDA-QA
     source_adapter: generic_file_copy
@@ -487,6 +502,7 @@ knowledge_market_items:
     tags: [评测集, 财报, 金融, 英文]
     package_url: https://huggingface.co/datasets/qinchuanhui/UDA-QA/resolve/main/extended_qa_info/tat_doc_pages.zip
     package_revision: main
+    prebuilt_release_url: https://modelscope.cn/datasets/sunjh2222/lazymind-knowledge-market-corpus/resolve/master/uda-qa-tat-doc-pages/latest.json
     online_access_url: https://huggingface.co/datasets/qinchuanhui/UDA-QA
     data_source: HuggingFace qinchuanhui/UDA-QA
     source_adapter: generic_file_copy
@@ -528,6 +544,7 @@ knowledge_market_items:
     tags: [评测集, 文档问答, 英文]
     package_url: https://huggingface.co/datasets/pdfqa/pdfQA-Benchmark.git
     package_revision: main
+    prebuilt_release_url: https://modelscope.cn/datasets/sunjh2222/lazymind-knowledge-market-corpus/resolve/master/pdfqa-benchmark-txt/latest.json
     online_access_url: https://huggingface.co/datasets/pdfqa/pdfQA-Benchmark
     data_source: HuggingFace pdfqa/pdfQA-Benchmark
     source_adapter: generic_file_copy

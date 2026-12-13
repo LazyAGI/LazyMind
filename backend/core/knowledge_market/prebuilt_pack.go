@@ -6,6 +6,12 @@ import (
 	"net/url"
 )
 
+const (
+	prebuiltPackedTotalLimit   = 2 << 30
+	prebuiltPackedDecodedLimit = 8 << 30
+	prebuiltPackedChunkLimit   = 18_000_000
+)
+
 type prebuiltPackLocation struct {
 	hash         string
 	offset, size int64
@@ -19,7 +25,7 @@ type prebuiltPackCache struct {
 
 func (r *prebuiltRelease) decodedLimit() int64 {
 	if r.Schema == 2 {
-		return 2 << 30
+		return prebuiltPackedDecodedLimit
 	}
 	return prebuiltTotalLimit
 }

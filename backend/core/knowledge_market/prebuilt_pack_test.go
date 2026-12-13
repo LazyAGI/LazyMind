@@ -9,8 +9,39 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"strings"
 	"testing"
 )
+
+func TestPrebuiltReleaseLimitsBySchema(t *testing.T) {
+	for _, tc := range []struct {
+		name, manifest string
+		schema, chunks int
+		size, decoded  int64
+	}{
+		{"legacy", "releases/v1/manifest.json", 1, 1_000_000, 512 << 20, 512 << 20},
+		{"packed", "manifest-v1.json", 2, 18_000_000, 2 << 30, 8 << 30},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			release := prebuiltRelease{
+				Schema: tc.schema, ItemID: "demo", Version: "v1", ManifestPath: tc.manifest,
+				ManifestSHA256: strings.Repeat("a", 64), DocumentCount: 1, ChunkCount: tc.chunks, Size: tc.size,
+			}
+			if !validPrebuiltRelease(&release, "demo") || release.decodedLimit() != tc.decoded {
+				t.Fatal("expected the release to be valid at the schema limits")
+			}
+			release.Size++
+			if validPrebuiltRelease(&release, "demo") {
+				t.Fatal("accepted a release beyond the compressed size limit")
+			}
+			release.Size = tc.size
+			release.ChunkCount++
+			if validPrebuiltRelease(&release, "demo") {
+				t.Fatal("accepted a release beyond the chunk count limit")
+			}
+		})
+	}
+}
 
 func TestPackedMarketReleaseReadsTwoDocumentsInOneDownload(t *testing.T) {
 	files, _ := prebuiltDemoFiles(t)

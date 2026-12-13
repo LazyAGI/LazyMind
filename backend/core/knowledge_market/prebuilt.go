@@ -205,9 +205,11 @@ func readPrebuiltRelease(ctx context.Context, rawURL, itemID string) (*prebuiltR
 func validPrebuiltRelease(release *prebuiltRelease, itemID string) bool {
 	manifestPath := "releases/" + release.Version + "/manifest.json"
 	maxDocs, maxChunks := 1000, 1000000
+	maxSize := int64(prebuiltTotalLimit)
 	if release.Schema == 2 {
 		manifestPath = "manifest-" + release.Version + ".json"
-		maxDocs, maxChunks = 32000, 4000000
+		maxDocs, maxChunks = 32000, prebuiltPackedChunkLimit
+		maxSize = prebuiltPackedTotalLimit
 	} else if release.Schema != 0 && release.Schema != 1 {
 		return false
 	}
@@ -216,7 +218,7 @@ func validPrebuiltRelease(release *prebuiltRelease, itemID string) bool {
 		validPrebuiltHash(release.ManifestSHA256) &&
 		release.DocumentCount >= 1 && release.DocumentCount <= maxDocs &&
 		release.ChunkCount >= release.DocumentCount && release.ChunkCount <= maxChunks &&
-		release.Size >= 1 && release.Size <= prebuiltTotalLimit
+		release.Size >= 1 && release.Size <= maxSize
 }
 
 func validPrebuiltHash(value string) bool {
