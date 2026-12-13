@@ -1836,7 +1836,7 @@ func TestExternalChatLegacyReportsCannotOverwriteLiveCurrentHost(t *testing.T) {
 
 func TestExternalChatLegacyRunHeartbeatDoesNotRefreshCurrentHostPresence(t *testing.T) {
 	app, db := newExternalChatTestApplication(t)
-	clock := time.Now().UTC()
+	clock := time.Now().UTC().Truncate(time.Microsecond)
 	app.now = func() time.Time { return clock }
 	ctx := t.Context()
 	const owner, hostID = "user-1", "host-1"

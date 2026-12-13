@@ -94,6 +94,11 @@ func listenerMatches(ctx context.Context, application string, pid uint32, port i
 			return false
 		}
 		image, err := processImage(listenerPID)
+		// The Bridge checks a resolved staging path, but Windows may report
+		// the launch path with an 8.3 directory name.
+		if err == nil && pid != 0 && !strings.EqualFold(image, application) {
+			image, err = filepath.EvalSymlinks(image)
+		}
 		if err != nil || !strings.EqualFold(image, application) || ctx.Err() != nil {
 			return false
 		}

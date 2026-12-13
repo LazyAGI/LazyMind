@@ -1,6 +1,6 @@
 """Exercise compatibility outcomes and integrity checks for historical sources."""
 
-from contextlib import nullcontext, redirect_stderr, redirect_stdout
+from contextlib import closing, nullcontext, redirect_stderr, redirect_stdout
 from http.client import BadStatusLine
 import hashlib
 import io
@@ -171,7 +171,7 @@ class HistoricalEvidenceTests(unittest.TestCase):
                     self.assertEqual(producer, root / 'producer.exe')
                     steps.append((Path(cwd), database))
                     self.assertNotEqual(database.parent, Path(cwd))
-                    with sqlite3.connect(database) as fixture:
+                    with closing(sqlite3.connect(database)) as fixture, fixture:
                         if Path(cwd).is_relative_to(old_resources):
                             fixture.executescript(original_schema)
                         elif outcome != 'migration failed' and not changed_input:

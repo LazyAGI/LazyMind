@@ -55,13 +55,10 @@ func TestBridgeBootstrapInWindowsPowerShell(t *testing.T) {
 			defer cancel()
 			cmd := exec.CommandContext(ctx, "powershell.exe", "-NoProfile", "-NonInteractive",
 				"-EncodedCommand", encodePowerShell(bridgeBootstrapCommand(configPath, logPath)))
-			output, err := cmd.CombinedOutput()
-			if (err != nil) != tc.fail {
-				t.Fatalf("PowerShell exit = %v, output: %s", err, output)
-			}
+			output, runErr := cmd.CombinedOutput()
 			log, err := os.ReadFile(logPath)
-			if err != nil || !strings.Contains(string(log), tc.want) {
-				t.Fatalf("bootstrap log = %q, err = %v; shell output: %s", log, err, output)
+			if (runErr != nil) != tc.fail || err != nil || !strings.Contains(string(log), tc.want) {
+				t.Fatalf("PowerShell exit = %v, bootstrap log = %q, read error = %v, shell output: %s", runErr, log, err, output)
 			}
 			_, err = os.Stat(configPath)
 			if tc.fail && err != nil || !tc.fail && !os.IsNotExist(err) {
@@ -79,9 +76,15 @@ func TestBridgeBootstrapFixture(t *testing.T) {
 	if value != "one=two" {
 		t.Fatalf("bootstrap did not preserve an environment value containing '='")
 	}
-	dir, err := os.Getwd()
-	if err != nil || !strings.EqualFold(dir, os.Getenv("LAZYMIND_BRIDGE_BOOTSTRAP_DIR")) {
-		t.Fatalf("bootstrap working directory = %q, err = %v", dir, err)
+	want := os.Getenv("LAZYMIND_BRIDGE_BOOTSTRAP_DIR")
+	expected, err := os.Stat(want)
+	if err != nil {
+		t.Fatal(err)
+	}
+	actual, err := os.Stat(".")
+	if err != nil || !os.SameFile(actual, expected) {
+		dir, _ := os.Getwd()
+		t.Fatalf("bootstrap working directory = %q, want %q, err = %v", dir, want, err)
 	}
 	t.Log("bootstrap environment verified")
 }
