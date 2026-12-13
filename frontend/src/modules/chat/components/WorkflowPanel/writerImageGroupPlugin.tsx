@@ -4,7 +4,7 @@ import {
 } from '@mdxeditor/editor';
 import {
   $applyNodeReplacement, $copyNode, $createParagraphNode, $getRoot, $getState, $setState, $isElementNode, $isParagraphNode, $getNodeByKey, $getNearestNodeFromDOMNode, $isLineBreakNode, $isTextNode,
-  createState, ElementNode, HISTORY_MERGE_TAG, HISTORY_PUSH_TAG, RootNode, setDOMUnmanaged, type LexicalNode, type NodeKey, type SerializedElementNode,
+  createState, ElementNode, type LexicalEditor, HISTORY_MERGE_TAG, HISTORY_PUSH_TAG, RootNode, setDOMUnmanaged, type LexicalNode, type NodeKey, type SerializedElementNode,
 } from 'lexical';
 import { createContext, useContext, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
@@ -63,7 +63,25 @@ function normalizeImageParagraphs(node: WriterImageGroupNode) {
   }
 }
 
-function normalizeRootGroups(root: RootNode) {
+function normalizeRootGroups(root: RootNode, editor?: LexicalEditor) {
+  let previousGroups: ReturnType<typeof groupState> | undefined;
+  // The image toolbar removes the image node, leaving its former paragraph in the group.
+  // Only remove a paragraph that previously held an image, so user-inserted blank lines survive.
+  if (editor) {
+    for (const group of root.getChildren()) {
+      if (!(group instanceof WriterImageGroupNode)) continue;
+      for (const child of group.getChildren()) {
+        if (!$isParagraphNode(child) || !child.isEmpty()) continue;
+        const former = editor.getEditorState();
+        if (!former.read(() => {
+          const old = $getNodeByKey(child.getKey());
+          return old && imageParagraph(old);
+        })) continue;
+        previousGroups ??= former.read(groupState);
+        child.remove();
+      }
+    }
+  }
   let run: LexicalNode[] = [];
   const finish = () => {
     const count = run.reduce((total, item) => total + imageCount(item), 0);
@@ -84,6 +102,7 @@ function normalizeRootGroups(root: RootNode) {
     else finish();
   }
   finish();
+  if (previousGroups) updateGroupLayouts(previousGroups);
 }
 
 function nearestDropElement(elements: HTMLElement[], point: number, horizontal: boolean) {
@@ -133,7 +152,6 @@ function GroupControls() {
   settingsRef.current = settings;
   const [editor] = useCellValues(rootEditor$);
   const { t } = useTranslation();
-  const mergeLabel = t('chat.writerImageGroups.merge');
   const [groups, setGroups] = useState<ReturnType<typeof groupState>>([]);
   const [editable, setEditable] = useState(false);
   useLayoutEffect(() => {
@@ -180,7 +198,7 @@ function GroupControls() {
           return node instanceof ImageNode && imageParagraph(node.getParentOrThrow());
         })) {
           const position = imageMergePosition(hitImage, x, y);
-          if (position) return { element: hitImage, position, label: mergeLabel };
+          if (position) return { element: hitImage, position };
         }
         let target: HTMLElement | null = hovered;
         const targetGroup = hovered.closest('.writer-image-group');
@@ -233,7 +251,7 @@ function GroupControls() {
     });
     editor.update(() => $getRoot().markDirty());
     return () => { cancelDrag?.(); unsubscribe(); unsubscribeEditable(); unsubscribeRoot(); };
-  }, [editor, mergeLabel]);
+  }, [editor]);
   if (!editor) return null;
   return <>{groups.map(group => {
     const host = editor.getElementByKey(group.key)?.querySelector<HTMLElement>('.writer-image-group-host');
@@ -255,6 +273,6 @@ export const writerImageGroupPlugin = realmPlugin({
       testLexicalNode: (node): node is WriterImageGroupNode => node instanceof WriterImageGroupNode,
       visitLexicalNode({ lexicalNode, mdastParent, actions }) { actions.visitChildren(lexicalNode, mdastParent); },
     });
-    realm.pub(createRootEditorSubscription$, editor => editor.registerNodeTransform(RootNode, normalizeRootGroups));
+    realm.pub(createRootEditorSubscription$, editor => editor.registerNodeTransform(RootNode, root => normalizeRootGroups(root, editor)));
   },
 });

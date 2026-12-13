@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import inspect
 import os
 import re
 import types
@@ -43,6 +44,10 @@ from .tool_call_guard import (
 )
 from .tool_limit_control import tool_limit_decision_coordinator
 from .skill_sandbox import configure_skill_sandbox
+
+
+# Older LazyLLM releases deliver context notices but do not persist them in history.
+_SUPPORTS_PERSIST_MODEL_CONTEXT = 'persist_model_context' in inspect.signature(_agent_mod.ReactAgent).parameters
 
 
 def _sanitize_tools(tools: list[Any]) -> list[Any]:
@@ -168,17 +173,21 @@ class AgentExecutor:
 
         options = plan.execution_options
         from lazymind.model_features import feature_is_enabled
-        tools_enabled = feature_is_enabled('tool_calling', options.llm_config)
+        tools_enabled = options.allow_tools and feature_is_enabled('tool_calling', options.llm_config)
         llm = bounded_model_for_role(llm, options.llm_config)
         fallback_state = None
         if options.model_candidates and not options.context_preview:
             from .model_fallback import FallbackLLM, create_fallback_state
             fallback_state = create_fallback_state(llm, options)
-            llm = FallbackLLM(fallback_state, cancel_check=options.extra_stop_condition)
+            llm = FallbackLLM(fallback_state, cancel_check=options.extra_stop_condition,
+                              attempt_timeout=options.model_attempt_timeout_seconds,
+                              visual_tool_input=options.visual_tool_input)
         elif (options.extra_stop_condition is not None and not options.context_preview
               and isinstance(llm, lazyllm.OnlineChatModule)):
             from .model_cancellation import CancellableLLM
-            llm = CancellableLLM(llm, cancel_check=options.extra_stop_condition)
+            llm = CancellableLLM(llm, cancel_check=options.extra_stop_condition,
+                                 attempt_timeout=options.model_attempt_timeout_seconds,
+                                 visual_tool_input=options.visual_tool_input)
         keep_full_turns = options.keep_full_turns
         if keep_full_turns is None:
             keep_full_turns = int(_cfg['agentic_keep_full_turns'])
@@ -195,7 +204,10 @@ class AgentExecutor:
                 summarizer=llm.auxiliary_call if fallback_state is not None else None,
                 budget_provider=(lambda: fallback_state.budget) if fallback_state is not None else None,
                 workspace=options.workspace,
+                first_exposure_tool_bytes=options.first_exposure_tool_bytes,
             )
+        if history_compactor is not None and options.history_compactor_wrapper is not None:
+            history_compactor = options.history_compactor_wrapper(history_compactor)
         run_id = uuid.uuid4().hex[:12]
         observer = (
             make_runtime_observer(
@@ -287,7 +299,7 @@ class AgentExecutor:
             'force_summarize_context': plan.force_summarize_context,
             'on_max_retries': (
                 tool_limit_decision_coordinator.on_max_retries
-                if plan.role == AgentRole.CHAT else None
+                if plan.role == AgentRole.CHAT and options.allow_round_extension else None
             ),
         }
         optional = {
@@ -309,6 +321,8 @@ class AgentExecutor:
             'final_summary_call': (
                 (lambda prompt: llm.auxiliary_call('', prompt)) if fallback_state is not None else None),
         }
+        if options.persist_model_context and _SUPPORTS_PERSIST_MODEL_CONTEXT:
+            kwargs['persist_model_context'] = True
         kwargs.update({key: value for key, value in optional.items() if value is not None})
         if not tools_enabled:
             kwargs['enable_builtin_tools'] = False

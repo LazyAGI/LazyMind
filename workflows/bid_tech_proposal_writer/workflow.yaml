@@ -504,3 +504,5 @@ ui:
 i18n:
   zh-CN:
     name: 投标技术方案编写
+  en-US:
+    name: Technical bid proposal writer

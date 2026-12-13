@@ -365,8 +365,12 @@ def test_page_prompt_retry_keeps_published_pages_and_resumes_missing_work(monkey
     monkeypatch.setattr(tools, '_required_output_format', lambda: 'html')
     monkeypatch.setattr(tools, 'make_cancel_stop_condition', lambda: lambda _: None)
     timing = tools.ppt_plan_timing(3, json.dumps([{'title': str(n), 'weight': 1} for n in range(1, 4)]))
+    asset = tmp_path / 'images' / 'diagram.png'
+    asset.parent.mkdir()
+    asset.write_bytes(b'fixture')
+    (tmp_path / 'info_pack.json').write_text(json.dumps({'user_assets': {'reference_images': [str(asset)]}}))
     artifacts = {
-        'deck_outline': '## 封面\n介绍\n\n## 机制\n说明因果\n\n## 结论\n总结',
+        'deck_outline': '## 封面\n介绍\n\n## 机制\n说明因果\n![机制](diagram.png)\n\n## 结论\n总结',
         'presentation_timing': json.dumps(timing),
     }
     monkeypatch.setattr(tools, '_resolve_artifact_text', lambda _, key: (artifacts.get(key), 'text'))
@@ -424,6 +428,8 @@ def test_page_prompt_retry_keeps_published_pages_and_resumes_missing_work(monkey
     interrupted = False
     requested.clear()
     result = tools.ppt_plan_page_prompts('重试时模型改写的风格', 'html')
+    assert '../images/diagram.png' in visible[1]
+    assert '../images/diagram.png' not in visible[0] and '../images/diagram.png' not in visible[2]
     assert requested == ([2, 3] if failure in ('model', 'empty') else [3])
     assert result['page_count'] == 3 and result['published_count'] == 2
     assert visible[0] == '保留用户编辑后的第一页'

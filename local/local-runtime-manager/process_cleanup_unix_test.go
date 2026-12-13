@@ -114,7 +114,9 @@ func TestDesktopLocalProxyDownStopsOnlyItsOwnedProxy(t *testing.T) {
 	if err := NewLocalProxyManager(&ExecRunner{}).Down(ctx, cfg, paths); err != nil {
 		t.Fatal(err)
 	}
-	if processAlive(proxy.cmd.Process.Pid) {
+	select {
+	case <-proxy.done:
+	case <-ctx.Done():
 		t.Fatal("Desktop local-proxy-down reported success without stopping the owned proxy")
 	}
 	connector.assertTools(t, 2)
@@ -232,7 +234,8 @@ func TestDesktopGuardStopsClusterPreparationAfterAppRemoval(t *testing.T) {
 	deadline := time.Now().Add(5 * time.Second)
 	pid := 0
 	for time.Now().Before(deadline) {
-		if pid, _ = readPIDFile(pidFile); pid > 0 && processAlive(pid) {
+		// The child may still be writing the PID; polling must leave its file in place.
+		if pid = readPIDFileQuiet(pidFile); pid > 0 && processAlive(pid) {
 			break
 		}
 		time.Sleep(10 * time.Millisecond)

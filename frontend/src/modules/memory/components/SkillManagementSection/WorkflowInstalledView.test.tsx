@@ -3,6 +3,10 @@ import { MemoryRouter, useLocation } from 'react-router-dom';
 import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import WorkflowInstalledView from './WorkflowInstalledView';
+import { setupAntdStaticCleanup } from '@/test/antdStatic';
+import i18n from '@/i18n';
+
+setupAntdStaticCleanup();
 
 const workflowApiMocks = vi.hoisted(() => ({
   listWorkflowDrafts: vi.fn(),
@@ -11,17 +15,23 @@ const workflowApiMocks = vi.hoisted(() => ({
   setUserWorkflowCallMode: vi.fn(),
   copyBuiltinWorkflow: vi.fn(),
   copyWorkflowDraft: vi.fn(),
+  deleteWorkflowDraft: vi.fn(),
 }));
 
 vi.mock('@/runtime/mode', async (load) => ({ ...await load<object>(), isDesktopRuntime: () => false }));
 
 vi.mock('@/modules/workflow/workflowDraftApi', () => ({
-  deleteWorkflowDraft: vi.fn(),
   updateWorkflowDraftContent: vi.fn(),
   ...workflowApiMocks,
 }));
 
 const labels: Record<string, string> = {
+  'common.delete': '删除',
+  'common.confirm': '确认',
+  'common.cancel': '取消',
+  'admin.memoryWorkflowDeleteConfirm': '确认将“{{name}}”移入回收站吗？',
+  'admin.memoryWorkflowDeleteSuccess': '工作流已移入回收站',
+  'admin.memoryWorkflowStatusPublished': '已发布',
   'admin.memoryWorkflowColId': '工作流标识',
   'admin.memoryWorkflowColName': '显示名称',
   'admin.memorySkillOrigin': '来源',
@@ -120,6 +130,22 @@ describe('WorkflowInstalledView call mode', () => {
     }]);
   });
 
+  it('shows the catalog revision for the paper writing workflow', async () => {
+    workflowApiMocks.listBuiltinWorkflows.mockResolvedValueOnce([{
+      id: 'paper-writing',
+      name: '论文写作',
+      description: '',
+      revision_id: 'paper-current-head',
+      revision_no: 6,
+      steps: [],
+    }]);
+
+    renderView();
+
+    const row = await screen.findByRole('row', { name: /paper-writing/ });
+    expect(within(row).getByText('v6')).toBeInTheDocument();
+  });
+
   it('keeps only type filters and the deployment workflow list', async () => {
     renderView();
     expect(await screen.findByText('AI 图片生成', { exact: true })).toBeVisible();
@@ -154,6 +180,51 @@ describe('WorkflowInstalledView call mode', () => {
     fireEvent.click(screen.getByRole('tab', { name: '自定义' }));
     expect(screen.getByText('from-blank', { exact: true })).toBeVisible();
     expect(screen.queryByText('from-ai', { exact: true })).not.toBeInTheDocument();
+  });
+
+  it('shows the actual built-in revision and localized source commit time', async () => {
+    const updatedAt = '2026-11-30T08:57:54+08:00';
+    workflowApiMocks.listBuiltinWorkflows.mockResolvedValue([{
+      id: 'paper-writing', name: '论文写作', description: '', steps: [],
+      status: 'published', revision_no: 7, updated_at: updatedAt,
+    }]);
+    renderView();
+    const name = await screen.findByText('论文写作', { exact: true });
+    const row = within(name.closest('tr')!);
+    expect(row.getByText('已发布')).toBeVisible();
+    expect(row.getByText('v7')).toBeVisible();
+    expect(row.getByText(new Date(updatedAt).toLocaleString(i18n.resolvedLanguage || i18n.language))).toBeVisible();
+  });
+
+  it.each(['skill', 'ai', 'blank'])('labels deletion and confirms the named %s workflow before moving it to trash', async sourceType => {
+    workflowApiMocks.listWorkflowDrafts.mockResolvedValue({ records: [{
+      id: 'delete-target', name: '待删除工作流', source_type: sourceType,
+      generate_status: 'failed', updated_at: '2026-09-07',
+    }], total: 1 });
+    workflowApiMocks.deleteWorkflowDraft.mockResolvedValue(undefined);
+    renderView();
+    const remove = await screen.findByRole('button', { name: '删除' });
+    fireEvent.mouseEnter(remove);
+    expect(await screen.findByRole('tooltip')).toHaveTextContent('删除');
+    fireEvent.mouseLeave(remove);
+    fireEvent.click(remove);
+    const dialog = await screen.findByRole('dialog');
+    expect(dialog).toHaveTextContent('确认将“待删除工作流”移入回收站吗？');
+    expect(workflowApiMocks.deleteWorkflowDraft).not.toHaveBeenCalled();
+    fireEvent.click(within(dialog).getByRole('button', { name: '取 消' }));
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+    expect(workflowApiMocks.deleteWorkflowDraft).not.toHaveBeenCalled();
+    fireEvent.click(remove);
+    const confirmation = await screen.findByRole('dialog');
+    const confirm = within(confirmation).getByRole('button', { name: '确 认' });
+    expect(confirm).toHaveClass('ant-btn-dangerous');
+    workflowApiMocks.listWorkflowDrafts.mockResolvedValue({ records: [], total: 0 });
+    fireEvent.click(confirm);
+    await waitFor(() => expect(workflowApiMocks.deleteWorkflowDraft).toHaveBeenCalledWith('delete-target'));
+    expect(workflowApiMocks.deleteWorkflowDraft).toHaveBeenCalledTimes(1);
+    await waitFor(() => expect(screen.queryByText('待删除工作流', { exact: true })).not.toBeInTheDocument());
+    expect(await screen.findByText('工作流已移入回收站')).toBeInTheDocument();
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
   });
 
   it('shows the three call methods and prevents another change while saving', async () => {
@@ -246,10 +317,11 @@ describe('WorkflowInstalledView call mode', () => {
     screen.getAllByRole('button', { name: '使用该工作流' }).forEach(button => expect(button).toBeDisabled());
   });
 
-  it('adapts pagination to the body height and retains the current item across resize', async () => {
+  it('fits available space across filtering, short pages, and resizing', async () => {
     let height = 300;
+    const bodyHeight = () => Math.min(height, document.querySelectorAll('.ant-table-tbody > .ant-table-row').length * 60);
     const clientHeight = vi.spyOn(HTMLElement.prototype, 'clientHeight', 'get').mockImplementation(function (this: HTMLElement) {
-      return this.classList.contains('ant-table-body') ? height : 0;
+      return this.classList.contains('ant-table-body') ? bodyHeight() : 0;
     });
     const rowBounds = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
       const footer = this.querySelector<HTMLElement>('.ant-table-pagination');
@@ -257,13 +329,29 @@ describe('WorkflowInstalledView call mode', () => {
       const footerMargins = (parseFloat(footerStyle?.marginTop || '') || 0) + (parseFloat(footerStyle?.marginBottom || '') || 0);
       const elementHeight = this.classList.contains('ant-table-row') ? 60
         : this.classList.contains('memory-list-content') ? height + footerMargins
-        : this.classList.contains('ant-table-body') ? height : 0;
+        : this.classList.contains('ant-table-body') ? bodyHeight() : 0;
       return { height: elementHeight, width: 0, top: 0, bottom: elementHeight, left: 0, right: 0, x: 0, y: 0, toJSON: () => ({}) };
     });
     try {
       workflowApiMocks.listBuiltinWorkflows.mockResolvedValue(Array.from({ length: 30 }, (_, i) => ({ id: `other-${i}`, name: `Row ${i}`, steps: [] })));
+      workflowApiMocks.listWorkflowDrafts.mockResolvedValue({ records: [
+        { id: 'skill-1', name: 'Skill 1', source_type: 'skill', generate_status: 'failed', updated_at: '2026-09-07' },
+        { id: 'skill-2', name: 'Skill 2', source_type: 'skill', generate_status: 'failed', updated_at: '2026-09-07' },
+      ], total: 2 });
       renderView();
       const names = () => [...document.querySelectorAll('.memory-term-link')].map(node => node.textContent);
+      await waitFor(() => expect(names()).toHaveLength(5));
+      for (let cycle = 0; cycle < 2; cycle++) {
+        fireEvent.click(screen.getByRole('tab', { name: '技能转换' }));
+        await waitFor(() => expect(names()).toEqual(['Skill 1', 'Skill 2']));
+        await act(async () => { await new Promise(resolve => requestAnimationFrame(resolve)); });
+        fireEvent.click(screen.getByRole('tab', { name: '全部' }));
+        await waitFor(() => expect(names()).toHaveLength(5));
+      }
+      fireEvent.click(screen.getByTitle('7'));
+      await waitFor(() => expect(names()).toHaveLength(2));
+      await act(async () => { await new Promise(resolve => requestAnimationFrame(resolve)); });
+      fireEvent.click(screen.getByTitle('1'));
       await waitFor(() => expect(names()).toHaveLength(5));
       fireEvent.click(screen.getByTitle('2'));
       expect(names()[0]).toBe('Row 5');

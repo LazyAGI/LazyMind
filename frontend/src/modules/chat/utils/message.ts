@@ -12,6 +12,7 @@ import type {
 } from "@/api/generated/core-client";
 import { RoleTypes } from "@/modules/chat/constants/common";
 import { splitModelOutputContent, splitThinkingContent } from "@/modules/chat/utils/thinking";
+import type { ChatMessage } from "@/modules/chat/components/newChatContainer/types";
 import type { ChatMention } from "@/modules/chat/components/ChatInput/MentionEditor";
 import type { ChatSourceCollection } from "@/modules/chat/utils/sourceAdapter";
 import { mailConfirmationMetadata, mailConfirmationTurnSignature, type MailConfirmationMetadata } from "./mailConfirmationReplay";
@@ -181,11 +182,15 @@ export type ConversationHistoryRecord = Omit<
     sources?: ChatSourceCollection | Array<Record<string, unknown>>;
     second_id?: string;
     second_reasoning_content?: string;
+    thinking_activity?: string;
     second_result?: string;
     thinking_time_s?: number | string;
     second_thinking_time_s?: number | string;
     tool_call_turns?: number | string;
     mentions?: ChatMention[] | null;
+    ask_pending?: ChatMessage["ask_pending"];
+    ask_answered?: ChatMessage["ask_answered"];
+    ask_saved_answers?: ChatMessage["ask_saved_answers"];
     mail_confirmation?: MailConfirmationMetadata;
     execution?: ExternalExecutionProjection;
     external_user_only?: boolean;
@@ -359,8 +364,9 @@ export function buildChatMessageListFromHistory(
       ? stripCitationFromText(rawQuery)
       : rawQuery;
 
+    const automaticTurn = record.synthetic_source === "driver" || record.synthetic_source === "auto_continue";
     list.push({
-      role: RoleTypes.USER,
+      role: automaticTurn ? RoleTypes.SYSTEM : RoleTypes.USER,
       mail_confirmation: mailConfirmationMetadata(record.mail_confirmation),
       history_id: record.id,
       seq: record.seq,
@@ -540,6 +546,7 @@ export function buildChatMessageListFromHistory(
         knowledge_confirmations: confirmations.filter(card => card.steering_segment >= steeringMessages.length),
       } : {}),
       reasoning_content: displayReasoningContent,
+      thinking_activity: steeringMessages.length ? undefined : record.thinking_activity,
       delta: displayAssistantContent,
       exports: record.exports,
       raw_delta: assistantOffset > 0 || record.assistant_remainder !== undefined
@@ -559,6 +566,7 @@ export function buildChatMessageListFromHistory(
       execution: record.execution,
       run_id: record.run_id,
       run_status: isActuallyGenerating ? undefined : record.run_status,
+      prompt_questions: (record as any).prompt_questions,
       run_terminal: isActuallyGenerating ? undefined : record.run_terminal,
       performance_metrics: (record as any).performance_metrics,
       model_route: record.model_route,

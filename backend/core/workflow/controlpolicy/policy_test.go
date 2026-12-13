@@ -24,6 +24,10 @@ func TestAdmissionSeparatesReviewExecutionAndLifecycle(t *testing.T) {
 		{"failed retry review", Facts{Status: "failed", AutomaticRetryAvailable: true, PendingReviews: 1}, "awaiting_user", false},
 		{"failed retry unbound", Facts{Status: "failed", AutomaticRetryAvailable: true, BindingRequired: true}, "binding_required", false},
 		{"stopped retry", Facts{Status: "stopped", AutomaticRetryAvailable: true}, "stopped", false},
+		{"independent assessment", Facts{Status: "active", AssessmentPending: true}, "awaiting_assessment", false},
+		{"final assessment", Facts{Status: "completed", AssessmentPending: true}, "awaiting_assessment", false},
+		{"stopped during assessment", Facts{Status: "stopped", AssessmentPending: true}, "stopped", false},
+		{"review before assessment", Facts{Status: "completed", PendingReviews: 1, AssessmentPending: true}, "awaiting_user", false},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			state, admission := Decide(tt.facts)

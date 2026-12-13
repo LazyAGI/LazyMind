@@ -25,7 +25,10 @@ type environmentMarker struct {
 	Identity string `json:"identity"`
 }
 
-const ComposeBridgeProfile = "compose-bridge"
+const (
+	LocalBridgeProfile   = "local-bridge"
+	ComposeBridgeProfile = "compose-bridge"
+)
 
 var ErrDesktopBridgeUnavailable = errors.New("Desktop Agent service is unavailable; open LazyMind Desktop, then reconnect")
 
@@ -60,16 +63,24 @@ func Home() (string, error) {
 	if err != nil {
 		return "", err
 	}
-	switch os.Getenv("LAZYMIND_RUNTIME_PROFILE") {
+	profile := os.Getenv("LAZYMIND_RUNTIME_PROFILE")
+	switch profile {
 	case ComposeBridgeProfile:
 		return filepath.Join(home, ComposeBridgeProfile), nil
-	case "desktop":
-		if root, err := RootHome(home); err != nil {
+	case "desktop", LocalBridgeProfile:
+		root, err := RootHome(home)
+		if err != nil {
 			return "", err
-		} else if root != home {
-			return home, nil
 		}
-		return EnvironmentHome(home, "desktop")
+		if root == home {
+			home, err = EnvironmentHome(home, "desktop")
+			if err != nil {
+				return "", err
+			}
+		}
+		if profile == LocalBridgeProfile {
+			return localDeveloperHome(home)
+		}
 	}
 	return home, nil
 }
@@ -236,7 +247,11 @@ func WriteBridgeEndpoint(home string, endpoint BridgeEndpoint) error {
 	if err != nil {
 		return err
 	}
-	return localfile.Write(filepath.Join(home, "bridge-endpoint.json"), body, 0600)
+	path := filepath.Join(home, "bridge-endpoint.json")
+	if err := localfile.Write(path, body, 0600); err != nil {
+		return &os.PathError{Op: "publish Bridge endpoint", Path: path, Err: err}
+	}
+	return nil
 }
 
 const desktopBridgeEndpointFile = "desktop-bridge-endpoint.json"
@@ -294,6 +309,40 @@ func DesktopBridgeRecorded(home string) (bool, error) {
 		return false, nil
 	}
 	return err == nil, err
+}
+
+func DesktopBridgeRecordedInRoot(root string) (bool, error) {
+	if owned, err := DesktopBridgeRecorded(root); err != nil || owned {
+		return owned, err
+	}
+	return DesktopBridgeRecorded(filepath.Join(root, "environments", environmentID("desktop")))
+}
+
+// DeveloperBridgeHome keeps Local startup independent of a Desktop receipt,
+// including the offline receipt left after the application is uninstalled.
+func DeveloperBridgeHome() (string, error) {
+	home, err := Home()
+	if err != nil {
+		return "", err
+	}
+	switch os.Getenv("LAZYMIND_RUNTIME_PROFILE") {
+	case LocalBridgeProfile, ComposeBridgeProfile, "bridge":
+		return home, nil
+	default:
+		return localDeveloperHome(home)
+	}
+}
+
+func localDeveloperHome(home string) (string, error) {
+	desktop, err := DesktopBridgeRecorded(home)
+	if err != nil || !desktop {
+		return home, err
+	}
+	root, err := RootHome(home)
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(root, LocalBridgeProfile), nil
 }
 
 func developerBridgeURL(home, fallback string) (string, error) {

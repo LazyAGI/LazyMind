@@ -1,5 +1,7 @@
 import { markdownSelectionRange, markdownRewriteTargets } from '@/modules/chat/components/WorkflowPanel/writerMarkdownSource';
 import { useCallback, useMemo, useRef, useState } from "react";
+import { useTranslation } from "react-i18next";
+import { DocumentActionScope } from "@/modules/chat/components/WorkflowPanel/DocumentActions";
 import { MarkdownArtifactEditor } from "@/modules/chat/components/WorkflowPanel/MarkdownArtifactEditor";
 import { ArtifactRewriteDialog } from "@/modules/chat/components/WorkflowPanel/ArtifactRewriteDialog";
 import type { ArtifactRewriteSelection } from "@/modules/chat/components/WorkflowPanel/ArtifactRewriteDialog";
@@ -43,6 +45,7 @@ export default function EditableBlock({
   sources = [],
   onCiteSelection,
 }: EditableBlockProps) {
+  const { t } = useTranslation();
   const [markdown, setMarkdown] = useState(value);
   const [revision, setRevision] = useState(0);
   const [rewriteSelection, setRewriteSelection] = useState<ArtifactRewriteSelection | null>(null);
@@ -151,29 +154,31 @@ export default function EditableBlock({
 
   return (
     <div className="md-editable-block" data-testid="editable-writing-block">
-      <MarkdownArtifactEditor
-        markdown={markdown}
-        allowMultipleParagraphs
-        onContentChange={(content)=>{currentDraftRef.current=content;}}
-        sourceRevision={revision}
-        presentation="chat"
-        onCiteSelection={onCiteSelection}
-        onOpenSourceReference={openSourceReference}
-        sourceReferences={sourceReferences}
-        onSave={save}
-        onRewriteSelection={rewriteSelection || rewritePreview ? undefined : openRewrite}
-        rewriteDialogOpen={Boolean(rewriteSelection)}
-        rewritePreview={rewritePreview}
-        onRewritePreviewApplied={(nextRevision) => {
-          if (typeof nextRevision === "number") setRevision(nextRevision);
-          setRewritePreview(null);
-          setRewriteSelection(null);
-        }}
-        onRewritePreviewRejected={() => {
-          setRewritePreview(null);
-          setRewriteSelection(null);
-        }}
-      />
+      <DocumentActionScope inline label={t("chat.writerMarkdown.documentRegion")}>
+        <MarkdownArtifactEditor
+          markdown={markdown}
+          allowMultipleParagraphs
+          onContentChange={(content)=>{currentDraftRef.current=content;}}
+          sourceRevision={revision}
+          presentation="chat"
+          onCiteSelection={onCiteSelection}
+          onOpenSourceReference={openSourceReference}
+          sourceReferences={sourceReferences}
+          onSave={save}
+          onRewriteSelection={rewriteSelection || rewritePreview ? undefined : openRewrite}
+          rewriteDialogOpen={Boolean(rewriteSelection)}
+          rewritePreview={rewritePreview}
+          onRewritePreviewApplied={(nextRevision) => {
+            if (typeof nextRevision === "number") setRevision(nextRevision);
+            setRewritePreview(null);
+            setRewriteSelection(null);
+          }}
+          onRewritePreviewRejected={() => {
+            setRewritePreview(null);
+            setRewriteSelection(null);
+          }}
+        />
+      </DocumentActionScope>
       <ArtifactRewriteDialog
         open={Boolean(rewriteSelection)}
         sessionId=""

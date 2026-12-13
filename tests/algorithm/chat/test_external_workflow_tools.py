@@ -229,3 +229,25 @@ def test_template_inspection_returns_real_geometry_and_typography_without_a_mode
         assert slot['effective_typography']['fonts']['latin'] == 'Arial'
         assert any(shape['geometry'] for shape in page['shapes'])
         assert 'layout_checks' in page
+
+
+def test_native_text_catalog_uses_the_shipped_pinned_binding():
+    package = ROOT / 'workflows/ppt-workflow'
+    manifest = (package / 'workflow.yaml').read_bytes()
+    declarations = yaml.safe_load(manifest)['tool_scripts']
+    files = {decl['path']: (package / decl['path']).read_bytes() for decl in declarations}
+    payload = request(files={**files, 'workflow.yaml': manifest}, step_id='generate_ppt')
+    tool = next(t for t in list_external_tools(ExternalToolRequest(**payload))['tools']
+                if t['name'] == 'ppt_build_native_text')
+    schema = tool['input_schema']
+    assert schema['properties']['slides']['maxItems'] == 100
+    assert schema['$defs']['NativeTextSlide']['additionalProperties'] is False
+    invalid = [{'slides': []}, {'slides': [{'title': 'T', 'bullets': [], 'image': 'required'}]},
+               {'slides': [{'title': 'T', 'bullets': [], 'notes': 2}]}]
+    for arguments in invalid:
+        with pytest.raises(ppt.ExternalToolError) as error:
+            call(payload, 'ppt_build_native_text', arguments)
+        assert error.value.code == 'INVALID_ARGUMENT'
+    with pytest.raises(ppt.ExternalToolError) as error:
+        call({**payload, 'step_id': 'analyze_requirements'}, 'ppt_build_native_text', invalid[0])
+    assert error.value.code == 'TOOL_NOT_ALLOWED'

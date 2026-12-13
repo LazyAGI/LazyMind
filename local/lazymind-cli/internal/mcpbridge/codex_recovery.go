@@ -38,7 +38,7 @@ func (b *Bridge) codexRecoveryMiddleware(next mcp.MethodHandler) mcp.MethodHandl
 				defer cancel()
 				return codexhost.EnsurePresentation(bounded, b.home, thread)
 			})
-		case "workflow.start", "workflow.step.begin", "workflow.step.claim", "workflow.step.resume":
+		case "workflow.start", "workflow.draft.start", "workflow.step.begin", "workflow.step.claim", "workflow.step.resume":
 			ctx = codexhost.WithRecoveryIntent(ctx, func() (*codexhost.RecoveryIntent, error) {
 				var args map[string]any
 				if json.Unmarshal(call.Params.Arguments, &args) != nil || args == nil {
@@ -91,11 +91,11 @@ func codexReadPresentation(ctx context.Context, method string, call *mcp.CallToo
 
 func (b *Bridge) codexRecoveryThread(ctx context.Context, call *mcp.CallToolRequest, args map[string]any) (string, error) {
 	fallback := ""
-	if call.Params.Name == "workflow.start" {
+	if call.Params.Name == "workflow.start" || call.Params.Name == "workflow.draft.start" {
 		fallback, _ = args["driver_session_id"].(string)
 	}
 	thread, err := workflowmcp.CodexDriver(call, fallback)
-	if err == nil || call.Params.Name == "workflow.start" || !strings.HasPrefix(err.Error(), "current Codex thread UUID is unavailable") {
+	if err == nil || (call.Params.Name == "workflow.start" || call.Params.Name == "workflow.draft.start") || !strings.HasPrefix(err.Error(), "current Codex thread UUID is unavailable") {
 		return thread, err
 	}
 	session, _ := args["session_id"].(string)
@@ -138,6 +138,8 @@ func newCodexRecoveryIntent(call *mcp.CallToolRequest, thread string, args map[s
 		if value, _ := args["idempotency_key"].(string); strings.TrimSpace(value) == "" {
 			args["idempotency_key"] = key
 		}
+		args["driver_session_id"] = thread
+	case "workflow.draft.start":
 		args["driver_session_id"] = thread
 	case "workflow.step.begin":
 		if value, _ := args["command_id"].(string); strings.TrimSpace(value) == "" {

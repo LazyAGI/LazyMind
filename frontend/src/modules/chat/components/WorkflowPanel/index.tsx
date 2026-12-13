@@ -1,3 +1,5 @@
+import { AcademicSummaryContext } from '@/modules/knowledge/components/PaperTasks/academicSummaryContext';
+import { stripConfirmedParameters, workflowIntentText } from '../../utils/workflowRequestText';
 import WorkflowInputRequestCard from './WorkflowInputRequest';
 import { workflowToolbarTooltipProps } from './workflowToolbarTooltip';
 import { answerAdaptiveQuestion, getAdaptiveVersions } from '@/modules/workflow/workflowAdaptiveApi';
@@ -25,12 +27,16 @@ import { createPortal } from 'react-dom';
 import { useNavigate } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import { useAppVersion } from '@/runtime/useAppVersion';
+import WorkflowIcon from '@/modules/workflow/components/WorkflowIcon';
 import { message as antdMessage, Popconfirm, Popover, Tooltip, Dropdown, Collapse, Alert } from 'antd';
 import {
-  ApartmentOutlined,
   ArrowLeftOutlined,
+  ClockCircleOutlined,
+  CloseCircleFilled,
   MoreOutlined,
   InfoCircleOutlined,
+  DownloadOutlined,
+  LoadingOutlined,
   FullscreenOutlined,
   FullscreenExitOutlined,
   RightOutlined,
@@ -81,7 +87,7 @@ import { findWriterArtifactStream, shouldShowArtifactStream } from './writerArti
 import { matchingWriterSourceMaterial } from './writerSourceMaterials';
 import { PaperAnalysisProgress } from './PaperAnalysisProgress';
 import { resolveCompletedContinueStep, resolveWorkflowContinueAction } from './workflowContinue';
-import { pptStageRetryKind, workflowTabStatus } from './workflowStepStatus';
+import { workflowStageRerun, workflowTabStatus } from './workflowStepStatus';
 import { moveSelectedCompositePages, sameCompositePageOrder } from './compositePageReorder';
 import type { WorkflowPanelActionIntent } from '@/modules/chat/utils/workflowControl';
 import {
@@ -94,23 +100,13 @@ import { useArtifactPreview } from '../ArtifactPreview/context';
 import { useWorkflowViewState } from './useWorkflowViewState';
 import { resolveWorkflowActiveTabIndex, resolveWorkflowRealTabIndex, workflowTabMatchesStep } from './workflowFollowMode';
 import { PaperAnalysisCharts } from './PaperAnalysisCharts';
+import { useWorkflowLogExport } from './useWorkflowLogExport';
 import './WorkflowPanel.scss';
 
 const PageGroupContext = React.createContext<{ tabs: TabDef[]; pages: Record<string, number>; select: (group: string, page: number) => void }>({ tabs: [], pages: {}, select: () => {} });
 
 const EMPTY_TASK_CENTER_TASKS: SubAgentTask[] = [];
 const EMPTY_WORKFLOW_UI: WorkflowUI = {};
-
-/** Parse a JSON intent context string and return the text field, or '' if empty/invalid. */
-function parseIntentText(raw?: string): string {
-  if (!raw || raw === '{}') return '';
-  try {
-    const parsed = typeof raw === 'string' ? JSON.parse(raw) : raw;
-    return (parsed as Record<string, unknown>).text as string ?? '';
-  } catch {
-    return '';
-  }
-}
 
 /** Fallback: read latest selected text from a slot artifact. */
 function parseSelectedSlotText(session: WorkflowSession, slotKey: string, includeUnselected = false): string {
@@ -143,16 +139,15 @@ function IntentPopover({
   const { t } = useTranslation();
   const wrapRef = useRef<HTMLDivElement>(null);
   const globalText =
-    parseIntentText(session.intent_context)
-    || parseSelectedSlotText(session, 'user_intent_summary', true);
+    workflowIntentText(session.intent_context)
+    || stripConfirmedParameters(parseSelectedSlotText(session, 'user_intent_summary', true));
   const stepIntents = (session.steps ?? [])
-    .filter((s) => !!parseIntentText(s.intent_context))
     .map((s, idx) => ({
       idx: idx + 1,
       stepId: s.step_id,
-      text: parseIntentText(s.intent_context),
+      text: workflowIntentText(s.intent_context),
       tabLabel: tabs.find((t) => getTabStepId(t) === s.step_id)?.label ?? s.step_id,
-    }));
+    })).filter(s => s.text.trim() && s.text.trim() !== globalText.trim());
 
   useEffect(() => {
     function handleMouseDown(e: MouseEvent) {
@@ -1803,9 +1798,13 @@ function TabSlotGrid({
       </div>;
     }
   }
-  if (compactEmptyStates && allHidden) return <div className='workflow-panel__empty' role='status'>
-    {t(workflowEmptyStateKey(session, resolveWorkflowTabStepId(tab, session.steps)))}
-  </div>;
+  if (allHidden) {
+    const emptyKey = workflowEmptyStateKey(session, resolveWorkflowTabStepId(tab, session.steps));
+    if (compactEmptyStates || tab.slots.length === 0
+      || emptyKey === 'chat.workflowEmptyNotStarted' || emptyKey === 'chat.workflowEmptyBlocked') {
+      return <div className='workflow-panel__empty' role='status'>{t(emptyKey)}</div>;
+    }
+  }
   const renderSlot = (slotDef: SlotDef) => {
     const artifactKey = slotDef.id;
     const scopedRevisions = getTabSlotRevisions(session, tab, artifactKey);
@@ -1880,6 +1879,7 @@ export function WorkflowPanel({
   const appVersion = useAppVersion();
   const navigate = useNavigate();
   const { session, loading, refresh: refreshConversation } = useWorkflowSession(conversationId, Boolean(onRefresh));
+  const academicSummary = React.useContext(AcademicSummaryContext);
   const versions = useWorkflowVersions(session?.session_id, session?.state_version);
   const adaptiveQuestion = versions.state?.workflowMode !== 'auto'
     ? versions.state?.versions.find(version => version.id === versions.state?.currentVersionId && version.question && !version.answer) : undefined;
@@ -1914,18 +1914,23 @@ export function WorkflowPanel({
     window.addEventListener(DEVELOPER_ACTIVE_EVENT, update);
     return () => window.removeEventListener(DEVELOPER_ACTIVE_EVENT, update);
   }, []);
-  const ui = useMemo(() => workflowUIForAudience(rawUI ?? EMPTY_WORKFLOW_UI, developerMode), [rawUI, developerMode]);
+  const ui = useMemo(() => workflowUIForAudience(rawUI ?? EMPTY_WORKFLOW_UI, developerMode, session?.projection), [rawUI, developerMode, session?.projection]);
   const hiddenSlots = useMemo(() => developerMode ? new Set<string>() : hiddenUserSlots(rawUI ?? {}), [rawUI, developerMode]);
   const { view, update: updateView, key: viewKey } = useWorkflowViewState(session, ui, uiReady);
-  const expanded = view.expanded;
   const collapsed = externalPresentation?.collapsed ?? view.collapsed;
   const setCollapsed = useCallback((value: boolean) => updateView({ collapsed: value }), [updateView]);
   const toggleCollapsed = externalPresentation?.onToggleCollapse ?? (() => setCollapsed(!collapsed));
-  const panelExpanded = embedded ? Boolean(externalPresentation?.expanded) : expanded;
   const activeTabId = view.tabId;
   const tabs = useMemo(() => workflowTabsForAudience(rawUI ?? EMPTY_WORKFLOW_UI,
     { slots: session?.slots, steps: session?.steps, projection: session?.projection, workflow_mode: session?.workflow_mode }, developerMode),
   [rawUI, developerMode, session?.slots, session?.steps, session?.projection, session?.workflow_mode]);
+  const singlePaperStep = session?.workflow_id === 'paper_expansion' && session.workflow_mode === 'auto' && tabs.length === 1;
+  const chatIsPrimary = !embedded && singlePaperStep && session?.projection?.display?.status === 'running' && !previewTarget;
+  useEffect(() => {
+    if (chatIsPrimary && view.expanded) updateView({ expanded: false });
+  }, [chatIsPrimary, view.expanded, updateView]);
+  const expanded = view.expanded && !chatIsPrimary;
+  const panelExpanded = embedded ? Boolean(externalPresentation?.expanded) : expanded;
   const runtimeTabIdx = session ? resolveWorkflowRealTabIndex(session, tabs, activeTabId) : -1;
   const runtimeTabId = tabs[runtimeTabIdx]?.id;
   const visibleActiveTabIdx = view.mode === 'following' && !previewTarget && runtimeTabIdx !== -1
@@ -2035,6 +2040,7 @@ export function WorkflowPanel({
     }
   }, [session, dismissing, anySlotEditing, refresh, t, onDismissed, bumpDismissedRefresh, conversationId]);
   const [intentOpen, setIntentOpen] = useState(false);
+  const logExport = useWorkflowLogExport(session.session_id);
 
   const handleSlotEditingChange = useCallback((key: string, editing: boolean) => {
     if (editing) {
@@ -2197,6 +2203,10 @@ export function WorkflowPanel({
   if (!session) return null;
 
   const hasTabs = tabs.length > 0;
+  const completedExpansion = session.workflow_id === 'paper_expansion' && session.status === 'completed'
+    && academicSummary?.kind === 'expansion' && academicSummary.status === 'completed';
+  const showCompactResult = singlePaperStep && completedExpansion
+    && !embedded && !expanded && !previewTarget;
   const showActions =
     session.status === 'waiting' ||
     session.status === 'active' ||
@@ -2221,7 +2231,6 @@ export function WorkflowPanel({
   // Core's continuation after delivery of a completed execution notification.
   const sessionBusy = displayStatus === 'active' || displayStatus === 'loading';
   const approvalStepId = display?.status === 'waiting' ? display.approval_step_id : undefined;
-  const displayStatusKey = workflowDisplayLabel(display?.status, display?.reason);
   // A native Chat submission can outlive this panel (it moves to the new reply).
   // Keep controls locked until that turn ends, even before workflow events arrive.
   // Dirty editors do not disable retry — click flushes saves first, then proceeds.
@@ -2233,17 +2242,36 @@ export function WorkflowPanel({
     tabs[visibleActiveTabIdx],
   );
   const continueAction = resolveWorkflowContinueAction(session, displayStatus, tabs[visibleActiveTabIdx], controlAdapter?.continuationStep?.());
+  const displayStatusKey = continueAction?.kind === 'continue'
+    ? 'chat.workflowStatusNextStep' : workflowDisplayLabel(display?.status, display?.reason);
   const answerContinuation = versions.state?.answerContinuation;
   const showContinue = Boolean(continueAction || answerContinuation);
-  const isPpt = session.workflow_id === 'ppt-workflow';
   const selectedStage = tabs[visibleActiveTabIdx];
-  const selectedStepId = selectedStage?.step_id ?? selectedStage?.id;
-  const showPptRerun = isPpt && Boolean(onSendMessage || controlAdapter) && selectedStepId
-    && !stopping && (displayStatus === 'stopped' || displayStatus === 'completed' || displayStatus === 'failed');
-  const selectedRetryKind = selectedStepId && pptStageRetryKind(session, selectedStepId);
-  const showStepRollback = !isPpt &&
-    (session.status === 'completed' || session.status === 'failed')
-    && Boolean(session.steps && session.steps.length > 0);
+  // Workflows without result tabs still expose the current step in the auto-grid.
+  const hiddenSteps = ui.task_presentation?.hidden_steps;
+  const fallbackStepId = uiReady && !rawUI?.tabs?.length && session.current_step_id;
+  const rerunStage = selectedStage ?? (fallbackStepId && !hiddenSteps?.includes(fallbackStepId)
+    ? { id: fallbackStepId } : undefined);
+  const canSubmit = Boolean(onSendMessage || controlAdapter);
+  const canRerunStages = uiReady && canSubmit && !stopping
+    && (displayStatus === 'stopped' || displayStatus === 'completed' || displayStatus === 'failed');
+  const stageRerun = rerunStage && workflowStageRerun(session, rerunStage, hiddenSteps);
+
+  const showStageRerun = canRerunStages && rerunStage;
+  const otherRerunSteps = new Set<string>();
+  if (canRerunStages) {
+    for (const step of session.steps ?? []) {
+      if (step.validity !== 'stale' && workflowStageRerun(session, { id: step.step_id }, hiddenSteps)) {
+        otherRerunSteps.add(step.step_id);
+      }
+    }
+    // The selected tab (or current auto-grid step) already has its own action.
+    for (const tab of tabs) {
+      const target = workflowStageRerun(session, tab, hiddenSteps);
+      if (target) otherRerunSteps.delete(target.stepId);
+    }
+    if (stageRerun) otherRerunSteps.delete(stageRerun.stepId);
+  }
 
   // A failed step cannot be checkpoint-resumed — the SubAgent exited uncleanly and there is
   // no valid checkpoint to restore. Only "重试" (full restart) is meaningful in this case.
@@ -2257,11 +2285,6 @@ export function WorkflowPanel({
         ?.filter((s) => s.step_id === session.current_step_id && s.validity !== 'stale')
         ?.sort((a, b) => b.attempt - a.attempt)[0]?.status
       : undefined);
-  const effectivePast = new Set(session.projection?.past ?? []);
-  const rollbackSteps = showStepRollback ? session.steps!.filter((step, index, all) => effectivePast.has(step.step_id)
-    && !ui.task_presentation?.hidden_steps?.includes(step.step_id)
-    && step.validity !== 'stale'
-    && all.findIndex((candidate) => candidate.step_id === step.step_id && candidate.validity !== 'stale') === index) : [];
   const stepLabel = (stepId: string) => {
     const label = ui.stepLabels?.[stepId]?.trim();
     if (label && label !== stepId) return label;
@@ -2274,8 +2297,8 @@ export function WorkflowPanel({
     : stepLabel(display?.input_step_id || approvalStepId || session.current_step_id || "");
   const continueDisabled = (answerContinuation || continueAction?.kind === 'advance' ? chatBusy || actionPending : buttonsDisabled) || currentStepStatus === 'failed';
 
-  const showSessionRetry = (displayStatus === 'failed' && !(isPpt && (controlAdapter || onSendMessage)
-    && tabs.some(tab => pptStageRetryKind(session, tab.step_id ?? tab.id) === 'retry')))
+  const showSessionRetry = (displayStatus === 'failed' && !(canSubmit
+    && (stageRerun?.kind === 'retry' || tabs.some(tab => workflowStageRerun(session, tab, hiddenSteps)?.kind === 'retry'))))
     || (displayStatus === 'stopped' && Object.values(session.projection?.nodes ?? {})
       .some(node => node.validity !== 'stale' && node.execution === 'failed'));
 
@@ -2324,6 +2347,7 @@ export function WorkflowPanel({
     const sessionId = session.session_id;
     const message = completedContinueStepId
       ? `${t('chat.workflowRollbackPrefix')}${stepLabel(completedContinueStepId)}`
+      : continueAction?.kind === 'regenerate' ? t('chat.workflowRegenerate')
       : t('chat.workflowContinue');
     void runFooterAction(async () => {
       if (!await refreshBeforeAction()) return;
@@ -2344,7 +2368,7 @@ export function WorkflowPanel({
           ? { session_id: sessionId, kind: 'rewind', step_id: completedContinueStepId, expected_state_version: latest?.state_version ?? 0 }
           : display?.status === 'paused'
             ? { session_id: sessionId, kind: 'resume', expected_state_version: latest?.state_version ?? 0 }
-            : continueAction?.kind === 'regenerate'
+            : continueAction?.kind === 'regenerate' || continueAction?.kind === 'continue'
               ? { session_id: sessionId, kind: 'continue', expected_state_version: latest?.state_version ?? 0 } : undefined);
       } catch (error) { antdMessage.error(getLocalizedErrorMessage(error)); }
     }, undefined, true, continueAction?.kind === 'advance');
@@ -2437,21 +2461,27 @@ export function WorkflowPanel({
     });
   }
 
-  function handleStageRetry(stepId: string, kind: 'rewind' | 'retry' = 'rewind') {
+  function handleStageRetry(stage: Parameters<typeof workflowStageRerun>[1], historical = false) {
     if (!session) return;
+    const action = workflowStageRerun(session, stage, hiddenSteps);
+    if (!action) return;
+    const { stepId, kind } = action;
     const sessionId = session.session_id;
     void runFooterAction(async () => {
       try {
         if (!await refreshBeforeAction()) return;
         const latest = useWorkflowStore.getState().sessionByConversation[conversationId];
-        if (!latest || latest.session_id !== sessionId || (isPpt && pptStageRetryKind(latest, stepId) !== kind)) return;
+        if (!latest || latest.session_id !== sessionId) return;
+        if (historical && !latest.steps?.some(step => step.step_id === stepId && step.validity !== 'stale')) return;
+        if (!historical && !selectedStage && latest.current_step_id !== stepId) return;
+        const target = workflowStageRerun(latest, stage, hiddenSteps);
+        if (target?.kind !== kind || target.stepId !== stepId) return;
         if (controlAdapter) {
           await controlAdapter.execute({ kind, stepId });
           return;
         }
-        const message = isPpt ? t('chat.workflowRerunFromStage', { stage: stepLabel(stepId) })
-          : `${t('chat.workflowRollbackPrefix')}${stepLabel(stepId)}`;
-        if (isPpt && (latest.controller_host === 'external-agent' || latest.projection?.display?.status === 'paused')) {
+        const message = t('chat.workflowRerunFromStage', { stage: stepLabel(stepId) });
+        if (latest.controller_host === 'external-agent' || latest.projection?.display?.status === 'paused') {
           await onSendMessage?.(message);
           return;
         }
@@ -2464,7 +2494,7 @@ export function WorkflowPanel({
 
   const continueLabel = approvalStepId
     ? t('chat.workflowContinueExecution')
-    : continueAction?.kind === 'advance'
+    : continueAction?.kind === 'advance' || continueAction?.kind === 'continue'
       ? t('chat.workflowContinue')
     : continueAction?.kind === 'regenerate'
       ? t('chat.workflowRegenerate')
@@ -2497,7 +2527,7 @@ export function WorkflowPanel({
       <div className='workflow-panel__header'>
         <div className='workflow-panel__header-main'>
         <div className='workflow-panel__header-left'>
-          <ApartmentOutlined className='workflow-panel__logo' aria-hidden />
+          <span className='workflow-panel__logo'><WorkflowIcon name='workflow' size={18} /></span>
           <div className='workflow-panel__heading'>
             <span className='workflow-panel__title'>{ui.name || session.workflow_id}</span>
             {(currentWorkflowVersion || appVersion) && (
@@ -2549,6 +2579,9 @@ export function WorkflowPanel({
             <div className='workflow-panel__intent-btn-wrap'>
               <Dropdown trigger={['click']} menu={{
                 items: [
+                  { key: 'logs', label: t('chat.workflowLogsExport'),
+                    icon: logExport.busy ? <LoadingOutlined /> : <DownloadOutlined />,
+                    disabled: logExport.busy, onClick: () => void logExport.exportLogs() },
                   { key: 'intent', label: t('chat.workflowIntentBtn'), icon: <InfoCircleOutlined />, onClick: () => setIntentOpen(true) },
                 ],
               }}>
@@ -2561,7 +2594,7 @@ export function WorkflowPanel({
               </Dropdown>
             </div>
           </Popover>
-          {(!embedded || externalPresentation?.onToggleExpand) && <button
+          {!chatIsPrimary && (!embedded || externalPresentation?.onToggleExpand) && <button
             type='button'
             className='workflow-panel__expand-btn'
             onClick={() => externalPresentation?.onToggleExpand ? externalPresentation.onToggleExpand() : setExpandedMode(!expanded)}
@@ -2655,7 +2688,7 @@ export function WorkflowPanel({
       )}
 
       {/* Compact step navigation; long workflows scroll horizontally. */}
-      {!collapsed && hasTabs && (
+      {!collapsed && hasTabs && !singlePaperStep && (
         <div className='workflow-panel__tabs' role='tablist'
           aria-label={t(ui.task_presentation?.grouped ? 'chat.workflowOutputs' : 'chat.workflowStages')}
           ref={setTabsScrollRef}
@@ -2700,17 +2733,20 @@ export function WorkflowPanel({
                   )}
                   <span className='workflow-panel__tab-text'>
                     <span className='workflow-panel__tab-label'>{tab.label}</span>
-                    {isCurrentUnselectedTab && (
-                      <span className='workflow-panel__tab-current' role='img'
-                        aria-label={t('chat.workflowCurrentStep')} title={t('chat.workflowCurrentStep')} />
-                    )}
                   </span>
+                  {isCurrentUnselectedTab && (
+                    <span className='workflow-panel__tab-current' role='img'
+                      aria-label={t('chat.workflowCurrentStep')} title={t('chat.workflowCurrentStep')} />
+                  )}
                   {!['pending', 'succeeded', 'skipped'].includes(stepStatus) && !isCurrentUnselectedTab && (
                     <span
                       className={`workflow-panel__step-status workflow-panel__step-status--${stepStatus}`}
-                      aria-label={stepStatusLabel}
+                      role='img' aria-label={stepStatusLabel}
                       title={stepStatusLabel}
-                    />
+                    >
+                      {stepStatus === 'waiting_input' && <ClockCircleOutlined aria-hidden />}
+                      {stepStatus === 'failed' && <CloseCircleFilled aria-hidden />}
+                    </span>
                   )}
                 </button>
               </React.Fragment>
@@ -2775,14 +2811,19 @@ export function WorkflowPanel({
           liveRefresh conversationId={conversationId} />
       </section>}
 
+      {!collapsed && completedExpansion && (
+        <div className='paper-workflow-summary'>
+          <strong>{t('paperTasks.paperCount', { count: academicSummary.paper_count ?? 0 })}</strong>
+          <span>{t('paperTasks.availableCount', { count: academicSummary.ready_count ?? 0 })}</span>
+        </div>
+      )}
       {/* Body */}
-      {!collapsed && (
+      {!collapsed && !chatIsPrimary && !showCompactResult && (
         <div className={`workflow-panel__body${previewTarget ? ' workflow-panel__body--artifact-preview' : ''}`} key={session.session_id} style={graphVisible ? { display: 'none' } : undefined}
           onFocusCapture={event => {
             const target = event.target as HTMLElement;
             if (target.closest('[contenteditable="true"], textarea:not([readonly]), input[type="text"]:not([readonly])')) enterBrowse();
           }}>
-          <div>
           <PageGroupContext.Provider value={{ tabs: ui.tabs ?? [], pages: groupPages, select: selectGroupPage }}>
           {previewTarget && <div className="workflow-panel__artifact-preview" ref={previewFocusRef} tabIndex={-1}
             onKeyDown={event => { if (event.key === 'Escape') { event.preventDefault(); artifactPreview?.close(); } }}>
@@ -2802,7 +2843,8 @@ export function WorkflowPanel({
                 role='tabpanel'
                 className={isPaperAnalysis ? 'workflow-panel__f4-tab' : undefined}
                 tabIndex={isPaperAnalysis ? 0 : undefined}
-                aria-labelledby={`workflow-tab-${session.session_id}-${tab.id}`}
+                aria-label={singlePaperStep ? tab.label : undefined}
+                aria-labelledby={singlePaperStep ? undefined : `workflow-tab-${session.session_id}-${tab.id}`}
                 hidden={Boolean(previewTarget) || idx !== visibleActiveTabIdx}
               >
                 <WorkflowPanelTabActiveContext.Provider value={idx === visibleActiveTabIdx}>
@@ -2836,13 +2878,12 @@ export function WorkflowPanel({
             />
           )}
           </PageGroupContext.Provider>
-          </div>
         </div>
       )}
 
       {/* Footer */}
       {!collapsed && showActions && (documentFooter.actionItems.length > 0 || documentFooter.statusMessages.length > 0
-        || showPptRerun || rollbackSteps.length > 0 || sessionBusy || (showContinue && !approvalStepId) || showSessionRetry || displayStatus === 'stopped') && (
+        || showStageRerun || otherRerunSteps.size > 0 || sessionBusy || (showContinue && !approvalStepId) || showSessionRetry || displayStatus === 'stopped') && (
         <div className='workflow-panel__footer' role='group' aria-label={t('chat.workflowSessionControls')}>
           {!previewTarget && (documentFooter.actionItems.length > 0 || documentFooter.statusMessages.length > 0) ? (
             <DocumentActions documentFooter={documentFooter} actionPending={actionPending} runFooterAction={runFooterAction} />
@@ -2887,11 +2928,20 @@ export function WorkflowPanel({
               {actionPending ? t('chat.workflowSavingBeforeAction') : t('chat.workflowRetry')}
             </button>
           )}
-          {showPptRerun && (
+          {otherRerunSteps.size > 0 && (
+            <Dropdown trigger={['click']} disabled={buttonsDisabled} menu={{
+              items: Array.from(otherRerunSteps, id => ({ key: id, label: stepLabel(id) })),
+              onClick: ({ key }) => handleStageRetry({ id: key }, true),
+            }}>
+              <button type='button' className='workflow-panel__action-btn workflow-panel__action-btn--secondary'
+                disabled={buttonsDisabled} aria-haspopup='menu'>{t('chat.workflowChooseRerunStage')}</button>
+            </Dropdown>
+          )}
+          {showStageRerun && (
             <button type='button' className='workflow-panel__action-btn workflow-panel__action-btn--secondary'
-              disabled={buttonsDisabled || !selectedRetryKind}
-              title={t('chat.workflowRerunFromStage', { stage: selectedStage.label })}
-              onClick={() => selectedRetryKind && handleStageRetry(selectedStepId, selectedRetryKind)}>
+              disabled={buttonsDisabled || !stageRerun}
+              title={t('chat.workflowRerunFromStage', { stage: stageRerun ? stepLabel(stageRerun.stepId) : selectedStage?.label ?? stepLabel(rerunStage.id) })}
+              onClick={() => handleStageRetry(rerunStage)}>
               {t('chat.workflowRerun')}
             </button>
           )}
@@ -2918,24 +2968,6 @@ export function WorkflowPanel({
             >
               {actionPending ? t('chat.workflowSavingBeforeAction') : continueLabel}
             </button>
-          )}
-          {rollbackSteps.length > 0 && (
-            <div className='workflow-panel__rollback' role='group' aria-label={t('chat.workflowRollbackLabel')}>
-              <span className='workflow-panel__rollback-label'>{t('chat.workflowRollbackLabel')}</span>
-              <div className='workflow-panel__rollback-steps'>
-                {rollbackSteps.map(step => (
-                  <button key={step.step_id} type='button'
-                    className='workflow-panel__action-btn workflow-panel__action-btn--secondary'
-                    disabled={buttonsDisabled}
-                    onClick={() => handleStageRetry(step.step_id)}
-                    title={actionPending ? t('chat.workflowSavingBeforeAction')
-                      : buttonsDisabled ? t('chat.workflowBtnDisabledHint')
-                        : `${t('chat.workflowRollbackPrefix')}${stepLabel(step.step_id)}`}>
-                    {stepLabel(step.step_id)}
-                  </button>
-                ))}
-              </div>
-            </div>
           )}
         </div>
       )}

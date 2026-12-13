@@ -3,7 +3,9 @@ package chat
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"lazymind/core/common/orm"
@@ -286,4 +288,70 @@ func TestNativeControllerRecoveryBeforeHeartbeatRegistration(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestNativeControllerHeartbeatRecoversWithinConfirmedLease(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		calls := 0
+		result := make(chan error, 1)
+		go func() {
+			result <- maintainNativeControllerLease(ctx, "run", time.Now().Add(nativeControllerLeaseTTL), func(updateCtx context.Context) error {
+				calls++
+				if calls == 1 {
+					<-updateCtx.Done()
+					return updateCtx.Err()
+				}
+				return nil
+			})
+		}()
+		time.Sleep(20 * time.Second)
+		synctest.Wait()
+		select {
+		case err := <-result:
+			t.Fatalf("temporary timeout ended a valid lease: %v", err)
+		default:
+		}
+		// Successful heartbeats must carry execution past the original deadline.
+		time.Sleep(2 * nativeControllerLeaseTTL)
+		synctest.Wait()
+		if calls < 3 {
+			t.Fatalf("heartbeat did not recover: calls=%d", calls)
+		}
+		cancel()
+		if err := <-result; !errors.Is(err, context.Canceled) {
+			t.Fatalf("live controller terminated before cancellation: %v", err)
+		}
+	})
+}
+
+func TestNativeControllerHeartbeatTimeoutCannotExtendLease(t *testing.T) {
+	for _, remaining := range []time.Duration{nativeControllerLeaseTTL, 18 * time.Second} {
+		t.Run(remaining.String(), func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				started := time.Now()
+				calls := 0
+				err := maintainNativeControllerLease(t.Context(), "run", started.Add(remaining), func(ctx context.Context) error {
+					calls++
+					<-ctx.Done()
+					return ctx.Err()
+				})
+				if err == nil || calls == 0 || time.Since(started) != remaining {
+					t.Fatalf("lease deadline not enforced: elapsed=%v calls=%d err=%v", time.Since(started), calls, err)
+				}
+			})
+		})
+	}
+}
+
+func TestNativeControllerHeartbeatRejectsLostOwnershipImmediately(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		started := time.Now()
+		lost := errors.New("native controller no longer owns this run")
+		err := maintainNativeControllerLease(t.Context(), "run", started.Add(nativeControllerLeaseTTL), func(context.Context) error { return lost })
+		if !errors.Is(err, lost) || time.Since(started) != 15*time.Second {
+			t.Fatalf("ownership rejection was retried: elapsed=%v err=%v", time.Since(started), err)
+		}
+	})
 }

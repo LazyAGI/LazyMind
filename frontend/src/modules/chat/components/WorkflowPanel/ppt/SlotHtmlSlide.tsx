@@ -527,7 +527,7 @@ export function SlotHtmlSlide({
   const page = slot.sort_order ?? ((slot.list_index ?? 0) + 1);
   const listIndex = slot.list_index ?? -1;
   const actionSlotId = slotId || slot.slot_id || slot.slot;
-  const slideIdentity = `${sessionId}:${actionSlotId}:${listIndex}`;
+  const slideIdentity = `${sessionId}:${actionSlotId}:${listIndex}:${slot.producer_attempt_id ?? slot.attempt ?? ""}`;
   const artifactSnapshot = JSON.stringify(slot.artifact_value ?? null);
   const appliedBaseline = useRef<{ identity: string; revision: number; draftVersion: number } | null>(null);
   const loadGeneration = useRef(0);
@@ -604,7 +604,8 @@ export function SlotHtmlSlide({
       slot.revision < saved.revision
       || (slot.revision === saved.revision && (slot.draft_version ?? 0) < saved.draftVersion)
     )) return;
-    if (saved?.identity !== slideIdentity) appliedBaseline.current = null;
+    // Once the server acknowledges our edit, a later selection may legitimately move back.
+    appliedBaseline.current = null;
     setLocalRevision(slot.revision);
     setLocalDraftVersion(slot.draft_version);
     const generation = ++loadGeneration.current;

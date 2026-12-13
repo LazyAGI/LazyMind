@@ -80,7 +80,7 @@ export function PreviewContent({ target, close, onVersions, inline = false }: { 
   if (kind === 'unsupported') content = <div className="artifact-preview__state" role="status"><p>{t('chat.preview.unsupported')}</p><span>{target.filename}</span></div>;
   else if (error) content = failure;
   else if (data === undefined) content = <div className="artifact-preview__state" role="status"><Spin /><p>{t('common.loading')}</p></div>;
-  else if (kind === 'html' || kind === 'svg') content = <HtmlBlock code={new TextDecoder().decode(data)} format={kind} filename={previewFilename(target)} allowDownload={target.canDownload !== false} />;
+  else if (kind === 'html' || kind === 'svg') content = <HtmlBlock code={inlineContent ?? new TextDecoder().decode(data)} format={kind} filename={previewFilename(target)} allowDownload={target.canDownload !== false} />;
   else if (kind === 'json' || kind === 'text') {
     let text = new TextDecoder().decode(data);
     if (kind === 'json') { try { text = JSON.stringify(JSON.parse(text), null, 2); } catch { /* Keep malformed JSON readable. */ } }

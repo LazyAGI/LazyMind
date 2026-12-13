@@ -265,7 +265,7 @@ func (s *ResourceService) submitReparseReceipt(ctx context.Context, op ResourceO
 		item.ProcessingStatus = "submitted"
 		if e != nil || submitted.Status != "STARTED" {
 			msg := submitted.Message
-			if e != nil {
+			if msg == "" && e != nil {
 				msg = e.Error()
 			}
 			if msg == "" {

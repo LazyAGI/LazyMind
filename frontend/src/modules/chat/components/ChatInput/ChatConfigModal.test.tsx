@@ -6,11 +6,11 @@ describe('buildExecutorCatalog', () => {
   it('always keeps LazyMind selectable when the external catalog is unavailable', () => {
     const catalog = buildExecutorCatalog([], 'codex', 'host unavailable');
 
-    expect(catalog).toHaveLength(7);
+    expect(catalog).toHaveLength(5);
     expect(catalog).toEqual(expect.arrayContaining([
       expect.objectContaining({ id: 'lazymind', available: true }),
       expect.objectContaining({ id: 'codex', available: false }),
-      expect.objectContaining({ id: 'raccoon', available: false }),
+      expect.objectContaining({ id: 'deepseek-harness', available: false }),
     ]));
   });
 

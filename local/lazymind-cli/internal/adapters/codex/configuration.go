@@ -4,10 +4,13 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
+	"strings"
 
 	"lazymind/agentconnector/internal/agentintegration"
 	"lazymind/agentconnector/internal/codexplugin"
 	"lazymind/agentconnector/internal/connectorconfig"
+	"lazymind/agentconnector/internal/connectorlauncher"
 )
 
 func (a *Adapter) inspectConfiguration(status *agentintegration.Status) []agentintegration.Inspection {
@@ -15,11 +18,13 @@ func (a *Adapter) inspectConfiguration(status *agentintegration.Status) []agenti
 	item := agentintegration.Inspection{Path: filepath.Join(profile, "config.toml")}
 	config, exists, readErr := a.getConfig()
 	unreadable := err != nil || readErr != nil
-	mismatch := false
+	owned, mismatch, occupied := false, false, false
 	if exists {
 		item.Command = config.Transport.Command
 		item.Reference = config.Transport.Env[connectorconfig.EnvironmentKey]
-		mismatch = !a.isOwned(config)
+		owned = a.isOwned(config)
+		mismatch = !owned
+		occupied = !a.recognizesLegacy(config, profile)
 	}
 	record, recordErr := codexplugin.Read()
 	if recordErr == nil {
@@ -28,7 +33,8 @@ func (a *Adapter) inspectConfiguration(status *agentintegration.Status) []agenti
 			unreadable = true
 		}
 		if installed {
-			if !nativeEnabled && status.State != agentintegration.Failed && status.State != agentintegration.ActionRequired {
+			ownsPlugin := a.ownsPlugin(record, profile)
+			if ownsPlugin && !nativeEnabled && status.State != agentintegration.Failed && status.State != agentintegration.ActionRequired {
 				status.State = agentintegration.Enabled
 				status.Connection = &agentintegration.ConnectionStatus{MCPConfigured: true, MCPTrusted: true}
 				a.inspectHostConnection(status)
@@ -38,14 +44,15 @@ func (a *Adapter) inspectConfiguration(status *agentintegration.Status) []agenti
 			exists = true
 			item.Command = record.Self
 			item.Reference = connectorconfig.Path(record.Home, "codex", record.Profile)
-			mismatch = mismatch || record.Home != a.home || record.Profile != profile || !a.ownedCommand(record.Self)
+			owned = owned || ownsPlugin
+			mismatch = mismatch || !ownsPlugin
 		}
 	} else if !errors.Is(recordErr, os.ErrNotExist) {
 		unreadable = true
 	}
-	status.Enabled = &exists
-	status.CanDisconnect = exists
-	status.CanConnect = !unreadable && !agentintegration.MissingRequirement(status.Requirements)
+	status.Enabled = &owned
+	status.CanDisconnect = owned
+	status.CanConnect = !unreadable && !occupied && !agentintegration.MissingRequirement(status.Requirements)
 	if unreadable {
 		if !exists {
 			status.Enabled = nil
@@ -54,11 +61,43 @@ func (a *Adapter) inspectConfiguration(status *agentintegration.Status) []agenti
 		status.State = agentintegration.Failed
 		status.Issue = &agentintegration.Issue{Code: "configuration_unreadable"}
 		status.Message = "Unable to read integration configuration."
-	} else if mismatch && (status.State != agentintegration.Failed || status.RetryAction == "") {
+	} else if mismatch && status.State != agentintegration.ActionRequired &&
+		(status.State != agentintegration.Failed || status.RetryAction == "") {
 		item.Reason = "installation_mismatch"
 		status.State = agentintegration.Conflict
 		status.Issue = &agentintegration.Issue{Code: "environment_mismatch"}
 		status.Message = "Existing configuration points to another LazyMind environment."
 	}
 	return []agentintegration.Inspection{item}
+}
+
+func (a *Adapter) ownsPlugin(record codexplugin.Installation, profile string) bool {
+	return record.Home == a.home && record.Profile == profile && a.ownedCommand(record.Self)
+}
+
+func (a *Adapter) recognizesLegacy(config mcpConfig, profile string) bool {
+	if a.isOwned(config) {
+		return true
+	}
+	if !filepath.IsAbs(config.Transport.Command) || !slices.Equal(config.Transport.Args, []string{"mcp", "proxy"}) {
+		return false
+	}
+	env := config.Transport.Env
+	if reference := env[connectorconfig.EnvironmentKey]; reference != "" {
+		home := filepath.Dir(filepath.Dir(reference))
+		if !filepath.IsAbs(reference) || reference != connectorconfig.Path(home, "codex", profile) ||
+			(filepath.Clean(config.Transport.Command) != connectorlauncher.Path(home) && !a.ownedCommand(config.Transport.Command)) {
+			return false
+		}
+		record, err := connectorconfig.Load(reference)
+		return err == nil && record.Home == home && record.Provider == "codex" && record.Profile == profile
+	}
+	home, host := env["LAZYMIND_HOME"], env["LAZYMIND_AGENT_HOST_ID"]
+	if !filepath.IsAbs(home) || host == "" || env["LAZYMIND_AGENT_PROVIDER"] != "codex" ||
+		(env["CODEX_HOME"] != "" && filepath.Clean(env["CODEX_HOME"]) != profile) ||
+		(filepath.Clean(config.Transport.Command) != connectorlauncher.Path(home) && !a.ownedCommand(config.Transport.Command)) {
+		return false
+	}
+	savedHost, err := os.ReadFile(filepath.Join(home, "connector-host-id"))
+	return err == nil && strings.TrimSpace(string(savedHost)) == host
 }

@@ -1,0 +1,213 @@
+name: Publish desktop update policy
+
+on:
+  workflow_call:
+    inputs:
+      update_track:
+        description: "Publication scope determined by the installer ref"
+        type: string
+        required: true
+      platform:
+        description: "Installer to publish (macos or windows)"
+        required: true
+        type: string
+      unsigned_update_test:
+        required: false
+        type: boolean
+        default: false
+    secrets:
+      WINDOWS_BRANCH_UPDATE_POLICY_PRIVATE_KEY:
+        required: false
+      WINDOWS_POLICY_UPDATE_PRIVATE_KEY:
+        required: false
+      WINDOWS_TEST_UPDATE_POLICY_PRIVATE_KEY:
+        required: false
+      LAZYMIND_UPDATE_POLICY_PRIVATE_KEY:
+        required: false
+      MODELSCOPE_UPDATE_TOKEN:
+        required: false
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: desktop-update-publication
+  cancel-in-progress: false
+  queue: max
+
+jobs:
+  publish:
+    if: >-
+      ${{ (inputs.update_track == 'branch' && github.event_name == 'workflow_dispatch' && github.ref_type == 'branch') ||
+          (inputs.update_track == 'tag' && github.event_name == 'workflow_dispatch' && github.ref_type == 'tag' && github.ref_protected) }}
+    environment: >-
+      ${{ inputs.update_track == 'branch' && !vars[inputs.platform == 'windows' && 'LAZYMIND_WINDOWS_BRANCH_UPDATE_CONFIG_JSON' || 'LAZYMIND_MAC_BRANCH_UPDATE_CONFIG_JSON'] && vars[inputs.platform == 'windows' && 'LAZYMIND_WINDOWS_TEST_UPDATE_CONFIG_JSON' || 'LAZYMIND_MAC_UNSIGNED_UPDATE_TEST_CONFIG_JSON'] && 'desktop_updates_test' ||
+          inputs.update_track == 'branch' && 'desktop_updates_branch' || 'desktop_updates' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Resolve existing branch publishing identity
+        id: existing_branch
+        if: inputs.update_track == 'branch' && !vars[inputs.platform == 'windows' && 'LAZYMIND_WINDOWS_BRANCH_UPDATE_CONFIG_JSON' || 'LAZYMIND_MAC_BRANCH_UPDATE_CONFIG_JSON'] && vars[inputs.platform == 'windows' && 'LAZYMIND_WINDOWS_TEST_UPDATE_CONFIG_JSON' || 'LAZYMIND_MAC_UNSIGNED_UPDATE_TEST_CONFIG_JSON']
+        shell: bash
+        env:
+          PLATFORM: ${{ inputs.platform }}
+          BRANCH_TEMPLATE: ${{ vars[inputs.platform == 'windows' && 'LAZYMIND_WINDOWS_TEST_UPDATE_CONFIG_JSON' || 'LAZYMIND_MAC_UNSIGNED_UPDATE_TEST_CONFIG_JSON'] }}
+          UPDATE_REPO: ${{ vars.LAZYMIND_UPDATE_MODELSCOPE_REPO }}
+          BRANCH_KEY_ID: ${{ vars[inputs.platform == 'windows' && 'LAZYMIND_WINDOWS_TEST_UPDATE_POLICY_KEY_ID' || 'LAZYMIND_UPDATE_POLICY_KEY_ID'] }}
+          IS_TAG: 'false'
+        run: |
+          set -euo pipefail
+          config="$(node desktop/scripts/select-installer-update-config.mjs)"
+          jq -e --arg id "${BRANCH_KEY_ID}" '.publicKeys | has($id)' <<< "${config}" >/dev/null
+          echo "config=${config}" >> "${GITHUB_OUTPUT}"
+      - uses: actions/setup-go@v6
+        with:
+          go-version: "1.26.5"
+          cache-dependency-path: local/local-runtime-manager/go.sum
+      - uses: astral-sh/setup-uv@v6
+      - uses: actions/download-artifact@v8
+        with:
+          name: desktop-update-${{ inputs.platform }}-${{ github.run_id }}${{ inputs.platform == 'macos' && format('-{0}', github.run_attempt) || '' }}
+          path: publication/current-${{ inputs.platform }}
+          digest-mismatch: error
+      - name: Download paired Windows components from the same build
+        if: (inputs.platform == 'windows' && inputs.update_track == 'branch' && !vars.LAZYMIND_WINDOWS_BRANCH_UPDATE_CONFIG_JSON && vars.LAZYMIND_WINDOWS_TEST_UPDATE_CONFIG_JSON)
+        uses: actions/download-artifact@v8
+        with:
+          name: windows-rag-publication
+          path: publication/components
+          digest-mismatch: error
+      - name: Download verified publication metadata
+        uses: actions/download-artifact@v8
+        with:
+          name: desktop-format-evidence-${{ inputs.platform }}-${{ github.run_id }}${{ inputs.platform == 'macos' && format('-{0}', github.run_attempt) || '' }}
+          path: verification
+          digest-mismatch: error
+      - name: Attach verified file deltas before signing the release
+        shell: bash
+        env:
+          PLATFORM: ${{ inputs.platform }}
+        run: python3 desktop/scripts/desktop_delta_feed.py --platform "${PLATFORM}" --verification verification --current "publication/current-${PLATFORM}"
+      - name: Build the offline update publisher
+        env:
+          UNSIGNED_TEST: ${{ inputs.unsigned_update_test }}
+        run: |
+          set -euo pipefail
+          build_flags=()
+          if [[ "${UNSIGNED_TEST}" == true ]]; then build_flags=(-tags lazymind_unsigned_test); fi
+          (cd local/local-runtime-manager && go build "${build_flags[@]+"${build_flags[@]}"}" -o "${RUNNER_TEMP}/update-publisher" ./cmd/update-publisher)
+      - name: Prepare plan from actual releases and signed history
+        env:
+          UNSIGNED_TEST: ${{ inputs.unsigned_update_test }}
+          PLATFORM: ${{ inputs.platform }}
+          EXISTING_BRANCH_PUBLIC_CONFIG: ${{ steps.existing_branch.outputs.config || '' }}
+          EXPECTED_CONFIG: ${{ vars[inputs.platform == 'windows' && 'LAZYMIND_PUBLISH_WINDOWS_CONFIG_JSON' || 'LAZYMIND_PUBLISH_MAC_CONFIG_JSON'] }}
+          UPDATE_REPO: ${{ vars.LAZYMIND_UPDATE_MODELSCOPE_REPO }}
+        run: |
+          set -euo pipefail
+          test -n "${UPDATE_REPO}"
+          EXPECTED_CONFIG="${EXISTING_BRANCH_PUBLIC_CONFIG:-${EXPECTED_CONFIG}}"
+          : "${EXPECTED_CONFIG:?Configure the public update identity in the publication environment}"
+          export LAZYMIND_EXPECTED_UPDATE_CONFIG_JSON="${EXPECTED_CONFIG}"
+          historical=()
+          plan_flags=()
+          if [[ "${UNSIGNED_TEST}" == true ]]; then plan_flags=(--unsigned-test); fi
+          # A platform joining a previously published channel has an envelope
+          # digest but no historical records. Empty directories do not survive artifact upload.
+          if [[ -d verification/records ]]; then historical+=(--history verification/records); fi
+          uv run --no-project --python 3.11 python desktop/scripts/prepare-update-ci-plan.py \
+            --release-metadata --current publication "${historical[@]+"${historical[@]}"}" --validator "${RUNNER_TEMP}/update-publisher" --repo "${UPDATE_REPO}" \
+            --output-dir "${RUNNER_TEMP}/update-ci-plan" "${plan_flags[@]+"${plan_flags[@]}"}"
+          cmp "${RUNNER_TEMP}/update-ci-plan/expected-policy-sha256" "verification/${PLATFORM}-policy-sha256"
+      - name: Assemble and sign explicit update policy
+        env:
+          UPDATE_PRIVATE_KEY: ${{
+            (inputs.update_track == 'branch' && inputs.platform == 'windows' && !vars.LAZYMIND_WINDOWS_BRANCH_UPDATE_CONFIG_JSON && vars.LAZYMIND_WINDOWS_TEST_UPDATE_CONFIG_JSON &&
+             secrets.WINDOWS_TEST_UPDATE_POLICY_PRIVATE_KEY) ||
+            (inputs.update_track == 'branch' && inputs.platform == 'windows' && secrets.WINDOWS_BRANCH_UPDATE_POLICY_PRIVATE_KEY) ||
+            (inputs.platform == 'windows' && !inputs.unsigned_update_test &&
+             fromJSON(vars.LAZYMIND_WINDOWS_UPDATE_CONFIG_JSON || '{}').mode == 'windows-policy' &&
+             github.event_name == 'workflow_dispatch' && github.ref_type == 'tag' && github.ref_protected &&
+             secrets.WINDOWS_POLICY_UPDATE_PRIVATE_KEY) ||
+            (inputs.platform != 'windows' && secrets.LAZYMIND_UPDATE_POLICY_PRIVATE_KEY) || '' }}
+          UPDATE_KEY_ID: ${{
+            vars[inputs.update_track == 'branch' && inputs.platform == 'windows' && !vars.LAZYMIND_WINDOWS_BRANCH_UPDATE_CONFIG_JSON && vars.LAZYMIND_WINDOWS_TEST_UPDATE_CONFIG_JSON && 'LAZYMIND_WINDOWS_TEST_UPDATE_POLICY_KEY_ID' ||
+             inputs.update_track == 'branch' && inputs.platform == 'windows' && 'LAZYMIND_WINDOWS_BRANCH_UPDATE_POLICY_KEY_ID' || inputs.platform == 'windows' &&
+             'LAZYMIND_WINDOWS_POLICY_UPDATE_KEY_ID' || 'LAZYMIND_UPDATE_POLICY_KEY_ID'] }}
+        run: |
+          set -euo pipefail
+          : "${UPDATE_PRIVATE_KEY:?Missing policy signing key in the selected publication environment}"
+          : "${UPDATE_KEY_ID:?Missing public policy key ID in the selected publication environment}"
+          umask 077
+          key_path="${RUNNER_TEMP}/desktop-update-private.pem"
+          trap 'rm -f "${key_path}"' EXIT
+          printf '%s' "${UPDATE_PRIVATE_KEY}" > "${key_path}"
+          plan_dir="${RUNNER_TEMP}/update-ci-plan"
+          plan="${plan_dir}/plan.json"
+          records="${plan_dir}/records"
+          signing_history=()
+          if [[ -f "${plan_dir}/previous-envelope.json" ]]; then signing_history=(--previous-envelope "${plan_dir}/previous-envelope.json"); fi
+          "${RUNNER_TEMP}/update-publisher" sign \
+            --records "${records}" --plan "${plan}" "${signing_history[@]+"${signing_history[@]}"}" \
+            --key-id "${UPDATE_KEY_ID}" --key-file "${key_path}" \
+            --output "${RUNNER_TEMP}/update-policy.json" --config-output "${RUNNER_TEMP}/update-config.json"
+      - name: Publish and verify paired Windows components
+        if: (inputs.platform == 'windows' && inputs.update_track == 'branch' && !vars.LAZYMIND_WINDOWS_BRANCH_UPDATE_CONFIG_JSON && vars.LAZYMIND_WINDOWS_TEST_UPDATE_CONFIG_JSON)
+        env:
+          MODELSCOPE_API_TOKEN: ${{ secrets.MODELSCOPE_UPDATE_TOKEN }}
+          UPDATE_REPO: ${{ vars.LAZYMIND_UPDATE_MODELSCOPE_REPO }}
+          EXISTING_BRANCH_PUBLIC_CONFIG: ${{ steps.existing_branch.outputs.config || '' }}
+          COMPONENT_REPO: ${{ vars.LAZYMIND_MS_COMPONENT_REPO }}
+        run: |
+          set -euo pipefail
+          test -n "${MODELSCOPE_API_TOKEN}"
+          test -n "${EXISTING_BRANCH_PUBLIC_CONFIG:-}"
+          test "${UPDATE_REPO}" = "${COMPONENT_REPO}"
+          catalogs=(publication/current-windows/*/components.json)
+          test "${#catalogs[@]}" -eq 1
+          cmp "${catalogs[0]}" publication/components/python-components.json
+          uv run --no-project --python 3.11 --with modelscope-hub==0.4.6 \
+            python desktop/scripts/publish-python-components.py \
+            --directory publication/components --repo "${UPDATE_REPO}"
+      - name: Publish and verify files before policy
+        env:
+          MODELSCOPE_API_TOKEN: ${{ secrets.MODELSCOPE_UPDATE_TOKEN }}
+          LAZYMIND_EXPECTED_UPDATE_POLICY_URL: ${{ fromJSON((inputs.update_track == 'branch' && vars[inputs.platform == 'windows' && 'LAZYMIND_WINDOWS_BRANCH_UPDATE_CONFIG_JSON' || 'LAZYMIND_MAC_BRANCH_UPDATE_CONFIG_JSON']) || vars[inputs.platform == 'windows' && 'LAZYMIND_WINDOWS_UPDATE_CONFIG_JSON' || 'LAZYMIND_MAC_UPDATE_CONFIG_JSON'] || '{}').policyURL || '' }}
+          EXISTING_BRANCH_PUBLIC_CONFIG: ${{ steps.existing_branch.outputs.config || '' }}
+          AUTHORIZED_CONFIG: ${{ vars[inputs.platform == 'windows' && 'LAZYMIND_PUBLISH_WINDOWS_CONFIG_JSON' || 'LAZYMIND_PUBLISH_MAC_CONFIG_JSON'] }}
+          UPDATE_REPO: ${{ vars.LAZYMIND_UPDATE_MODELSCOPE_REPO }}
+        run: |
+          set -euo pipefail
+          test -n "${MODELSCOPE_API_TOKEN}"
+          test -n "${UPDATE_REPO}"
+          if [[ -n "${EXISTING_BRANCH_PUBLIC_CONFIG:-}" ]]; then
+            AUTHORIZED_CONFIG="${EXISTING_BRANCH_PUBLIC_CONFIG}"
+            LAZYMIND_EXPECTED_UPDATE_POLICY_URL="$(jq -er .policyURL <<< "${AUTHORIZED_CONFIG}")"
+            export LAZYMIND_EXPECTED_UPDATE_POLICY_URL
+          fi
+          : "${AUTHORIZED_CONFIG:?Missing trusted publishing environment identity}"
+          trusted_url="$(jq -er '.policyURL | strings | select(length > 0)' <<< "${AUTHORIZED_CONFIG}")"
+          [[ "${LAZYMIND_EXPECTED_UPDATE_POLICY_URL}" == "${trusted_url}" ]]
+          export LAZYMIND_EXPECTED_UPDATE_CONFIG_JSON="${AUTHORIZED_CONFIG}"
+          uv run --no-project --python 3.11 --with modelscope-hub==0.4.6 \
+            python desktop/scripts/publish-desktop-update.py \
+            --release-metadata --directory publication --policy "${RUNNER_TEMP}/update-policy.json" \
+            --config "${RUNNER_TEMP}/update-config.json" --repo "${UPDATE_REPO}" \
+            --validator "${RUNNER_TEMP}/update-publisher" --expected-policy-sha256 "$(cat "${RUNNER_TEMP}/update-ci-plan/expected-policy-sha256")"
+      - name: Save public publication records
+        if: success()
+        uses: actions/upload-artifact@v7
+        with:
+          name: desktop-update-policy-${{ format('{0}-', inputs.platform) || '' }}${{ github.run_id }}${{ inputs.platform == 'macos' && format('-{0}', github.run_attempt) || '' }}
+          path: |
+            ${{ runner.temp }}/update-policy.json
+            ${{ runner.temp }}/update-config.json
+          if-no-files-found: error
+      - name: Remove signing material
+        if: always()
+        run: rm -f "${RUNNER_TEMP}/desktop-update-private.pem"

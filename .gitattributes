@@ -1,5 +1,9 @@
 *.sh text eol=lf
 
+# Core update-format fingerprints include SQLite schema text from migrations.
+backend/core/migrations/**/*.sql text eol=lf
+local/local-runtime-manager/testdata/update-format/channel-accounts-after-758.sql text eol=lf
+
 # The Knowledge Market pilot checks the exact bytes of these Markdown fixtures.
 tests/algorithm/fixtures/market_prebuilt/*.md text eol=lf
 

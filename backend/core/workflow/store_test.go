@@ -94,6 +94,7 @@ func newTestDB(t *testing.T) *orm.DB {
 		&orm.WorkflowApprovalPreference{},
 		&orm.WorkflowReviewCheckpoint{},
 		&orm.WorkflowSlotRevision{},
+		&orm.WorkflowInputBinding{},
 		&orm.WorkflowAttemptInputBinding{},
 		&orm.WorkflowOutbox{},
 		&orm.WorkflowEvent{},

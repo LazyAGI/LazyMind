@@ -532,3 +532,5 @@ ui:
 i18n:
   zh-CN:
     name: 产品方案与交付
+  en-US:
+    name: Product solution and engineering handoff

@@ -7,7 +7,7 @@ import (
 )
 
 func TestDeclaredAtomicOutputsKeepLastSuccessOnFailure(t *testing.T) {
-	for _, status := range []string{"succeeded", "failed", "cancelled"} {
+	for _, status := range []string{"succeeded", "failed", "canceled"} {
 		t.Run(status, func(t *testing.T) {
 			service, db := testService(t)
 			if err := db.AutoMigrate(&orm.WorkflowSession{}, &orm.WorkflowRevision{}, &orm.WorkflowSlotRevision{}, &orm.WorkflowAttemptInputBinding{}, &orm.WorkflowRouteDecision{}); err != nil {

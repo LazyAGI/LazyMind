@@ -86,7 +86,7 @@ func (m *AuthServiceManager) Run(ctx context.Context, cfg RuntimeConfig, paths R
 
 	waitErr := make(chan error, 1)
 	go func() {
-		waitErr <- cmd.Wait()
+		waitErr <- waitForServiceCommand(cmd)
 	}()
 
 	if err := waitForAuthServiceHealth(ctx, cfg.AuthService.Port, authServiceHealthTimeout, waitErr); err != nil {
@@ -276,18 +276,30 @@ func authServicePythonPath(paths RuntimePaths) string {
 
 func pythonDependencyCacheEnv(paths RuntimePaths) []string {
 	hostCache := defaultHostCacheDir(hostHomeDir())
-	return append(hostToolEnv(paths),
-		"UV_CACHE_DIR="+cleanHostCacheEnv("UV_CACHE_DIR", paths, filepath.Join(hostCache, "uv")),
-		"PIP_CACHE_DIR="+cleanHostCacheEnv("PIP_CACHE_DIR", paths, filepath.Join(hostCache, "pip")),
+	uvCache := firstNonEmpty(paths.UVCacheDir, filepath.Join(hostCache, "uv"))
+	pipCache := firstNonEmpty(paths.PipCacheDir, filepath.Join(hostCache, "pip"))
+	selectedUVCache, selectedPipCache := uvCache, pipCache
+	if paths.TempDir == "" || paths.DesktopAppDir == "" {
+		selectedUVCache = cleanHostCacheEnv("UV_CACHE_DIR", paths, uvCache)
+		selectedPipCache = cleanHostCacheEnv("PIP_CACHE_DIR", paths, pipCache)
+	}
+	env := append(hostToolEnv(paths),
+		"UV_CACHE_DIR="+selectedUVCache,
+		"PIP_CACHE_DIR="+selectedPipCache,
 	)
+	if pathIsUnderRoot(uvCache, paths.RuntimeRoot) {
+		env = append(env, "XDG_CACHE_HOME="+firstNonEmpty(paths.XDGCacheDir, filepath.Dir(uvCache)))
+	}
+	return append(env, managedTempEnv(paths)...)
 }
 
 func authServiceEnv(cfg RuntimeConfig, paths RuntimePaths) ([]string, error) {
-	cloudKey, err := cloudCredentialKey()
+	paths.authCredentialDatabaseURL = firstNonEmpty(cfg.AuthService.DatabaseURL, paths.authCredentialDatabaseURL)
+	cloudKey, err := cloudCredentialKeyForPaths(paths)
 	if err != nil {
 		return nil, err
 	}
-	env := []string{
+	environment := []string{
 		"LAZYMIND_RUNTIME_MODE=local",
 		"LAZYMIND_DATABASE_URL=" + cfg.AuthService.DatabaseURL,
 		"LAZYMIND_REDIS_URL=",
@@ -308,10 +320,11 @@ func authServiceEnv(cfg RuntimeConfig, paths RuntimePaths) ([]string, error) {
 	}
 	if cfg.Profile == "local" {
 		if binary := localGitHubCLIPath(paths); binary != "" {
-			env = append(env, "LAZYMIND_GITHUB_CLI_PATH="+binary)
+			environment = append(environment, "LAZYMIND_GITHUB_CLI_PATH="+binary)
 		}
 	}
-	return env, nil
+	environment = append(environment, managedTempEnv(paths)...)
+	return append(environment, bootstrapStateEnvironment(cfg, "auth-state")...), nil
 }
 
 func waitForAuthDatabase(ctx context.Context, databaseURL string) error {
@@ -370,7 +383,7 @@ func waitForAuthServiceHealth(ctx context.Context, port int, timeout time.Durati
 		select {
 		case err := <-waitErr:
 			if err == nil {
-				return fmt.Errorf("auth-service exited before becoming healthy")
+				return cleanPreReadyExit("auth-service exited before becoming healthy")
 			}
 			return fmt.Errorf("auth-service exited before becoming healthy: %w", err)
 		case <-ctx.Done():

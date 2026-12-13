@@ -18,6 +18,7 @@ import (
 	"lazymind/core/common/orm"
 	"lazymind/core/workflow/controlpolicy"
 	"lazymind/core/workflow/controlstore"
+	"lazymind/core/workflow/executor"
 	"lazymind/core/workflow/graphengine"
 	workflowstore "lazymind/core/workflow/store"
 )
@@ -119,6 +120,47 @@ func TestWorkflowToolPinnedPackageAndIdempotentReceipt(t *testing.T) {
 	}
 }
 
+func TestWorkflowToolPackageLoadChecksMissingAndEmptyBlobs(t *testing.T) {
+	var packageFiles map[string]string
+	service, _ := workflowToolFixture(t, func(request *http.Request) (*http.Response, error) {
+		var payload struct {
+			Package struct {
+				Files map[string]string `json:"files"`
+			} `json:"package"`
+		}
+		if err := json.NewDecoder(request.Body).Decode(&payload); err != nil {
+			t.Fatal(err)
+		}
+		packageFiles = payload.Package.Files
+		return toolResponse(`{"tools":[]}`), nil
+	})
+	hash := fmt.Sprintf("%x", sha256.Sum256(nil))
+	if err := service.DB.Create(&orm.WorkflowBlob{Hash: hash, Content: []byte{}}).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := service.DB.Create(&orm.WorkflowRevisionEntry{
+		RevisionID: "pinned-revision", Path: "scripts/empty.txt", EntryType: "file", BlobHash: &hash,
+	}).Error; err != nil {
+		t.Fatal(err)
+	}
+	contract := executor.AttemptContext{WorkflowRevision: "pinned-revision", StepID: "write"}
+	var output map[string]any
+	if err := service.packageRequest(t.Context(), contract, "list", "", nil, &output); err != nil {
+		t.Fatal(err)
+	}
+	if value, exists := packageFiles["scripts/empty.txt"]; !exists || value != "" {
+		t.Fatalf("empty file was not preserved: %v", packageFiles)
+	}
+	if err := service.DB.Delete(&orm.WorkflowBlob{}, "hash = ?", hash).Error; err != nil {
+		t.Fatal(err)
+	}
+	packageFiles = nil
+	err := service.packageRequest(t.Context(), contract, "list", "", nil, &output)
+	if !errors.Is(err, gorm.ErrRecordNotFound) || packageFiles != nil {
+		t.Fatalf("expected missing blob to fail before sending the package, got %v", err)
+	}
+}
+
 func TestWorkflowToolPreservesOutcomeWhenDeliveryIsInterrupted(t *testing.T) {
 	for _, failure := range []string{"client disconnect", "authorization unavailable"} {
 		t.Run(failure, func(t *testing.T) {
@@ -171,6 +213,7 @@ func TestWorkflowToolPublishesOnlyAuditedArgumentGuidance(t *testing.T) {
 		{"html", `{"error":{"code":"INVALID_ARGUMENT","public_message":"Provide a complete html document with an <html> element."}}`, "INVALID_ARGUMENT", "Provide a complete html document with an <html> element."},
 		{"private", `{"detail":{"code":"INVALID_ARGUMENT","message":"file /private/source.pdf"}}`, "INVALID_ARGUMENT", generic},
 		{"unapproved code", `{"detail":{"code":"INVALID_PACKAGE","public_message":"file /private/source.pdf"}}`, "INVALID_PACKAGE", generic},
+		{"font unavailable", `{"detail":{"code":"FONT_UNAVAILABLE","message":"missing font /private/fonts/example.ttf"}}`, "FONT_UNAVAILABLE", "Install an embeddable font in LazyMind or select an available font that meets the requested formatting."},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			calls := 0

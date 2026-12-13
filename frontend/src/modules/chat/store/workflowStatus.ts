@@ -1,4 +1,5 @@
 import type { WorkflowRuntimeProjection } from "./workflowPanel";
+import { normalizeWorkflowExecutionStatus } from '../utils/workflowTaskStatus';
 
 export type WorkflowSessionStatus = 'active' | 'pausing' | 'completed' | 'failed' | 'waiting' | 'stopped';
 
@@ -49,12 +50,12 @@ export function reconcileWorkflowSessionStatus(
   if (projectedStatus === 'pausing') return 'pausing';
   if (projectedStatus === 'stopped') return 'stopped';
   if (projection.completed) return 'completed';
-  const executions = (projection.current ?? []).map((id) => projection.nodes?.[id]?.execution);
+  const executions = (projection.current ?? []).map((id) => normalizeWorkflowExecutionStatus(projection.nodes?.[id]?.execution ?? ''));
   if (executions.some((execution) => ['pending', 'queued', 'claimed', 'running'].includes(execution ?? ''))) {
     return 'active';
   }
   if (executions.includes('failed')) return 'failed';
-  if (executions.some((execution) => ['interrupted', 'cancelled', 'canceled', 'waiting'].includes(execution ?? ''))) {
+  if (executions.some((execution) => ['interrupted', 'canceled', 'waiting'].includes(execution))) {
     return 'waiting';
   }
   if (['active', 'completed', 'failed', 'waiting', 'stopped'].includes(projectedStatus ?? '')) {

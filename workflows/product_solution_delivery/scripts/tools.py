@@ -4040,10 +4040,14 @@ def build_product_handoff_state(assessment: dict[str, Any] | None = None) -> dic
     if not present:
         detail = "、".join(missing_representations) or "主产物"
         open_questions.append({"question_id": "ARTIFACT-MISSING", "question": f"{title} 尚未形成完整的 HTML 与 Markdown 双格式产物（缺少：{detail}）。", "blocking": True})
+    dependency_labels = {artifact_type: label for _, artifact_type, label in STAGE_ARTIFACTS.values()}
+    dependency_status_labels = {"missing": "缺失", "outdated": "已过期", "conflict": "存在冲突"}
     for index, dependency in enumerate(missing, 1):
+        dependency_label = dependency_labels.get(dependency["artifact_type"], dependency["artifact_type"])
+        dependency_status = dependency_status_labels.get(dependency["status"], dependency["status"])
         open_questions.append({
             "question_id": f"DEP-{index:03d}", "blocking": True,
-            "question": f"必要输入 {dependency['artifact_type']} 当前为 {dependency['status']}。",
+            "question": f"所需的{dependency_label}目前{dependency_status}。",
         })
     checks = assessed["checks"]
     for check in checks.values():
@@ -4300,7 +4304,7 @@ def build_product_handoff_state(assessment: dict[str, Any] | None = None) -> dic
         f"- 当前状态：{readiness}\n"
         f"{recommendation_line}"
         f"- 接下来可以进入：{next_stages}\n\n"
-        "内容已经保存到当前项目。你可以继续下一阶段、调整当前内容，或者先停在这里；"
+        "内容已经保存到当前项目。你可以继续下一阶段、切换其他阶段、导出已保存内容、调整当前内容，或者先停在这里；"
         "已有材料和产物都会保留。"
     )
     if open_questions:

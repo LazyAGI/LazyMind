@@ -1,4 +1,4 @@
-import {useFormulaExplanation} from '@/modules/knowledge/api/formulaExplanation';
+import {useFormulaExplanation,type FormulaExplanation} from '@/modules/knowledge/api/formulaExplanation';
 import {act, fireEvent, renderHook, render, screen, waitFor} from '@testing-library/react';
 import {beforeAll, beforeEach, describe, expect, it, vi} from 'vitest';
 import i18n from '@/i18n';
@@ -9,10 +9,20 @@ import {AgentAppsAuth,AUTH_USER_CHANGE_EVENT} from '@/components/auth';
 const mocks=vi.hoisted(()=>({post:vi.fn()}));
 vi.mock('@/components/request',()=>({axiosInstance:mocks,BASE_URL:''}));
 const block={id:'f',type:'formula',page:2,latex:'x^2'};
-const explanation={summary:'Summary',symbols:[{symbol:'x',meaning:'Input',evidence_ids:['e'],inferred:false}],steps:[],evidence:[{id:'e',text:'Exact source quote',page:1,bbox:[0,0,1,.1]}],warnings:[]};
+const explanation:FormulaExplanation={summary:'Summary',symbols:[{symbol:'x',meaning:'Input',evidence_ids:['e'],inferred:false}],steps:[],evidence:[{id:'e',text:'Exact source quote',page:1,bbox:[0,0,1,.1]}],warnings:[]};
 beforeAll(async()=>{await i18n.changeLanguage('en-US');});
 beforeEach(()=>window.dispatchEvent(new Event(AUTH_USER_CHANGE_EVENT)));
 describe('formula study panel',()=>{
+ it('shows the original source action and suppresses suggested repair when extraction is incomplete',()=>{
+  const selected={...block,formula_study:{incomplete:true}};
+  const onNavigate=vi.fn();
+  render(<PdfFormulaStudy target={{dataset:'d',document:'doc'}} sourceKey="incomplete" blocks={[selected]} selected={selected}
+   initialExplanation={{...explanation,display_latex:'x+1'}} compact onSelect={vi.fn()} onNavigate={onNavigate} onReturn={vi.fn()} canReturn={false} onClose={vi.fn()}/>);
+  expect(screen.getByText(/extracted formula may be incomplete/)).toBeInTheDocument();
+  expect(screen.queryByText('Model-suggested formula repair')).not.toBeInTheDocument();
+  fireEvent.click(screen.getByRole('button',{name:/Source.*3|Page 3/i}));
+  expect(onNavigate).toHaveBeenCalledWith(expect.objectContaining({id:'f',page:2}));
+ });
  it('reuses a generated formula when its popup is reopened',async()=>{
   mocks.post.mockReset().mockResolvedValue({data:{data:explanation}});
   const props={target:{dataset:'d',document:'doc'},sourceKey:'memory-remount-cache',blocks:[block],selected:block,autoExplain:true,onSelect:vi.fn(),onNavigate:vi.fn(),onReturn:vi.fn(),canReturn:false,onClose:vi.fn()};
@@ -42,7 +52,7 @@ describe('formula study panel',()=>{
   render(<PdfFormulaStudy {...props}/>);
   await waitFor(()=>expect(mocks.post).toHaveBeenCalledTimes(eventName===AUTH_USER_CHANGE_EVENT?2:1));
  });
- it('makes every parsed term clickable in the source popup while keeping the full symbol list folded',async()=>{
+ it('keeps symbol meanings in the popup without source evidence or a formula catalog',async()=>{
   mocks.post.mockResolvedValue({data:{data:explanation}});
   render(<PdfStudyDialog onClose={vi.fn()}><PdfFormulaStudy target={{dataset:'d',document:'doc'}} sourceKey="hash" blocks={[block]} selected={{...block,latex:'x+y'}} autoExplain compact onSelect={vi.fn()} onNavigate={vi.fn()} onReturn={vi.fn()} canReturn={false} onClose={vi.fn()}/></PdfStudyDialog>);
   expect(await screen.findByText('Summary')).toBeInTheDocument();
@@ -52,7 +62,8 @@ describe('formula study panel',()=>{
   expect(screen.getByRole('region',{name:'Selected symbol'})).toHaveTextContent('Input');
   expect(screen.getByText(/Symbols & meanings/).closest('details')).not.toHaveAttribute('open');
   expect(screen.queryByRole('button',{name:'Locate original formula'})).toBeNull();
-  expect(screen.getByText('Summary').compareDocumentPosition(screen.getByText('Exact source quote')) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  expect(screen.queryByText('Exact source quote')).not.toBeInTheDocument();
+  expect(screen.queryByText('Formula catalog')).not.toBeInTheDocument();
  });
  it('shows the detailed reading after the concise formula purpose',async()=>{
   mocks.post.mockReset().mockResolvedValue({data:{data:{...explanation,summary:'The loss pulls matching embeddings together.',reading:'It compares a query with its positive example and competing negatives. Optimizing it increases the positive score relative to the negatives.'}}});
@@ -136,12 +147,11 @@ describe('explanation lifecycle',()=>{
  expect(select).toHaveBeenCalledWith(block);
  expect(mocks.post).not.toHaveBeenCalled();
  });
- it('keeps the formula catalog available before an explanation is generated',()=>{
+ it('omits the formula catalog when a formula is already selected in the popup',()=>{
   mocks.post.mockReset();
   const select=vi.fn();
   render(<PdfFormulaStudy target={{dataset:'d',document:'doc'}} sourceKey="catalog" blocks={[block]} selected={block} compact onSelect={select} onNavigate={vi.fn()} onReturn={vi.fn()} canReturn={false} onClose={vi.fn()}/>);
-  fireEvent.click(screen.getByText('Formula catalog',{selector:'summary'}));
-  expect(screen.getByRole('combobox',{name:'Formula catalog'})).toBeInTheDocument();
+  expect(screen.queryByRole('combobox',{name:'Formula catalog'})).not.toBeInTheDocument();
   expect(mocks.post).not.toHaveBeenCalled();
  });
 });

@@ -3,6 +3,8 @@ package main
 import (
 	"os"
 	"path/filepath"
+	"strconv"
+	"strings"
 )
 
 func withFileLock(path string, fn func() error) error {
@@ -19,4 +21,9 @@ func withFileLock(path string, fn func() error) error {
 	}
 	defer func() { _ = unlockFile(f) }()
 	return fn()
+}
+
+func pidFileProcessAlive(raw []byte) bool {
+	pid, err := strconv.Atoi(strings.TrimSpace(string(raw)))
+	return err == nil && pid > 0 && processAlive(pid)
 }

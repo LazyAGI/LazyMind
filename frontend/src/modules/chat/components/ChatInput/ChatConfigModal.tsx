@@ -80,6 +80,11 @@ export default function ChatConfigPopover({
   );
   const { executors, loading, error, refresh } = useChatExecutors(open);
   const [guideAgent, setGuideAgent] = useState<typeof AGENTS[number]>();
+  const openGuide = (agent: typeof guideAgent) => {
+    if (!agent) return;
+    setOpen(false);
+    setGuideAgent(agent);
+  };
   const closeGuide = () => {
     setGuideAgent(undefined);
     if (!disabled) setOpen(true);
@@ -246,13 +251,13 @@ export default function ChatConfigPopover({
     { label: 'chat.executorUnavailable', items: executorCatalog.filter(item => !item.available) },
   ];
   const displayedExecutor = executorCatalog.find(item => item.id === chatExecutor);
-  const selectedAgent = AGENTS.find(agent => agent.id === chatExecutor);
+  const selectedAgent = AGENTS.find(agent => agent.id === displayedExecutor?.id);
   const defaultGuide = selectedAgent ?? AGENTS.find(agent => agent.executorName);
-  const executorDescription = displayedExecutor && !displayedExecutor.available
-    ? executorUnavailableReason(displayedExecutor, t)
-    : displayedExecutor?.kind === 'external'
+  const executorDescription = !displayedExecutor
+    ? t('chat.conversationConfigExecutorUnavailable')
+    : executorUnavailableReason(displayedExecutor, t) || (displayedExecutor.kind === 'external'
       ? t('chat.conversationConfigExecutorExternalDesc', { name: displayedExecutor.display_name })
-      : t('chat.conversationConfigExecutorLazyMindDesc');
+      : t('chat.conversationConfigExecutorLazyMindDesc'));
   const featureControlsLoaded = featureControls.loaded && !featureControls.error;
   const taskControlsAvailable = featureControlsLoaded && featureControls.taskCenterEnabled;
   const workflowControlsAvailable = featureControlsLoaded && featureControls.workflowsEnabled;
@@ -343,7 +348,7 @@ export default function ChatConfigPopover({
         <div className="chat-config-row-label chat-config-section-title">
           <span className="chat-config-label">{t('chat.conversationConfigExecutor')}</span>
           <button type="button" className="chat-config-guide-trigger" title={t('chat.executorGuide.title')}
-            aria-label={t('chat.executorGuide.title')} onClick={() => setGuideAgent(defaultGuide)}>
+            aria-label={t('chat.executorGuide.title')} onClick={() => openGuide(defaultGuide)}>
             <QuestionCircleOutlined />
           </button>
         </div>
@@ -365,7 +370,7 @@ export default function ChatConfigPopover({
                         {chatExecutor === item.id && <CheckOutlined aria-hidden />}
                       </button>
                       {agent && reason && <button type="button" className="chat-config-guide-trigger" aria-label={t('chat.executorGuide.helpFor', { name: agent.name })}
-                        onClick={() => setGuideAgent(agent)}><InfoCircleOutlined /></button>}
+                        onClick={() => openGuide(agent)}><InfoCircleOutlined /></button>}
                     </div>
                   );
                 })}

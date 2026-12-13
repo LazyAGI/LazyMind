@@ -18,6 +18,7 @@ export function useSettingsChange(onSaved: (result: SettingsChangeResult) => voi
   const [saving, setSaving] = useState<SettingsChangeKey | null>(null);
   const [pending, setPending] = useState<SettingsChangeRequest | null>(null);
   const [failure, setFailure] = useState<"check" | "save" | "github" | null>(null);
+  const [hasRunningTasks, setHasRunningTasks] = useState(false);
   const [githubRequired, setGitHubRequired] = useState(false);
   useEffect(() => {
     mounted.current = true;
@@ -73,10 +74,9 @@ export function useSettingsChange(onSaved: (result: SettingsChangeResult) => voi
     if (busy.current) return;
     busy.current = true;
     setSaving(change.key);
-    let hasRunningTasks: boolean;
     try {
       const tasks = await listTasks({ status: "running", page_size: 1 });
-      hasRunningTasks = tasks.total > 0;
+      setHasRunningTasks(tasks.total > 0);
     } catch {
       setPending(change);
       setFailure("check");
@@ -86,25 +86,24 @@ export function useSettingsChange(onSaved: (result: SettingsChangeResult) => voi
       setSaving(null);
     }
     setFailure(null);
-    if (hasRunningTasks) setPending(change);
-    else {
-      setPending(null);
-      await save(change);
-    }
+    setPending(change);
   };
   const requestChange = (key: SettingsChangeKey, enabled: boolean) => {
     if (busy.current || pending) return;
-    if (enabled) void save({ key, enabled });
-    else if (key === "developer_mode_active") void checkDeveloperTasks({ key, enabled });
+    if (enabled && key !== "developer_mode_active") void save({ key, enabled });
+    else if (!enabled && key === "developer_mode_active") void checkDeveloperTasks({ key, enabled });
     else setPending({ key, enabled });
   };
   const cancel = () => { setPending(null); setFailure(null); setGitHubRequired(false); };
-  const enablingDeveloper = pending?.key === "developer_mode_active" && pending.enabled;
+  const developerChange = pending?.key === "developer_mode_active";
+  const enablingDeveloper = developerChange && pending.enabled;
+  const developerContent = enablingDeveloper ? "settingsPage.confirm.developerEnableContent"
+    : hasRunningTasks ? "settingsPage.change.developerConsequence" : "settingsPage.confirm.developerDisableContent";
   const dialog = <Modal
     open={pending !== null}
     title={failure ? t("settingsPage.change.failedTitle") : githubRequired
-      ? t("settingsPage.developer.githubGuideTitle") : enablingDeveloper
-      ? t("settingsPage.confirm.developerTitle", { action: t("settingsPage.enable") })
+      ? t("settingsPage.developer.githubGuideTitle") : developerChange
+      ? t("settingsPage.confirm.developerTitle", { action: t(enablingDeveloper ? "settingsPage.enable" : "settingsPage.disable") })
       : t("settingsPage.change.title")}
     onCancel={saving ? undefined : cancel}
     closable={!saving}
@@ -123,7 +122,7 @@ export function useSettingsChange(onSaved: (result: SettingsChangeResult) => voi
   >
     {githubRequired ? <p>{t("settingsPage.developer.githubGuideDescription")}</p> : failure ?
       <Alert type="error" showIcon message={t(failure === "github" ? "settingsPage.developer.githubCheckFailed" : failure === "check" ? "settingsPage.change.taskCheckFailed" : "settingsPage.change.saveFailed")} /> :
-      <p>{t(enablingDeveloper ? "settingsPage.confirm.developerEnableContent" : pending?.key === "developer_mode_active" ? "settingsPage.change.developerConsequence" : pending?.key === "document_directories_enabled" ? "settingsPage.controls.documentDirectories.summary" : "settingsPage.change.consequence")}</p>
+      <p>{t(developerChange ? developerContent : pending?.key === "document_directories_enabled" ? "settingsPage.controls.documentDirectories.summary" : "settingsPage.change.consequence")}</p>
     }
   </Modal>;
   return { requestChange, saving, dialog };

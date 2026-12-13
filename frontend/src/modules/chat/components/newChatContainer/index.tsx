@@ -36,7 +36,8 @@ import { useCiteMessagesInput } from "./hooks/useCiteMessagesInput";
 import { useThinkingCollapse } from "./hooks/useThinkingCollapse";
 import { useUserMessageEdit } from "./hooks/useUserMessageEdit";
 import { useConversationFollowUps } from "./hooks/useConversationFollowUps";
-import type { ChatContainerProps, ChatImperativeProps } from "./types";
+import { hasMessageDeliveries } from "../ArtifactPreview/messageDeliveries";
+import type { ChatContainerProps, ChatImperativeProps, ChatMessage } from "./types";
 import { useConversationTrail } from "./hooks/useConversationTrail";
 import { ChatServiceApi } from "@/modules/chat/utils/request";
 import { mergeConversationTrailIntoMessageList } from "@/modules/chat/utils/message";
@@ -164,6 +165,7 @@ const ChatContainerComponent = forwardRef<ChatImperativeProps, ChatContainerProp
       showConversationConfig = true,
       showModelSelector = true,
       composerVariant = "default",
+      paperFollowUps = false,
       modelSelectionDraft = false,
       fixedThinkingDepth,
       concurrentStream = false,
@@ -173,6 +175,7 @@ const ChatContainerComponent = forwardRef<ChatImperativeProps, ChatContainerProp
       onRequestPendingChange,
       onOpenSideChat,
       onIntentChange,
+      onMessageListChange,
     } = props;
 
     const { clearPendingMessage: clearStorePendingMessage } =
@@ -303,6 +306,7 @@ const ChatContainerComponent = forwardRef<ChatImperativeProps, ChatContainerProp
     }, [conversation.regenerate]);
 
     const chatContentRef = conversation.scroll.chatContentRef;
+    const visibleScroll = useRef<{ sessionId?: string; top: number }>();
     const hiddenScroll = useRef<{ sessionId?: string; top: number }>();
     const pauseFollowing = conversation.scroll.pauseFollowing;
     useLayoutEffect(() => {
@@ -310,7 +314,10 @@ const ChatContainerComponent = forwardRef<ChatImperativeProps, ChatContainerProp
       if (!container) return;
       if (paneHidden) {
         if (!hiddenScroll.current || hiddenScroll.current.sessionId !== sessionId) {
-          hiddenScroll.current = { sessionId, top: container.scrollTop };
+          // A floating composer removes the transcript from layout before this effect runs.
+          const lastVisible = visibleScroll.current;
+          hiddenScroll.current = lastVisible && lastVisible.sessionId === sessionId
+            ? lastVisible : { sessionId, top: container.scrollTop };
         }
       } else {
         const saved = hiddenScroll.current;
@@ -395,6 +402,18 @@ const ChatContainerComponent = forwardRef<ChatImperativeProps, ChatContainerProp
       const latest = conversation.messageList.findLast(item => item.intent_updated?.scope === "conversation");
       onIntentChange?.(latest?.intent_updated?.intent_context ?? null);
     }, [sessionId, conversation.messageList, onIntentChange]);
+
+    const deliveryMessagesRef = useRef<{ id: string; items: ChatMessage[] }>();
+    useEffect(() => {
+      const id = conversation.currentConversationIdRef.current;
+      if (!id || !onMessageListChange) return;
+      const items = conversation.messageList.filter(hasMessageDeliveries);
+      const previous = deliveryMessagesRef.current;
+      if (previous?.id === id && previous.items.length === items.length &&
+          previous.items.every((item, index) => item === items[index])) return;
+      deliveryMessagesRef.current = { id, items };
+      onMessageListChange(id, items);
+    }, [conversation.currentConversationIdRef, conversation.messageList, onMessageListChange]);
 
     const trailRefreshKey = `${conversation.messageList.length}:${conversation.isStreaming ? "streaming" : "idle"}`;
     const conversationTrail = useConversationTrail({
@@ -573,6 +592,12 @@ const ChatContainerComponent = forwardRef<ChatImperativeProps, ChatContainerProp
     ]);
 
     useImperativeHandle(ref, () => ({
+      getLatestMessageText: () => {
+        const last = conversation.messageListRef.current.findLast(item =>
+          (item.role === RoleTypes.USER || item.role === RoleTypes.ASSISTANT) &&
+          !item.is_resumed && (item.display_delta || item.delta)?.trim());
+        return (last?.display_delta || last?.delta)?.trim().slice(0, 240);
+      },
       replaceMessageList: conversation.replaceMessageList,
       mergeHistoryPage: conversation.mergeHistoryPage,
       createNewChat: conversation.createNewChat,
@@ -601,10 +626,6 @@ const ChatContainerComponent = forwardRef<ChatImperativeProps, ChatContainerProp
       openResumeSSE: onOpenResumeSSE
         ? conversation.openResumeSSE
         : undefined,
-      appendAutoAdvanceTurn: onOpenResumeSSE
-        ? conversation.appendAutoAdvanceTurn
-        : undefined,
-      ensureAutoAdvanceUserTurn: conversation.ensureAutoAdvanceUserTurn,
       focusInput: () => chatInputRef.current?.focus(),
     }));
 
@@ -640,6 +661,8 @@ const ChatContainerComponent = forwardRef<ChatImperativeProps, ChatContainerProp
         <div className="chat-box">
           <div className="chat-main-column">
             <MessageList
+              paperFollowUps={paperFollowUps}
+              footer={props.messageFooter}
               vlmReady={vlmReady}
               onFork={props.onFork}
               forkPending={props.forkPending}
@@ -682,7 +705,10 @@ const ChatContainerComponent = forwardRef<ChatImperativeProps, ChatContainerProp
               updateAssistantMessage={conversation.updateAssistantMessage}
               onCiteMessage={handleAddCiteMessage}
               onOpenSideChat={onOpenSideChat}
-              onScroll={conversation.scroll.handleScroll}
+              onScroll={() => {
+                if (!paneHidden && chatContentRef.current) visibleScroll.current = { sessionId, top: chatContentRef.current.scrollTop };
+                conversation.scroll.handleScroll();
+              }}
               chatContentRef={conversation.scroll.chatContentRef}
               sessionId={sessionId}
               editingUserMessageIndex={userEdit.editingUserMessageIndex}
@@ -752,6 +778,7 @@ const ChatContainerComponent = forwardRef<ChatImperativeProps, ChatContainerProp
               multimodalEmbeddingReady={multimodalEmbeddingReady}
               rerankReady={rerankReady}
               sessionId={sessionId}
+              launchAgentProfile={props.launchAgentProfile}
               isStreaming={conversation.isStreaming}
               canStopGeneration={conversation.canStopGeneration}
               onStopGeneration={stopGeneration}

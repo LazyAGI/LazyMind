@@ -9,11 +9,20 @@ import {
   PlayCircleOutlined,
 } from "@ant-design/icons";
 import { Tooltip, message } from "antd";
-import { memo, useEffect, useMemo, useRef, useState, type RefObject } from "react";
+import { memo, useContext, useEffect, useMemo, useRef, useState, type RefObject, type SyntheticEvent } from "react";
 import { createPortal } from "react-dom";
 import { useTranslation } from "react-i18next";
 
+import ExternalLink from "@/components/ExternalLink";
+import { openExternalUrl } from "@/runtime/externalNavigation";
+import {
+  createPreviewNavigationNonce, isPreviewExplicitNavigation, listenForSandboxPreviewLinks,
+  previewExternalLinks, previewExternalWebURL,
+} from "@/runtime/previewExternalLinks";
 import { downloadStream } from "@/modules/chat/utils/download";
+import { TOPIC_EXPLAINER_PROFILE } from "../../constants/agentProfile";
+import { TopicExplainerPreviewContext } from "./TopicExplainerPreviewContext";
+import { buildTopicExplainerPreview, getHtmlFilename, isTopicExplainerHtml } from "./topicExplainerPreview";
 import { highlightCode } from "./syntaxHighlight";
 
 type HtmlView = "preview" | "source";
@@ -175,18 +184,6 @@ function observeHtmlPreviewSize(iframe: HTMLIFrameElement) {
   };
 }
 
-function getHtmlFilename(code: string) {
-  const rawTitle = code.match(/<title\b[^>]*>([^<]+)<\/title>/i)?.[1]?.trim();
-  const safeTitle = rawTitle
-    ?.replace(/[\\/:*?"<>|]/g, "-")
-    .replace(/\s+/g, "-")
-    .replace(/-+/g, "-")
-    .replace(/^-|-$/g, "")
-    .slice(0, 80);
-
-  return `${safeTitle || "preview"}.html`;
-}
-
 const HtmlSource = ({ code }: { code: string }) => {
   const highlighted = useMemo(() => highlightCode(code, "markup"), [code]);
 
@@ -204,11 +201,44 @@ const HtmlSource = ({ code }: { code: string }) => {
   );
 };
 
+function followStaticPreviewLink(event: MouseEvent) {
+  if (!event.isTrusted || event.defaultPrevented || event.button !== (event.type === "click" ? 0 : 1)) return;
+  const anchor = (event.target as Element | null)?.closest?.("a[href]");
+  const href = anchor?.getAttribute("href")?.trim();
+  if (!anchor || !href) return;
+  if (href.startsWith("#")) {
+    event.preventDefault();
+    if (event.type === "auxclick") return;
+    const doc = anchor.ownerDocument;
+    if (href === "#") {
+      doc.defaultView?.scrollTo({ top: 0 });
+      return;
+    }
+    let id = href.slice(1);
+    try { id = decodeURIComponent(id); } catch { /* Keep a literal ID. */ }
+    const destination = doc.getElementById(id) ?? [...doc.getElementsByName(id)].find(element => element.tagName === "A");
+    destination?.scrollIntoView({ block: "start" });
+    return;
+  }
+  if (!isPreviewExplicitNavigation(href)) return;
+  event.preventDefault();
+  const external = previewExternalWebURL(href);
+  if (external) void openExternalUrl(external);
+}
+
+function bindStaticPreviewLinks(event: SyntheticEvent<HTMLIFrameElement>) {
+  const doc = event.currentTarget.contentDocument;
+  doc?.addEventListener("click", followStaticPreviewLink);
+  doc?.addEventListener("auxclick", followStaticPreviewLink);
+}
+
 const HtmlPreview = ({
   previewDocument,
   iframeRef,
+  handleLinks,
 }: {
   previewDocument: string;
+  handleLinks: boolean;
   iframeRef: RefObject<HTMLIFrameElement>;
 }) => {
   const { t } = useTranslation();
@@ -241,6 +271,7 @@ const HtmlPreview = ({
         ref={iframeRef}
         className="md-html-preview-iframe"
         sandbox="allow-same-origin"
+        onLoad={handleLinks ? bindStaticPreviewLinks : undefined}
         srcDoc={previewDocument}
         title={t("chat.markdownHtmlPreview")}
       />
@@ -266,6 +297,8 @@ const HtmlBlockComponent = ({
   const [copyStatus, setCopyStatus] = useState<CopyStatus>("idle");
   const [workspaceHost, setWorkspaceHost] = useState<HTMLElement | null>(null);
   const previewIframeRef = useRef<HTMLIFrameElement>(null);
+  const expandedIframeRef = useRef<HTMLIFrameElement>(null);
+  const [linkNonce] = useState(createPreviewNavigationNonce);
   const fullscreenTriggerRef = useRef<HTMLButtonElement>(null);
   const workspaceRef = useRef<HTMLElement>(null);
   const workspaceCloseButtonRef = useRef<HTMLButtonElement>(null);
@@ -274,7 +307,28 @@ const HtmlBlockComponent = ({
   const canShowPreview = hasRenderableHtml(code);
   const canCopySource = Boolean(code.trim());
   const canDownload = canCopySource && !isStreaming && allowDownload;
-  const previewDocument = useMemo(() => buildPreviewDocument(code, format), [code, format]);
+  const profile = useContext(TopicExplainerPreviewContext);
+  const interactive = useMemo(() => {
+    if (isStreaming || format !== "html" || profile !== TOPIC_EXPLAINER_PROFILE) return false;
+    return isTopicExplainerHtml(code);
+  }, [code, format, isStreaming, profile]);
+  const documentHtml = useMemo(() => buildPreviewDocument(code, format), [code, format]);
+  const previewDocument = useMemo(() => interactive
+    ? buildTopicExplainerPreview(documentHtml, "thumbnail", linkNonce) : documentHtml, [documentHtml, interactive, linkNonce]);
+  const expandedDocument = useMemo(() => interactive && workspaceHost
+    ? buildTopicExplainerPreview(documentHtml, "reader", linkNonce) : documentHtml, [documentHtml, interactive, workspaceHost, linkNonce]);
+  const sourceLinks = useMemo(() => interactive ? previewExternalLinks(code) : [], [code, interactive]);
+  useEffect(() => {
+    if (!sourceLinks.length) return;
+    return listenForSandboxPreviewLinks(linkNonce, sourceLinks, () =>
+      [previewIframeRef.current?.contentWindow, expandedIframeRef.current?.contentWindow]);
+  }, [linkNonce, sourceLinks]);
+  const renderSourceLinks = () => sourceLinks.length > 0 && <details style={{ padding: "8px 16px" }}>
+    <summary>{t("chat.topicExplainer.sourceLinks", { defaultValue: "Sources" })} ({sourceLinks.length})</summary>
+    <ul>{sourceLinks.map(({ url, title }) => <li key={url}>
+      <ExternalLink href={url}>{title} · {new URL(url).hostname}</ExternalLink>
+    </li>)}</ul>
+  </details>;
   const filename = useMemo(
     () => suppliedFilename || getHtmlFilename(isStreaming ? "" : code),
     [code, isStreaming, suppliedFilename],
@@ -424,8 +478,13 @@ const HtmlBlockComponent = ({
         </div>
       );
     }
+    if (interactive && canShowPreview) {
+      return <div className="md-html-preview"><iframe ref={previewIframeRef} className="md-html-preview-iframe"
+        style={{ height: 420 }} sandbox="allow-scripts" referrerPolicy="no-referrer"
+        srcDoc={previewDocument} title={t("chat.markdownHtmlPreview")} /></div>;
+    }
     if (canShowPreview) {
-      return <HtmlPreview previewDocument={previewDocument} iframeRef={previewIframeRef} />;
+      return <HtmlPreview previewDocument={previewDocument} iframeRef={previewIframeRef} handleLinks={format === "html"} />;
     }
     return (
       <div className="md-html-empty" role="status">
@@ -521,6 +580,7 @@ const HtmlBlockComponent = ({
       </div>
 
       {renderContent()}
+      {renderSourceLinks()}
 
       {workspaceHost &&
         createPortal(
@@ -625,14 +685,18 @@ const HtmlBlockComponent = ({
               ) : (
                 <div className="md-html-workspace-preview-shell">
                   <iframe
+                    ref={expandedIframeRef}
                     className="md-html-preview-iframe"
-                    sandbox="allow-same-origin"
-                    srcDoc={previewDocument}
+                    onLoad={!interactive && format === "html" ? bindStaticPreviewLinks : undefined}
+                    sandbox={interactive ? "allow-scripts" : "allow-same-origin"}
+                    referrerPolicy="no-referrer"
+                    srcDoc={expandedDocument}
                     title={t("chat.markdownHtmlFullscreenPreview")}
                   />
                 </div>
               )}
             </div>
+            {renderSourceLinks()}
           </section>,
           workspaceHost,
         )}

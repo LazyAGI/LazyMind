@@ -15,12 +15,16 @@ from pathlib import Path
 import posixpath
 import re
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
 from typing import Any
 import xml.etree.ElementTree as ET
 import zipfile
+
+from pydantic import ConfigDict, Field
+from typing_extensions import Annotated, NotRequired, TypedDict
 
 
 class ExternalToolError(ValueError):
@@ -241,29 +245,117 @@ def _cli(render: bool = False) -> tuple[str, Path]:
 
 
 def _run(command: list[str], timeout: int) -> dict[str, Any]:
+    from .phase_metrics import workflow_phase
+
+    # File-backed output avoids waiting for pipe EOF from an orphan Chromium
+    # child after the launcher exits. Own and reap the entire process group.
     try:
-        result = subprocess.run(command, capture_output=True, text=True, timeout=timeout, check=False,
-                                env={**os.environ, 'LAZYMIND_PPT_EXTERNAL_OFFLINE': '1',
-                                     'LAZYMIND_FONT_SUBSET_PYTHON':
-                                         os.environ.get('LAZYMIND_FONT_SUBSET_PYTHON') or sys.executable})
-    except (OSError, subprocess.TimeoutExpired) as exc:
-        raise ExternalToolError('TOOL_EXECUTION_FAILED', 'The configured PPT renderer could not finish.') from exc
-    if result.returncode:
-        # Never return deployment paths or arbitrary process output to the host.
-        raise ExternalToolError('TOOL_EXECUTION_FAILED',
-                                'The configured PPT renderer failed; inspect LazyMind service diagnostics.')
-    payload = {}
-    for line in result.stdout.splitlines():
+        with workflow_phase('renderer_process', timeout_seconds=timeout) as measured:
+            with tempfile.TemporaryFile(mode='w+t') as output, tempfile.TemporaryFile(mode='w+t') as errors:
+                process = subprocess.Popen(
+                    command, stdout=output, stderr=errors, start_new_session=os.name != 'nt',
+                    env={**os.environ, 'LAZYMIND_PPT_EXTERNAL_OFFLINE': '1',
+                         'LAZYMIND_FONT_SUBSET_PYTHON':
+                             os.environ.get('LAZYMIND_FONT_SUBSET_PYTHON') or sys.executable},
+                )
+                try:
+                    process.wait(timeout=timeout)
+                except subprocess.TimeoutExpired as exc:
+                    measured['failure'] = 'deadline'
+                    raise ExternalToolError('RENDER_TIMEOUT',
+                                            f'The configured renderer exceeded {timeout} seconds.') from exc
+                finally:
+                    if os.name == 'nt':
+                        if process.poll() is None:
+                            subprocess.run(['taskkill.exe', '/PID', str(process.pid), '/T', '/F'],
+                                           capture_output=True, check=False, timeout=10)
+                            process.kill()
+                    else:
+                        try:
+                            os.killpg(process.pid, signal.SIGKILL)
+                        except ProcessLookupError:
+                            pass
+                    process.wait(timeout=5)
+                measured['returncode'] = process.returncode
+                output.seek(0)
+                payload = {}
+                for line in output:
+                    try:
+                        candidate = json.loads(line)
+                        if isinstance(candidate, dict):
+                            payload = candidate
+                    except ValueError:
+                        continue
+                if (process.returncode or payload.get('status') in {'skipped', 'failed'}
+                        or payload.get('success') is False):
+                    # Preserve a content-free failure category, never raw stderr,
+                    # document text, paths, URLs or credentials in the tool result.
+                    errors.seek(0)
+                    detail = str(payload.get('error', '')) + errors.read()
+                    category = ('browser_timeout' if re.search(r'Timeout|timed out|timeout.*exceeded', detail, re.I)
+                                else 'browser_closed' if re.search(r'closed|crash', detail, re.I)
+                                else 'process_exit')
+                    measured['failure'] = category
+                    raise ExternalToolError('RENDER_' + category.upper(),
+                                            f'The configured renderer failed ({category}, exit {process.returncode}).')
+                return payload
+    except OSError as exc:
+        raise ExternalToolError('RENDER_LAUNCH_FAILED', 'The configured renderer could not be launched.') from exc
+
+
+class NativeTextSlide(TypedDict):
+    __pydantic_config__ = ConfigDict(extra='forbid')
+
+    title: Annotated[str, Field(min_length=1, max_length=4096)]
+    bullets: Annotated[list[Annotated[str, Field(max_length=16384)]], Field(max_length=100)]
+    notes: NotRequired[Annotated[str, Field(max_length=65536)]]
+
+
+def ppt_build_native_text(
+    slides: Annotated[list[NativeTextSlide], Field(min_length=1, max_length=100)],
+    font_family: Annotated[str, Field(min_length=1, max_length=128)] | None = None,
+) -> dict[str, Any]:
+    """Build an editable, template-free title-and-bullets PPTX in one call.
+
+    Pass the approved slides in order, including each slide's exact notes.
+    Omit font_family unless the brief requires a specific font.
+    Use only for plain native text decks. Templates, figures, backgrounds,
+    charts, tables and custom layouts require another authoring capability.
+    Returns a downloadable file and a checked page count. Review before publishing.
+    """
+    from lazymind.chat.engine.tools.file_resources.font_library import FontUnavailableError
+    from lazymind.chat.engine.tools.file_resources.native_presentation import build_native_pptx
+
+    if any(not slide['title'].strip() for slide in slides) or (font_family is not None and not font_family.strip()):
+        raise ExternalToolError('INVALID_ARGUMENT', 'Provide a visible title and a font family.', public=True)
+    size = 0
+    for slide in slides:
         try:
-            candidate = json.loads(line)
-            if isinstance(candidate, dict):
-                payload = candidate
-        except ValueError:
-            continue
-    if payload.get('status') in {'skipped', 'failed'} or payload.get('success') is False:
-        raise ExternalToolError('TOOL_EXECUTION_FAILED',
-                                'PPT rendering was skipped or failed; configure its dependency and retry.')
-    return payload
+            size += sum(len(text.encode('utf-8')) for text in
+                        (slide['title'], *slide['bullets'], slide.get('notes', '')))
+        except UnicodeEncodeError as exc:
+            raise ExternalToolError('INVALID_ARGUMENT', 'Slide text must be valid Unicode.', public=True) from exc
+        if size > MAX_FILE_BYTES:
+            raise ExternalToolError('INVALID_ARGUMENT', 'Reduce the deck input to within 24 MiB.', public=True)
+    with tempfile.TemporaryDirectory(prefix='external-native-ppt-') as directory:
+        output = Path(directory) / 'presentation.pptx'
+        try:
+            build_native_pptx(slides, output, font_family=font_family)
+        except FontUnavailableError as exc:
+            message = ('The requested font is unavailable for editable embedding. Install it in LazyMind or choose '
+                       'an available font.' if font_family is not None else
+                       'Install an embeddable default CJK font such as Noto Sans CJK SC in LazyMind.')
+            raise ExternalToolError('FONT_UNAVAILABLE', message, public=True) from exc
+        except ValueError as exc:
+            raise ExternalToolError('TOOL_EXECUTION_FAILED',
+                                    'The native PPTX could not be built from the supplied slides.',
+                                    public=True) from exc
+        file = _file(output.read_bytes(), output.name,
+                     'application/vnd.openxmlformats-officedocument.presentationml.presentation')
+    inspection = ppt_inspect_pptx(file['content_base64'])
+    if inspection['page_count'] != len(slides):
+        raise ExternalToolError('TOOL_EXECUTION_FAILED', 'The generated slide count differs from the input.')
+    return {'files': [file], 'page_count': len(slides), 'validation_owner': 'external-agent'}
 
 
 def ppt_export_html(pages: list[dict[str, Any]], filename: str = 'presentation.pptx') -> dict[str, Any]:

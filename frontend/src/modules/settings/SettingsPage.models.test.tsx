@@ -11,6 +11,7 @@ import { createMemoryRouter, RouterProvider } from "react-router-dom";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { useSettingsDraft } from "./SettingsNavigationGuard";
 import SettingsPage from "./index";
+import type { ModelCapability } from "@/modules/modelProvider/components/DefaultModelConfigPanel";
 
 const mocks = vi.hoisted(() => ({ overview: vi.fn(), preferences: vi.fn() }));
 vi.mock("react-i18next", () => ({
@@ -41,9 +42,9 @@ vi.mock("@/modules/user/uiPreferencesApi", () => ({
   patchUserUiPreferences: vi.fn(),
 }));
 vi.mock("@/modules/modelProvider/pages/ModelProvidersPage", () => ({
-  default: ({ onBack, highlightProviderId }: { onBack?: () => void; highlightProviderId?: string }) => (
+  default: ({ onBack, highlightProviderId, highlightModelTypes }: { onBack?: () => void; highlightProviderId?: string; highlightModelTypes?: readonly string[] }) => (
     <div>
-      <nav aria-label="suppliers" data-provider-id={highlightProviderId}>Existing suppliers</nav>
+      <nav aria-label="suppliers" data-provider-id={highlightProviderId} data-model-types={highlightModelTypes?.join(",")}>Existing suppliers</nav>
       <ProviderDraft />
       {onBack ? <button onClick={onBack}>Back to settings</button> : null}
     </div>
@@ -55,13 +56,13 @@ vi.mock("@/modules/modelProvider/pages/DefaultServicesPage", () => ({
     onConfigureCloudService,
     focusServiceCategory,
   }: {
-    onConfigureProviders: () => void;
+    onConfigureProviders: (capability: ModelCapability) => void;
     onConfigureCloudService: (service: "cloudParsing" | "searchEngine") => void;
     focusServiceCategory?: string;
   }) => (
     <div data-focus-service={focusServiceCategory}>
       <span>Default model choices</span>
-      <button onClick={onConfigureProviders}>Configure providers</button>
+      <button onClick={() => onConfigureProviders("embed_main")}>Configure providers</button>
       <button onClick={() => onConfigureCloudService("cloudParsing")}>Configure OCR here</button>
       <button onClick={() => onConfigureCloudService("searchEngine")}>Configure search here</button>
     </div>
@@ -174,9 +175,8 @@ describe("separate supplier and default model settings", () => {
     fireEvent.click(
       screen.getByRole("button", { name: "Configure providers" }),
     );
-    expect(
-      await screen.findByRole("navigation", { name: "suppliers" }),
-    ).toBeVisible();
+    expect(await screen.findByRole("navigation", { name: "suppliers" }))
+      .toHaveAttribute("data-model-types", "embed_main");
     expect(screen.getByRole("main", { name: "settingsPage.title" }))
       .not.toHaveClass("is-default-model-workspace");
     await waitFor(() =>

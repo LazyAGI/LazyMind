@@ -10,7 +10,6 @@ import (
 )
 
 func TestOpenAPIVocabularyCloudContracts(t *testing.T) {
-	t.Setenv("LAZYMIND_VOCABULARY_ENABLED", "true")
 	spec := cloudSpecForTest(t)
 	for _, tc := range []struct{ method, path, response, request string }{
 		{"get", "/vocabulary/cloud/connections", "VocabularyCloudConnectionsResponse", ""},

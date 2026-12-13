@@ -52,10 +52,14 @@ func (s *Service) claimExecution(ctx context.Context, owner, sessionID, attemptI
 				return &ProtocolError{Code: "EXECUTION_NOT_CLAIMABLE", Message: "execution is already claimed or terminal; use resume only to recover an interrupted execution", Cause: err}
 			}
 			loader := s.Contexts
-			if _, ok := loader.(executor.DBContextLoader); ok && controlstore.Controlled(*session) {
-				if err := executor.FreezeControlledInputs(ctx, tx, attemptID); err != nil {
-					return err
+			if _, ok := loader.(executor.DBContextLoader); ok {
+				if controlstore.Controlled(*session) {
+					if err := executor.FreezeControlledInputs(ctx, tx, attemptID); err != nil {
+						return err
+					}
 				}
+				// A claim receipt also opens a transaction for legacy sessions.
+				// Read its contract on the same connection to avoid waiting on our own claim.
 				loader = executor.DBContextLoader{DB: tx}
 			}
 			contract, err := loader.LoadAttemptContext(ctx, attemptID)

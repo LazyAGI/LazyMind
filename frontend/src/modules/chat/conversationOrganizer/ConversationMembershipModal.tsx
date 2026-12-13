@@ -16,7 +16,7 @@ export default function ConversationMembershipModal({ conversation, onClose }: {
   const [createdGroupId, setCreatedGroupId] = useState<string | null>(null);
   const [form] = Form.useForm<GroupValues>();
   const id = conversation?.conversationId;
-  const namesLocked = useOrganizerNameLock(Boolean(id) && !conversation?.isTaskConv);
+  const namesLocked = useOrganizerNameLock(Boolean(id), Boolean(conversation?.isTaskConv));
   useEffect(() => {
     if (!id) return;
     setCreatedGroupId(null);

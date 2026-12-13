@@ -1,13 +1,23 @@
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
-import { forwardRef, useEffect, useImperativeHandle, useState } from "react";
+import { forwardRef, useContext, useEffect, useImperativeHandle, useState, type ContextType } from "react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import ChatLayout from "./index";
+import { ArtifactPreviewContext } from "../../components/ArtifactPreview/context";
+import { collectMessageDeliveries } from "../../components/ArtifactPreview/messageDeliveries";
+import { TOPIC_EXPLAINER_PROFILE } from "../../constants/agentProfile";
+import { TopicExplainerPreviewContext } from "../../components/MarkdownViewer/TopicExplainerPreviewContext";
 import type { WorkflowUI } from '@/modules/chat/store/workflowPanel';
+import { registerWorkflowEditFlush } from '@/modules/chat/utils/workflowEditFlush';
 import { workflowUICacheKey } from '@/modules/chat/utils/workflowUIIdentity';
 import { readChatConversationFilters, selectChatConversationSources } from "../../constants/chat";
 
-vi.mock("@/modules/chat/components/ArtifactPreview", () => ({ default: () => null }));
+vi.mock("@/modules/chat/components/ArtifactPreview", () => ({
+  default: function MockArtifactPreview({ target }: { target: { content?: string } }) {
+    const profile = useContext(TopicExplainerPreviewContext);
+    return <div data-testid="artifact-preview" data-explainer-preview={Boolean(profile)} data-preview-content={target.content} />;
+  },
+}));
 
 function deferred<T>() {
   let resolve!: (value: T) => void;
@@ -40,6 +50,7 @@ const mocks = vi.hoisted(() => ({
   latestSideChatPanelProps: null as any,
   sideChatMounted: vi.fn(),
   latestArtifactPanelProps: null as any,
+  openArtifactPreview: undefined as NonNullable<ContextType<typeof ArtifactPreviewContext>>["open"] | undefined,
   locationSearch: "",
   artifactsByConversation: {} as Record<string, Array<{ artifact_id: string }>>,
   tasksByConversation: {} as Record<string, Array<{ task_id: string; agent_type?: string }>>,
@@ -47,6 +58,7 @@ const mocks = vi.hoisted(() => ({
   workflowSessions: {} as Record<string, any>,
   workflowUIs: {} as Record<string, WorkflowUI>,
   fetchWorkflowUI: vi.fn(),
+  syncSessionSearchConfig: vi.fn(),
   refreshConversationExecution: vi.fn(),
   subscribeConvEvents: vi.fn(),
   unsubscribeConvEvents: vi.fn(),
@@ -85,7 +97,8 @@ vi.mock("react-router-dom", () => ({
   ),
 }));
 
-vi.mock("antd", () => ({
+vi.mock("antd", async () => ({
+  Popover: (await vi.importActual<typeof import("antd/es/popover")>("antd/es/popover")).default,
   Badge: ({ children }: any) => <span>{children}</span>,
   Button: ({ children, loading, ...props }: any) => <button {...props} disabled={loading || props.disabled}>{children}</button>,
   Dropdown: ({ children, menu }: any) => (
@@ -113,6 +126,7 @@ vi.mock("antd", () => ({
 
 vi.mock("@ant-design/icons", () => ({
   MessageOutlined: () => null,
+  MinusOutlined: () => null,
   CloseOutlined: () => null,
   UnorderedListOutlined: () => null,
   FileTextOutlined: () => null,
@@ -136,10 +150,12 @@ vi.mock("@/components/auth", () => ({
 vi.mock("@/modules/chat/components/newChatContainer", () => ({
   default: forwardRef(function MockChatContainer(props: any, ref) {
     mocks.latestChatContainerProps = props;
+    mocks.openArtifactPreview = useContext(ArtifactPreviewContext)?.open;
     useEffect(() => {
       props.onIntentChange?.(mocks.restoredIntent);
     }, [props.sessionId, props.onIntentChange]);
     useImperativeHandle(ref, () => ({
+      getLatestMessageText: () => "最近一步已保存",
       replaceMessageList: mocks.replaceMessageList,
       mergeHistoryPage: mocks.mergeHistoryPage,
       openResumeSSE: mocks.openResumeSSE,
@@ -147,7 +163,8 @@ vi.mock("@/modules/chat/components/newChatContainer", () => ({
       createNewChat: mocks.createNewChat,
       sendMessage: mocks.sendMessage,
     }));
-    return <div data-testid="chat-container" data-session-id={props.sessionId} />;
+    const preview = useContext(TopicExplainerPreviewContext);
+    return <div data-testid="chat-container" data-session-id={props.sessionId} data-explainer-preview={Boolean(preview)} />;
   }),
 }));
 
@@ -178,7 +195,7 @@ vi.mock("@/modules/chat/components/TaskCenter", () => ({
   default: () => <div data-testid="task-center" />,
 }));
 vi.mock("@/modules/chat/components/ArtifactPanel", () => ({
-  default: (props: { sessionId: string }) => {
+  default: function MockArtifactPanel(props: { sessionId: string }) {
     mocks.latestArtifactPanelProps = props;
     return <div data-testid="artifact-panel" data-session-id={props.sessionId} />;
   },
@@ -253,10 +270,10 @@ vi.mock("@/modules/chat/store/workflowPanel", () => {
     focusedTabByConversation: {},
     focusedSortOrderByConversation: {},
     fetchWorkflowUI: mocks.fetchWorkflowUI,
-    syncSessionSearchConfig: vi.fn(),
+    syncSessionSearchConfig: mocks.syncSessionSearchConfig,
   };
   return {
-    buildWorkflowSearchConfig: () => ({}),
+    buildWorkflowSearchConfig: (config: unknown) => config,
     filterWorkflowTabs: (tabs: unknown[]) => tabs,
     draftStore: { flushAllDrafts: vi.fn() },
     useWorkflowStore: Object.assign(
@@ -322,6 +339,27 @@ describe("ChatLayout conversation loading", () => {
     );
   });
 
+  it("opens a stopped workflow without persisting its restored knowledge selection", async () => {
+    mocks.workflowSessions.source = {
+      session_id: "workflow-session", status: "waiting", phase: "interrupted",
+      runtime_error_code: "WORKFLOW_STOPPED", steps: [], slots: [],
+    };
+    mocks.getConversationDetail.mockResolvedValue({ data: { conversation: {
+      conversation_id: "source", search_config: { dataset_list: [{ id: "saved" }] },
+    } } });
+    const props = { conversationId: "source", setIsChatContent: vi.fn(), setChatConfigFn: vi.fn(), canChat: true };
+    const { rerender } = render(<ChatLayout {...props} initchatConfig={{}} />);
+    await waitFor(() => expect(mocks.latestChatContainerProps.chatConfig.knowledgeBaseId).toEqual(["saved"]));
+    rerender(<ChatLayout {...props} initchatConfig={{ knowledgeBaseId: ["saved"] }} />);
+    expect(mocks.syncSessionSearchConfig).not.toHaveBeenCalled();
+
+    act(() => mocks.latestChatContainerProps.setChatConfig({ knowledgeBaseId: ["selected"] }));
+    expect(mocks.syncSessionSearchConfig).toHaveBeenCalledOnce();
+    expect(mocks.syncSessionSearchConfig).toHaveBeenCalledWith("source", "workflow-session", {
+      knowledgeBaseId: ["selected"],
+    });
+  });
+
   it("does not reset a newly mounted chat before it receives a real id", () => {
     render(
       <ChatLayout
@@ -380,7 +418,7 @@ describe("ChatLayout conversation loading", () => {
 
     fireEvent.click(await screen.findByRole("button", { name: "chat.fork.older" }));
     expect(mocks.latestChatContainerProps.canChat).toBe(true);
-    expect(mocks.getConversationHistory).toHaveBeenLastCalledWith({ name: "source", anchorPageToken: "older-token" });
+    expect(mocks.getConversationHistory).toHaveBeenLastCalledWith({ name: "source", anchorPageToken: "older-token" }, { signal: expect.any(AbortSignal) });
     await act(async () => {
       page.resolve({ data: { history: [older], older_page_token: "", newer_page_token: "newer-token" } });
     });
@@ -389,6 +427,62 @@ describe("ChatLayout conversation loading", () => {
     expect(mocks.replaceMessageList).toHaveBeenCalledTimes(1);
     expect(mocks.replaceMessageList).toHaveBeenCalledWith("source", [initial], true);
     expect(mocks.latestChatContainerProps.canChat).toBe(true);
+  });
+
+  it("loads an older explainer page with page_token and keeps its publication previewable", async () => {
+    const lesson = ["~~~html", '<html data-lazymind-topic-explainer><title>Earlier lesson</title><body>Lesson</body></html>', "~~~"].join("\n");
+    const older = { id: "h1", seq: 1, query: "older question", result: lesson };
+    mocks.getConversationDetail.mockResolvedValue({ data: { conversation: { conversation_id: "source", agent_profile: "topic_explainer" } } });
+    let attempts = 0;
+    mocks.getConversationHistory.mockImplementation(async ({ pageToken }) => {
+      if (!pageToken) return { data: {
+        history: [{ id: "h21", seq: 21, query: "latest", result: "latest answer" }],
+        next_page_token: "offset-20",
+      } };
+      if (++attempts === 1) throw new Error("temporary history failure");
+      return { data: { history: [older], next_page_token: "" } };
+    });
+    mocks.mergeHistoryPage.mockImplementationOnce((id, page) => {
+      const row = page[0];
+      const message = { role: "Assistant", history_id: row.id, run_status: "completed", delta: row.result };
+      mocks.latestChatContainerProps.onMessageListChange(id, [message, message]);
+    });
+    render(<ChatLayout conversationId="source" setIsChatContent={vi.fn()} initchatConfig={{}} setChatConfigFn={vi.fn()} canChat />);
+    const loadOlder = await screen.findByRole("button", { name: "chat.fork.older" });
+    fireEvent.click(loadOlder);
+    await waitFor(() => expect(mocks.messageError).toHaveBeenCalledWith("chat.fork.historyLoadFailed"));
+    expect(mocks.mergeHistoryPage).not.toHaveBeenCalled();
+    fireEvent.click(loadOlder);
+    await waitFor(() => expect(mocks.mergeHistoryPage).toHaveBeenCalledWith("source", [older]));
+    expect(mocks.getConversationHistory).toHaveBeenLastCalledWith({ name: "source", pageToken: "offset-20" }, { signal: expect.any(AbortSignal) });
+    const reply = { role: "Assistant", history_id: older.id, run_status: "completed" as const, delta: lesson };
+    const [publication] = collectMessageDeliveries("source", [reply], TOPIC_EXPLAINER_PROFILE);
+    expect(publication.target.filename).toBe("Earlier-lesson.html");
+    act(() => mocks.openArtifactPreview?.(publication.target));
+    expect(screen.getByTestId("artifact-preview")).toHaveAttribute("data-explainer-preview", "true");
+    expect(screen.queryByRole("button", { name: "chat.fork.older" })).not.toBeInTheDocument();
+  });
+
+  it("cancels load of an older ordinary page when the conversation changes", async () => {
+    const older = deferred<any>();
+    mocks.getConversationDetail.mockImplementation(async ({ conversation }) => ({
+      data: { conversation: { conversation_id: conversation } },
+    }));
+    mocks.getConversationHistory.mockImplementation(({ name, pageToken }) => pageToken
+      ? older.promise
+      : Promise.resolve({ data: { history: [], next_page_token: name === "source" ? "offset-20" : "" } }));
+    const props = { setIsChatContent: vi.fn(), initchatConfig: {}, setChatConfigFn: vi.fn(), canChat: true };
+    const view = render(<ChatLayout {...props} conversationId="source" />);
+    fireEvent.click(await screen.findByRole("button", { name: "chat.fork.older" }));
+    const request = mocks.getConversationHistory.mock.calls.at(-1)!;
+    const signal = request[1].signal as AbortSignal;
+    expect(signal.aborted).toBe(false);
+    view.rerender(<ChatLayout {...props} conversationId="another" />);
+    await waitFor(() => expect(screen.getByTestId("chat-container")).toHaveAttribute("data-session-id", "another"));
+    expect(signal.aborted).toBe(true);
+    await act(async () => older.resolve({ data: { history: [{ id: "old" }], next_page_token: "another-page" } }));
+    expect(mocks.mergeHistoryPage).not.toHaveBeenCalled();
+    expect(screen.queryByRole("button", { name: "chat.fork.older" })).not.toBeInTheDocument();
   });
 
   it("loads settings and Fork capability with one detail request for a new conversation", async () => {
@@ -489,6 +583,30 @@ describe("ChatLayout conversation loading", () => {
     expect(JSON.parse(mocks.sseConstructor.mock.calls[1][1].payload)).not.toHaveProperty("workflow_control");
   });
 
+  it.each(["waiting", "completed"])("saves a pending PPT background edit before continuing a %s workflow", async (status) => {
+    mocks.workflowSessions.source = {
+      session_id: "ppt-run", workflow_id: "ppt-workflow", status, steps: [], slots: [],
+    };
+    const pendingSave = deferred<boolean>();
+    const flush = vi.fn(() => pendingSave.promise);
+    const unregister = registerWorkflowEditFlush("ppt-run", flush);
+    try {
+      render(<ChatLayout conversationId="source" setIsChatContent={vi.fn()} initchatConfig={{}} setChatConfigFn={vi.fn()} canChat />);
+      await waitFor(() => expect(mocks.replaceMessageList).toHaveBeenCalledWith("source", expect.any(Array)));
+      const input = [{ input_type: "text", text: "继续" }];
+      const opening = mocks.latestChatContainerProps.onOpenSSE(input, "CHAT_ACTION_NEXT", {}, {});
+      await waitFor(() => expect(flush).toHaveBeenCalledOnce());
+      expect(mocks.sseConstructor).not.toHaveBeenCalled();
+      await act(async () => {
+        pendingSave.resolve(true);
+        await opening;
+      });
+      expect(JSON.parse(mocks.sseConstructor.mock.calls[0][1].payload)).toMatchObject({ input });
+    } finally {
+      unregister();
+    }
+  });
+
   it("sends the visible rewind label separately from the runtime command", async () => {
     render(<ChatLayout setIsChatContent={vi.fn()} initchatConfig={{}} setChatConfigFn={vi.fn()} canChat />);
     const input = [{ input_type: "text", text: "请重新执行步骤 step_4ee50e" }];
@@ -500,6 +618,52 @@ describe("ChatLayout conversation loading", () => {
       await mocks.latestChatContainerProps.onOpenSSE(input, "chat_action_next", {}, extras);
     });
     expect(JSON.parse(mocks.sseConstructor.mock.calls[0][1].payload)).toMatchObject({ input, ...extras });
+  });
+
+  it("sends the topic explainer profile during creation and omits it after the ID is acknowledged", async () => {
+    mocks.getConversationDetail.mockResolvedValue({ data: { conversation: { agent_profile: "topic_explainer" } } });
+    render(<ChatLayout launchAgentProfile="topic_explainer" setIsChatContent={vi.fn()} initchatConfig={{}} setChatConfigFn={vi.fn()} canChat />);
+    expect(screen.getByText("chat.topicExplainer.title")).toBeVisible();
+    expect(screen.getByTestId("chat-container")).toHaveAttribute("data-explainer-preview", "true");
+    await act(async () => {
+      await mocks.latestChatContainerProps.onOpenSSE([], "chat_action_next", {}, {});
+    });
+    const firstPayload = JSON.parse(mocks.sseConstructor.mock.calls[0][1].payload);
+    expect(firstPayload.agent_profile).toBe("topic_explainer");
+    await act(async () => {
+      await mocks.latestChatContainerProps.onOpenSSE([], "CHAT_ACTION_NEXT", {}, {});
+    });
+    expect(JSON.parse(mocks.sseConstructor.mock.calls[1][1].payload)).toMatchObject({
+      conversation_id: firstPayload.conversation_id,
+      agent_profile: "topic_explainer",
+    });
+    await act(async () => {
+      mocks.latestChatContainerProps.onConversationIdChange(firstPayload.conversation_id);
+    });
+    await act(async () => {
+      await mocks.latestChatContainerProps.onOpenSSE([], "CHAT_ACTION_REGENERATION", {}, {});
+    });
+    expect(JSON.parse(mocks.sseConstructor.mock.calls[2][1].payload)).not.toHaveProperty("agent_profile");
+  });
+
+  it("restores the profile from saved detail and disables its preview when switching to ordinary history", async () => {
+    mocks.getConversationDetail.mockImplementation(async ({ conversation }) => ({
+      data: { conversation: { conversation_id: conversation, agent_profile: conversation === "explainer" ? "knowledge_explainer" : undefined } },
+    }));
+    const props = { setIsChatContent: vi.fn(), initchatConfig: {}, setChatConfigFn: vi.fn(), canChat: true };
+    const view = render(<ChatLayout {...props} conversationId="explainer" />);
+    expect(await screen.findByText("chat.topicExplainer.title")).toBeVisible();
+    expect(mocks.latestChatContainerProps.onOpenSideChat).toBeUndefined();
+    expect(screen.queryByTestId("conversation-menu-sidechat")).not.toBeInTheDocument();
+    expect(screen.getByTestId("chat-container")).toHaveAttribute("data-explainer-preview", "true");
+    view.rerender(<ChatLayout {...props} conversationId="ordinary" />);
+    await waitFor(() => expect(screen.getByTestId("chat-container")).toHaveAttribute("data-session-id", "ordinary"));
+    expect(screen.queryByText("chat.topicExplainer.title")).not.toBeInTheDocument();
+    expect(screen.getByTestId("chat-container")).toHaveAttribute("data-explainer-preview", "false");
+    await act(async () => {
+      await mocks.latestChatContainerProps.onOpenSSE([], "chat_action_next", {}, {});
+    });
+    expect(JSON.parse(mocks.sseConstructor.mock.calls[0][1].payload)).not.toHaveProperty("agent_profile");
   });
 
   it("sends an initial model selection only for the first new-conversation request", async () => {
@@ -1117,6 +1281,54 @@ describe("ChatLayout conversation loading", () => {
     expect(screen.queryByTestId("artifact-panel")).not.toBeInTheDocument();
   });
 
+  it("removes the explainer sidebar and still previews HTML from the current reply", async () => {
+    mocks.getConversationDetail.mockImplementation(async ({ conversation }) => ({
+      data: { conversation: { conversation_id: conversation, agent_profile: "topic_explainer" } },
+    }));
+    const props = { setIsChatContent: vi.fn(), initchatConfig: {}, setChatConfigFn: vi.fn(), canChat: true };
+    const view = render(<ChatLayout {...props} conversationId="source" />);
+    expect(await screen.findByText("chat.topicExplainer.title")).toBeVisible();
+    act(() => window.dispatchEvent(new CustomEvent("lazymind:chat-open-artifact-panel", {
+      detail: { conversationId: "source" },
+    })));
+    expect(screen.queryByRole("button", { name: /chat.sidebar.(?:open|close)/ })).not.toBeInTheDocument();
+    expect(view.container.querySelector(".right-box-resize-handle")).toBeNull();
+    expect(view.container.querySelector("#conversation-context-panel")).toBeNull();
+    const publication = ["~~~html", '<html data-lazymind-topic-explainer><body>Published</body></html>', "~~~"].join("\n");
+    const reply = { role: "Assistant", history_id: "reply", run_status: "completed" as const, delta: publication };
+    act(() => mocks.latestChatContainerProps.onMessageListChange("source", [reply]));
+    const delivery = collectMessageDeliveries("source", [reply], TOPIC_EXPLAINER_PROFILE)[0].target;
+    act(() => mocks.openArtifactPreview?.(delivery));
+    expect(screen.getByTestId("artifact-preview")).toHaveAttribute("data-explainer-preview", "true");
+    act(() => mocks.openArtifactPreview?.({
+      ...delivery, key: "stored-file", content: undefined, url: "/saved.html",
+    }));
+    expect(screen.getByTestId("artifact-preview")).toHaveAttribute("data-explainer-preview", "false");
+    view.rerender(<ChatLayout {...props} conversationId="another" />);
+    await waitFor(() => expect(screen.getByTestId("chat-container")).toHaveAttribute("data-session-id", "another"));
+    expect(screen.queryByTestId("artifact-preview")).not.toBeInTheDocument();
+  });
+
+  it("opens a regenerated publication at a reused history ID and drops the old interactive preview scope", async () => {
+    mocks.getConversationDetail.mockResolvedValue({
+      data: { conversation: { conversation_id: "source", agent_profile: "topic_explainer" } },
+    });
+    render(<ChatLayout conversationId="source" setIsChatContent={vi.fn()} initchatConfig={{}} setChatConfigFn={vi.fn()} canChat />);
+    expect(await screen.findByText("chat.topicExplainer.title")).toBeVisible();
+    const row = (version: string) => ({
+      role: "Assistant", history_id: "reply", run_status: "completed" as const,
+      delta: ["~~~html", '<html data-lazymind-topic-explainer><body>' + version + '</body></html>', "~~~"].join("\n"),
+    });
+    act(() => mocks.latestChatContainerProps.onMessageListChange("source", [row("Version A")]));
+    act(() => mocks.openArtifactPreview?.(collectMessageDeliveries("source", [row("Version A")], TOPIC_EXPLAINER_PROFILE)[0].target));
+    expect(screen.getByTestId("artifact-preview")).toHaveAttribute("data-explainer-preview", "true");
+    act(() => mocks.latestChatContainerProps.onMessageListChange("source", [row("Version B")]));
+    expect(screen.getByTestId("artifact-preview")).toHaveAttribute("data-explainer-preview", "false");
+    act(() => mocks.openArtifactPreview?.(collectMessageDeliveries("source", [row("Version B")], TOPIC_EXPLAINER_PROFILE)[0].target));
+    expect(screen.getByTestId("artifact-preview")).toHaveAttribute("data-preview-content", row("Version B").delta.split("\n")[1]);
+    expect(screen.getByTestId("artifact-preview")).toHaveAttribute("data-explainer-preview", "true");
+  });
+
   it("opens the artifact rail on demand even when there are no files", async () => {
     mocks.getConversationDetail.mockResolvedValue({
       data: {
@@ -1162,11 +1374,11 @@ describe("ChatLayout conversation loading", () => {
     mocks.workflowUIs['smoke:zh-CN'] = { tabs: [] };
     const view = render(<ChatLayout {...sidebarProps} />);
     await waitFor(() => expect(mocks.fetchWorkflowUI).toHaveBeenLastCalledWith('smoke', 'v1'));
-    expect(mocks.taskCenterDisplayCount).toHaveBeenLastCalledWith([], [], false, 2);
+    expect(mocks.taskCenterDisplayCount).toHaveBeenLastCalledWith([], [], false, 2, undefined);
     mocks.workflowSessions.source = { ...mocks.workflowSessions.source, session_id: 'run-2', pinned_revision_id: 'v2' };
     view.rerender(<ChatLayout {...sidebarProps} />);
     await waitFor(() => expect(mocks.fetchWorkflowUI).toHaveBeenLastCalledWith('smoke', 'v2'));
-    expect(mocks.taskCenterDisplayCount).toHaveBeenLastCalledWith([], [], false, 3);
+    expect(mocks.taskCenterDisplayCount).toHaveBeenLastCalledWith([], [], false, 3, undefined);
   });
 
   async function openOverview() {
@@ -1223,7 +1435,57 @@ describe("ChatLayout conversation loading", () => {
     expect(screen.queryByTestId("task-center")).not.toBeInTheDocument();
   });
 
+  it("shows the subtask total on the tab when the workflow groups its execution records", async () => {
+    mocks.workflowSessions.source = { session_id: 'wf-1', workflow_id: 'smoke', status: 'active', steps: [] };
+    mocks.workflowUIs[workflowUICacheKey('smoke', undefined, 'zh-CN')] = { task_presentation: { grouped: true } };
+    mocks.tasksByConversation.source = [1, 2, 3, 4].map(id => ({ task_id: String(id) }));
+    render(<ChatLayout {...sidebarProps} />);
+    await screen.findByTestId('task-center');
+    act(() => window.dispatchEvent(new CustomEvent('lazymind:workflow-panel-expanded', {
+      detail: { conversationId: 'source', expanded: true },
+    })));
+    expect(screen.getByRole('tab', { name: /taskCenter.panelTitle/ })).toHaveTextContent('4');
+  });
+
+  it("excludes hidden workflow stages from the badge while counting visible planned tabs", async () => {
+    const ids = ['prepare', 'analyze', 'report'];
+    mocks.workflowSessions.source = { session_id: 'wf-1', workflow_id: 'smoke', status: 'active', steps: [
+      { id: 's1', session_id: 'wf-1', step_id: 'prepare', task_id: 't1', status: 'succeeded', attempt: 1 },
+    ] };
+    mocks.workflowUIs[workflowUICacheKey('smoke', undefined, 'zh-CN')] = {
+      tabs: ids.map(id => ({ id, label: id, step_id: id, slots: [] })),
+      task_presentation: { grouped: true, hidden_steps: ['prepare'] },
+    };
+    render(<ChatLayout {...sidebarProps} />);
+    await screen.findByTestId('task-center');
+    expect(mocks.taskCenterDisplayCount).toHaveBeenLastCalledWith(
+      [], mocks.workflowSessions.source.steps, false, 2, ['prepare'],
+    );
+  });
+
+  it("replays the subtask pending reply indicator", async () => {
+    const session = (status: "running" | "waiting_input") => ({
+      session_id: "wf-1", status: "active", steps: [],
+      projection: { display: { status, input_step_id: status === "waiting_input" ? "collect_materials" : "" } },
+    });
+    mocks.workflowSessions.source = session('running');
+    const view = render(<ChatLayout {...sidebarProps} />);
+    await screen.findByTestId('task-center');
+    act(() => window.dispatchEvent(new CustomEvent('lazymind:workflow-panel-expanded', { detail: {conversationId: 'source', expanded: true} })));
+    fireEvent.click(screen.getByRole('tab', {name: /taskCenter.panelTitle/}));
+    const chat = () => screen.getByRole('tab', {name: /chat.workflowRailConversation/});
+    expect(chat()).not.toHaveTextContent('chat.workflowReplyNeeded');
+    mocks.workflowSessions.source = session('waiting_input');
+    view.rerender(<ChatLayout {...sidebarProps} />);
+    expect(screen.getByRole('tab', {name: /taskCenter.panelTitle/})).toHaveAttribute('aria-selected', 'true');
+    expect(chat()).toHaveTextContent('chat.workflowReplyNeeded');
+    mocks.workflowSessions.source = session('running');
+    view.rerender(<ChatLayout {...sidebarProps} />);
+    expect(chat()).not.toHaveTextContent('chat.workflowReplyNeeded');
+  });
+
   it("preserves the expanded workflow conversation and task views", async () => {
+    mocks.getConversationDetail.mockResolvedValue({ data: { conversation: { conversation_id: "source", display_name: "论文写作验收" } } });
     mocks.workflowSessions.source = { session_id: "wf-1", status: "active", steps: [] };
     render(<ChatLayout {...sidebarProps} />);
     await screen.findByTestId("task-center");
@@ -1238,9 +1500,47 @@ describe("ChatLayout conversation loading", () => {
     const toggle = screen.getByRole("button", { name: "chat.workflowRailHide" });
     fireEvent.click(toggle);
     expect(screen.queryByRole("tablist")).not.toBeInTheDocument();
-    const chatShortcut = screen.getByRole("button", { name: "chat.workflowRailShow" });
-    expect(screen.getByRole("button", { name: "chat.workflowRailShowTasks" })).toHaveFocus();
+    const chatShortcut = screen.getByRole("button", { name: "chat.expandWorkflowTranscript" });
+    const taskShortcut = screen.getByRole("button", { name: "chat.workflowRailShowTasks" });
+    expect(taskShortcut).toHaveFocus();
+    fireEvent.mouseEnter(chatShortcut);
+    const preview = await screen.findByRole("tooltip");
+    expect(preview).toHaveTextContent("论文写作验收");
+    expect(preview).toHaveTextContent("最近一步已保存");
+    expect(chatShortcut).toHaveClass("ant-popover-open");
+    fireEvent.pointerDown(chatShortcut);
+    expect(chatShortcut).not.toHaveClass("ant-popover-open");
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
     fireEvent.click(chatShortcut);
+    expect(screen.getByRole("dialog", { name: "chat.workflowTranscript" })).toHaveFocus();
+    expect(mocks.latestChatContainerProps.paneHidden).toBe(false);
+    const dialog = screen.getByRole("dialog");
+    fireEvent.click(screen.getByRole("tab", { name: "taskCenter.panelTitle" }));
+    expect(dialog).toContainElement(taskCenter);
+    expect(taskCenter.closest("[hidden]")).toBeNull();
+    expect(mocks.latestChatContainerProps.paneHidden).toBe(true);
+    fireEvent.click(screen.getByRole("tab", { name: "chat.workflowRailConversation" }));
+    expect(taskCenter.closest("[hidden]")).not.toBeNull();
+    expect(mocks.latestChatContainerProps.paneHidden).toBe(false);
+    expect(screen.queryByRole("button", { name: "chat.workflowRailShowTasks" })).not.toBeInTheDocument();
+    expect(chatShortcut.tabIndex).toBe(-1);
+    expect(taskShortcut.tabIndex).toBe(-1);
+    fireEvent.click(screen.getByRole("tab", { name: "taskCenter.panelTitle" }));
+    const minimize = screen.getByRole("button", { name: "chat.minimizeWorkflowTranscript" });
+    minimize.focus();
+    fireEvent.keyDown(minimize, { key: "Escape" });
+    expect(chatShortcut).toHaveFocus();
+    expect(chatShortcut.tabIndex).toBe(0);
+    expect(taskShortcut.tabIndex).toBe(0);
+    expect(screen.getByRole("button", { name: "chat.workflowRailShowTasks" })).toBe(taskShortcut);
+    fireEvent.click(chatShortcut);
+    fireEvent.click(screen.getByRole("tab", { name: "taskCenter.panelTitle" }));
+    fireEvent.click(screen.getByRole("button", { name: "chat.minimizeWorkflowTranscript" }));
+    expect(chatShortcut).toHaveFocus();
+    expect(screen.getByRole("button", { name: "chat.expandWorkflowTranscript" })).toHaveAttribute("aria-expanded", "false");
+    fireEvent.click(screen.getByRole("button", { name: "chat.expandWorkflowTranscript" }));
+    fireEvent.click(screen.getByRole("button", { name: "chat.workflowRailShow" }));
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
     expect(screen.getByRole("tab", { name: "chat.workflowRailConversation" })).toHaveAttribute("aria-selected", "true");
     fireEvent.click(screen.getByRole("button", { name: "chat.workflowRailHide" }));
     fireEvent.click(screen.getByRole("button", { name: "chat.workflowRailShowTasks" }));

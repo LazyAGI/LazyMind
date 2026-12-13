@@ -48,7 +48,6 @@ x-core-env: &core-env
   # production deployments should leave this unset/false.
   MIGRATION_RECONCILE_UNKNOWN_DEV_HISTORY: ${MIGRATION_RECONCILE_UNKNOWN_DEV_HISTORY:-true}
   LAZYMIND_PREFERENCE_CONTEXT_MAX_CHARS: ${LAZYMIND_PREFERENCE_CONTEXT_MAX_CHARS:-5000}
-  LAZYMIND_VOCABULARY_ENABLED: ${LAZYMIND_VOCABULARY_ENABLED:-true}
   # Anki is an optional local integration; cloud vocabulary remains available.
   LAZYMIND_VOCABULARY_ANKI_SYNC_ENABLED: ${LAZYMIND_VOCABULARY_ANKI_SYNC_ENABLED:-false}
   LAZYMIND_ANKI_CONNECT_URL: ${LAZYMIND_ANKI_CONNECT_URL:-http://host.docker.internal:8765}
@@ -513,7 +512,6 @@ services:
       LAZYMIND_AGENTIC_WORKSPACE: /data/subagent
       # Persistent artifact storage has its own setting, even when colocated.
       LAZYMIND_ARTIFACT_STORAGE_ROOT: /data/artifacts
-      LAZYMIND_PAPER_GUIDE_ENABLED: ${LAZYMIND_PAPER_GUIDE_ENABLED:-false}
       LAZYMIND_ARTIFACT_V2_ENABLED: ${LAZYMIND_ARTIFACT_V2_ENABLED:-false}
       LAZYMIND_READONLY_VALIDATE: "0"
       LAZYMIND_READONLY_DB_DRIVER: postgres
@@ -633,7 +631,6 @@ services:
       dockerfile: Dockerfile
       args:
         <<: *mirror-args
-        VITE_VOCABULARY_ENABLED: ${LAZYMIND_VOCABULARY_ENABLED:-true}
     ports:
       - "${LAZYMIND_FRONTEND_PORT:-8090}:80"
     expose:

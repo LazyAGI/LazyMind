@@ -79,11 +79,15 @@ func loadLibraryView(r *http.Request, db *gorm.DB, dataset string, ids []string,
 				structure.Status, structure.ErrorMessage = "failed", attachment.ProcessingError
 			}
 			attachment.PDFStructure = &structure
-			attachment.Parse = structure.Status
-			if attachment.Parse == "running" {
-				attachment.Parse = "parsing"
+			// PDF structure and text retrieval run independently. Keep either
+			// active attempt visible to the polling and deletion controls.
+			if attachment.Parse != "parsing" && attachment.Parse != "queued" || structure.Status == "running" || structure.Status == "queued" {
+				attachment.Parse = structure.Status
+				if attachment.Parse == "running" {
+					attachment.Parse = "parsing"
+				}
+				attachment.ProcessingError = structure.ErrorMessage
 			}
-			attachment.ProcessingError = structure.ErrorMessage
 		}
 		if attachment.Parse == "parsing" || attachment.Parse == "queued" {
 			view.Active = true

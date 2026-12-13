@@ -52,7 +52,7 @@ export function unwrapModelProviderData<T>(payload: unknown): T {
 }
 
 export interface EmbeddingSwitchPreview {
-  outcome: "unchanged" | "empty" | "same" | "clear_required" | "probe_failed";
+  outcome: "unchanged" | "empty" | "same" | "clear_required" | "probe_failed" | "rag_unavailable";
   indexed_knowledge_bases: number;
   active_model_name: string;
   candidate_model_name: string;

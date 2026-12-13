@@ -27,13 +27,16 @@ def _link_or_copy(src: str, dest: Path) -> None:
         shutil.copy2(src, dest)
 
 
-def _page_from_meta(metadata: Dict[str, Any]) -> int:
+def _page_from_meta(metadata: Dict[str, Any], *, ocr_page_index: bool = False) -> int:
     for key in ('page', 'page_idx', 'page_label'):
         raw = metadata.get(key)
         if raw is None:
             continue
         try:
             value = int(raw)
+            if key == 'page' and ocr_page_index:
+                # OCR readers expose the zero-based IR PageRef.index as metadata['page'].
+                return max(0, value + 1)
             if key == 'page_idx':
                 value += 1
             return max(1, value)
@@ -56,11 +59,13 @@ def _flatten_nodes(nodes: Sequence[Any]) -> List[Any]:
     return out
 
 
-def parse_pdf_pages(file_path: str) -> List[Tuple[int, str]]:
+def parse_pdf_pages(
+    file_path: str, *, native_pdf: bool = False, ocr_page_index: bool = False,
+) -> List[Tuple[int, str]]:
     from lazymind.chat.engine.attachment_reader import _get_document_reader
 
     reader = _get_document_reader()
-    nodes = reader(file_path)
+    nodes = reader._read_pdf(Path(file_path)) if native_pdf else reader(file_path)
     pages: List[Tuple[int, str]] = []
     for node in _flatten_nodes(nodes):
         text = str(getattr(node, 'text', '') or '').strip()
@@ -69,7 +74,7 @@ def parse_pdf_pages(file_path: str) -> List[Tuple[int, str]]:
         metadata = getattr(node, 'metadata', {}) or {}
         if not isinstance(metadata, dict):
             metadata = {}
-        pages.append((_page_from_meta(metadata), text))
+        pages.append((_page_from_meta(metadata, ocr_page_index=ocr_page_index), text))
     return pages
 
 
@@ -210,6 +215,7 @@ def ingest_pdf_file(
     display_name: Optional[str] = None,
     turn_seq: Optional[int] = None,
     store: Optional[FileResourceStore] = None,
+    native_pdf: bool = False,
 ) -> Dict[str, Any]:
     src = os.path.realpath(str(src_path))
     if not os.path.isfile(src):
@@ -296,7 +302,12 @@ def ingest_pdf_file(
     merge_turn_seqs(manifest, turn_seq)
 
     try:
-        pages = parse_pdf_pages(str(original))
+        if native_pdf:
+            pages = parse_pdf_pages(str(original), native_pdf=True)
+            if not pages:
+                raise ValueError('No extractable PDF text. The original page can still be inspected with view_image.')
+        else:
+            pages = parse_pdf_pages(str(original))
         parsed = _compose_parsed(pages)
         line_count = parsed.count('\n') if parsed else 0
         if parsed and not parsed.endswith('\n'):
@@ -305,7 +316,8 @@ def ingest_pdf_file(
         manifest['line_count'] = line_count
         manifest['parse_status'] = 'ready'
         manifest['parse_error'] = None
-        manifest['ocr_type'] = _ocr_type_from_runtime()
+        manifest['ocr_type'] = None if native_pdf else _ocr_type_from_runtime()
+        manifest['physical_page_markers'] = native_pdf
         _clear_parser_lease(manifest)
         LOG.info(
             f'[FileResource] ingest ready file_id={file_id} pages={manifest["pages"]} '

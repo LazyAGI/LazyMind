@@ -3,6 +3,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-libra
 import { afterEach, expect, it, vi } from 'vitest';
 import type { MDXEditorMethods, MDXEditorProps } from '@mdxeditor/editor';
 import i18n from '@/i18n';
+import { enterMarkdownEditMode } from '@/test/markdownEditMode';
 import { DocumentArtifactEditor } from './DocumentArtifactEditor';
 import { SlotEditingContext, type SlotFooterAction } from './slotEditingContext';
 import type { SlotRevision } from '@/modules/chat/store/workflowPanel';
@@ -54,6 +55,7 @@ it.each(['before-receipt', 'after-receipt', 'after-autosave'])('autosaves newer 
   const editor = (current: SlotRevision) => <SlotEditingContext.Provider value={context}><DocumentArtifactEditor slot={current} sessionId='publication-fixture' /></SlotEditingContext.Provider>;
   const view = render(editor(slot));
   await waitFor(() => expect(action?.disabled).toBe(false));
+  enterMarkdownEditMode(view.container);
   act(() => { void action!.onClick(); });
   fireEvent.click(await screen.findByRole('button', { name: /^Publish to / }));
   await waitFor(() => expect(api.createPublicationGroup).toHaveBeenCalledTimes(1));

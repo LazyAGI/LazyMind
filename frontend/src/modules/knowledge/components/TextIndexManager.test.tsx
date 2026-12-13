@@ -16,7 +16,7 @@ beforeEach(() => {
     ? { data: { generation: 7, model_name: "example-embedding", provider_name: "Example", indexed_knowledge_bases: 1, operation_phase: "ready", index_identity: "verified" } }
     : url.endsWith("/datasets") ? { datasets: [{ dataset_id: "library", display_name: "示例资料库" }] }
       : { documents: [{ id: "doc", name: "示例.pdf", parse_status: "succeeded", index_status: "pending" }], total: 1 } }));
-  mocks.post.mockResolvedValue({ data: { tasks: [{ status: "STARTED" }] } });
+  mocks.post.mockResolvedValue({ data: { tasks: [{ document_id: "doc", status: "STARTED" }] } });
 });
 async function open() {
   render(<ConfigProvider theme={{ token: { motion: false } }}><TextIndexManager /></ConfigProvider>);
@@ -82,4 +82,33 @@ it("opens from the library deep link and stays closed after dismissal", async ()
   await within(dialog).findByText("示例.pdf");
   fireEvent.click(within(dialog).getByRole("button", { name: "Close" }));
   await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+});
+
+it("refreshes accepted documents and keeps rejected documents selected with their reasons", async () => {
+  const get = mocks.get.getMockImplementation()!;
+  let submitted = false;
+  mocks.get.mockImplementation(async (url: string, ...args: unknown[]) => url.endsWith("/text-index")
+    ? { data: { documents: [
+      { id: "doc", name: "已受理.png", parse_status: "succeeded", index_status: submitted ? "queued" : "failed", embedding_version: "reembed:manual", error: submitted ? "" : "旧失败" },
+      { id: "bad", name: "未受理.txt", parse_status: "succeeded", index_status: "failed" },
+    ], total: 2 } }
+    : get(url, ...args));
+  mocks.post.mockImplementationOnce(async () => {
+    submitted = true;
+    return { data: { tasks: [
+      { document_id: "doc", status: "STARTED" },
+      { document_id: "bad", status: "FAILED", message: "缺少索引配置" },
+    ] } };
+  });
+  const dialog = within(await open());
+  await dialog.findByText("已受理.png");
+  const row = (name: RegExp) => within(dialog.getByRole("row", { name }));
+  fireEvent.click(row(/已受理.png/).getByRole("checkbox"));
+  fireEvent.click(row(/未受理.txt/).getByRole("checkbox"));
+  fireEvent.click(dialog.getByRole("button", { name: "建立索引（2）" }));
+  expect(await dialog.findByText("未受理.txt：缺少索引配置")).toBeVisible();
+  expect(await row(/已受理.png/).findByText("排队中")).toBeVisible();
+  expect(row(/已受理.png/).queryByText("旧失败")).not.toBeInTheDocument();
+  expect(row(/已受理.png/).getByRole("checkbox")).toBeDisabled();
+  expect(row(/未受理.txt/).getByRole("checkbox")).toBeChecked();
 });

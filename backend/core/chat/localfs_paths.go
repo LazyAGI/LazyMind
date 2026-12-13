@@ -24,6 +24,9 @@ func workspaceSnapshotForRequest(ctx context.Context, db *gorm.DB, userID string
 }
 
 func applyWorkspaceRequestContext(ctx context.Context, db *gorm.DB, userID string, body map[string]any) (*localworkspace.ContextSnapshot, error) {
+	if isPaperAssistantTurn(body) {
+		return nil, nil
+	}
 	snapshot, err := workspaceSnapshotForRequest(ctx, db, userID, body)
 	if err != nil || snapshot == nil {
 		return snapshot, err

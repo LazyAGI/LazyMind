@@ -11,17 +11,17 @@ import (
 	"time"
 )
 
-func freeConversationQuery(db *gorm.DB, uid string) *gorm.DB {
-	return db.Table("conversations c").Joins("LEFT JOIN conversation_group_members m ON m.conversation_id=c.id").Where("c.create_user_id=? AND c.deleted_at IS NULL AND c.archived_at IS NULL AND c.is_ephemeral=? AND c.is_task_conv=? AND c.parent_conversation_id IS NULL AND m.conversation_id IS NULL", uid, false, false)
+func freeConversationQuery(db *gorm.DB, uid string, isTask bool) *gorm.DB {
+	return db.Table("conversations c").Joins("LEFT JOIN conversation_group_members m ON m.conversation_id=c.id").Where("c.create_user_id=? AND c.deleted_at IS NULL AND c.archived_at IS NULL AND c.is_ephemeral=? AND c.is_task_conv=? AND c.parent_conversation_id IS NULL AND m.conversation_id IS NULL", uid, false, isTask)
 }
 
-func buildSnapshot(ctx context.Context, tx *gorm.DB, runID, uid string) (organizerSnapshot, []orm.ConversationOrganizerSnapshotItem, error) {
+func buildSnapshot(ctx context.Context, tx *gorm.DB, runID, uid string, isTask bool) (organizerSnapshot, []orm.ConversationOrganizerSnapshotItem, error) {
 	type itemRow struct {
 		ID, DisplayName, Summary        string
 		TitleRevision, MetadataRevision int64
 	}
 	var rows []itemRow
-	err := freeConversationQuery(tx.WithContext(ctx), uid).Clauses(clause.Locking{Strength: "UPDATE", Table: clause.Table{Name: "c"}}).
+	err := freeConversationQuery(tx.WithContext(ctx), uid, isTask).Clauses(clause.Locking{Strength: "UPDATE", Table: clause.Table{Name: "c"}}).
 		Select("c.id,c.display_name,COALESCE(o.summary,'') AS summary,c.title_revision,COALESCE(o.metadata_revision,0) AS metadata_revision").
 		Joins("LEFT JOIN conversation_opening_metadata o ON o.conversation_id=c.id AND o.user_id=c.create_user_id").
 		Order("c.created_at,c.id").Scan(&rows).Error
@@ -35,7 +35,7 @@ func buildSnapshot(ctx context.Context, tx *gorm.DB, runID, uid string) (organiz
 		items = append(items, orm.ConversationOrganizerSnapshotItem{ConversationID: row.ID, UserID: uid, Title: row.DisplayName, Summary: row.Summary, TitleRevision: row.TitleRevision, MetadataRevision: row.MetadataRevision, CreatedAt: now})
 	}
 	var groups []orm.ConversationGroup
-	if err := tx.Where("user_id=? AND deleted_at IS NULL AND kind=? AND is_task_conv=?", uid, KindGroup, false).Order("created_at,id").Find(&groups).Error; err != nil {
+	if err := tx.Where("user_id=? AND deleted_at IS NULL AND kind=? AND is_task_conv=?", uid, KindGroup, isTask).Order("created_at,id").Find(&groups).Error; err != nil {
 		return organizerSnapshot{}, nil, err
 	}
 	for _, group := range groups {

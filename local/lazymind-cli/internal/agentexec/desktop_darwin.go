@@ -22,7 +22,7 @@ func platformDesktopApplication(spec DesktopApplication) string {
 }
 
 func platformDesktopApplications(_ context.Context, spec DesktopApplication) []string {
-	var paths []string
+	var paths, workBuddyAI []string
 	wanted := make(map[string]struct{}, len(spec.DisplayNames))
 	for _, name := range spec.DisplayNames {
 		name = strings.TrimSpace(strings.TrimSuffix(name, ".app"))
@@ -46,12 +46,18 @@ func platformDesktopApplications(_ context.Context, spec DesktopApplication) []s
 			if _, ok := wanted[strings.ToLower(strings.TrimSuffix(name, filepath.Ext(name)))]; !ok {
 				continue
 			}
-			if info, err := os.Stat(filepath.Join(root, name)); err == nil && info.IsDir() {
-				paths = append(paths, filepath.Join(root, name))
+			path := filepath.Join(root, name)
+			if info, err := os.Stat(path); err == nil && info.IsDir() {
+				if spec.BindingTarget == WorkBuddyDesktop && strings.EqualFold(name, "WorkBuddy AI.app") {
+					// Prefer regular WorkBuddy across all application directories.
+					workBuddyAI = append(workBuddyAI, path)
+					continue
+				}
+				paths = append(paths, path)
 			}
 		}
 	}
-	return paths
+	return append(paths, workBuddyAI...)
 }
 
 func darwinApplicationDirectories() []string {

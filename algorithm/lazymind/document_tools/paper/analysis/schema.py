@@ -37,7 +37,7 @@ class Object(BaseModel):
 
 
 class Constraints(Object):
-    paper_language: Literal['zh-CN', 'en'] = 'zh-CN'
+    paper_language: Text = 'zh-CN'
     word_target: Annotated[int, Field(gt=0)] | None = None
     required_sections: list[str] = Field(default_factory=list)
     paper_type: Literal[

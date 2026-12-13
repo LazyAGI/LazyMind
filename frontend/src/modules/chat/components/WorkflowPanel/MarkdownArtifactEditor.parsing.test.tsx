@@ -5,6 +5,37 @@ import { MarkdownArtifactEditor } from './MarkdownArtifactEditor';
 afterEach(() => vi.unstubAllGlobals());
 
 describe('MarkdownArtifactEditor real Markdown parsing', () => {
+  it('folds nested document sections in preview and opens all text for editing', async () => {
+    const markdown = '前言\n\n## 背景\n\n背景正文\n\n### 细节\n\n细节正文\n\n## 结论\n\n结论正文';
+    const save = vi.fn();
+    render(<MarkdownArtifactEditor markdown={markdown} sourceRevision={1} onSave={save} />);
+
+    const details = await screen.findByRole('button', { name: /细节/, expanded: true });
+    fireEvent.click(details);
+    expect(screen.getByText('细节正文')).not.toBeVisible();
+    fireEvent.click(screen.getByRole('button', { name: /背景/, expanded: true }));
+    expect(screen.getByText('背景正文')).not.toBeVisible();
+    expect(screen.getByText('前言')).toBeVisible();
+    expect(screen.getByText('结论正文')).toBeVisible();
+    fireEvent.click(screen.getByRole('button', { name: /背景/, expanded: false }));
+    expect(screen.getByText('背景正文')).toBeVisible();
+    expect(screen.getByText('细节正文')).not.toBeVisible();
+
+    fireEvent.click(screen.getByRole('button', { name: '编辑文本' }));
+    expect(screen.getByText('细节正文')).toBeVisible();
+    fireEvent.click(screen.getByRole('button', { name: '退出编辑' }));
+    expect(await screen.findByRole('button', { name: '编辑文本' })).toBeEnabled();
+    expect(save).not.toHaveBeenCalled();
+  });
+
+  it('keeps unheaded documents in the card without treating ordinary labels as sections', () => {
+    const { container } = render(<MarkdownArtifactEditor markdown={'风格：纪实\n\n一段正文'}
+      sourceRevision={1} onSave={vi.fn()} />);
+    expect(screen.getByRole('group', { name: 'Markdown 文档' })).toContainElement(screen.getByText('一段正文'));
+    expect(container.querySelector('.mdxeditor-root-contenteditable [aria-expanded]')).toBeNull();
+    expect(screen.getByText('风格：纪实')).toBeVisible();
+  });
+
   it.each(['img', 'spring', 'sup', 'sub', 'u', 'code', 'a'])('renders a bare <%s> in a material summary as text', async (tag) => {
     const onSave = vi.fn(async () => 2);
     const { container } = render(

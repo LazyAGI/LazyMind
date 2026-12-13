@@ -34,6 +34,7 @@ vi.mock('@xyflow/react', async (importOriginal) => {
     useReactFlow: () => ({
       screenToFlowPosition: flow.screenToFlowPosition,
       zoomIn: vi.fn(), zoomOut: vi.fn(), getZoom: () => flow.zoom,
+      getNodes: () => flow.nodes,
       getNode: (id: string) => {
         const node = flow.nodes.find((item) => item.id === id);
         return node && { ...node, measured: { width: 260, height: 160 } };
@@ -117,6 +118,10 @@ describe('canvas authoring geometry', () => {
     view.rerender(<Canvas model={model} errors={[]} onModelChange={onModelChange} canvasRef={ref} />);
     act(() => ref.current?.addNode());
     const updated = onModelChange.mock.calls[0][0];
+    const addedId = updated.nodes[updated.nodes.length - 1].id;
+    // The model owns step creation. The canvas must wait for that model before
+    // publishing a new controlled node to React Flow.
+    expect(flow.nodes.some(node => node.id === addedId)).toBe(false);
     view.rerender(<Canvas model={updated} errors={[]} onModelChange={onModelChange} canvasRef={ref} />);
     expect(screen.getByText('selfEvolutionRun.canvasNewStepLabel properties')).toBeVisible();
   });

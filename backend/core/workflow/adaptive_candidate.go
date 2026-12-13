@@ -105,10 +105,17 @@ func commitAdaptiveChange(ctx context.Context, db *gorm.DB, expected orm.Workflo
 			trial = &checkpoint
 		}
 		var attempts []orm.WorkflowSessionStep
+		reuse, err := captureAdaptiveReuse(ctx, tx, s, files, affected)
+		if err != nil {
+			return err
+		}
 		if err := tx.Where("session_id=? AND step_id IN ? AND validity='effective'", s.ID, affected).Find(&attempts).Error; err != nil {
 			return err
 		}
 		if err := controlstore.InvalidateAttempts(tx, &s, attempts); err != nil {
+			return err
+		}
+		if err := rewireAdaptiveInsertions(tx, s, proposal); err != nil {
 			return err
 		}
 		if err := applyAdaptiveSkips(ctx, tx, &s, proposal); err != nil {
@@ -141,6 +148,7 @@ func commitAdaptiveChange(ctx context.Context, db *gorm.DB, expected orm.Workflo
 			v.UpdatedAt = now
 		}
 		if trial != nil {
+			trial.Reuse = reuse
 			if !answering {
 				if err := finishAdaptiveTrialCapture(tx, trial, proposal); err != nil {
 					return err
@@ -152,6 +160,13 @@ func commitAdaptiveChange(ctx context.Context, db *gorm.DB, expected orm.Workflo
 			}
 			v.TrialJSON = string(raw)
 			v.Selection = "trial"
+		} else if len(reuse.Candidates) > 0 {
+			replay := adaptiveTrial{Parent: s, Reuse: reuse}
+			raw, err := json.Marshal(replay)
+			if err != nil {
+				return err
+			}
+			v.TrialJSON = string(raw)
 		}
 		for _, op := range proposal.Operations {
 			if op.Kind == "request_help" {

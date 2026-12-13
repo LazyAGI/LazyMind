@@ -1,0 +1,300 @@
+package academic
+
+import (
+	"context"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"io"
+	"net/http"
+	"reflect"
+	"strings"
+	"time"
+
+	"github.com/gorilla/mux"
+	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
+	"lazymind/core/acl"
+	"lazymind/core/asyncjob"
+	"lazymind/core/capability"
+	"lazymind/core/common"
+	"lazymind/core/common/orm"
+	"lazymind/core/doc"
+	"lazymind/core/modelconfig"
+	"lazymind/core/paperlibrary"
+	"lazymind/core/store"
+)
+
+const bibliographyCompletionJob = "academic.bibliography_completion"
+
+type bibliographyCompletionInput struct {
+	DatasetID  string `json:"dataset_id"`
+	PaperID    string `json:"paper_id"`
+	DocumentID string `json:"document_id"`
+}
+
+func init() { asyncjob.Register(bibliographyCompletionJob, runBibliographyCompletion) }
+
+func bibliographyJobKey(dataset, paper, document string) string {
+	return "bibliography:" + dataset + ":" + paper + ":" + document
+}
+
+func enqueueBibliographyCompletion(ctx context.Context, tx *gorm.DB, dataset, paper, document, user, name string) error {
+	_, err := asyncjob.EnqueueInTransaction(ctx, tx, asyncjob.EnqueueRequest{
+		JobType: bibliographyCompletionJob, ResourceType: "paper_library_entry", ResourceID: paper,
+		IdempotencyKey: bibliographyJobKey(dataset, paper, document),
+		Payload:        bibliographyCompletionInput{DatasetID: dataset, PaperID: paper, DocumentID: document},
+		CreateUserID:   user, CreateUserName: name, MaxAttempts: 3,
+	})
+	return err
+}
+
+func missingPdfTitle(m paperlibrary.Metadata) bool {
+	return m.TitleSource == paperlibrary.MetadataSourceFilename
+}
+
+func missingPdfAuthors(m paperlibrary.Metadata) bool {
+	// Old uploads may have marked an embedded platform name as PDF authors.
+	// EffectiveMetadata removes that name, leaving an unresolved author field.
+	return len(m.Authors) == 0 && (m.AuthorsSource == paperlibrary.MetadataSourceMissing || m.AuthorsSource == paperlibrary.MetadataSourcePDF)
+}
+
+func bibliographyIncomplete(m paperlibrary.Metadata) bool {
+	return missingPdfTitle(m) || missingPdfAuthors(m) || m.Year == 0 || m.Venue == "" || m.Abstract == ""
+}
+
+func runBibliographyCompletion(ctx context.Context, job asyncjob.Job, _ asyncjob.Reporter) (asyncjob.Result, error) {
+	var input bibliographyCompletionInput
+	if err := json.Unmarshal(job.PayloadJSON, &input); err != nil {
+		return asyncjob.Result{Permanent: true}, err
+	}
+	db := store.DB().WithContext(ctx)
+	var entry orm.PaperLibraryEntry
+	if err := db.Where("dataset_id=? AND id=? AND removed_at IS NULL", input.DatasetID, input.PaperID).Take(&entry).Error; err != nil {
+		return asyncjob.Result{Permanent: true}, err
+	}
+	initialRevision := entry.Revision
+	var attachment orm.PaperLibraryAttachment
+	if err := db.Where("dataset_id=? AND paper_id=? AND document_id=? AND kind='pdf' AND detached_at IS NULL", input.DatasetID, input.PaperID, input.DocumentID).Take(&attachment).Error; err != nil {
+		return asyncjob.Result{Permanent: true}, err
+	}
+	var work orm.AcademicWork
+	if err := db.Where("id=?", entry.AcademicWorkID).Take(&work).Error; err != nil {
+		return asyncjob.Result{}, err
+	}
+	metadata, err := paperlibrary.EffectiveMetadata(db, entry, work)
+	if err != nil {
+		return asyncjob.Result{}, err
+	}
+	if !bibliographyIncomplete(metadata) {
+		return asyncjob.Result{}, nil
+	}
+
+	var recognized WorkInput
+	identifier := metadata.Identifiers.DOI
+	if identifier == "" && metadata.Identifiers.Arxiv != "" {
+		identifier = "arXiv:" + metadata.Identifiers.Arxiv
+	}
+	if identifier != "" {
+		lookupCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
+		recognized, err = lookupPaperLinkMetadata(lookupCtx, identifier)
+		cancel()
+		if err == nil && paperlibrary.IdentityConflict(metadata.Identifiers, paperlibrary.Identifiers{DOI: recognized.DOI, Arxiv: recognized.ArxivID}) {
+			recognized = WorkInput{}
+		}
+	}
+	// Use the title resolver only when the draft has a real title and byline.
+	// An ambiguous or unavailable lookup must never prevent PDF extraction.
+	if recognized.Title == "" && !missingPdfTitle(metadata) && strings.TrimSpace(metadata.Title) != "" && len(metadata.Authors) > 0 {
+		lookupCtx, cancel := context.WithTimeout(ctx, 8*time.Second)
+		matched, lookupErr := resolveSelectedTitle(lookupCtx, job.CreateUserID, capability.PaperSelection{
+			Title: metadata.Title, Authors: metadata.Authors, Year: metadata.Year, Venue: metadata.Venue,
+		})
+		cancel()
+		if lookupErr == nil && !paperlibrary.IdentityConflict(metadata.Identifiers, paperlibrary.Identifiers{DOI: matched.DOI, Arxiv: matched.ArxivID}) {
+			recognized = matched
+		}
+	}
+	var fromPDF pdfRecognition
+	if missingPdfTitle(metadata) || missingPdfAuthors(metadata) || recognized.Year == 0 || recognized.Venue == "" || recognized.Abstract == "" {
+		var uploaded orm.UploadedFile
+		if err := db.Where("dataset_id=? AND document_id=? AND deleted_at IS NULL", input.DatasetID, input.DocumentID).Take(&uploaded).Error; err != nil {
+			return asyncjob.Result{}, err
+		}
+		originals, err := doc.NewOriginalService(doc.OriginalServiceDeps{DB: store.DB()})
+		if err != nil {
+			return asyncjob.Result{}, err
+		}
+		file, err := originals.OpenOriginal(ctx, doc.DatasetCatalogCaller{UserID: uploaded.CreateUserID, TenantID: uploaded.TenantID}, uploaded.UploadFileID)
+		if err != nil {
+			return asyncjob.Result{}, err
+		}
+		bytes, err := io.ReadAll(io.LimitReader(file, 32<<20+1))
+		file.Close()
+		if err != nil {
+			return asyncjob.Result{}, err
+		}
+		if len(bytes) > 32<<20 {
+			return asyncjob.Result{Permanent: true}, errors.New("PDF exceeds bibliography extraction limit")
+		}
+		config, err := modelconfig.LoadLLMConfig(ctx, db, job.CreateUserID)
+		if err != nil {
+			return asyncjob.Result{}, err
+		}
+		err = internalAcademic(ctx, "bibliography:extract", map[string]any{"pdf_base64": base64.StdEncoding.EncodeToString(bytes), "llm_config": config}, &fromPDF)
+		if err != nil {
+			return asyncjob.Result{}, err
+		}
+		if fromPDF.Kind != "paper" || paperlibrary.IdentityConflict(metadata.Identifiers, paperlibrary.Identifiers{DOI: fromPDF.DOI, Arxiv: fromPDF.ArxivID}) {
+			fromPDF = pdfRecognition{}
+		}
+		recognized.Abstract = firstNonEmpty(recognized.Abstract, fromPDF.Abstract)
+		recognized.Venue = firstNonEmpty(recognized.Venue, fromPDF.Venue)
+		if recognized.Year == 0 {
+			recognized.Year = fromPDF.Year
+		}
+	}
+	if recognized.Year == 0 && recognized.Venue == "" && recognized.Abstract == "" &&
+		!(missingPdfTitle(metadata) && strings.TrimSpace(fromPDF.Title) != "") &&
+		!(missingPdfAuthors(metadata) && len(paperlibrary.TrimAuthors(fromPDF.Authors)) > 0) {
+		return asyncjob.Result{}, errors.New("no additional bibliography fields found")
+	}
+	return asyncjob.Result{}, db.Transaction(func(tx *gorm.DB) error {
+		var current orm.PaperLibraryEntry
+		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("dataset_id=? AND id=? AND removed_at IS NULL", input.DatasetID, input.PaperID).Take(&current).Error; err != nil {
+			return err
+		}
+		// If the paper was reassigned meanwhile, the result may describe another work.
+		if current.AcademicWorkID != entry.AcademicWorkID {
+			return nil
+		}
+		var live int64
+		if err := tx.Model(&orm.PaperLibraryAttachment{}).Where("dataset_id=? AND paper_id=? AND document_id=? AND detached_at IS NULL", input.DatasetID, input.PaperID, input.DocumentID).Count(&live).Error; err != nil {
+			return err
+		}
+		if live == 0 {
+			return nil
+		}
+		var linked orm.AcademicWork
+		if err := tx.Where("id=?", current.AcademicWorkID).Take(&linked).Error; err != nil {
+			return err
+		}
+		m, err := paperlibrary.EffectiveMetadata(tx, current, linked)
+		if err != nil {
+			return err
+		}
+		if m.Identifiers != metadata.Identifiers {
+			return nil
+		}
+		updated := m
+		if current.Revision == initialRevision {
+			updated = fillBibliographyMetadata(m, recognized)
+			updated.Title, updated.Authors = m.Title, m.Authors
+		}
+		// A concurrent edit can change or clear one field. Fill the other only
+		// if it still has the same unresolved source.
+		if missingPdfTitle(metadata) && missingPdfTitle(m) && m.Title == metadata.Title && strings.TrimSpace(fromPDF.Title) != "" {
+			updated.Title = fromPDF.Title
+			updated.TitleSource = paperlibrary.MetadataSourcePDF
+		}
+		if authors := paperlibrary.TrimAuthors(fromPDF.Authors); missingPdfAuthors(metadata) && missingPdfAuthors(m) && len(authors) > 0 {
+			updated.Authors = authors
+			updated.AuthorsSource = paperlibrary.MetadataSourcePDF
+		}
+		if err := validateLibraryMetadata(&updated); err != nil {
+			return err
+		}
+		if reflect.DeepEqual(updated, m) {
+			return nil
+		}
+		return tx.Model(&current).Updates(map[string]any{"metadata_json": confirmedMetadata(updated), "revision": gorm.Expr("revision + 1"), "updated_at": time.Now().UTC()}).Error
+	})
+}
+
+func BibliographyCompletion(w http.ResponseWriter, r *http.Request) {
+	user, ok := requireUser(w, r)
+	if !ok {
+		return
+	}
+	dataset := strings.TrimSpace(r.URL.Query().Get("target_dataset_id"))
+	paper := mux.Vars(r)["paper_id"]
+	permission := acl.PermissionDatasetRead
+	if r.Method == http.MethodPost {
+		permission = acl.PermissionDatasetWrite
+	}
+	if dataset == "" || !doc.HasDatasetPermission(r, dataset, permission) {
+		replyError(w, 403, "FORBIDDEN", "paper unavailable")
+		return
+	}
+	db := store.DB().WithContext(r.Context())
+	var entry orm.PaperLibraryEntry
+	entryQuery := func() *gorm.DB { return db.Where("dataset_id=? AND id=? AND removed_at IS NULL", dataset, paper) }
+	if err := entryQuery().Take(&entry).Error; err != nil {
+		replyError(w, 404, "NOT_FOUND", "paper unavailable")
+		return
+	}
+	var documents []string
+	if err := db.Model(&orm.PaperLibraryAttachment{}).
+		Where("dataset_id=? AND paper_id=? AND kind='pdf' AND document_id<>'' AND detached_at IS NULL", dataset, paper).
+		Order("is_primary DESC,created_at,id").Pluck("document_id", &documents).Error; err != nil {
+		replyLibraryError(w, err)
+		return
+	}
+	if r.Method == http.MethodPost {
+		if len(documents) == 0 {
+			replyError(w, 409, "PDF_REQUIRED", "paper has no PDF")
+			return
+		}
+		document := documents[0]
+		err := store.DB().Transaction(func(tx *gorm.DB) error {
+			_, err := asyncjob.EnqueueInTransaction(r.Context(), tx, asyncjob.EnqueueRequest{
+				JobType: bibliographyCompletionJob, ResourceType: "paper_library_entry", ResourceID: paper,
+				IdempotencyKey: bibliographyJobKey(dataset, paper, document),
+				SkipSucceeded:  true, Payload: bibliographyCompletionInput{DatasetID: dataset, PaperID: paper, DocumentID: document},
+				CreateUserID: user, CreateUserName: user, MaxAttempts: 3,
+			})
+			return err
+		})
+		if err != nil {
+			replyError(w, 500, "QUEUE_FAILED", err.Error())
+			return
+		}
+	}
+	keys := make([]string, 0, len(documents))
+	for _, document := range documents {
+		keys = append(keys, bibliographyJobKey(dataset, paper, document))
+	}
+	var latest orm.AsyncJob
+	err := db.Where("job_type=? AND idempotency_key IN ?", bibliographyCompletionJob, keys).
+		Order("updated_at DESC,created_at DESC").Take(&latest).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		common.ReplyOK(w, map[string]string{"status": "idle", "task_name": "补充完整题录"})
+		return
+	}
+	if err != nil {
+		replyLibraryError(w, err)
+		return
+	}
+	status := latest.Status
+	if status == "succeeded" {
+		// Refresh the entry after observing completion so even a polling request
+		// that started during the worker transaction reads the saved fields.
+		var linked orm.AcademicWork
+		if err = entryQuery().Take(&entry).Error; err == nil {
+			err = db.Where("id=?", entry.AcademicWorkID).Take(&linked).Error
+		}
+		if err != nil {
+			replyLibraryError(w, err)
+			return
+		}
+		metadata, err := paperlibrary.EffectiveMetadata(db, entry, linked)
+		if err != nil {
+			replyLibraryError(w, err)
+			return
+		}
+		if bibliographyIncomplete(metadata) {
+			status = "incomplete"
+		}
+	}
+	common.ReplyOK(w, map[string]string{"status": status, "error": latest.ErrorMessage, "task_name": "补充完整题录"})
+}

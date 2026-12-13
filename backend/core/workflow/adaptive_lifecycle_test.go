@@ -210,3 +210,18 @@ func TestAdaptiveDisableDuringAssessmentFinishesBoundaryWithoutAmendment(t *test
 		})
 	}
 }
+
+func TestAdaptiveCanceledAttemptDoesNotStartAssessment(t *testing.T) {
+	db, s := adaptiveEvaluatorFixture(t)
+	changed, err := optimizeAdaptiveBoundary(t.Context(), db, s.ID, "canceled-task", "a", "canceled", "canceled", func(context.Context, adaptiveEvaluation) (adaptiveProposal, error) {
+		t.Fatal("canceled execution started an adaptive assessment")
+		return adaptiveProposal{}, nil
+	})
+	if err != nil || changed {
+		t.Fatalf("canceled attempt changed workflow: changed=%v err=%v", changed, err)
+	}
+	var count int64
+	if err := db.Model(&orm.WorkflowAdaptiveAssessment{}).Where("session_id=?", s.ID).Count(&count).Error; err != nil || count != 0 {
+		t.Fatalf("canceled attempt recorded an assessment: count=%d err=%v", count, err)
+	}
+}

@@ -193,12 +193,9 @@ export function revealChatConversation(conversation: { conversation_id?: string;
   if (filter !== current.filter || sources !== current.sources) applyChatConversationFilters({ filter, sources });
 }
 
-export type ChatAutoAdvancePhase = "append" | "resume";
-
 export interface ChatAutoAdvanceDetail {
   conversationId: string;
-  driverMessage?: string;
-  phase: ChatAutoAdvancePhase;
+  automaticTurn?: boolean;
 }
 
 export interface ChatWorkflowStepFeedbackDetail {

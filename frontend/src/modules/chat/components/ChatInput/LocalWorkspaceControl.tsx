@@ -507,7 +507,7 @@ export default function LocalWorkspaceControl({ approvalContainer, draftWorkspac
         <Button size="small" disabled={busy} onClick={retryWorkspaceState}>{t("chat.workspace.retry")}</Button>
       </Space>}
       {!conversationId && initialProject && <Space>
-       {!selected && <span title={initialProject.path}><FolderOpenOutlined /> {initialProject.name}</span>}
+       <span className="local-workspace-current" title={initialProject.path}><FolderOpenOutlined /> {initialProject.name}</span>
        {!selected && <span>{t("conversationProject.directoryUnavailable")}</span>}
        <Button size="small" onClick={() => { setManageOpen(true); void loadManagedItems(); }}>{t("chat.workspace.manage")}</Button>
       </Space>}

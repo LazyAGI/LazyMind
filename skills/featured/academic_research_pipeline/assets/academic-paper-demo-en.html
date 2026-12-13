@@ -1,0 +1,203 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Academic research and paper writing | LazyMind</title>
+  <style>
+    :root { color-scheme: light; color: #172033; background: #f7f9fc; font: 15px/1.6 system-ui, sans-serif; }
+    * { box-sizing: border-box; }
+    body { margin: 0; }
+    .case { width: min(960px, 100%); margin: 0 auto; padding: 24px clamp(14px, 3vw, 32px); }
+    h1, h2, h3 { line-height: 1.3; }
+    h1 { margin: 0 0 8px; font-size: 25px; }
+    h2 { font-size: 20px; }
+    .muted, #stage-number { color: #485a75; }
+    .header { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 12px; align-items: flex-start; }
+    .header p { margin: 0; }
+    .steps { display: flex; flex-wrap: wrap; gap: 6px; margin: 18px 0; }
+    .steps button { min-width: 35px; }
+    button { padding: 6px 10px; border: 1px solid #a8b8cc; border-radius: 6px; background: #fff; color: #1d3557; cursor: pointer; font: inherit; }
+    button:hover:not(:disabled), button[aria-current="step"] { border-color: #2857ad; background: #eaf2ff; color: #1b438e; }
+    button:focus-visible { outline: 2px solid #2f6bff; outline-offset: 2px; }
+    .primary { border-color: #2857ad; background: #2857ad; color: #fff; }
+    button:disabled { color: #52627a; cursor: default; }
+    .stage { padding: 16px; border: 1px solid #d9e1ec; border-radius: 10px; background: #fff; }
+    #stage-number { margin: 0; font-size: 13px; }
+    #stage-title { margin: 4px 0 8px; }
+    #stage-summary { margin: 0; }
+    .artifacts { padding-left: 24px; }
+    .artifacts li { overflow-wrap: anywhere; }
+    .paper-tools { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; padding: 12px 0; }
+    .paper-tools p { margin: 0 auto 0 0; color: #485a75; }
+    .paper { padding: 16px clamp(12px, 4vw, 30px); border: 1px solid #e1e8f0; border-radius: 8px; }
+    .paper h1 { margin: 0 0 10px; font-size: 20px; }
+    .paper h2 { margin: 18px 0 5px; font-size: 16px; }
+    .paper h3 { font-size: 15px; }
+    .paper p { margin: 8px 0; }
+    dialog { width: min(620px, calc(100% - 28px)); max-height: calc(100% - 28px); overflow: auto; padding: 18px; border: 1px solid #a8b8cc; border-radius: 10px; color: inherit; }
+    dialog::backdrop { background: #17203366; }
+    dialog h2 { margin: 0 0 8px; }
+    dialog menu { display: flex; justify-content: flex-end; flex-wrap: wrap; gap: 8px; margin: 16px 0 0; padding: 0; }
+    del, ins { display: block; padding: 8px; }
+    del { background: #fff1f2; color: #642934; }
+    ins { background: #eefaf0; color: #245132; text-decoration: none; }
+  </style>
+</head>
+<body>
+  <main class="case">
+    <header class="header">
+      <div>
+        <h1>Academic research and paper writing</h1>
+        <p class="muted">Recorded workflow run · 13 stages</p>
+      </div>
+      <button type="button" id="show-request">Original request</button>
+    </header>
+    <nav class="steps" id="steps" aria-label="Workflow stages"></nav>
+    <section class="stage" aria-labelledby="stage-title">
+      <div aria-live="polite">
+        <p id="stage-number"></p>
+        <h2 id="stage-title"></h2>
+        <p id="stage-summary"></p>
+      </div>
+      <ul class="artifacts" id="stage-artifacts" aria-label="Recorded outputs"></ul>
+      <section id="delivery">
+        <div class="paper-tools">
+          <p>Original manuscript in Chinese</p>
+          <button type="button" id="show-polish" class="primary">Try AI polishing</button>
+          <button type="button" id="show-history">Version history · V1</button>
+        </div>
+        <article class="paper" lang="zh-CN">
+          <h1>个人知识积累与人工智能的结合：机制分析与条件探讨</h1>
+          <h2>摘要</h2>
+          <p>本文为概念性研究，考察AI嵌入个人知识积累“获取—整理—内化—应用”全过程的机制与边界条件。通过对登记文献证据（SRC-001至SRC-006）的主题整合，本文提出：AI对知识积累是否产生增益，取决于认知卸载与深度内化的平衡，并受任务类型、个体能力与工具设计等条件调节；相关命题以探索性形式呈现，供后续实证检验。</p>
+          <p class="keywords">关键词：人工智能；个人知识管理；认知卸载；深度内化；人机协同；概念性研究</p>
+          <h2>引言</h2>
+          <p>人工智能工具已深度嵌入个人知识管理实践，但其能否真正改善知识积累的深度、广度与可持续性，仍缺乏机制层面的系统解释。既有个人知识管理（PKM）框架与知识管理循环模型多将AI视为外部工具，较少分析AI如何改变使用者的认知过程，尤其是认知卸载与深度内化之间的张力。本文以概念整合路径，构建“获取—整理—内化—应用”分析框架，考察人工智能的嵌入机制与边界条件；其新颖之处不在于提出新的知识管理阶段，而在于将AI对知识积累的促进条件与损害条件同时纳入同一框架，并以可检验命题的形式呈现。</p>
+          <h2>研究方法</h2>
+          <p>本文定位为概念性研究，采用概念整合与机制分析路径，不涉及一手数据收集。以“获取—整理—内化—应用”为分析框架，对六篇登记文献证据（SRC-001至SRC-006）进行主题整合。SRC-001为LLM记忆机制综述，SRC-002为AI辅助认知中的归因偏误分析，SRC-003为认知卸载实验，SRC-004为生成式AI职业教育评估，SRC-005为AI笔记系统设计研究，SRC-006为人机组合元分析。</p>
+          <p>检索与筛选以AI/大语言模型、个人知识管理、认知卸载、元认知等关键词组合进行；本文不提供可复现的检索策略，故未报告检索式、数据库名称、检索日期与检索日志，未使用多套独立检索源，未系统检索反例。纳入标准为：与AI嵌入知识积累至少一个环节相关、报告方向性效应或机制证据、可获得全文；排除纯产品介绍。提取与综合按四个环节记录AI功能角色、证据方向与边界条件；对单源证据作“单源/初步”标注。效果差异仅作方向性表述，不作因果推断。由于检索语料以英文文献为主，本文将自身定位为探索性综合而非系统评价。</p>
+          <table><thead><tr><th>环节</th><th>定义</th><th>主要证据</th></tr></thead><tbody><tr><td>获取</td><td>借助外部工具扩展信息输入范围</td><td>SRC-001（综述，单源/初步）</td></tr><tr><td>整理</td><td>将原始信息归类、结构化与可检索化</td><td>SRC-005（系统设计，单源/初步）</td></tr><tr><td>内化</td><td>将外部信息转化为个人知识结构</td><td>SRC-002、SRC-003、SRC-004</td></tr><tr><td>应用</td><td>将内化知识用于产出或决策</td><td>SRC-006（元分析，单源/初步）</td></tr></tbody></table>
+          <h2>机制分析</h2>
+          <h3>获取环节</h3><p>大型语言模型中的记忆机制研究关注跨会话记忆如何依据个体既有上下文补充相关材料（SRC-001，单源/初步）。此类能力为AI嵌入信息获取提供了技术基础，但其对个人知识积累的实际增益尚需直接检验；同时，跨会话记忆持续记录个人知识背景与使用轨迹，涉及数据留存、后续使用与第三方共享的边界，须以知情同意为前提。筛选主动权也可能部分让渡于算法。</p>
+          <h3>整理环节</h3><p>AI在整理环节可直接承担分类任务，已有系统利用语言模型自动将笔记归入多类别（SRC-005，单源/初步）。摘要与关联推荐目前尚无直接证据支持，属待验证方向。分类过程可将零散信息结构化为可检索单元，提高整理效率，却也使分类标准趋于工具预设逻辑。</p>
+          <h3>内化环节</h3><p>内化环节的风险最为集中。SRC-003（单源/初步）报告，认知卸载虽能提升即时任务表现，却可能削弱记忆编码（每项实验N=172）；SRC-004（单源/初步）报告，教育场景中部分学习者以AI替代思考，形成“元认知懒惰”；SRC-002（文献类型与出处待核）的概念性分析进一步提示，个体易将AI产出误判为自身能力。内化质量因而取决于个体对AI输出的批判性加工与个人化重构。</p>
+          <h3>应用环节</h3><p>应用环节的效果依任务性质而异。SRC-006（元分析，单源/初步）显示，人机组合在内容创作类任务中呈现增益，在决策类任务中则可能受损（决策类任务g=−0.23，95% CI [−0.39, −0.07]）。可见AI更宜支持内容创作类任务中的产出性应用，而非替代个体判断。</p>
+          <h3>调节条件</h3><p>上述机制并非自动生效。SRC-003（单源/初步）报告，学习目标可缓冲认知卸载对记忆的负面影响；SRC-004（单源/初步）报告，个体能力差异调节使用策略：高能力者倾向以AI进行策略性核验，低能力者则可能借此规避认知努力；任务类型与分工方式构成另一关键边界条件（SRC-006）。除个体能力外，数字素养、语言、年龄与可及性等公平性因素也可能影响不同群体从AI中获益的程度。</p>
+          <p>设计层面的调节因素同样不可忽视：工具的可供性（如默认分类逻辑、反馈与透明机制）可能塑造用户与AI的交互方式。NoteBar案例显示，具体设计选择会影响整理环节的使用方式（SRC-005）。因此，调节因素不仅包括用户特征与任务特征，也包括工具设计。</p>
+          <h2>讨论</h2>
+          <p>上述机制分析将AI嵌入知识积累的条件归纳为认知过程、个体差异、任务与设计三类。需要说明的是，现有语料中并非只有增益证据：SRC-003显示认知卸载可能削弱记忆，SRC-006显示决策类任务中的人机组合效应为负。因此，本文的框架整合了正向与负向证据，而非单向支持AI嵌入。</p>
+          <h3>探索性命题</h3><ul><li>P1：认知卸载与内化质量之间可能呈倒U关系。</li><li>P2：任务类型调节人机组合效应。</li><li>P3：学习目标缓冲认知卸载的负面效应。</li><li>P4：个体能力调节使用策略。</li><li>P5：工具设计可供性调节使用方式。</li></ul>
+          <h3>替代解释与排除</h3><p>至少有三类替代解释需要纳入未来设计。第一，努力分配：观察到的记忆负效应可能反映学习者将有限努力重新分配至其他任务，而非AI本身损害记忆。第二，测量效应：既有实验多采用即时绩效或自我报告，未必捕捉深度理解与迁移。第三，选择效应与自我效能：使用AI的个体在能力、动机与自我效能上存在系统差异。第四，新颖性效应与反向因果亦不能排除。</p>
+          <h3>对工具设计者、教育者与其他利益相关者的启示</h3><p id="polishTarget">对工具设计者，应提高AI行为的透明性与可控性，避免默认分类与自动生成弱化用户的批判性加工。对教育者，应将元认知监控纳入学习评价，关注AI辅助任务中的深层理解而非表面产出。对测评体系，需重新设计评价指标，以区分AI生成与个体掌握。</p>
+          <h2>结论</h2><p>本文将AI嵌入知识积累的机制区分为获取、整理、内化、应用四个环节，并将边界条件归纳为个体、任务与设计三类。与既有PKM/KM-cycle框架相比，本文强调AI的认知替代与认知支持之间的张力，而非单纯的功能叠加。框架以五个探索性命题呈现，供后续实证检验。</p>
+          <h2>研究局限</h2><p>本研究为探索性概念综合，而非系统评价。未开展一手数据收集，现有证据语料以英文文献为主，且部分节点依赖单源证据。未来需使用至少两套独立检索源、纳入中文语料，并将命题推导与检验语料分离。</p>
+          <h2>研究完整性声明</h2><p>本文为概念性研究，依据已登记文献证据完成，未开展实验、访谈或问卷等数据收集，未取得伦理审批，亦未进行预注册；文中涉及的效果差异均为方向性证据。</p>
+          <h2>参考文献</h2><ol><li>WU Y, LIANG S, ZHANG C, et al. From human memory to AI memory: a survey on memory mechanisms in the era of LLMs. 2025.</li><li>KIM H, YU H, YI H. The LLM fallacy: misattribution in AI-assisted cognitive workflows. 2026.</li><li>GRINSCHGL S, PAPENMEIER F, MEYERHOFF H S. Consequences of cognitive offloading. 2021.</li><li>YUNUS A, GAY P, LEE O T. From co-design to metacognitive laziness. 2025.</li><li>WISOFF J, TANG Y, FANG Z, et al. NoteBar. 2025.</li><li>VACCARO M, ALMAATOUQ A, MALONE T W. When combinations of humans and AI are useful. 2024.</li></ol>
+        </article>
+      </section>
+    </section>
+  </main>
+  <dialog id="request" aria-labelledby="request-title">
+    <h2 id="request-title">Original request</h2>
+    <p>Use the academic research and paper-writing workflow to write about how personal knowledge accumulation can combine with AI, in roughly 1,000 Chinese characters.</p>
+    <p class="muted">Research paper · Chinese · GB/T 7714 · DOCX</p>
+    <form method="dialog"><menu><button>Close</button></menu></form>
+  </dialog>
+  <dialog id="polish" aria-labelledby="polish-title">
+    <h2 id="polish-title">Suggested AI polish</h2>
+    <p class="muted">This preview simulates a wording revision using one paragraph of the original manuscript.</p>
+    <h3>Original · V1</h3>
+    <del lang="zh-CN" data-original></del>
+    <h3>Suggestion</h3>
+    <ins lang="zh-CN" data-revised></ins>
+    <form method="dialog">
+      <menu>
+        <button value="dismiss">Reject</button>
+        <button value="accept" id="accept-polish" class="primary">Accept and create V2</button>
+      </menu>
+    </form>
+  </dialog>
+  <dialog id="history" aria-labelledby="history-title">
+    <h2 id="history-title">Version history</h2>
+    <p id="history-summary"></p>
+    <div id="version-diff" hidden>
+      <h3>V1 · Original</h3>
+      <del lang="zh-CN" data-original></del>
+      <h3>V2 · Revised</h3>
+      <ins lang="zh-CN" data-revised></ins>
+    </div>
+    <form method="dialog"><menu><button>Close</button></menu></form>
+  </dialog>
+  <script>
+    const steps = [
+      { title: "Research design", summary: "The request became a conceptual research paper in Chinese with a target length of roughly 1,000 characters, GB/T 7714 citations, and DOCX delivery.", outputs: ["Research question brief", "Methodology blueprint"] },
+      { title: "Literature retrieval", summary: "One round of lightweight retrieval registered six sources (SRC-001 through SRC-006) and produced a search log.", outputs: ["Literature evidence register", "Search log"] },
+      { title: "Evidence synthesis", summary: "The six sources were mapped to acquisition, organization, internalization, and application. The synthesis retained negative findings and identified where evidence came from a single source.", outputs: ["Annotated bibliography", "Research synthesis"] },
+      { title: "Outline generation", summary: "The workflow produced one editable outline and checked the section order, completeness, and evidence coverage.", outputs: ["Editable Markdown outline", "Outline check report"] },
+      { title: "Full draft", summary: "The workflow followed the outline to produce nine section drafts, a combined manuscript, and the writing context.", outputs: ["Nine section drafts", "Combined Markdown draft"] },
+      { title: "Pre-review integrity", summary: "The pre-review checkpoint checked the research scope, traceability of citations, and the integrity declaration.", outputs: ["Pre-review integrity report", "Structured review summary"] },
+      { title: "Peer review", summary: "Five reviewers considered journal fit, methodology, domain evidence, interdisciplinary interpretation, and counterarguments. The editorial decision called for major revisions with 28 action items.", outputs: ["Five reviewer reports", "Editorial decision and revision plan"] },
+      { title: "First revision", summary: "The workflow located passages covered by the revision plan, recorded a response to each item, and generated a revised manuscript.", outputs: ["Revised manuscript", "Item-by-item response"] },
+      { title: "Review of revisions", summary: "The review tracked all 28 action items and recorded the issues that remained after the first revision.", outputs: ["Review tracking matrix", "Review decision"] },
+      { title: "Second revision", summary: "The second pass addressed the remaining issues and retained sections and evidence that had already passed review.", outputs: ["Manuscript after the second revision", "Second revision response"] },
+      { title: "Final integrity check", summary: "The delivery checkpoint verified that the manuscript structure, cited evidence, and research integrity declaration were consistent.", outputs: ["Final integrity report", "Structured integrity summary"] },
+      { title: "Paper delivery", summary: "The original run delivered the final manuscript as Markdown and a 42.2 KB DOCX file.", outputs: ["Final Markdown", "Word document · 42.2 KB", "Delivery metadata"] },
+      { title: "Process record", summary: "The process record captures all 13 stages, six sources, five review perspectives, and two revision rounds.", outputs: ["Workflow process record"] },
+    ];
+
+    const deliveryIndex = 11;
+    const original = document.querySelector("#polishTarget").textContent;
+    const revised = "对工具设计者而言，关键并非继续扩大自动化范围，而是通过可解释反馈、显式引用与可撤销操作，帮助用户保留判断权与批判性加工。教育者则应将元认知监控纳入学习评价，重点考察学习者能否解释、质疑并迁移AI辅助获得的知识，而非仅评价表面产出。相应地，测评体系还需区分AI生成内容与个体真实掌握。";
+    const stepList = document.querySelector("#steps");
+    const artifactList = document.querySelector("#stage-artifacts");
+    let polished = false;
+
+    function selectStage(index) {
+      const step = steps[index];
+      document.querySelector("#stage-number").textContent = `Stage ${index + 1} of ${steps.length}`;
+      document.querySelector("#stage-title").textContent = step.title;
+      document.querySelector("#stage-summary").textContent = step.summary;
+      artifactList.replaceChildren(...step.outputs.map((output) => {
+        const item = document.createElement("li");
+        item.textContent = output;
+        return item;
+      }));
+      Array.from(stepList.children).forEach((button, buttonIndex) => {
+        button.setAttribute("aria-current", buttonIndex === index ? "step" : "false");
+      });
+      document.querySelector("#delivery").hidden = index !== deliveryIndex;
+    }
+
+    steps.forEach((step, index) => {
+      const button = document.createElement("button");
+      button.type = "button";
+      button.textContent = index + 1;
+      button.title = step.title;
+      button.setAttribute("aria-label", `Stage ${index + 1}. ${step.title}`);
+      button.addEventListener("click", () => selectStage(index));
+      stepList.append(button);
+    });
+
+    document.querySelectorAll("[data-original]").forEach((element) => { element.textContent = original; });
+    document.querySelectorAll("[data-revised]").forEach((element) => { element.textContent = revised; });
+    document.querySelector("#show-request").addEventListener("click", () => document.querySelector("#request").showModal());
+    document.querySelector("#show-polish").addEventListener("click", () => document.querySelector("#polish").showModal());
+    document.querySelector("#accept-polish").addEventListener("click", () => {
+      polished = true;
+      document.querySelector("#polishTarget").textContent = revised;
+      document.querySelector("#show-polish").disabled = true;
+      document.querySelector("#show-history").textContent = "Version history · V2";
+    });
+    document.querySelector("#show-history").addEventListener("click", () => {
+      document.querySelector("#history-summary").textContent = polished
+        ? "Compare the selected paragraph before and after polishing."
+        : "V1 is the original manuscript. Accept the suggested polish to create V2.";
+      document.querySelector("#version-diff").hidden = !polished;
+      document.querySelector("#history").showModal();
+    });
+
+    selectStage(deliveryIndex);
+  </script>
+</body>
+</html>

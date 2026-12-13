@@ -5668,6 +5668,9 @@
 
   .memory-list-page.is-skills-tab,
   .memory-list-page.is-glossary-tab {
+    // Keep the viewport-sized track when the narrow-screen parent has height:auto.
+    // flex:1 would otherwise resolve from the row count and retain a short filter's height.
+    flex: 0 0 auto;
     height: calc(100vh - clamp(20px, 3vh, 32px));
     max-height: calc(100vh - clamp(20px, 3vh, 32px));
     overflow: hidden;

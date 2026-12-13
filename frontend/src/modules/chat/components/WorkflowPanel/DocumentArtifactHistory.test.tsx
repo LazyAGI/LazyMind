@@ -108,7 +108,7 @@ it('keeps a reused checkpoint when the preceding autosave refresh arrives late',
 });
 
 async function openHistory() {
-  fireEvent.click(await screen.findByRole('button', { name: '版本历史', exact: true }));
+  fireEvent.click(await screen.findByRole('button', { name: '版本历史' }));
   return screen.findByRole('dialog');
 }
 async function applyFirstVersion() {
@@ -176,7 +176,7 @@ it('resolves the illustration referenced by each historical Markdown snapshot', 
 it.each(['markdown', 'ir'] as const)('shows history in the %s toolbar and previews version differences', async representation => {
   const view = show(slotFor(representation));
   const dialog = await openHistory();
-  expect(view.container.querySelector('.writer-document-toolbar')).toContainElement(screen.getByRole('button', { name: '版本历史', exact: true }));
+  expect(view.container.querySelector('.writer-document-toolbar')).toContainElement(screen.getByRole('button', { name: '版本历史' }));
   expect(api.getSlotItemVersions).toHaveBeenCalledWith('history-fixture', 'flat_draft_document', -1);
   expect(within(dialog).getAllByRole('option')).toHaveLength(3);
   await waitFor(() => expect(dialog).toHaveTextContent('Version'));

@@ -48,7 +48,7 @@ func writeMembershipTx(tx *gorm.DB, uid, cid string, target *string, source, run
 		if err := tx.Where("id=? AND create_user_id=?", cid, uid).Take(&conv).Error; err != nil {
 			return membershipChange{}, err
 		}
-		if group.IsTaskConv != conv.IsTaskConv || (runID != "" && group.IsTaskConv) {
+		if group.IsTaskConv != conv.IsTaskConv {
 			return membershipChange{}, common.ResolveAppError("conversation group type mismatch", 409)
 		}
 	}

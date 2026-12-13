@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useImperativeHandle, useMemo, useRef, useState } from 'react';
 import type { ReactNode, Ref } from 'react';
-import type { WorkflowRepairEditContext } from '../../workflowDraftApi';
+import type { BuiltinWorkflowStep, WorkflowRepairEditContext } from '../../workflowDraftApi';
 import { Button, Tooltip } from 'antd';
 import ReactMarkdown from 'react-markdown';
 import { useTranslation } from 'react-i18next';
@@ -24,6 +24,7 @@ import { validateStateGraph } from './core/validator';
 import type { ValidationError } from './core/validator';
 import { parseWorkflowYaml } from './core/workflowParser';
 import { serializeWorkflowModel } from './core/workflowSerializer';
+import { syncWorkflowStepLabels } from './core/workflowStepLabels';
 import type { WorkflowModel } from './core/workflowModel';
 import { createEmptyWorkflowModel } from './core/workflowModel';
 import type { ScenarioData } from './ScenarioEditor';
@@ -88,6 +89,8 @@ interface Props {
   initialScriptsContent?: string;
   /** Workflow name shown in breadcrumb area (managed by parent) */
   workflowName?: React.ReactNode;
+  /** Display labels from the localized catalog for a read-only workflow. */
+  catalogSteps?: BuiltinWorkflowStep[];
   topbarExtra?: React.ReactNode;
   topbarActions?: React.ReactNode;
   /** Called automatically when any file changes (auto-save). */
@@ -229,6 +232,7 @@ export default function StateGraphEditor({
   initialScenarioContent,
   initialScriptsContent,
   workflowName,
+  catalogSteps,
   topbarExtra,
   topbarActions,
   onSave,
@@ -295,6 +299,15 @@ export default function StateGraphEditor({
   const modelRef = useRef<GraphModel>(initGraphModel(initialStateYaml, initialWorkflowYaml));
   const initialNodeIds = useRef(new Set(modelRef.current.nodes.map((node) => node.id)));
   const [model, setModelState] = useState<GraphModel>(modelRef.current);
+  const displayModel = useMemo(() => {
+    if (!readonlyProp || !catalogSteps?.length) return model;
+    const labels = new Map(catalogSteps.map(({ id, label }) => [id, label]));
+    const nodes = model.nodes.map((node) => ({
+      ...node,
+      label: labels.get(node.id) || node.label,
+    }));
+    return { ...model, nodes };
+  }, [catalogSteps, model, readonlyProp]);
   const [errors, setErrors] = useState<ValidationError[]>(() => validateStateGraph(modelRef.current));
   const [authoritativeErrors, setAuthoritativeErrors] = useState<ValidationError[]>([]);
   const authoritativeErrorsRef = useRef<ValidationError[]>([]);
@@ -312,8 +325,8 @@ export default function StateGraphEditor({
   const [scriptsContent, setScriptsContent] = useState(initialScriptsContent ?? '{}');
   const lastInitialScriptsContentRef = useRef(initialScriptsContent ?? '{}');
 
-  // Undo history
-  const historyRef = useRef<GraphModel[]>([]);
+  // Keep state.yml and workflow.yaml in the same undo snapshot.
+  const historyRef = useRef<Array<{ graph: GraphModel; workflow: WorkflowModel }>>([]);
   const historyIndexRef = useRef<number>(-1);
 
   const canvasRef = useRef<CanvasHandle>(null);
@@ -403,6 +416,11 @@ export default function StateGraphEditor({
   scenarioDataRef.current = scenarioData;
   const scriptsContentRef = useRef(scriptsContent);
   scriptsContentRef.current = scriptsContent;
+  const recordHistory = useCallback(() => {
+    historyRef.current = historyRef.current.slice(0, historyIndexRef.current + 1);
+    historyRef.current.push({ graph: modelRef.current, workflow: workflowModelRef.current });
+    historyIndexRef.current = historyRef.current.length - 1;
+  }, []);
   useEffect(() => {
     const next = initialScriptsContent ?? '{}';
     if (next === lastInitialScriptsContentRef.current) return;
@@ -418,8 +436,10 @@ export default function StateGraphEditor({
         if (readonly) return;
         e.preventDefault();
         if (historyIndexRef.current < 0) return;
-        const prev = historyRef.current[historyIndexRef.current];
+        const { graph: prev, workflow: previousWorkflow } = historyRef.current[historyIndexRef.current];
         historyIndexRef.current -= 1;
+        workflowModelRef.current = previousWorkflow;
+        setWorkflowModel(previousWorkflow);
         modelRef.current = prev;
         setModelState(prev);
         setErrors(validateStateGraph(prev));
@@ -445,9 +465,7 @@ export default function StateGraphEditor({
 
   const updateModel = useCallback((nextModel: GraphModel) => {
     const prev = modelRef.current;
-    historyRef.current = historyRef.current.slice(0, historyIndexRef.current + 1);
-    historyRef.current.push(prev);
-    historyIndexRef.current = historyRef.current.length - 1;
+    recordHistory();
     modelRef.current = nextModel;
     setModelState(nextModel);
     setErrors(validateStateGraph(nextModel));
@@ -467,8 +485,7 @@ export default function StateGraphEditor({
         external: s.external,
       }));
       const syncedPm = {
-        ...workflowModelRef.current,
-        steps: nextModel.nodes.map((node) => ({ id: node.id, label: node.label })),
+        ...syncWorkflowStepLabels(workflowModelRef.current, prev, nextModel),
         slots: syncedSlots,
       };
       workflowModelRef.current = syncedPm;
@@ -476,7 +493,7 @@ export default function StateGraphEditor({
     }
 
     triggerAutoSave(nextModel, workflowModelRef.current, scenarioDataRef.current, scriptsContentRef.current);
-  }, [triggerAutoSave]);
+  }, [recordHistory, triggerAutoSave]);
 
   // Functional-updater variant: applies an updater to the LATEST modelRef.current,
   // not to the stale React state. Used by ArtifactPanel so that slot changes never
@@ -551,6 +568,7 @@ export default function StateGraphEditor({
   }, [readonlyProp, onRepair, initialScenarioContent, flushPendingChanges]);
 
   const handleWorkflowModelChange = useCallback((pm: WorkflowModel) => {
+    recordHistory();
     setWorkflowModel(pm);
     workflowModelRef.current = pm;
     // Sync slots into both modelRef and React model state so ArtifactPanel always
@@ -569,7 +587,7 @@ export default function StateGraphEditor({
     modelRef.current = updatedModel;
     setModelState(updatedModel);
     triggerAutoSave(updatedModel, pm, scenarioDataRef.current, scriptsContentRef.current);
-  }, [triggerAutoSave]);
+  }, [recordHistory, triggerAutoSave]);
 
   const handleScenarioChange = useCallback((sd: ScenarioData) => {
     setScenarioData(sd);
@@ -583,6 +601,7 @@ export default function StateGraphEditor({
     const pm = parseWorkflowYaml(text);
     invalidWorkflowYamlRef.current = !pm;
     if (pm) {
+      recordHistory();
       // Sync slots into GraphModel so serializeWorkflowModel always has the correct source
       const slots: Record<string, import('./core/model').SlotDef> = {};
       for (const s of pm.slots) {
@@ -608,7 +627,7 @@ export default function StateGraphEditor({
         return [...prev, { code: 'V10_WORKFLOW_YAML_SYNTAX', message: t('selfEvolutionRun.sgeWorkflowYamlSyntaxError') }];
       });
     }
-  }, [triggerAutoSave]);
+  }, [recordHistory, triggerAutoSave]);
 
   const handleScenarioMdCodeChange = useCallback((text: string) => {
     const sd = parseScenario(text, modelRef.current.nodes);
@@ -875,7 +894,7 @@ export default function StateGraphEditor({
         {viewMode === 'preview' && contentTab === 'statemachine' && model.nodes.length > 0 && (
           <nav className="sge-step-shortcuts" aria-label={t('selfEvolutionRun.sgeQuickLocate')}>
             <span>{t('selfEvolutionRun.sgeQuickLocate')}</span>
-            {model.nodes.map((node, index) => (
+            {displayModel.nodes.map((node, index) => (
               <button type="button" key={node.id} onClick={() => handleSelectNode(node.id)}>
                 {index + 1} · {node.label || node.id}
               </button>
@@ -901,7 +920,7 @@ export default function StateGraphEditor({
               )}
               <div className="sge-canvas-region">
                 <GraphCanvas
-                  model={model}
+                  model={displayModel}
                   errors={displayErrors}
                   onModelChange={readonly ? () => {} : updateModel}
                   workflowModel={workflowModel}

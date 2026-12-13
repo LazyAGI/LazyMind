@@ -69,7 +69,7 @@ func TestDBContextLoaderBuildsNeutralPinnedAttempt(t *testing.T) {
 		CompiledGraph: graph.JSON(), GraphSchemaVersion: graph.SchemaVersion, CreatedAt: now}).Error; err != nil {
 		t.Fatal(err)
 	}
-	workflowYAML := []byte("slots:\n  - {id: report, cardinality: single}\n  - {id: notes, cardinality: list}\n")
+	workflowYAML := []byte("slots:\n  - {id: report, cardinality: single, user_visible: false}\n  - {id: notes, cardinality: list}\n")
 	if err := db.Create(&orm.WorkflowBlob{Hash: "workflow-yaml", Size: int64(len(workflowYAML)), Content: workflowYAML,
 		CreatedAt: now}).Error; err != nil {
 		t.Fatal(err)
@@ -142,7 +142,7 @@ func TestDBContextLoaderBuildsNeutralPinnedAttempt(t *testing.T) {
 	if value.AttemptID != "attempt-1" || value.AttemptNo != 2 || value.Operation != "retry" ||
 		value.Prompt != "write report" || !reflect.DeepEqual(value.DeclaredOutputs, []string{"report", "notes"}) ||
 		!reflect.DeepEqual(value.RequiredOutputs, []string{"report"}) || value.OutputCardinality["report"] != "single" ||
-		value.OutputCardinality["notes"] != "list" || value.DeclaredInputTypes["brief"] != "text" ||
+		value.OutputCardinality["notes"] != "list" || !reflect.DeepEqual(value.VisibleOutputs, []string{"notes"}) || value.DeclaredInputTypes["brief"] != "text" ||
 		value.DeclaredInputTypes["images"] != "image" || value.DeclaredInputTransports["brief"] != "path" ||
 		value.DeclaredInputTransports["images"] != "reference" {
 		t.Fatalf("context=%#v", value)
@@ -933,5 +933,61 @@ func TestWriterDeliverySurvivesAuxiliaryFailureAndReplay(t *testing.T) {
 				t.Fatal("replay replaced delivered document version")
 			}
 		})
+	}
+}
+
+func TestPartialPublicationRejectsWritesOutsideExplicitScope(t *testing.T) {
+	ctx := AttemptContext{PartialSelector: map[string][]int{"sections": {4, 8}}}
+	for _, tc := range []struct {
+		value    string
+		seq      int
+		want     int
+		rejected bool
+	}{
+		{`{"list_index":8}`, 1, 8, false},
+		{`{"list_index":3}`, 1, 0, true},
+		{`{"text":"updated"}`, 2, 8, false},
+		{`{"text":"overflow"}`, 3, 0, true},
+	} {
+		index, _, err := artifactListIndex(nil, ctx, Artifact{Slot: "sections", Seq: tc.seq, Value: json.RawMessage(tc.value)}, "list")
+		if tc.rejected {
+			if err == nil {
+				t.Fatal("out-of-scope artifact accepted")
+			}
+		} else if err != nil || *index != tc.want {
+			t.Fatalf("index=%v err=%v", index, err)
+		}
+	}
+	if _, _, err := artifactListIndex(nil, ctx, Artifact{Slot: "other", Seq: 1}, "single"); err == nil {
+		t.Fatal("undeclared partial single output accepted")
+	}
+}
+
+func TestRetainedPublicationAcceptsOnlyExactNoOp(t *testing.T) {
+	db := executorComponentDB(t, &orm.WorkflowSlotRevision{}, &orm.WorkflowHumanArtifact{})
+	index := 0
+	id := "retained-value"
+	original := json.RawMessage(`{"text":"unchanged","list_index":0}`)
+	if err := db.Create(&orm.WorkflowHumanArtifact{ID: id, ContentType: "text", Value: original}).Error; err != nil {
+		t.Fatal(err)
+	}
+	row := orm.WorkflowSlotRevision{ID: "retained", SessionID: "session", SlotID: "notes", ListIndex: &index, ProducerAttemptID: "attempt", Selected: true, Validity: "effective", ChangeSource: "reuse", HumanArtifactID: &id}
+	if err := db.Create(&row).Error; err != nil {
+		t.Fatal(err)
+	}
+	attempt := AttemptContext{SessionID: "session", AttemptID: "attempt", PartialSelector: map[string][]int{"notes": {}}}
+	for _, tc := range []struct {
+		value string
+		want  bool
+	}{{string(original), true}, {`{"text":"changed","list_index":0}`, false}, {`{"text":"unchanged","list_index":1}`, false}} {
+		ok, err := retainedPublicationMatches(db, attempt, Artifact{Slot: "notes", ContentType: "text"}, json.RawMessage(tc.value))
+		if err != nil || ok != tc.want {
+			t.Fatalf("ok=%v err=%v", ok, err)
+		}
+	}
+	var count int64
+	db.Model(&orm.WorkflowSlotRevision{}).Count(&count)
+	if count != 1 {
+		t.Fatal("no-op created a revision")
 	}
 }

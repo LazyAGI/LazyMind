@@ -10,12 +10,16 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/mesotron7x/LazyMind/local/local-runtime-manager/internal/desktopupdate"
+	"github.com/mesotron7x/LazyMind/local/local-runtime-manager/internal/storagepath"
 )
 
 const (
 	runtimeProfileEnvVar             = "LAZYMIND_RUNTIME_PROFILE"
 	ragEnabledEnvVar                 = "LAZYMIND_RAG_ENABLED"
 	runtimeRootEnvVar                = "LAZYMIND_RUNTIME_ROOT"
+	installedLocalDataRootEnvVar     = "LAZYMIND_INTERNAL_INSTALLED_LOCAL_DATA_ROOT"
 	localBuildRootEnvVar             = "LAZYMIND_LOCAL_BUILD_ROOT"
 	runtimeResourcesRootEnvVar       = "LAZYMIND_RUNTIME_RESOURCES_ROOT"
 	runtimeOwnerTokenEnvVar          = "LAZYMIND_RUNTIME_OWNER_TOKEN"
@@ -137,11 +141,14 @@ const installerWarmupMaintenanceMode = "installer-warmup"
 const installerWarmupSkipProcessorWorkerEnvVar = "LAZYMIND_SKIP_PROCESSOR_WORKER_READINESS"
 
 type RuntimePaths struct {
+	FrozenUpdateStorage      *UpdateStorageSnapshot
 	RepoRoot                 string
 	ResourcesRoot            string
+	DesktopAppDir            string
 	BuildRoot                string
 	RuntimeRoot              string
 	CacheDir                 string
+	TempDir                  string
 	DataDir                  string
 	DepsDir                  string
 	StateDir                 string
@@ -232,38 +239,51 @@ type RuntimePaths struct {
 	HistoryInjectionDownload *HistoryInjectionDownload
 	HistoryInjectionSHA256   string
 	TrustedLocalMode         bool
+
+	installedLocalDataRoot      string
+	registeredCredentialRoot    string
+	explicitWindowsLocalRoot    string
+	independentLocalCredentials bool
+	authCredentialDatabaseURL   string
 }
 
 type RuntimeConfig struct {
-	Profile            string
-	MaintenanceMode    string
-	OwnerToken         string
-	RepoRoot           string
-	BuildRoot          string
-	ResourcesRoot      string
-	RuntimeRoot        string
-	ModeProfile        RuntimeModeProfileConfig
-	ProcessComposePort int
-	SQLiteServerPort   int
-	FrontendPort       int
-	NetworkProfile     string
-	LocalProxy         LocalProxyConfig
-	AuthService        AuthServiceConfig
-	ChannelGateway     ChannelGatewayConfig
-	CaddyVersion       string
-	Algorithm          AlgorithmConfig
-	FileWatcher        FileWatcherConfig
-	PortResolutions    []PortResolution `json:"-"`
+	clearInheritedBootstrap bool
+	UpdateBootstrap         *RuntimeUpdateBootstrap
+	UpdateStorage           *UpdateStorageSnapshot
+	Profile                 string
+	MaintenanceMode         string
+	OwnerToken              string
+	RepoRoot                string
+	BuildRoot               string
+	ResourcesRoot           string
+	RuntimeRoot             string
+	ModeProfile             RuntimeModeProfileConfig
+	ProcessComposePort      int
+	SQLiteServerPort        int
+	FrontendPort            int
+	NetworkProfile          string
+	LocalProxy              LocalProxyConfig
+	AuthService             AuthServiceConfig
+	ChannelGateway          ChannelGatewayConfig
+	CaddyVersion            string
+	Algorithm               AlgorithmConfig
+	FileWatcher             FileWatcherConfig
+	PortResolutions         []PortResolution `json:"-"`
 }
 
 type RuntimeConfigOptions struct {
-	Profile         string
-	MaintenanceMode string
-	OwnerToken      string
-	RepoRoot        string
-	RuntimeRoot     string
-	BuildRoot       string
-	ResourcesRoot   string
+	UpdateBootstrapTx    string
+	UpdateBootstrapOwner string
+	Profile              string
+	MaintenanceMode      string
+	OwnerToken           string
+	RepoRoot             string
+	RuntimeRoot          string
+	BuildRoot            string
+	ResourcesRoot        string
+
+	installedLocalDataRoot string
 }
 
 type RuntimePathLayout struct {
@@ -857,6 +877,65 @@ func newRuntimeConfigWithOptions(opts RuntimeConfigOptions, skipPortChecks bool)
 	}
 	buildRoot := cleanOptionalPath(firstNonEmpty(opts.BuildRoot, os.Getenv(localBuildRootEnvVar), defaultBuildRoot))
 	pathLayout := defaultRuntimePathLayout()
+	currentApp := ""
+	if profile == "desktop" {
+		currentApp = filepath.Dir(filepath.Dir(resourcesRoot))
+	}
+	explicitRoot := cleanOptionalPath(firstNonEmpty(opts.RuntimeRoot, os.Getenv(runtimeRootEnvVar)))
+	expectedInstalledLocalRoot := ""
+	if runtime.GOOS == "windows" && profile == "local" {
+		expectedInstalledLocalRoot = opts.installedLocalDataRoot
+		if strings.TrimSpace(opts.RuntimeRoot) == "" {
+			expectedInstalledLocalRoot = firstNonEmpty(expectedInstalledLocalRoot, os.Getenv(installedLocalDataRootEnvVar))
+		}
+		expectedInstalledLocalRoot = cleanOptionalPath(expectedInstalledLocalRoot)
+	}
+	installedRoot, newLayout := "", false
+	independentLocal := false
+	if profile != "local" || explicitRoot == "" || expectedInstalledLocalRoot != "" {
+		installedRoot, newLayout, err = storagepath.Resolve(currentApp)
+	} else if runtime.GOOS == "windows" {
+		installedRoot, independentLocal, err = storagepath.ResolveExplicitLocal(explicitRoot, pathLayout.DataRoot)
+		newLayout = installedRoot != "" && !independentLocal
+	}
+	if err != nil {
+		return RuntimeConfig{}, RuntimePaths{}, err
+	}
+	// Internal handoff records which registered root was used. The registry
+	// and ownership marker must still authorize that same root in this process.
+	if expectedInstalledLocalRoot != "" && (!newLayout || !strings.EqualFold(installedRoot, expectedInstalledLocalRoot) || !strings.EqualFold(explicitRoot, expectedInstalledLocalRoot)) {
+		return RuntimeConfig{}, RuntimePaths{}, fmt.Errorf("registered Local data location changed during startup")
+	}
+	if newLayout {
+		if profile == "desktop" {
+			if !strings.EqualFold(buildRoot, resourcesRoot) {
+				return RuntimeConfig{}, RuntimePaths{}, fmt.Errorf("desktop build root conflicts with the installed resources location")
+			}
+			buildRoot = resourcesRoot
+			for _, inherited := range []string{explicitRoot, os.Getenv("LAZYMIND_DESKTOP_DATA_ROOT")} {
+				if inherited != "" && !strings.EqualFold(filepath.Clean(inherited), installedRoot) {
+					return RuntimeConfig{}, RuntimePaths{}, fmt.Errorf("desktop runtime root conflicts with the installed data location")
+				}
+			}
+		}
+		pathLayout = RuntimePathLayout{
+			DataRoot: installedRoot, CacheRoot: filepath.Join(installedRoot, "Cache"),
+			LogsRoot: filepath.Join(installedRoot, "Logs"), LocalImportRoot: filepath.Join(installedRoot, "Inbox"),
+		}
+	}
+	if desktopupdate.UnsignedTestBuild {
+		testPaths, systemApps, err := unsignedRuntimeLocations()
+		if err != nil {
+			return RuntimeConfig{}, RuntimePaths{}, err
+		}
+		app := filepath.Clean(filepath.Join(resourcesRoot, "..", "..", ".."))
+		if profile != "desktop" || !desktopupdate.IsUnsignedApplication(app, testPaths, systemApps) ||
+			resourcesRoot != filepath.Join(app, "Contents", "Resources", "runtime") || buildRoot != resourcesRoot || root != filepath.Join(resourcesRoot, "app") ||
+			desktopupdate.NoUnsignedPathAliases(root) != nil {
+			return RuntimeConfig{}, RuntimePaths{}, updateStateFailure("unsigned_test_runtime_scope")
+		}
+		pathLayout = RuntimePathLayout{DataRoot: testPaths.Runtime, CacheRoot: testPaths.Cache, LogsRoot: testPaths.Logs, LocalImportRoot: testPaths.Documents}
+	}
 	runtimeRoot := cleanOptionalPath(firstNonEmpty(opts.RuntimeRoot, os.Getenv(runtimeRootEnvVar), pathLayout.DataRoot))
 	cacheRoot := cleanOptionalPath(pathLayout.CacheRoot)
 	dataRoot := filepath.Join(runtimeRoot, "data")
@@ -870,16 +949,31 @@ func newRuntimeConfigWithOptions(opts RuntimeConfigOptions, skipPortChecks bool)
 		pythonRuntimeDir = filepath.Join(pythonRuntimeDir, platform)
 		pythonStateDir = filepath.Join(pythonStateDir, platform)
 	}
-	sqliteRoot := envText(localSQLiteDirEnvVar, filepath.Join(dataRoot, "stores", "sqlite"))
+	defaultSQLiteRoot := filepath.Join(dataRoot, "stores", "sqlite")
+	sqliteRoot := envText(localSQLiteDirEnvVar, defaultSQLiteRoot)
+	if newLayout && profile == "desktop" {
+		if !strings.EqualFold(cleanOptionalPath(sqliteRoot), defaultSQLiteRoot) {
+			return RuntimeConfig{}, RuntimePaths{}, fmt.Errorf("desktop SQLite directory conflicts with the installed data location")
+		}
+		sqliteRoot = defaultSQLiteRoot
+	}
 	uploadRoot := filepath.Join(runtimeRoot, "data", "core", "uploads")
 	frontendNodeModules := filepath.Join(depsRoot, "node", "frontend")
 	logsRoot := cleanOptionalPath(pathLayout.LogsRoot)
+	dependencyCacheRoot := defaultHostCacheDir(hostHomeDir())
+	tempDir := ""
+	if newLayout {
+		dependencyCacheRoot = cacheRoot
+		tempDir = filepath.Join(installedRoot, "tmp")
+	}
 	p := RuntimePaths{
 		RepoRoot:                 root,
 		ResourcesRoot:            resourcesRoot,
+		DesktopAppDir:            currentApp,
 		BuildRoot:                buildRoot,
 		RuntimeRoot:              runtimeRoot,
 		CacheDir:                 cacheRoot,
+		TempDir:                  tempDir,
 		DataDir:                  dataRoot,
 		DepsDir:                  depsRoot,
 		StateDir:                 filepath.Join(runtimeRoot, "state"),
@@ -907,8 +1001,8 @@ func newRuntimeConfigWithOptions(opts RuntimeConfigOptions, skipPortChecks bool)
 		PythonRuntimeDir:         pythonRuntimeDir,
 		NodeRuntimeDir:           filepath.Join(buildRoot, "runtimes", "node"),
 		PythonStateDir:           pythonStateDir,
-		UVCacheDir:               filepath.Join(defaultHostCacheDir(hostHomeDir()), "uv"),
-		PipCacheDir:              filepath.Join(defaultHostCacheDir(hostHomeDir()), "pip"),
+		UVCacheDir:               filepath.Join(dependencyCacheRoot, "uv"),
+		PipCacheDir:              filepath.Join(dependencyCacheRoot, "pip"),
 		XDGCacheDir:              filepath.Join(cacheRoot, "xdg"),
 		XDGStateDir:              filepath.Join(runtimeRoot, "state", "xdg"),
 		ProcessComposeHome:       filepath.Join(dataRoot, "homes", "process-compose"),
@@ -966,6 +1060,15 @@ func newRuntimeConfigWithOptions(opts RuntimeConfigOptions, skipPortChecks bool)
 		AlgorithmPIDDir:          filepath.Join(runtimeRoot, "run", "algorithm"),
 		HistoryInjectionRoot:     filepath.Join(root, "history-injection"),
 	}
+	if newLayout && profile == "local" {
+		p.installedLocalDataRoot = installedRoot
+	} else if runtime.GOOS == "windows" && profile == "local" && explicitRoot != "" {
+		p.explicitWindowsLocalRoot = explicitRoot
+		p.independentLocalCredentials = independentLocal
+	}
+	if newLayout && runtime.GOOS == "windows" {
+		p.registeredCredentialRoot = installedRoot
+	}
 	if profile == "desktop" {
 		if err := applyDesktopManifestPaths(&p); err != nil {
 			return RuntimeConfig{}, RuntimePaths{}, err
@@ -973,6 +1076,18 @@ func newRuntimeConfigWithOptions(opts RuntimeConfigOptions, skipPortChecks bool)
 	} else if err := applyLocalHistoryInjectionPaths(&p); err != nil {
 		return RuntimeConfig{}, RuntimePaths{}, err
 	}
+	authDatabaseURL := authServiceDatabaseURL(p.AuthServiceDBPath)
+	if newLayout && profile == "desktop" {
+		if !strings.EqualFold(authDatabaseURL, sqliteURL(p.AuthServiceDBPath)) {
+			return RuntimeConfig{}, RuntimePaths{}, fmt.Errorf("desktop authentication database conflicts with the installed data location")
+		}
+		authDatabaseURL = sqliteURL(p.AuthServiceDBPath)
+		if !strings.EqualFold(localSegmentStoreType(), "opensearch") &&
+			!strings.EqualFold(cleanOptionalPath(localSegmentStoreBackingPath(p)), localSegmentStorePath(p)) {
+			return RuntimeConfig{}, RuntimePaths{}, fmt.Errorf("desktop segment database conflicts with the installed data location")
+		}
+	}
+	p.authCredentialDatabaseURL = authDatabaseURL
 	ports := newLocalPortAllocator()
 	ports.skipPortChecks = skipPortChecks
 	networkProfile, err := localNetworkProfile()
@@ -1048,6 +1163,12 @@ func newRuntimeConfigWithOptions(opts RuntimeConfigOptions, skipPortChecks bool)
 		milvusDataDir = envText(localMilvusLiteDBPathEnvVar, p.MilvusLiteDBPath)
 	}
 	milvusLiteDBPath := filepath.Clean(milvusDataDir)
+	if newLayout && profile == "desktop" {
+		if !strings.EqualFold(cleanOptionalPath(milvusLiteDBPath), p.MilvusLiteDBPath) {
+			return RuntimeConfig{}, RuntimePaths{}, fmt.Errorf("desktop vector database conflicts with the installed data location")
+		}
+		milvusLiteDBPath = p.MilvusLiteDBPath
+	}
 	watchHostDir := defaultFileWatcherWatchHostDir(pathLayout.LocalImportRoot)
 	allowedRoots := fileWatcherAllowedRoots(watchHostDir)
 	componentCatalog, err := loadPythonComponentCatalog(p)
@@ -1057,6 +1178,8 @@ func newRuntimeConfigWithOptions(opts RuntimeConfigOptions, skipPortChecks bool)
 	ragDisabled := !envBool(ragEnabledEnvVar, true)
 	if componentCatalog != nil {
 		ragDisabled = installedPythonComponentPath(p, componentCatalog.Components["rag"]) == ""
+	} else if desktopupdate.UnsignedTestBuild {
+		ragDisabled = true
 	} else if sourceRAGInstalled(p) {
 		ragDisabled = false
 	}
@@ -1064,7 +1187,8 @@ func newRuntimeConfigWithOptions(opts RuntimeConfigOptions, skipPortChecks bool)
 	if ragDisabled {
 		modeProfile.VectorStore.ManagedProcess = false
 	}
-	return RuntimeConfig{
+	cfg := RuntimeConfig{
+		UpdateStorage:      captureUpdateStorage(p, authServiceDatabaseURL(p.AuthServiceDBPath)),
 		Profile:            profile,
 		MaintenanceMode:    maintenanceMode,
 		OwnerToken:         strings.TrimSpace(firstNonEmpty(opts.OwnerToken, os.Getenv(runtimeOwnerTokenEnvVar))),
@@ -1105,7 +1229,7 @@ func newRuntimeConfigWithOptions(opts RuntimeConfigOptions, skipPortChecks bool)
 		AuthService: AuthServiceConfig{
 			Port:          authHostPort,
 			PythonVersion: envText(localPythonVersionEnvVar, defaultLocalPythonVersion),
-			DatabaseURL:   authServiceDatabaseURL(p.AuthServiceDBPath),
+			DatabaseURL:   authDatabaseURL,
 			InstallDeps:   envBool(authServiceInstallDepsEnvVar, true),
 		},
 		ChannelGateway: ChannelGatewayConfig{
@@ -1122,7 +1246,96 @@ func newRuntimeConfigWithOptions(opts RuntimeConfigOptions, skipPortChecks bool)
 			HostPathStyle: envText("LAZYMIND_FILE_WATCHER_HOST_PATH_STYLE", defaultFileWatcherHostPathStyle()),
 		},
 		PortResolutions: ports.resolutions,
-	}, p, nil
+	}
+	if err := inheritBootstrapRuntime(&cfg, &p); err != nil {
+		return RuntimeConfig{}, RuntimePaths{}, err
+	}
+	if desktopupdate.UnsignedTestBuild {
+		if err := validateUnsignedTestStorage(cfg, p, pathLayout); err != nil {
+			return RuntimeConfig{}, RuntimePaths{}, err
+		}
+	}
+	return cfg, p, nil
+}
+
+func validateUnsignedTestStorage(cfg RuntimeConfig, paths RuntimePaths, layout RuntimePathLayout) error {
+	invalid := updateStateFailure("unsigned_test_storage_scope")
+	valid := func(path string) bool {
+		return filepath.IsAbs(path) && filepath.Dir(path) != path && desktopupdate.NoUnsignedPathAliases(path) == nil
+	}
+	if cfg.NetworkProfile != "localhost" || cfg.UpdateStorage == nil || !valid(paths.StateFile) ||
+		!valid(paths.RuntimeRoot) || !sameRuntimePath(cfg.UpdateStorage.Databases["auth"], updateAuthSQLitePath(cfg.AuthService.DatabaseURL)) ||
+		pathIsUnderRoot(paths.RuntimeRoot, paths.ResourcesRoot) || pathIsUnderRoot(paths.ResourcesRoot, paths.RuntimeRoot) {
+		return invalid
+	}
+	saved, err := readRuntimeState(paths.StateFile)
+	bound := err == nil && saved.Profile == "desktop" && sameRuntimePath(saved.RuntimeRoot, paths.RuntimeRoot) && sameRuntimePath(saved.ResourcesRoot, paths.ResourcesRoot)
+	if !sameRuntimePath(paths.RuntimeRoot, layout.DataRoot) && !bound {
+		return invalid
+	}
+	for _, dir := range []string{paths.DataDir, paths.UploadRoot, paths.LazyLLMHome, paths.FileWatcherBaseRoot, paths.SubagentDataDir, paths.EvoDataDir} {
+		if dir != "" && (!valid(dir) || !pathIsUnderRoot(dir, paths.RuntimeRoot)) {
+			return invalid
+		}
+	}
+	var databases map[string]string
+	var vector string
+	var watcherRoots []string
+	if bound {
+		watcherRoots = append([]string{saved.Config.FileWatcher.WatchHostDir}, saved.Config.FileWatcher.AllowedRoots...)
+		if snapshot := saved.Config.UpdateStorage; snapshot != nil {
+			databases = snapshot.Databases
+			vector = snapshot.VectorPath
+		} else if saved.Config.NativeCommittedTx == "" && saved.Config.NativeCommittedReleaseID == "" {
+			// Early 0.5 saved auth and vector independently. Only a saved auth path
+			// at the normal SQLite layout also identifies that layout's sibling DBs.
+			auth := updateAuthSQLitePath(saved.Config.AuthService.DatabaseURL)
+			databases = map[string]string{"auth": auth}
+			vector = saved.Config.ModeProfile.VectorStore.DBPath
+			if auth != "" && sameRuntimePath(auth, paths.AuthServiceDBPath) {
+				sqlite := filepath.Dir(filepath.Dir(auth))
+				for family, path := range map[string]string{"core": paths.CoreDBPath, "lazyllm": paths.LazyLLMDBPath, "channel": paths.ChannelGatewayDBPath, "scan": paths.ScanDBPath, "segments": localSegmentStorePath(paths)} {
+					if pathIsUnderRoot(path, sqlite) {
+						databases[family] = path
+					}
+				}
+			}
+		}
+	}
+	// A WAL or SHM is protected with its own database. It is never a grant
+	// to use it as another database, vector directory, or watched location.
+	for family, path := range cfg.UpdateStorage.Databases {
+		if family == "segments" && !strings.EqualFold(cfg.UpdateStorage.SegmentStore, "SQLiteStore") {
+			continue
+		}
+		if !valid(path) || (!pathIsUnderRoot(path, paths.RuntimeRoot) && !sameRuntimePath(path, databases[family])) ||
+			!valid(path+"-wal") || !valid(path+"-shm") {
+			return invalid
+		}
+	}
+	path := cfg.ModeProfile.VectorStore.DBPath
+	if !valid(path) || (!pathIsUnderRoot(path, paths.RuntimeRoot) && !sameRuntimePath(path, vector)) {
+		return invalid
+	}
+	for _, watch := range cfg.FileWatcher.AllowedRoots {
+		if !valid(watch) {
+			return invalid
+		}
+		if pathIsUnderRoot(watch, paths.RuntimeRoot) || pathIsUnderRoot(watch, layout.LocalImportRoot) {
+			continue
+		}
+		matched := false
+		for _, stored := range watcherRoots {
+			if stored != "" && sameRuntimePath(watch, stored) {
+				matched = true
+				break
+			}
+		}
+		if !matched {
+			return invalid
+		}
+	}
+	return nil
 }
 
 func applyDesktopManifestPaths(paths *RuntimePaths) error {
@@ -1224,6 +1437,10 @@ func normalizeRuntimeProfile(profile string) (string, error) {
 		return "", fmt.Errorf("%s must be local or desktop", runtimeProfileEnvVar)
 	}
 }
+
+// Resolve OS account locations once per consumer; the system Applications root
+// is supplied by the platform, never by an installer argument or environment.
+var unsignedRuntimeLocations = desktopupdate.UnsignedApplicationLocations
 
 func defaultRuntimePathLayout() RuntimePathLayout {
 	return runtimePathLayoutForGOOS(runtime.GOOS, hostHomeDir(), os.Getenv("LOCALAPPDATA"), os.Getenv("XDG_DATA_HOME"), os.Getenv("XDG_CACHE_HOME"), os.Getenv("XDG_STATE_HOME"))
@@ -1357,6 +1574,9 @@ func (p RuntimePaths) EnsureAllDirs() error {
 			p.NodeRuntimeDir,
 			p.FrontendNodeModules,
 		)
+	}
+	if p.TempDir != "" {
+		dirs = append(dirs, p.TempDir)
 	}
 	for _, d := range dirs {
 		if err := os.MkdirAll(d, 0o755); err != nil {

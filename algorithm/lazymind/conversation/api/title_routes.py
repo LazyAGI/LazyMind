@@ -4,7 +4,8 @@ import asyncio
 from fastapi import APIRouter
 
 from ..conversation_title import generate_title, generate_titles
-from ..schemas import BatchTitleRequest, ConversationResult, TitleRequest
+from ..paper_followups import generate_paper_followups
+from ..schemas import BatchTitleRequest, ConversationResult, PaperFollowUpsRequest, TitleRequest
 
 router = APIRouter(prefix='/api/conversation')
 
@@ -17,3 +18,8 @@ async def title_generate(request: TitleRequest):
 @router.post('/titles:generate', response_model=ConversationResult)
 async def titles_generate(request: BatchTitleRequest):
     return await asyncio.to_thread(generate_titles, request)
+
+
+@router.post('/paper-followups:generate', response_model=ConversationResult)
+async def paper_followups_generate(request: PaperFollowUpsRequest):
+    return await asyncio.to_thread(generate_paper_followups, request)

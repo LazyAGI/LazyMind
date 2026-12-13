@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"slices"
 	"strconv"
 	"time"
 
@@ -20,6 +21,11 @@ import (
 
 func UsesPaperAgentContract(attempt AttemptContext) bool {
 	return attempt.Execution != nil && attempt.Execution.OutputValidator == graphengine.PaperAgentOutputValidator
+}
+
+func UsesPaperSectionCheckpoints(step string, execution *graphengine.StepExecution) bool {
+	return step == "write_document" && execution != nil && execution.OutputValidator == graphengine.PaperAgentOutputValidator &&
+		slices.Contains(execution.Tools, graphengine.ExecutionTool{Name: "paper_save_section", Source: "package"})
 }
 
 // PaperToolContext resolves only the immutable attempt inputs. The tool caller

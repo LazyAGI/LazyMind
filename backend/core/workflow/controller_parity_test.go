@@ -54,7 +54,7 @@ func TestControllerAdvanceParity(t *testing.T) {
 				case "skip-approval":
 					status = "succeeded"
 				case "stopped":
-					status, updates["status"], wantCode = "cancelled", "stopped", "WORKFLOW_PAUSED"
+					status, updates["status"], wantCode = "canceled", "stopped", "WORKFLOW_PAUSED"
 				case "stale-version":
 					wantCode = "STATE_VERSION_CONFLICT"
 				}

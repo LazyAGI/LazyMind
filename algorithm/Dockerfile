@@ -78,6 +78,11 @@ RUN pip install --no-cache-dir \
         -r algorithm/requirements.txt \
         -r algorithm/requirements-cloud.txt
 
+# Provision the matching browser before source COPY so ordinary code edits reuse it.
+# Generation must not download a browser on demand.
+RUN python -m playwright install --with-deps chromium \
+    && rm -rf /var/lib/apt/lists/*
+
 # Pre-warm tiktoken encoding cache so the worker never needs to fetch it at
 # runtime (openaipublic.blob.core.windows.net may be unreachable in air-gapped
 # or restricted environments).

@@ -100,6 +100,62 @@ func TestWorkflowHostPairingFailureHasStableRepairCode(t *testing.T) {
 	}
 }
 
+func TestCodexWorkflowPollCanCompleteDuringAgentAction(t *testing.T) {
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/core/workflow-host-actions" {
+			t.Errorf("unexpected Core path %q", r.URL.Path)
+		}
+		_, _ = w.Write([]byte(`{"actions":[]}`))
+	}))
+	t.Cleanup(upstream.Close)
+	home := t.TempDir()
+	server := newTestServer(t, home)
+	if err := server.store.Save(credentials.Credentials{ServerURL: upstream.URL,
+		AccessToken: "access", RefreshToken: "refresh",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	account, err := server.store.AccountScope()
+	if err != nil {
+		t.Fatal(err)
+	}
+	pair, err := workflowhost.EnsureForProvider(home, "codex", t.TempDir(), account)
+	if err != nil {
+		t.Fatal(err)
+	}
+	server.workflowLogs = map[string]*pendingWorkflowLog{
+		pair.ConnectorID: {pair: pair, read: workflowLogRead{ID: "log-read"}},
+	}
+	request := httptest.NewRequest(http.MethodGet, "/v1/workflow-host/actions?log_export=1", nil)
+	request.Header.Set("Authorization", "Bearer "+pair.Token)
+	request.Header.Set("X-LazyMind-Connector-Id", pair.ConnectorID)
+	response := httptest.NewRecorder()
+	handler := server.routes()
+	done := make(chan struct{})
+
+	// Connecting holds the agent action lock while waiting for this poll.
+	server.mu.Lock()
+	go func() {
+		defer close(done)
+		handler.ServeHTTP(response, request)
+	}()
+	select {
+	case <-done:
+		server.mu.Unlock()
+	case <-time.After(3 * time.Second):
+		server.mu.Unlock()
+		<-done
+		t.Fatal("Codex poll waited for the agent action lock")
+	}
+	var body struct {
+		Actions []json.RawMessage `json:"actions"`
+		LogRead workflowLogRead   `json:"log_read"`
+	}
+	if err := json.Unmarshal(response.Body.Bytes(), &body); err != nil || response.Code != http.StatusOK || body.Actions == nil || body.LogRead.ID != "log-read" {
+		t.Fatalf("status=%d body=%s decode error=%v", response.Code, response.Body.String(), err)
+	}
+}
+
 func TestWorkflowHostDistinguishesSignedOutFromUnreadableCredentials(t *testing.T) {
 	for _, tc := range []struct {
 		name, code string

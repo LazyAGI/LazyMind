@@ -7,6 +7,7 @@ import { isMarketSkillInstalled } from "./skillHelpers";
 import SkillIcon from "./SkillIcon";
 import { getMarketSkillIcon } from "./skillMarketIcons";
 import SkillModuleState from "./SkillModuleState";
+import { showBuiltinSkillInstallDetails } from "../../skillInstallFeedback";
 import { getMarketCategoryPresentation, groupMarketSkills } from "./skillMarketCategories";
 
 interface SkillMarketViewProps {
@@ -19,6 +20,7 @@ interface SkillMarketViewProps {
   onDetail: (item: StructuredAsset) => void;
   onDelete: (item: StructuredAsset) => void;
   installingUid?: string;
+  installErrors?: ReadonlyMap<string, unknown>;
   deletingUid?: string;
   page: number;
   pageSize: number;
@@ -40,6 +42,7 @@ export default function SkillMarketView({
   onDetail,
   onDelete,
   installingUid,
+  installErrors,
   deletingUid,
   page,
   pageSize,
@@ -125,6 +128,11 @@ export default function SkillMarketView({
                               <span className={`memory-skill-market-provider ${sourceBadgeClass}`}>{sourceLabel}</span>
                             </Tooltip>
                             <div className="memory-skill-tile-actions">
+                              {!installed && installErrors?.has(item.id) ? (
+                                <Button danger type="link" size="small" onClick={() => showBuiltinSkillInstallDetails(installErrors.get(item.id))}>
+                                  {t("admin.memoryBuiltinSkillDownloadDetails")}
+                                </Button>
+                              ) : null}
                               <Button type="text" size="small" onClick={() => onDetail(item)}>
                                 {t("admin.memorySkillMarketDetail")}
                               </Button>

@@ -33,6 +33,7 @@ def _normalize_outline_budgets(outline, constraints):
         return outline
     budgets = {}
     target = constraints.get('word_target')
+    language = constraints.get('paper_language', 'zh-CN')
     if target is not None:
         document = parse_document_markdown(outline, document_id='paper-outline-budget')
 
@@ -61,8 +62,8 @@ def _normalize_outline_budgets(outline, constraints):
             # A tiny requested total may leave a heading without a positive budget.
             # Keep the sidecar valid and omit its length hint in that case.
             payload['target_chars'] = budget or None
-            if description and budget:
-                hint = f' (about {budget} words)' if constraints.get('paper_language') == 'en' \
+            if description and budget and language in ('zh-CN', 'en'):
+                hint = f' (about {budget} words)' if language == 'en' \
                     else f'（约{budget}字）'
                 ending = description[-1:] if description.endswith(('。', '.', '!', '?', '！', '？')) else ''
                 body = description[:-1] if ending else description

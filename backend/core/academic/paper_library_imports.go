@@ -168,6 +168,59 @@ func applyImportFolders(tx *gorm.DB, dataset string, folders []paperlibrary.Fold
 	}
 	return nil
 }
+
+// PDF receipts persist the browser-relative path independently from the draft
+// metadata, so resuming confirmation after a refresh creates the same folders.
+func placePdfImport(tx *gorm.DB, dataset, parent string, path []string) (string, error) {
+	if len(path) > 32 {
+		return "", invalidLibraryMutation("INVALID_PAPER_LIBRARY", "导入目录层级超过 32 层")
+	}
+	if err := paperlibrary.CheckFolder(tx, dataset, parent); err != nil {
+		return "", err
+	}
+	if len(path) == 0 {
+		return parent, nil
+	}
+	depth := len(path)
+	for id := parent; id != ""; {
+		depth++
+		if depth > 32 {
+			return "", invalidLibraryMutation("INVALID_PAPER_LIBRARY", "导入目录层级超过 32 层")
+		}
+		var folder orm.PaperLibraryFolder
+		if err := tx.Where("dataset_id=? AND id=?", dataset, id).Take(&folder).Error; err != nil {
+			return "", err
+		}
+		id = folder.ParentID
+	}
+	for _, segment := range path {
+		name := strings.TrimSpace(segment)
+		if name == "" || name == "." || name == ".." || len(name) > 255 || strings.Contains(name, "/") {
+			return "", invalidLibraryMutation("INVALID_PAPER_LIBRARY", "导入目录名称无效")
+		}
+		key := strings.ToLower(name)
+		var folder orm.PaperLibraryFolder
+		lookup := func() error {
+			return tx.Where("dataset_id=? AND parent_id=? AND name_key=?", dataset, parent, key).Take(&folder).Error
+		}
+		err := lookup()
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			now := time.Now().UTC()
+			folder = orm.PaperLibraryFolder{DatasetID: dataset, ID: uuid.NewString(), ParentID: parent, Name: name, NameKey: key, Revision: 1, CreatedAt: now, UpdatedAt: now}
+			if err := tx.Clauses(clause.OnConflict{Columns: []clause.Column{{Name: "dataset_id"}, {Name: "parent_id"}, {Name: "name_key"}}, DoNothing: true}).Create(&folder).Error; err != nil {
+				return "", err
+			}
+			folder = orm.PaperLibraryFolder{}
+			err = lookup()
+		}
+		if err != nil {
+			return "", err
+		}
+		parent = folder.ID
+	}
+	return parent, nil
+}
+
 func createLibraryImport(w http.ResponseWriter, r *http.Request, user string, input createImportRequest) {
 	catalog, err := libraryImportDataset(r, input.TargetDatasetID)
 	if err != nil {
@@ -188,7 +241,12 @@ func createLibraryImport(w http.ResponseWriter, r *http.Request, user string, in
 		replyLibraryError(w, err)
 		return
 	}
-	out, e := libraryResult(r, store.DB(), input.TargetDatasetID, ids)
+	var receipt struct {
+		FolderPath []string `json:"folder_path"`
+	}
+	_ = json.Unmarshal(batch.SourceContextJSON, &receipt)
+	view, e := loadLibraryView(r, store.DB(), input.TargetDatasetID, ids, input.EntryType == "pdf_upload" && len(receipt.FolderPath) > 0)
+	out := libraryChanges{Data: view.Data}
 	if e != nil {
 		replyLibraryError(w, e)
 		return
@@ -248,7 +306,7 @@ func submitLibraryImport(ctx context.Context, user, userName string, input creat
 				return invalidLibraryMutation("INVALID_REQUEST", "导入标识已用于其他请求")
 			}
 			if input.EntryType == "pdf_upload" {
-				id, e := confirmLibraryUpload(ctx, tx, user, batch, input)
+				id, e := confirmLibraryUpload(ctx, tx, &batch, input)
 				if e != nil {
 					return e
 				}
@@ -490,7 +548,7 @@ func libraryImportDataset(r *http.Request, dataset string) (orm.Dataset, error) 
 	err := store.DB().WithContext(r.Context()).Where("id=? AND scene='academic_papers' AND deleted_at IS NULL", dataset).Take(&row).Error
 	return row, err
 }
-func confirmLibraryUpload(ctx context.Context, tx *gorm.DB, user string, batch orm.PaperImportBatch, input createImportRequest) (string, error) {
+func confirmLibraryUpload(ctx context.Context, tx *gorm.DB, batch *orm.PaperImportBatch, input createImportRequest) (string, error) {
 	if len(input.Items) != 1 {
 		return "", invalidLibraryMutation("INVALID_REQUEST", "一次只能确认一份 PDF")
 	}
@@ -504,12 +562,13 @@ func confirmLibraryUpload(ctx context.Context, tx *gorm.DB, user string, batch o
 	}
 	if item.Stage == "done" {
 		var policy struct {
-			PaperID string `json:"confirmation_paper_id"`
+			PaperID             string `json:"confirmation_paper_id"`
+			ReplaceAttachmentID string `json:"replace_attachment_id"`
 		}
 		if e := json.Unmarshal(batch.PolicySnapshotJSON, &policy); e != nil {
 			return "", e
 		}
-		if selected.Paper == nil || (policy.PaperID != selected.Paper.ID && item.LibraryPaperID != selected.Paper.ID) {
+		if selected.ReplaceAttachmentID != policy.ReplaceAttachmentID || selected.Paper == nil || (policy.PaperID != selected.Paper.ID && item.LibraryPaperID != selected.Paper.ID) {
 			return "", invalidLibraryMutation("INVALID_REQUEST", "PDF 确认请求与首次提交不同")
 		}
 		return item.LibraryPaperID, nil
@@ -543,6 +602,9 @@ func confirmLibraryUpload(ctx context.Context, tx *gorm.DB, user string, batch o
 			return "", err
 		}
 	} else if errors.Is(err, gorm.ErrRecordNotFound) {
+		if selected.ReplaceAttachmentID != "" {
+			return "", paperlibrary.ErrConflict
+		}
 		work, err = resolveLibraryWork(ctx, tx, batch.TargetDatasetID, draft.ID, draft.Metadata)
 		if err != nil {
 			return "", err
@@ -571,6 +633,26 @@ func confirmLibraryUpload(ctx context.Context, tx *gorm.DB, user string, batch o
 	if draft.FolderID != nil {
 		folder = *draft.FolderID
 	}
+	if entry.ID == "" {
+		var receipt struct {
+			FolderPath []string `json:"folder_path"`
+		}
+		if err := json.Unmarshal(batch.SourceContextJSON, &receipt); err != nil {
+			return "", err
+		}
+		if len(receipt.FolderPath) > 0 {
+			var existing int64
+			if err := tx.Model(&orm.PaperLibraryEntry{}).Where("dataset_id=? AND academic_work_id=?", batch.TargetDatasetID, work.ID).Count(&existing).Error; err != nil {
+				return "", err
+			}
+			if existing == 0 {
+				folder, err = placePdfImport(tx, batch.TargetDatasetID, folder, receipt.FolderPath)
+				if err != nil {
+					return "", err
+				}
+			}
+		}
+	}
 	entry, err = importedLibraryEntry(ctx, tx, batch.TargetDatasetID, work, draft, folder, "upload", true)
 	if err != nil {
 		return "", err
@@ -588,6 +670,47 @@ func confirmLibraryUpload(ctx context.Context, tx *gorm.DB, user string, batch o
 			return "", invalidLibraryMutation("PAPER_IDENTITY_CONFLICT", "相同 PDF 已关联另一篇论文，请核对归属")
 		}
 	}
+	// The entry revision above fences the user's choice against later attachment edits.
+	var replaced orm.PaperLibraryAttachment
+	var replacementBibliography json.RawMessage
+	var replacementPrimary bool
+	if selected.ReplaceAttachmentID != "" {
+		err = tx.Where("dataset_id=? AND paper_id=? AND id=? AND kind='pdf' AND detached_at IS NULL", batch.TargetDatasetID, entry.ID, selected.ReplaceAttachmentID).Take(&replaced).Error
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return "", paperlibrary.ErrConflict
+		}
+		if err != nil {
+			return "", err
+		}
+		if replaced.DocumentID != document.ID {
+			replacementPrimary = replaced.IsPrimary
+			if !replacementPrimary {
+				// Without an explicit readable primary, Load presents the first
+				// available PDF in creation order. Preserve that reader selection.
+				var originals []orm.Document
+				if err = tx.Table("paper_library_attachments a").Select("d.id,d.ext").
+					Joins("JOIN documents d ON d.dataset_id=a.dataset_id AND d.id=a.document_id AND d.deleted_at IS NULL").
+					Where("a.dataset_id=? AND a.paper_id=? AND a.kind='pdf' AND a.detached_at IS NULL", entry.DatasetID, entry.ID).
+					Order("a.is_primary DESC,a.created_at,a.id").Scan(&originals).Error; err != nil {
+					return "", err
+				}
+				for _, original := range originals {
+					if paperlibrary.OriginalAvailable(original) {
+						replacementPrimary = original.ID == replaced.DocumentID
+						break
+					}
+				}
+			}
+			replacementBibliography, err = paperlibrary.AttachmentBibliography(tx, entry, replaced.ID)
+			if err != nil {
+				return "", err
+			}
+			now := time.Now().UTC()
+			if err = tx.Model(&orm.PaperLibraryAttachment{}).Where("dataset_id=? AND id=?", replaced.DatasetID, replaced.ID).Updates(map[string]any{"detached_at": now, "is_primary": false, "updated_at": now}).Error; err != nil {
+				return "", err
+			}
+		}
+	}
 	var duplicate orm.PaperLibraryAttachment
 	q := tx.Table("paper_library_attachments a").Select("a.*").Joins("JOIN documents d ON d.id=a.document_id AND d.dataset_id=a.dataset_id AND d.deleted_at IS NULL").Joins("LEFT JOIN academic_work_documents l ON l.document_id=a.document_id AND l.dataset_id=a.dataset_id").Where("a.dataset_id=? AND a.paper_id=? AND a.detached_at IS NULL", batch.TargetDatasetID, entry.ID)
 	if hash != "" {
@@ -598,6 +721,9 @@ func confirmLibraryUpload(ctx context.Context, tx *gorm.DB, user string, batch o
 	e := q.Take(&duplicate).Error
 	result := "imported"
 	if e == nil {
+		if replaced.ID != "" && duplicate.ID != replaced.ID {
+			return "", invalidLibraryMutation("PAPER_IDENTITY_CONFLICT", "此文件已作为另一份附件保存，请重新核对替换目标")
+		}
 		result = "already_present"
 		if duplicate.DocumentID != document.ID {
 			now := time.Now().UTC()
@@ -624,11 +750,33 @@ func confirmLibraryUpload(ctx context.Context, tx *gorm.DB, user string, batch o
 		if _, err = registerRecognizedLibraryDocument(ctx, tx, document, work, true, entry.FolderID, item.ID, "upload"); err != nil {
 			return "", err
 		}
+		if replaced.ID != "" {
+			q := tx.Model(&orm.PaperLibraryAttachment{}).Where("dataset_id=? AND paper_id=? AND detached_at IS NULL", document.DatasetID, entry.ID)
+			if replacementPrimary {
+				// A formerly preferred original may still be flagged while unavailable.
+				err = q.Where("is_primary OR document_id=?", document.ID).Update("is_primary", gorm.Expr("document_id = ?", document.ID)).Error
+			} else {
+				err = q.Where("document_id=?", document.ID).Update("is_primary", false).Error
+			}
+			if err != nil {
+				return "", err
+			}
+		}
 	}
-	if err = tx.Model(&item).Updates(map[string]any{"library_paper_id": entry.ID, "academic_work_id": work.ID, "stage": "done", "status": "succeeded", "result_kind": result, "updated_at": time.Now().UTC()}).Error; err != nil {
+	itemUpdates := map[string]any{"library_paper_id": entry.ID, "academic_work_id": work.ID, "stage": "done", "status": "succeeded", "result_kind": result, "updated_at": time.Now().UTC()}
+	if len(replacementBibliography) > 0 {
+		itemUpdates["selected_candidate_json"] = marshal(map[string]any{"source_provider": "upload", "version": selected.Candidate.Version, "replacement_bibliography": replacementBibliography})
+	}
+	if err = tx.Model(&item).Updates(itemUpdates).Error; err != nil {
 		return "", err
 	}
-	err = tx.Model(&batch).Updates(map[string]any{"status": "succeeded", "completed_items": 1, "needs_action_items": 0, "policy_snapshot_json": marshal(map[string]any{"confirmation_paper_id": selected.Paper.ID}), "updated_at": time.Now().UTC()}).Error
+	// Keep the PDF confirmation durable even if the independent bibliography
+	// queue is unavailable. The nested transaction rolls a failed enqueue back
+	// to its savepoint without discarding the paper or attachment.
+	_ = tx.Transaction(func(jobTx *gorm.DB) error {
+		return enqueueBibliographyCompletion(ctx, jobTx, batch.TargetDatasetID, entry.ID, document.ID, batch.CreatedBy, batch.CreatedBy)
+	})
+	err = tx.Model(batch).Updates(map[string]any{"status": "succeeded", "completed_items": 1, "needs_action_items": 0, "policy_snapshot_json": marshal(map[string]any{"confirmation_paper_id": selected.Paper.ID, "replace_attachment_id": selected.ReplaceAttachmentID}), "updated_at": time.Now().UTC()}).Error
 	return entry.ID, err
 }
 

@@ -7,6 +7,7 @@ import {
 import type { ChatSourceCollection } from "@/modules/chat/utils/sourceAdapter";
 import type { SendMessageParams } from "../ChatInput/types";
 import type { ChatMention } from "../ChatInput/MentionEditor";
+import type { AgentProfile } from "@/modules/chat/constants/agentProfile";
 import type { ChatConfig } from "../ChatConfigs";
 import type { ThinkingDepth } from "@/modules/chat/store/chatThink";
 import type { ChatModelOutput, ChatModelRoute, ChatModelSwitchRecord, ConversationHistoryItem } from "@/api/generated/core-client";
@@ -26,18 +27,12 @@ export interface ChatImperativeProps {
   disconnectConversationStream?: (conversationId: string) => void;
   uploadFiles?: (files: File[]) => void;
   openResumeSSE?: (conversationId: string) => void;
-  appendAutoAdvanceTurn?: (
-    conversationId: string,
-    driverMessage: string,
-  ) => void;
-  ensureAutoAdvanceUserTurn?: (
-    conversationId: string,
-    driverMessage: string,
-  ) => void;
   focusInput?: () => void;
+  getLatestMessageText?: () => string | undefined;
 }
 
 export interface ChatContainerProps {
+  onMessageListChange?: (conversationId: string, messages: ChatMessage[]) => void;
   onIntentChange?: (intent: Record<string, unknown> | null) => void;
   sideChatAction?: ReactNode;
   onOpenSources?: (sources: import("@/modules/chat/utils/sourceAdapter").ChatSource[], summary?: string) => void;
@@ -47,7 +42,9 @@ export interface ChatContainerProps {
   forkPending?: boolean;
   canChat?: boolean;
   initialCard?: ReactNode;
+  messageFooter?: ReactNode;
   sessionId?: string;
+  launchAgentProfile?: AgentProfile;
   onOpenSSE: (
     input: any[],
     action: ChatConversationsRequestActionEnum,
@@ -94,6 +91,7 @@ export interface ChatContainerProps {
   showConversationConfig?: boolean;
   showModelSelector?: boolean;
   composerVariant?: "default" | "paper";
+  paperFollowUps?: boolean;
   modelSelectionDraft?: boolean;
   fixedThinkingDepth?: ThinkingDepth;
   /** Isolates this container's SSE lifecycle from the main conversation. */
@@ -119,6 +117,7 @@ export interface ChatMessage {
   delta?: string;
   raw_delta?: string;
   raw_reasoning_content?: string;
+  thinking_activity?: string;
   delta_mode?: "append" | "replace";
   images?: {
     base64?: string;

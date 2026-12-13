@@ -30,13 +30,15 @@ func stateInstruction(state Projection) string {
 	case "stopped":
 		return "The Workflow is stopped. END this turn. On an explicit user request to continue, call workflow.session.resume. Claim a returned execution_id with workflow.step.claim, or read workflow.state."
 	case "completed":
-		return "The Workflow is completed. Deliver saved artifact links and END this turn. For a new user-requested edit, call workflow.edit.context on this run. An explicit rerun uses a projection.rewindable step with workflow.step.begin."
+		return "The Workflow execution is completed. Report adaptive_run.acceptance separately when present; unknown or needs_improvement is not independent acceptance passed. Deliver saved artifact links and END this turn. For a new user-requested edit, call workflow.edit.context on this run. An explicit rerun uses a projection.rewindable step with workflow.step.begin."
 	case "failed":
 		return "The Workflow failed. Report the failure and END this turn. An explicit user retry uses a projection.retryable step with workflow.step.begin and retry_origin=user. Use workflow.edit.context for requested artifact edits, or a projection.rewindable step for an explicit rerun. Keep this run."
 	case "binding_required":
 		return "The Workflow needs its host connection restored. Show the returned connection guidance and END this turn. Read workflow.state after reconnection."
 	case "awaiting_executor", "draining":
 		return "Execution is still settling. END this turn and wait for its notification. Read workflow.state on a new notification or explicit user input."
+	case "awaiting_assessment":
+		return "Core is completing independent adaptive assessment and version comparison. Do not begin or retry a step, approve a review, or report final acceptance. Read workflow.state after the assessment notification; after a lost response, refresh state without repeating business execution."
 	default:
 		return ""
 	}

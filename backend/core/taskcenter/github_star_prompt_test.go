@@ -176,6 +176,50 @@ func TestGitHubStarPromptReopenedWorkflowCannotUseStaleSuccess(t *testing.T) {
 	}
 }
 
+func TestGitHubStarPromptPaperExpansionCountsButDoesNotInterruptResults(t *testing.T) {
+	for _, tc := range []struct {
+		name          string
+		workflowID    string
+		expansionChat bool
+		wantShow      bool
+	}{
+		{name: "academic chat", expansionChat: true},
+		{name: "workflow session", workflowID: "paper_expansion"},
+		{name: "other workflow in expansion chat", workflowID: "writer", expansionChat: true, wantShow: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newStarPromptFixture(t)
+			f.successes(t, "owner", 2)
+			task := f.task(t, "expansion", "owner", "succeeded", true)
+			if tc.workflowID != "" {
+				session := orm.WorkflowSession{ID: "session", ConversationID: task.ConversationID,
+					CreateUserID: "owner", WorkflowID: tc.workflowID, Status: "completed", CreatedAt: f.now, UpdatedAt: f.now}
+				if err := f.db.Create(&session).Error; err != nil {
+					t.Fatal(err)
+				}
+				if err := f.db.Model(&task).Update("WorkflowSessionID", session.ID).Error; err != nil {
+					t.Fatal(err)
+				}
+			}
+			if tc.expansionChat {
+				if err := f.db.Model(&orm.Conversation{}).Where("id=?", task.ConversationID).
+					Updates(map[string]any{"source_type": "academic", "ext": json.RawMessage(`{"academic_task":"expansion"}`)}).Error; err != nil {
+					t.Fatal(err)
+				}
+			}
+			if show := f.claim(t, "owner", task.ID).Show; show != tc.wantShow {
+				t.Fatalf("Star invitation shown=%v, want %v", show, tc.wantShow)
+			}
+			if tc.wantShow {
+				return
+			}
+			if !f.claim(t, "owner", "owner-2").Show {
+				t.Fatal("expansion should still count toward another task's invitation threshold")
+			}
+		})
+	}
+}
+
 func TestGitHubStarPromptDuplicateWorkflowAssociationsCountOnce(t *testing.T) {
 	f := newStarPromptFixture(t)
 	first := f.task(t, "duplicate-a", "owner", "succeeded", true)

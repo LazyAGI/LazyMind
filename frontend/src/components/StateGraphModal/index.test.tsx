@@ -86,6 +86,20 @@ it.each(['paused', 'failed'])('keeps graph interruption consistent with the %s w
   expect(node.step_attempts?.[1].status).toBe(status);
 });
 
+it.each([true, false])('shows a canceled user stop as paused in graph (inline: %s), preserving past attempts', async inline => {
+  vi.mocked(axiosInstance.get).mockResolvedValue({ data: { display: { status: 'paused', reason: 'user_stopped' }, projection: {
+    nodes: { prepare: { execution: 'canceled', validity: 'effective', readiness: 'ready', branch: 'active' } },
+  }, graph: { static_order: ['prepare'] }, attempt_history: { prepare: [
+    { attempt: 1, status: 'canceled', validity: 'stale' },
+    { attempt: 2, status: 'canceled', validity: 'effective' },
+  ] } } });
+  render(<StateGraphModal open inline={inline} onClose={vi.fn()} sessionId='session' workflowId='workflow' stepLabels={{}} />);
+  const graph: StateGraphData = JSON.parse((await screen.findByTestId('graph')).textContent!);
+  const node = graph.nodes.find(item => item.id === 'prepare')!;
+  expect(node.status).toBe('paused');
+  expect(node.step_attempts?.map(attempt => attempt.status)).toEqual(['canceled', 'paused']);
+});
+
 it('keeps a replaced interrupted attempt out of the current node status', async () => {
   vi.mocked(axiosInstance.get).mockResolvedValue({ data: { display: { status: 'running' }, projection: {
     nodes: { search: { execution: 'running', validity: 'effective', branch: 'active' } },
@@ -130,4 +144,16 @@ it('shows the input checkpoint as waiting while keeping its successful attempt h
   expect(graph.nodes.find(node => node.id === 'collect')).toMatchObject({
     status: 'waiting_input', is_current: true, step_attempts: [{ attempt: 1, status: 'succeeded' }],
   });
+});
+
+it.each([true, false])('preserves a user-paused node during resume preparation (inline: %s)', async inline => {
+  vi.mocked(axiosInstance.get).mockResolvedValue({ data: {
+    display: { status: 'running', reason: 'preparing' },
+    projection: { nodes: { write: { execution: 'interrupted', validity: 'effective' } } },
+    graph: { static_order: ['write'] },
+    attempt_history: { write: [{ attempt: 1, status: 'interrupted', validity: 'effective', terminal_code: 'WORKFLOW_STOPPED' }] },
+  } });
+  render(<StateGraphModal open inline={inline} onClose={vi.fn()} sessionId='session' workflowId='workflow' stepLabels={{}} />);
+  const graph: StateGraphData = JSON.parse((await screen.findByTestId('graph')).textContent!);
+  expect(graph.nodes.find(node => node.id === 'write')?.status).toBe('paused');
 });

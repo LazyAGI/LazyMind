@@ -1,7 +1,7 @@
 schema_version: 2
 id: writer-workflow
 type: workflow
-version: 1.1.0
+version: 1.3.0
 status: published
 default_locale: zh-CN
 provider: LazyMind
@@ -17,37 +17,70 @@ placement:
 classification:
   category: 内容创作
   tags:
-    - 长文写作
     - 资料整合
-    - 可编辑大纲
+    - 大纲写作
+    - 短篇小说
     - 文档修订
 
 assets:
   cover:
     file: assets/cover.jpg
     role: cover
+  greenhouse_log:
+    file: assets/greenhouse-shift-log.zh-CN.md
+    role: input
+  greenhouse_log_en:
+    file: assets/greenhouse-shift-log.en-US.md
+    role: input
+  rollout_outline_en:
+    file: assets/rollout-lead-outline.en-US.md
+    role: input
+  rollout_evidence_en:
+    file: assets/rollout-evidence.en-US.md
+    role: input
+  mystery_brief:
+    file: assets/mystery-editor-brief.zh-CN.md
+    role: input
+  mystery_brief_en:
+    file: assets/mystery-editor-brief.en-US.md
+    role: input
+  greenhouse_report:
+    file: assets/greenhouse-weekly-report.zh-CN.html
+    role: result
+  greenhouse_report_en:
+    file: assets/greenhouse-weekly-report.en-US.html
+    role: result
+  team_report_en:
+    file: assets/team-retrospective.en-US.html
+    role: result
   writer_demo:
     file: assets/writer-interaction-demo.html
+    role: result
+  locker_zero:
+    file: assets/locker-zero.zh-CN.html
+    role: result
+  locker_zero_en:
+    file: assets/locker-zero.en-US.html
     role: result
 
 presentation:
   card:
-    title: AI Writer 长文写作
-    description: 以克苏鲁风格恐怖短篇为例，展示写作准备、大纲生成、长文成稿、AI 润色与版本对比
+    title: AI 写作
+    description: 从一句设定写出克苏鲁短篇，用值班日志写交接短报，照大纲起草试点复盘，或把约稿写成悬疑小说。
     output_type: document
-    output_label: 交互式长文案例
+    output_label: 写作案例
     cover_asset: cover
-    result_summary: 查看约 3000 字小说全文，体验选区润色、接受或拒绝修改及 V1/V2 对比
+    result_summary: 对照原始材料、参考成稿和单段修订，查看一份文稿如何形成。
   detail:
-    title: 从故事设定到可交互长文
-    description: 以《迷雾中的低语》为案例，完整展示写作准备、四幕大纲、分节写作和长文组装；可在正文中选取文字模拟 AI 润色，并接受、拒绝修改或查看 V1/V2 差异。
-    attachment_hint: 题材、篇幅、氛围、人物设定和结局方向（可选）
+    title: AI 写作
+    description: 从一句设定到《迷雾中的低语》，查看四幕大纲、小说全文和选区润色。接着可用值班日志、负责人大纲或编辑约稿，试写另外三份文稿。
+    attachment_hint: 克苏鲁短篇只需一句故事设定。其余案例附有写作材料，也可换用自己的日志、大纲、证据或约稿。
 
 tasks:
   - id: cthulhu-short-story
     selector:
-      title: 克苏鲁恐怖短篇写作
-      description: 生成约 3000 字、氛围压抑且保留未知感的完整恐怖短篇
+      title: 迷雾中的低语
+      description: 读一篇约 3000 字的克苏鲁恐怖短篇，查看四幕大纲，选取一段试做 AI 润色。
       output_label: 可交互小说
     launch:
       prompt_short: "写一篇 3000 字左右的克苏鲁风格恐怖短篇小说，氛围压抑，结局保留未知感。"
@@ -68,3 +101,87 @@ tasks:
       title: 迷雾中的低语
       summary: 查看完整克苏鲁恐怖短篇，并体验正文选区润色、修改确认和版本 Diff。
       html_asset: writer_demo
+
+  - id: greenhouse-weekly-report
+    selector:
+      title: 替周一接班人读完七天巡检日志
+      description: 同一接头周二已关单，周五又滴水。给值班主管写清最新状态、复查时间与责任人。
+      output_label: 温室早班交接短报
+    launch:
+      attachments: [greenhouse_log]
+      prompt_short: 从七天记录中厘清 A-17 工单，写给周一早班主管。
+      prompt: >-
+        请使用 AI 写作工作流（writer-workflow），依据所附 greenhouse-shift-log.zh-CN.md 写一份新的中文交接报告，收件人为 2026 年 11 月 30 日早班主管。
+        文稿由标题和三段连续短文组成，可直接在交班时朗读。按周一要接手的事情行文，解释 A-17 何时关闭、为什么重开，以及周日的观察能证明什么；
+        另行交代 B-04 的处理结果。写明下次带水复查、核对备件的时间与责任人。
+        保留附件的原始记录编号。A-17 工单和停灌观察对照 G01、G02、G05、G07，周一安排与备件对照 G06、G07，照明对照 G03、G04。
+        成稿前逐条核对每段引用。修理原因、备件是否合用和决定是否更换均以记录为准。
+    replay:
+      steps:
+        - title: 写作准备
+          description: 从 G01 至 G07 对齐设备编号、灌溉状态和工单时间，分别核对 A-17 与 B-04。
+        - title: 短文成稿
+          description: 把未结事项放在交接开头，写出两次周一安排，再交代已经核实的照明事项。
+    result:
+      template: html_preview_v1
+      eyebrow: 资料整理 · 参考成稿
+      title: 周一接班先看 A-17
+      summary: 先看设备状态和早班待办，读三段交接稿，再点击记录编号核对日志。
+      html_asset: greenhouse_report
+
+  - id: team-retrospective-from-outline
+    selector:
+      title: Appointment Pilot Review
+      description: 英文案例 · 把两批上线数据写成放量评估会前稿，沿用负责人提供的四节大纲。
+      output_label: 英文试点复盘
+    launch:
+      attachments: [rollout_outline_en, rollout_evidence_en]
+      prompt_short: Follow the lead’s four headings and turn pilot records into a pre-read for the expansion review.
+      prompt: >-
+        Use the AI Writer workflow (writer-workflow). Using the supplied outline rollout-lead-outline.en-US.md, draft a complete English report titled Appointment Reminder Pilot Review for the November 30, 2026 meeting of the product, engineering, support and analytics leads.
+        Use that file as the existing outline, retaining its four second-level headings and their order. The separate rollout-evidence.en-US.md supplies the facts.
+        Give each cohort’s numerator, denominator and observation window and explain whether the cohorts can be compared. Distinguish saves, publishes, support tickets and distinct stores.
+        State the recommendation ahead of the meeting, the action owners, deadlines, deliverables and checks, and who will decide when. Cite the applicable E01–E05 record IDs for material claims.
+    replay:
+      steps:
+        - title: 写作准备
+          description: 分别读取英文大纲和证据包，核对导出时间、门店去重口径及工单原意。
+        - title: 大纲
+          description: 沿用四节英文标题，将两次导出、客服记录和交接安排放进对应章节。
+        - title: 成稿
+          description: 用英文写成会前阅读稿，说明可比较的证据并列出放量前的核验事项。
+    result:
+      template: html_preview_v1
+      eyebrow: Outline-based writing · Reference draft
+      title: Appointment reminder pilot review
+      summary: Read the decision brief, compare both observation windows, and check evidence and owners’ deliverables.
+      html_asset: team_report_en
+
+  - id: locker-zero-mystery
+    selector:
+      title: 给青少年悬疑选集写一篇来稿
+      description: 围绕一只封着的车站寄存柜布置三条线索，读完整故事，再比较编辑点改的一段。
+      output_label: 完整小说与单段修订
+    launch:
+      attachments: [mystery_brief]
+      prompt_short: 把编辑约稿写成四幕悬疑短篇《零号寄存柜》。
+      prompt: >-
+        请使用 AI 写作工作流（writer-workflow），读所附编辑约稿 mystery-editor-brief.zh-CN.md，为青少年文学选集创作一篇全新的中文悬疑小说《零号寄存柜》，约 1000 至 1500 字。
+        先规划四幕，再写出完整正文。让阿宁以车站公共写字台、V 形缺口、两声轻响推理出纸条如何进入封闭的玻璃柜，在揭晓前让读者看到线索。
+        第三幕投信试验的第一段先用第三人称，写出折纸、缺口和两声轻响，留作之后可单独修改的段落。本次先交付完整初稿。
+    replay:
+      steps:
+        - title: 写作准备
+          description: 确定选集读者、车站场景、谜面与三条必须先于解答出现的线索。
+        - title: 大纲
+          description: 安排展示疑点、寻找线索、投信试验和揭晓四幕，先给读者推理的机会。
+        - title: 成稿
+          description: 写出完整故事，让阿宁通过一次可复现的试验解释纸条的路径。
+        - title: 后续单段修订示例
+          description: 在同一文稿上提出第三幕首段的视角修改，对照参考初稿、修订段与编辑指令。
+    result:
+      template: html_preview_v1
+      eyebrow: 小说与修订 · 参考成稿
+      title: 零号寄存柜
+      summary: 阅读四幕短篇，在第三幕试读第一人称修订，逐句核对保留下来的线索。
+      html_asset: locker_zero

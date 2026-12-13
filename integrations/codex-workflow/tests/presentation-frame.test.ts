@@ -12,7 +12,7 @@ it('relays native guest controls only from its own frontend and validates host r
  startPresentationFrame();await Promise.resolve();await Promise.resolve()
  const frame=document.querySelector<HTMLIFrameElement>('#workflow')!
  expect(new URL(frame.src).searchParams.get('hostOrigin')).toBe('http://127.0.0.1:19091')
- expect(new URL(frame.src).searchParams.has('downloadHostOrigin')).toBe(false)
+ expect(new URL(frame.src).searchParams.get('downloadHostOrigin')).toBe('http://127.0.0.1:19091')
  const post=vi.spyOn(frame.contentWindow!,'postMessage'),bridge=window.__lazymindWorkflowFrame
  frame.dispatchEvent(new window.Event('load'))
  expect(bridge.drain().some((event:any)=>event.status==='ready')).toBe(true)
@@ -27,4 +27,44 @@ it('relays native guest controls only from its own frontend and validates host r
  expect(post).not.toHaveBeenCalled()
  bridge.receive({type:'lazymind.workflow.collapse',sessionId:'run',bridgeId:mount,collapsed:true})
  expect(post).toHaveBeenCalledWith(expect.objectContaining({collapsed:true}),'http://localhost:8090')
+})
+
+it.each(['saved', 'cancelled', 'failed'])('opens the Codex save window and reports %s', async outcome => {
+ const mount = crypto.randomUUID(), requestId = crypto.randomUUID()
+ dom = new JSDOM('<meta name="lazymind-workflow-frontend" content="http://localhost:8090"><p id="notice"></p><iframe id="workflow"></iframe>', {
+   url: `http://127.0.0.1:19091/v1/codex/frame#run=run&mount=${mount}&native=1`,
+ })
+ const window = dom.window
+ for (const key of ['window', 'document', 'location', 'parent', 'Blob', 'DOMException'] as const) vi.stubGlobal(key, window[key])
+ vi.stubGlobal('fetch', vi.fn(async () => ({ ok: true })))
+ window.HTMLDialogElement.prototype.showModal = function () { this.setAttribute('open', '') }
+ window.HTMLDialogElement.prototype.close = function () { this.removeAttribute('open') }
+ const writable = { write: vi.fn(async () => {}), close: vi.fn(async () => {}), abort: vi.fn(async () => {}) }
+ if (outcome === 'failed') writable.write.mockRejectedValueOnce(new Error('disk error'))
+ const picker = vi.fn(async () => ({ createWritable: async () => writable }))
+ if (outcome === 'cancelled') picker.mockRejectedValueOnce(new window.DOMException('', 'AbortError'))
+ Object.assign(window, { showSaveFilePicker: picker })
+ startPresentationFrame()
+ await Promise.resolve(); await Promise.resolve()
+ const iframe = document.querySelector<HTMLIFrameElement>('#workflow')!
+ const post = vi.spyOn(iframe.contentWindow!, 'postMessage')
+ const blob = new Blob(['run log'])
+ window.dispatchEvent(new window.MessageEvent('message', {
+   source: iframe.contentWindow, origin: 'http://localhost:8090',
+   data: { type: 'lazymind.workflow.download', bridgeId: mount, requestId, action: 'save', filename: 'run.zip', blob },
+ }))
+ const dialog = document.querySelector<HTMLDialogElement>('dialog[open]')!
+ expect(dialog.textContent).toContain('run.zip')
+ expect(picker).not.toHaveBeenCalled()
+ dialog.querySelector('button')!.click()
+ await vi.waitFor(() => expect(post).toHaveBeenCalledWith(expect.objectContaining({
+   type: 'lazymind.workflow.download.result', bridgeId: mount, requestId, ok: outcome === 'saved',
+   ...(outcome === 'cancelled' ? { cancelled: true } : {}),
+ }), 'http://localhost:8090'))
+ expect(picker).toHaveBeenCalledWith({ suggestedName: 'run.zip' })
+ if (outcome === 'saved') {
+   expect(writable.write).toHaveBeenCalledWith(blob)
+   expect(writable.close).toHaveBeenCalled()
+ }
+ expect(document.querySelector('dialog')).toBeNull()
 })

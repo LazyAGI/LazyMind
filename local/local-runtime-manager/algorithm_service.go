@@ -155,7 +155,7 @@ func (m *AlgorithmServiceManager) Run(ctx context.Context, cfg RuntimeConfig, pa
 
 	waitErr := make(chan error, 1)
 	go func() {
-		waitErr <- cmd.Wait()
+		waitErr <- waitForServiceCommand(cmd)
 	}()
 	if err := waitForHTTPHealth(ctx, spec.Port, spec.HealthPath, service, algorithmHealthTimeout, waitErr); err != nil {
 		_ = killAlgorithmProcess(cmd.Process)
@@ -557,6 +557,9 @@ func localSegmentStorePath(paths RuntimePaths) string {
 }
 
 func localSegmentStoreBackingPath(paths RuntimePaths) string {
+	if paths.FrozenUpdateStorage != nil {
+		return paths.FrozenUpdateStorage.Databases["segments"]
+	}
 	configured := strings.TrimSpace(os.Getenv("LAZYMIND_SEGMENT_STORE_URI_OR_PATH"))
 	if configured == "" || strings.HasPrefix(configured, "sqliteproxy://") {
 		return localSegmentStorePath(paths)
@@ -1003,7 +1006,7 @@ func waitForHTTPHealth(ctx context.Context, port int, path string, label string,
 			if err != nil {
 				return fmt.Errorf("%s exited before becoming healthy: %w", label, err)
 			}
-			return fmt.Errorf("%s exited before becoming healthy", label)
+			return cleanPreReadyExit(label + " exited before becoming healthy")
 		default:
 		}
 		select {

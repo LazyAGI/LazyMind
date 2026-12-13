@@ -47,6 +47,9 @@ importers:
       '@deepseek-ai/dsh-tools':
         specifier: 0.1.6-alpha.1
         version: 0.1.6-alpha.1(e89197212305e1b19bd6df05221bc44b)
+      '@deepseek-ai/dsh-workspace':
+        specifier: 0.1.6-alpha.1
+        version: 0.1.6-alpha.1(e59c1a9c239b9bf8fc1bf2216d31282b)
       '@types/node':
         specifier: 24.3.0
         version: 24.3.0

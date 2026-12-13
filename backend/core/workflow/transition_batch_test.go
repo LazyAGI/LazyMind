@@ -596,7 +596,7 @@ func TestResolveAdvanceOperationFromEffectiveAttempt(t *testing.T) {
 		"succeeded_step":   StepStatusSucceeded,
 		"failed_step":      StepStatusFailed,
 		"interrupted_step": StepStatusInterrupted,
-		"cancelled_step":   "cancelled",
+		"cancelled_step":   "canceled",
 	}
 	for stepID, status := range statuses {
 		if status == "" {
@@ -925,5 +925,40 @@ func TestStepIntentReachesNativeAndExternalAttempts(t *testing.T) {
 				t.Fatalf("step intent missing or leaked: %+v", payload)
 			}
 		})
+	}
+}
+
+func TestLifecycleIntentPreservesPreparedRequestIdentity(t *testing.T) {
+	const original = "写一篇 1000 字的短篇小说\n\nWorkflow clarification answers:\n{\"structure\":\"flat\"}"
+	legacy, _ := json.Marshal(map[string]any{"text": original})
+	resumed, _ := json.Marshal(map[string]any{"version": 2, "revision": 1, "constraints": []string{original}, "execution_mode": "继续执行当前写作任务"})
+	if sessionIntentText(string(legacy)) != sessionIntentText(string(resumed)) {
+		t.Fatal("lifecycle-only intent migration changed the prepared request identity")
+	}
+	db, hash := setupBatchTransitionSession(t)
+	if err := db.Model(&orm.WorkflowSession{}).Where("id = ?", "batch-session").Update("intent_context", string(resumed)).Error; err != nil {
+		t.Fatal(err)
+	}
+	w, data := runBatchTransition(t, db, hash, "execute", []map[string]any{{"target_step_id": "branch_b", "task_id": "resumed-write", "user_input": ""}})
+	if w.Code != http.StatusOK || data["accepted"] != true {
+		t.Fatalf("resume dispatch: %s", w.Body.String())
+	}
+	var task orm.SubAgentTask
+	if err := db.First(&task, "id = ?", "resumed-write").Error; err != nil {
+		t.Fatal(err)
+	}
+	var params map[string]any
+	if err := json.Unmarshal(task.Params, &params); err != nil {
+		t.Fatal(err)
+	}
+	if params["launch_user_input"] != original || params["user_input"] != original {
+		t.Fatalf("request changed: %#v", params)
+	}
+	if !strings.Contains(fmt.Sprint(params["retry_hint"]), "继续执行当前写作任务") {
+		t.Fatalf("lost execution instruction: %#v", params)
+	}
+	changed, _ := json.Marshal(map[string]any{"version": 2, "constraints": []string{original, "改写成喜剧"}})
+	if sessionIntentText(string(changed)) == original {
+		t.Fatal("a real content amendment was ignored")
 	}
 }

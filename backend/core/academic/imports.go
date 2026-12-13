@@ -26,13 +26,14 @@ import (
 const paperImportJobType = "academic.paper_import"
 
 type selectedImportItem struct {
-	Paper        *paperlibrary.Paper `json:"paper,omitempty"`
-	DocumentID   string              `json:"document_id,omitempty"`
-	Revision     int64               `json:"revision,omitempty"`
-	Confirmed    bool                `json:"confirmed,omitempty"`
-	WorkID       string              `json:"work_id"`
-	ReferenceIDs []string            `json:"reference_ids,omitempty"`
-	Candidate    FulltextCandidate   `json:"candidate"`
+	ReplaceAttachmentID string              `json:"replace_attachment_id,omitempty"`
+	Paper               *paperlibrary.Paper `json:"paper,omitempty"`
+	DocumentID          string              `json:"document_id,omitempty"`
+	Revision            int64               `json:"revision,omitempty"`
+	Confirmed           bool                `json:"confirmed,omitempty"`
+	WorkID              string              `json:"work_id"`
+	ReferenceIDs        []string            `json:"reference_ids,omitempty"`
+	Candidate           FulltextCandidate   `json:"candidate"`
 }
 
 type createImportRequest struct {
@@ -80,7 +81,11 @@ func CreateImport(w http.ResponseWriter, r *http.Request) {
 		replyError(w, http.StatusBadRequest, "INVALID_REQUEST", "target_dataset_id and 1 to 500 items are required")
 		return
 	}
-	if !doc.HasDatasetPermission(r, req.TargetDatasetID, acl.PermissionDatasetUpload) {
+	permission := acl.PermissionDatasetUpload
+	if req.EntryType == "pdf_upload" && len(req.Items) == 1 && req.Items[0].ReplaceAttachmentID != "" {
+		permission = acl.PermissionDatasetWrite
+	}
+	if !doc.HasDatasetPermission(r, req.TargetDatasetID, permission) {
 		replyError(w, http.StatusForbidden, "TARGET_DATASET_FORBIDDEN", "target knowledge base is not writable")
 		return
 	}

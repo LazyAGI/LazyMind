@@ -62,7 +62,7 @@ export function InteractiveFormula({latex,originalLatex,sourceKey,definitions,ev
   if(element && root.current?.contains(element))setSelection({key,index:Number(element.dataset.formulaSymbolIndex)});
  };
  return <div className="pdf-interactive-formula">
-  <p className="pdf-symbol-hint">{label('symbolHint','Click a symbol in the formula to inspect its meaning and source.','点击公式中的符号，查看含义与原文依据。')}</p>
+  <p className="pdf-symbol-hint">{compactEvidence?label('symbolHintCompact','Click a symbol in the formula to inspect its meaning.','点击公式中的符号，查看含义。'):label('symbolHint','Click a symbol in the formula to inspect its meaning and source.','点击公式中的符号，查看含义与原文依据。')}</p>
   {rendered?<div ref={root} className="pdf-study-preview pdf-interactive-equation" onClick={event=>select(event.target)} onKeyDown={event=>{
    if(event.key==='Enter'||event.key===' '){event.preventDefault();select(event.target);}
    else if(['ArrowLeft','ArrowRight','Home','End'].includes(event.key)){

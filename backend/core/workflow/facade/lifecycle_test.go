@@ -94,9 +94,16 @@ func TestLifecycleHTTPPreservesLegacyAndControlledBehavior(t *testing.T) {
 			if err := db.First(&attempt, "id = ?", "attempt").Error; err != nil {
 				t.Fatal(err)
 			}
+			var stoppedSession orm.WorkflowSession
+			if err := db.First(&stoppedSession, "id = ?", "run").Error; err != nil {
+				t.Fatal(err)
+			}
+			if attempt.TerminalCode != "WORKFLOW_STOPPED" || stoppedSession.LastStoppedAt == nil {
+				t.Fatal("user stop must persist its reason and timestamp for display after reload")
+			}
 			wantAttempt, wantResume := "interrupted", "active"
 			if controlled {
-				wantAttempt, wantResume = "cancelled", "waiting"
+				wantAttempt, wantResume = "canceled", "waiting"
 				var action orm.WorkflowHostAction
 				if err := db.Where("command_id = ? AND kind = ?", "stop", "cancel").First(&action).Error; err != nil {
 					t.Fatal(err)

@@ -4,9 +4,21 @@ import type {PdfIRDocument} from '@/modules/knowledge/api/pdfIR';
 import {PdfVisualStudy} from './PdfVisualStudy';
 import {PdfStudyDialog} from './PdfStudyDialog';
 
-const state=vi.hoisted(()=>({status:'ready',cancel:vi.fn()}));
-beforeEach(()=>{state.status='ready';state.cancel.mockReset();});
-vi.mock('@/modules/knowledge/api/paperReader',async original=>({...await original<typeof import('@/modules/knowledge/api/paperReader')>(),usePaperReaderResource:()=>({status:state.status,data:{source_sha256:'hash',summary:'The input is transformed in two steps.',observations:[{text:'The second step checks the result.',evidence_ids:[],inferred:true}],evidence:[],warnings:[]},load:vi.fn(),cancel:state.cancel})}));
+const state=vi.hoisted(()=>({status:'ready',cancel:vi.fn(),warnings:[] as string[],evidence:[] as {id:string;text:string;page:number}[]}));
+beforeEach(()=>{state.status='ready';state.cancel.mockReset();state.warnings=[];state.evidence=[];});
+vi.mock('@/modules/knowledge/api/paperReader',async original=>({...await original<typeof import('@/modules/knowledge/api/paperReader')>(),usePaperReaderResource:()=>({status:state.status,data:{source_sha256:'hash',summary:'The input is transformed in two steps.',observations:[{text:'The second step checks the result.',evidence_ids:[],inferred:true}],evidence:state.evidence,warnings:state.warnings},load:vi.fn(),cancel:state.cancel})}));
+
+it('shows the generated reading without evidence, scope notes, or defensive warnings',()=>{
+ state.warnings=['AI 生成的解释可能有误，所有解读均标为推断。请核对原文。','上下文经过长度限制与跨页取样。','模型没有查看图片像素。'];
+ state.evidence=[{id:'source',text:'Original quote',page:0}];
+ const block={id:'image-1',type:'image',page:0};
+ const document:PdfIRDocument={version:1,source_sha256:'hash',parser:{name:'mineru',model:'vlm'},coordinate_space:'normalized_top_left',pages:[],blocks:[block]};
+ render(<PdfStudyDialog onClose={vi.fn()}><PdfVisualStudy target={{dataset:'d',document:'doc'}} document={document} block={block} onNavigate={vi.fn()} onInspectTable={vi.fn()} onClose={vi.fn()} onReturn={vi.fn()} canReturn={false}/></PdfStudyDialog>);
+ expect(screen.getByText('The input is transformed in two steps.')).toBeInTheDocument();
+ expect(screen.queryByText('原文依据与解读范围')).not.toBeInTheDocument();
+ expect(screen.queryByText('Original quote')).not.toBeInTheDocument();
+ state.warnings.forEach(warning=>expect(screen.queryByText(warning)).not.toBeInTheDocument());
+});
 
 it('shows the source figure crop beside its generated explanation in the original-page popup',()=>{
  const block={id:'image-1',type:'image',page:0,bbox:[.1,.2,.6,.7] as [number,number,number,number],image:{captions:['Figure 1. Architecture'],footnotes:[],number:'1',related_blocks:[]}};
@@ -38,6 +50,7 @@ it('keeps interactive table cells and their header context beside the explanatio
  fireEvent.click(screen.getByRole('button',{name:'82.4'}));
  expect(screen.getByText('The input is transformed in two steps.')).toBeInTheDocument();
  expect(screen.getByRole('table')).toBeInTheDocument();
+ expect(screen.queryByText(/Cells are extracted from the PDF/)).not.toBeInTheDocument();
  expect(screen.getAllByText('Accuracy').length).toBeGreaterThan(1);
  fireEvent.click(screen.getByRole('button',{name:'原始表格'}));
  expect(screen.queryByRole('table')).not.toBeInTheDocument();

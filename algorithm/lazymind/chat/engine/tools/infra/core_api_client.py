@@ -127,3 +127,24 @@ def get_core_api(path: str, params: Dict[str, Any] | None = None, *, user_id: st
     if isinstance(body, dict) and 'data' in body:
         return body.get('data') or {}
     return body if isinstance(body, dict) else {}
+
+
+def download_document_file(dataset: str, document: str, destination, *, user_id: str, max_bytes: int) -> None:
+    """Stream a document through Core's dataset ACL to a caller-owned temporary file."""
+    from urllib.parse import quote
+
+    base = str(_cfg['core_api_url'] or '').rstrip('/')
+    url = f'{base}/datasets/{quote(dataset, safe="")}/documents/{quote(document, safe="")}:download'
+    headers = {**_current_user_headers(), 'X-User-Id': user_id}
+    with requests.Session() as session:
+        session.trust_env = False
+        with session.get(url, headers=headers, timeout=int(_cfg['core_api_timeout']),
+                         stream=True, allow_redirects=False) as response:
+            if response.status_code != 200:
+                _raise_core_api_error('GET', url, response.status_code, 'Document download failed.')
+            total = 0
+            for chunk in response.iter_content(64 * 1024):
+                total += len(chunk)
+                if total > max_bytes:
+                    raise ValueError('Document exceeds the visual reading size limit.')
+                destination.write(chunk)

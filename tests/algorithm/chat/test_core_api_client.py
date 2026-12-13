@@ -57,3 +57,38 @@ def test_core_api_writes_preserve_transport_contract(monkeypatch, method, status
         'http://core.test/api/v1/user/env-vars', json=payload, timeout=5,
         headers={'X-User-Id': 'explicit-user', 'X-LazyMind-Internal-Token': 'test-token'},
     )
+
+
+@pytest.mark.parametrize('status,size_limit', [(200, 8), (200, 3), (302, 8), (403, 8)])
+def test_document_download_is_owner_scoped_bounded_and_never_follows_redirects(monkeypatch, status, size_limit):
+    from io import BytesIO
+
+    monkeypatch.setattr(core_api_client, '_cfg', {'core_api_url': 'http://core.test/', 'core_api_timeout': 5})
+    monkeypatch.setattr(core_api_client, '_current_user_headers', lambda: {
+        'X-User-Id': 'previous', 'X-LazyMind-Internal-Token': 'test-token',
+    })
+    session = MagicMock()
+    session.__enter__.return_value = session
+    monkeypatch.setattr(core_api_client.requests, 'Session', lambda: session)
+    response = session.get.return_value.__enter__.return_value
+    response.status_code = status
+    response.iter_content.return_value = [b'ab', b'cd']
+    destination = BytesIO()
+
+    def download():
+        core_api_client.download_document_file('selected', 'doc id', destination, user_id='owner', max_bytes=size_limit)
+
+    if status != 200:
+        with pytest.raises(CoreAPIError):
+            download()
+        response.iter_content.assert_not_called()
+    elif size_limit < 4:
+        with pytest.raises(ValueError, match='size limit'):
+            download()
+    else:
+        download()
+        assert destination.getvalue() == b'abcd'
+    assert session.trust_env is False
+    session.get.assert_called_once_with('http://core.test/datasets/selected/documents/doc%20id:download',
+                                        headers={'X-User-Id': 'owner', 'X-LazyMind-Internal-Token': 'test-token'},
+                                        timeout=5, stream=True, allow_redirects=False)

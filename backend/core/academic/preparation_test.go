@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"github.com/gorilla/mux"
 	"lazymind/core/asyncjob"
+	"lazymind/core/common"
 	"lazymind/core/common/orm"
 	"lazymind/core/taskcenter"
 	"lazymind/core/workflow"
@@ -251,6 +252,7 @@ func TestPreparationRespectsDirectionSelection(t *testing.T) {
 		status    string
 		selection string
 	}{
+		{"missing submission", 0, false, "preparation_failed", "manual"},
 		{"legacy single", 1, false, "pending", ""}, {"legacy multiple", 2, false, "awaiting_confirmation", ""},
 		{"all directions", 2, false, "pending", "all"}, {"manual single", 1, false, "awaiting_confirmation", "manual"}, {"manual multiple", 2, false, "awaiting_confirmation", "manual"},
 		{"needs information", 1, true, "awaiting_info", "all"}, {"no directions", 0, false, "preparation_failed", "all"}, {"too many directions", 6, false, "preparation_failed", "all"},
@@ -291,6 +293,11 @@ func TestPreparationRespectsDirectionSelection(t *testing.T) {
 					t.Error("fixed depth missing from preparation")
 				}
 				w.Header().Set("Content-Type", "application/json")
+				if tc.name == "missing submission" {
+					w.WriteHeader(http.StatusBadGateway)
+					_, _ = w.Write([]byte(`{"detail":{"code":"preparation_result_missing"}}`))
+					return
+				}
 				response := map[string]any{}
 				if err := json.Unmarshal(marshal(prepared), &response); err != nil {
 					t.Error(err)
@@ -324,6 +331,9 @@ func TestPreparationRespectsDirectionSelection(t *testing.T) {
 			var saved expansionPreparation
 			if err := json.Unmarshal(record.PreparationJSON, &saved); err != nil {
 				t.Fatal(err)
+			}
+			if tc.name == "missing submission" && (saved.ErrorCode != "preparation_result_missing" || !strings.Contains(saved.Error, "未提交有效的结构化调研结果") || len(saved.Attempts) != 1 || saved.Attempts[0].ErrorCode != saved.ErrorCode || saved.Attempts[0].Error != saved.Error) {
+				t.Fatalf("missing submission reason in saved attempt: %+v", saved)
 			}
 			if saved.DirectionSelection != tc.selection {
 				t.Fatalf("model changed launch selection: %+v", saved)
@@ -655,5 +665,12 @@ func TestPreparationScopeChangesStayBeforeExecution(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestPreparationServiceFailureRedactsUnrecognizedResponse(t *testing.T) {
+	code, message := preparationServiceFailure(&common.HTTPError{StatusCode: 500, Body: []byte(`{"detail":{"code":"preparation_result_missing","message":"private-fixture"}}`)})
+	if code != "preparation_service_failed" || !strings.Contains(message, "500") || strings.Contains(message, "private-fixture") {
+		t.Fatal(code, message)
 	}
 }

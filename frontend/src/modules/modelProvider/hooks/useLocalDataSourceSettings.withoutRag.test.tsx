@@ -47,7 +47,7 @@ describe("local source settings without RAG", () => {
     const { result } = renderHook(useLocalDataSourceSettings, { wrapper });
     await waitFor(() => expect(result.current.loading).toBe(false));
     expect(mocks.listSources).toHaveBeenCalledWith({ page: 1, pageSize: 200 });
-    expect(mocks.listBindingChatSettings).toHaveBeenCalledTimes(1);
+    expect(mocks.listBindingChatSettings).not.toHaveBeenCalled();
     expect(result.current.canCreateLocalSource).toBe(true);
   });
 
@@ -58,10 +58,10 @@ describe("local source settings without RAG", () => {
     expect(result.current.canCreateLocalSource).toBe(false);
   });
 
-  it("reports a real source settings failure even when RAG is missing", async () => {
-    mocks.listBindingChatSettings.mockRejectedValue(new Error("scan unavailable"));
+  it("reports a directory listing failure even when RAG is missing", async () => {
+    mocks.listSources.mockRejectedValue(new Error("scan unavailable"));
     const { result } = renderHook(useLocalDataSourceSettings, { wrapper });
     await waitFor(() => expect(result.current.loading).toBe(false));
-    expect(result.current.chatSettingsLoadFailed).toBe(true);
+    expect(result.current.directoryLoadFailed).toBe(true);
   });
 });

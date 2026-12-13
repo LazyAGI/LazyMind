@@ -17,7 +17,6 @@ import (
 func testService(t *testing.T) *Service {
 	t.Helper()
 	t.Setenv("LAZYMIND_RUNTIME_MODE", "local")
-	t.Setenv("LAZYMIND_VOCABULARY_ENABLED", "true")
 	db, err := gorm.Open(sqlite.Open("file:"+t.Name()+"?mode=memory&cache=shared"), &gorm.Config{})
 	if err != nil {
 		t.Fatal(err)
@@ -38,7 +37,6 @@ func selectLocal(t *testing.T, s *Service) {
 func TestVocabularyPersistsInHostedModeWithoutAnki(t *testing.T) {
 	s := testService(t)
 	t.Setenv("LAZYMIND_RUNTIME_MODE", "cloud")
-	t.Setenv("LAZYMIND_VOCABULARY_ENABLED", "false")
 	t.Setenv("LAZYMIND_VOCABULARY_ANKI_SYNC_ENABLED", "false")
 	ctx := context.Background()
 	result, err := s.AddWord(ctx, "u", AddWordRequest{Provider: ProviderAnki, WordbookIDs: []string{"Legacy Anki deck"}, Term: "context", Meaning: "surroundings"})

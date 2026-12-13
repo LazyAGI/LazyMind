@@ -767,7 +767,7 @@ export async function extractPage(page, htmlPath) {
   const offline = externalOfflineMode();
   if (offline) await loadOfflineSlide(page, htmlPath);
   else await page.goto(fileUrl, { waitUntil: 'load' });
-  const { localFontCss, installMissingFontFallbacks, loadManagedFontResources } = await import('./local_fonts.mjs');
+  const { localFontCss, installOfflineFontCss, installMissingFontFallbacks, loadManagedFontResources } = await import('./local_fonts.mjs');
   if (!offline) {
     try { await loadManagedFontResources(page); }
     catch (error) { error.fontPortability = true; throw error; }
@@ -775,7 +775,10 @@ export async function extractPage(page, htmlPath) {
   // Keep large local fonts out of Chromium's protocol payload when file URLs are allowed.
   const fontOptions = { useFileUrls: !offline };
   const managedFontCss = await localFontCss(await page.content(), fontOptions);
-  if (managedFontCss) await page.addStyleTag({ content: managedFontCss });
+  if (managedFontCss) {
+    if (offline) await installOfflineFontCss(page, managedFontCss);
+    else await page.addStyleTag({ content: managedFontCss });
+  }
   await installMissingFontFallbacks(page, fontOptions);
   await page.waitForTimeout(200);
 
@@ -811,21 +814,18 @@ export async function extractPage(page, htmlPath) {
   });
   await page.waitForTimeout(200);
 
-  // Wait for ECharts to finish rendering, if any charts are on the page.
-  // The page contract (see prompts/page_html.md) is that each chart increments
-  // `window.__pptxChartsReady`. We count expected charts by looking for divs
-  // with id="chart_N" containing a canvas or svg child.
-  await page.evaluate(async () => {
-    // wait up to 5 s for charts to finish rendering
-    const start = Date.now();
-    while (Date.now() - start < 5000) {
-      const expected = document.querySelectorAll('[id^="chart_"]').length;
-      if (expected === 0) return;  // no charts
-      const ready = (window.__pptxChartsReady || 0);
-      if (ready >= expected) return;
-      await new Promise(r => setTimeout(r, 100));
-    }
-  });
+  // Offline slide CSP disables scripts, so an ECharts callback cannot arrive.
+  // The static SVG (if present) is already available to the DOM extractor.
+  if (!offline) {
+    await page.evaluate(async () => {
+      const start = Date.now();
+      while (Date.now() - start < 5000) {
+        const expected = document.querySelectorAll('[id^="chart_"]').length;
+        if (expected === 0 || (window.__pptxChartsReady || 0) >= expected) return;
+        await new Promise(r => setTimeout(r, 100));
+      }
+    });
+  }
 
   // Extract ECharts options from each chart_N container BEFORE the generic
   // BROWSER_EXTRACT_FN walks the DOM. We attach them as a map keyed by

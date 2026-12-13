@@ -196,7 +196,7 @@ func loadConversationTitleSnapshotInput(db *gorm.DB, conv orm.Conversation, free
 		if answer != "" {
 			messages = append(messages, map[string]any{"role": "assistant", "content": answer})
 		}
-		if snapshot.Turns == 3 {
+		if snapshot.Turns == 3 || (conv.IsEphemeral && conv.SourceType == "pdf_preview") {
 			break
 		}
 	}

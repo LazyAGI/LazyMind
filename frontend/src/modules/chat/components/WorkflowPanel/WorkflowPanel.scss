@@ -25,7 +25,6 @@
   }
 
   .workflow-slot__text,
-  .ppt-prompt-document__body,
   .workflow-slot__artifact-body--markdown,
   .writer-markdown-editor__surface {
     max-height: none;
@@ -104,13 +103,13 @@
     // Keep the expanded panel inside the viewport. Individual artifact content
     // owns scrolling so the middle workspace never becomes a scroll container.
     position: absolute;
-    inset: 16px calc(var(--workflow-expanded-rail-width, clamp(320px, 27vw, 440px)) + 16px) 16px 16px;
+    inset: 0 var(--workflow-expanded-rail-width, clamp(320px, 27vw, 440px)) 0 0;
     min-height: 0;
     z-index: 100;
     height: auto;
     border-color: #dbe4f0;
-    border-radius: 12px;
-    box-shadow: 0 8px 28px rgba(15, 23, 42, 0.1);
+    border-radius: 0;
+    box-shadow: none;
     transition: border-color 0.2s;
 
     .workflow-panel__header-left {
@@ -284,6 +283,7 @@
 
   &--active  { border-color: #d0e4ff; }
   &--completed { border-color: #d0f0e0; }
+  &--stopped { border-color: status.$paused-border; }
   &--waiting { border-color: #ffe8c0; }
   &--waiting_input { border-color: status.$input-border; }
   &--failed { border-color: #fecaca; }
@@ -306,7 +306,7 @@
     display: grid;
     grid-template-areas: 'title actions' 'tabs tabs';
     grid-template-columns: minmax(0, 1fr) auto;
-    column-gap: 2px;
+    column-gap: 6px;
     flex: 0 0 auto;
     padding: 0 12px;
     border-bottom: 1px solid #f0f1f3;
@@ -324,7 +324,7 @@
     display: flex;
     flex-wrap: wrap;
     align-items: center;
-    column-gap: 12px;
+    gap: 4px 12px;
     min-width: 0;
     padding: 6px 0;
   }
@@ -346,14 +346,14 @@
     max-width: 100%;
     display: flex;
     align-items: center;
-    gap: 2px;
+    gap: 4px 8px;
     min-height: 36px;
 
     .workflow-panel__tool {
-      gap: 4px;
+      gap: 5px;
       height: 32px;
       min-height: 32px;
-      padding: 0 2px;
+      padding: 0 5px;
     }
 
     .workflow-panel__follow-button {
@@ -764,11 +764,18 @@
     margin-left: 4px;
     flex-shrink: 0;
 
-    &--waiting_input { background: status.$input-accent; }
+    &--waiting_input, &--failed {
+      display: inline-flex;
+      align-items: center;
+      width: 12px;
+      height: 12px;
+      font-size: 12px;
+    }
+    &--waiting_input { color: status.$input-accent; }
     &--waiting { background: #fa8c16; }
     &--running     { background: #2563eb; }
     &--paused { background: status.$paused-accent; }
-    &--failed      { background: #ef4444; }
+    &--failed      { color: #dc2626; }
     &--skipped     { background: status.$skipped-accent; }
     &--canceled    { background: #7a8493; }
     &--succeeded   { background: #10b981; }
@@ -1196,39 +1203,6 @@
     background: #fff;
   }
 
-  &__rollback {
-    display: flex;
-    flex: 1 1 100%;
-    align-items: center;
-    min-width: 0;
-    gap: 8px;
-
-    .workflow-panel__action-btn {
-      min-height: 26px;
-      padding: 2px 9px;
-      border-radius: 5px;
-      font-size: 12px;
-      font-weight: 500;
-      flex-shrink: 0;
-    }
-  }
-
-  &__rollback-label {
-    flex-shrink: 0;
-    color: #64748b;
-    font-size: 12px;
-  }
-
-  &__rollback-steps {
-    display: flex;
-    align-items: center;
-    gap: 6px;
-    min-width: 0;
-    overflow-x: auto;
-    padding: 2px;
-    scrollbar-width: thin;
-  }
-
   &__approval-bar {
     display: flex;
     align-items: center;
@@ -1268,11 +1242,16 @@
     background: #fff;
     overflow: hidden;
 
+    > .workflow-slot--markdown-document,
     > .workflow-slot--artifact:not(.workflow-slot--pending):not(.workflow-slot--error) {
       padding: 0;
       border: 0;
       border-radius: 0;
       gap: 0;
+    }
+
+    > .workflow-slot--markdown-document {
+      background: transparent;
     }
 
     .workflow-slot__artifact-body {
@@ -5185,7 +5164,7 @@
 }
 
 // Quiet text controls share one height; color communicates the active view/mode.
-.workflow-panel__logo { color: #475569; font-size: 18px; flex-shrink: 0; }
+.workflow-panel__logo { display: inline-flex; color: #475569; font-size: 18px; flex-shrink: 0; }
 .workflow-panel__tool {
   display: inline-flex;
   align-items: center;
@@ -5280,19 +5259,11 @@
   gap: 4px;
 }
 
-.workflow-panel__tabs:has(.workflow-panel__tab-current) {
-  align-items: flex-start;
-
-  .workflow-panel__tab { align-items: flex-start; min-height: 36px; padding-top: 4px; }
-  .workflow-panel__tab-badge { margin-top: 5px; }
-  .workflow-panel__tab-separator { margin-top: 8px; }
-  .workflow-panel__step-status { margin-top: 7px; }
-}
-
 .workflow-panel__tab-current {
-  display: block;
-  width: 4px;
-  height: 4px;
+  display: inline-block;
+  width: 7px;
+  height: 7px;
+  margin-left: 4px;
   flex-shrink: 0;
   border-radius: 50%;
   background: #2563eb;

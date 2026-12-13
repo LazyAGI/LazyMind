@@ -27,7 +27,7 @@ export function pdfTitlesMatch(actual: string | undefined, expected: string): bo
   return !!key && key === titleKey(expected);
 }
 
-function textLines(items: TextContent['items'], view: readonly number[]): TextLine[] {
+export function textLines(items: TextContent['items'], view: readonly number[]): TextLine[] {
   const pageHeight = view[3] - view[1];
   if (!(pageHeight > 0)) return [];
   const runs: TextRun[] = items
@@ -143,7 +143,9 @@ export function extractPdfTitle(items: TextContent['items'], view: readonly numb
     && pdfTitlesMatch(title, value));
   if (metadataTitle) return metadataTitle.trim();
 
-  const bodySizes = lines.filter(line => line.top > selected[selected.length - 1].top && line.text.length > 50)
+  // CJK body lines can carry a full sentence with substantially fewer characters.
+  const bodySizes = lines.filter(line => line.top > selected[selected.length - 1].top
+      && (line.text.length > 50 || (line.text.match(/\p{Script=Han}/gu)?.length ?? 0) >= 20))
     .map(line => line.size).sort((a, b) => a - b);
   const bodySize = bodySizes[Math.floor(bodySizes.length / 2)];
   return bodySize && size / bodySize >= 1.08 ? title : undefined;

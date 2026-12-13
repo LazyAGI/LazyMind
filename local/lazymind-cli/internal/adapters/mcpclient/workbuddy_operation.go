@@ -22,6 +22,7 @@ import (
 var workBuddyConfigureStartup = workbuddyhost.ConfigureStartup
 var workBuddyStartupControlPort = workbuddyhost.StartupControlPort
 var workBuddyPrepareDesktop = workbuddyhost.PrepareDesktop
+var workBuddyWaitReady = workbuddyhost.WaitReady
 
 func lockWorkBuddyOperation(ctx context.Context) (func(), error) {
 	path := configPath(WorkBuddy) + ".lazymind-operation-lock"
@@ -240,7 +241,7 @@ func (a *Adapter) connectWorkBuddy(ctx context.Context, operation *agentintegrat
 	}
 	reloadOnRollback = true
 	operation.Enter("control")
-	if err := workbuddyhost.WaitReady(setup, a.home, account, time.Now()); err != nil {
+	if err := workBuddyWaitReady(setup, a.home, account, time.Now()); err != nil {
 		return workBuddyFailure(status, err)
 	}
 	operation.Enter("verify")

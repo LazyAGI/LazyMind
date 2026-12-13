@@ -21,7 +21,8 @@ func TestExpansionChatSummaryPreservesReviewGoal(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		record := orm.AcademicExpansion{ID: goal, UserID: "u", RequestOwner: "u", RequestKey: goal, DatasetID: "papers", ConversationID: conversation, Goal: goal, Status: "running", ResultJSON: marshal(ReviewWorkflowInput{Papers: []WorkflowPaper{}})}
+		papers := []WorkflowPaper{{Paper: PaperRef{PaperID: "a"}}, {Paper: PaperRef{PaperID: "a"}}, {Paper: PaperRef{PaperID: "b"}}}
+		record := orm.AcademicExpansion{ID: goal, UserID: "u", RequestOwner: "u", RequestKey: goal, DatasetID: "papers", ConversationID: conversation, Goal: goal, Status: "running", ResultJSON: marshal(ReviewWorkflowInput{Papers: papers})}
 		if err := db.Create(&record).Error; err != nil {
 			t.Fatal(err)
 		}
@@ -32,6 +33,9 @@ func TestExpansionChatSummaryPreservesReviewGoal(t *testing.T) {
 		var summary academicChatSummary
 		if err := json.Unmarshal(w.Body.Bytes(), &summary); err != nil || w.Code != 200 || summary.Kind != "expansion" || summary.Goal != goal {
 			t.Fatal("summary lost the task goal", w.Code, w.Body.String(), err)
+		}
+		if summary.PaperCount != 2 || summary.ExpansionID != record.ID {
+			t.Fatalf("summary did not identify and count the distinct result papers: %+v", summary)
 		}
 	}
 }

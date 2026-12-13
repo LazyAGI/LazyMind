@@ -48,7 +48,7 @@ export function subscribeWorkflowEventStream(
   lastCursor: number,
   onEvent: (event: WorkflowStreamEvent) => void,
   onResync: () => void,
-  options: { additionalEvents?: readonly string[]; onOpen?: () => void } = {},
+  options: { additionalEvents?: readonly string[]; onOpen?: () => void; onError?: (message: string) => void } = {},
 ): WorkflowEventStreamSubscription {
   let closed = false;
   let cursor = lastCursor;
@@ -106,13 +106,21 @@ export function subscribeWorkflowEventStream(
     stream.addEventListener('error', (raw: CustomEventType) => {
       if (closed || stream !== connection) return;
       const custom = raw as CustomEvent & { data?: unknown };
-      let data = custom.data as { code?: string } | undefined;
+      let data = custom.data as { code?: string; message?: string; retryable?: boolean } | undefined;
       if (typeof custom.data === 'string') {
-        try { data = JSON.parse(custom.data) as { code?: string }; } catch { data = undefined; }
+        try { data = JSON.parse(custom.data); } catch { data = undefined; }
       }
       if (data?.code === 'CURSOR_EXPIRED' || data?.code === 'EVENT_CURSOR_EXPIRED') {
         onResync();
         scheduleReconnect(true);
+        return;
+      }
+      if (data?.retryable === false) {
+        closed = true;
+        if (retryTimer) clearTimeout(retryTimer);
+        stream = null;
+        connection.close();
+        options.onError?.(data.message || data.code || 'Workflow event stream unavailable');
         return;
       }
       scheduleReconnect();

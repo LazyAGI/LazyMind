@@ -47,7 +47,7 @@ it('opens external artifacts directly without mounting local model selection or 
 });
 
 it('opens a DSH workflow in the workbench with the original read-only questions and replies', async () => {
-  fixture.detail.mockResolvedValue({ data: { conversation: { assistant: 'deepseek-harness', display_name: 'Make a PPT' } } });
+  fixture.detail.mockResolvedValue({ data: { conversation: { assistant: 'deepseek-harness', chat_executor: 'deepseek-harness', display_name: 'Make a PPT' } } });
   fixture.latest.mockResolvedValue({ data: { data: { session: { session_id: 'ppt-42', conversation_id: 'external', controller_host: 'external-agent' } } } });
   fixture.history.mockResolvedValue({ data: { history: [{ id: 'q1', query: 'Make a PPT', result: 'The outline is ready' }] } });
   show();
@@ -139,6 +139,36 @@ it('ignores a late DSH workflow lookup when a different conversation was opened'
   await act(async () => finish({ data: { data: { session: { session_id: 'old-run', conversation_id: 'previous', controller_host: 'external-agent' } } } }));
   expect(fixture.workflow).toHaveBeenLastCalledWith(expect.objectContaining({ sessionId: 'other-run' }));
 });
+
+it('switches an already open DSH chat to read-only after its native session disappears', async () => {
+  const interval = vi.spyOn(window, 'setInterval');
+  try {
+    fixture.detail.mockResolvedValueOnce({ data: { conversation: { assistant: 'deepseek-harness', chat_executor: 'deepseek-harness' } } });
+    show();
+    await screen.findByRole('textbox');
+    fixture.detail.mockResolvedValue({ data: { conversation: { assistant: 'deepseek-harness', chat_executor: 'lazymind' } } });
+    const check = interval.mock.calls.find(([, delay]) => delay === 15_000)?.[0];
+    expect(typeof check).toBe('function');
+    await act(async () => { if (typeof check === 'function') await check(); });
+    expect(screen.queryByRole('textbox')).not.toBeInTheDocument();
+    expect(fixture.history).toHaveBeenCalled();
+  } finally {
+    interval.mockRestore();
+  }
+});
+
+it('opens a resumable native DSH thread in the regular chat only after checking workflow ownership', async () => {
+  fixture.detail.mockResolvedValue({ data: { conversation: { assistant: 'deepseek-harness', chat_executor: 'deepseek-harness' } } });
+  let finish!: (value: unknown) => void;
+  fixture.latest.mockReturnValueOnce(new Promise(resolve => { finish = resolve; }));
+  show();
+  await waitFor(() => expect(fixture.latest).toHaveBeenCalled());
+  expect(fixture.native).not.toHaveBeenCalled();
+  act(() => finish({ data: { data: { session: null } } }));
+  await screen.findByRole('textbox');
+  expect(fixture.history).not.toHaveBeenCalled();
+});
+
 
 it('reads DSH chat history in chronological order without exposing a native composer', async () => {
   fixture.detail.mockResolvedValue({ data: { conversation: {

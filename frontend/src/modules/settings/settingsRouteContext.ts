@@ -14,6 +14,18 @@ const MODEL_CAPABILITY_TARGETS = new Set<ModelCapability>([
   "evo_llm",
 ]);
 
+const supplierModelTypes = new Map<string, readonly string[]>([
+  ["embed_main", ["embed_main"]],
+  ["image_generator", ["text2image", "image_editing"]],
+  ["video_generator", ["text2video"]],
+  ["embed_image", ["embed_image"]],
+  ["reranker", ["rerank"]],
+]);
+
+export function settingsSupplierModelTypes(value: string | null): readonly string[] | undefined {
+  return value ? supplierModelTypes.get(value) : undefined;
+}
+
 export function settingsModelTarget(value: string | null): ModelCapability | undefined {
   if (value === "image_editor") return "image_generator";
   return value && MODEL_CAPABILITY_TARGETS.has(value as ModelCapability)

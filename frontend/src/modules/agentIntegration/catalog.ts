@@ -18,7 +18,7 @@ export interface AgentDefinition {
 export const AGENTS: AgentDefinition[] = [
   {
     id: "codex", name: "Codex", icon: "/assistant-icons/codex.png",
-    conversationSourceLabel: "Codex CLI",
+    conversationSourceLabel: "Codex",
     installURL: "https://learn.chatgpt.com/docs/app",
     executorName: "Codex CLI", executorLoginMode: "automatic",
     mcpBindingTarget: "codex-desktop", executorBindingTarget: "codex-cli",
@@ -50,7 +50,7 @@ export const AGENTS: AgentDefinition[] = [
   },
   {
     id: "deepseek-harness", name: "DeepSeek Harness", icon: "/assistant-icons/deepseek.png",
-    conversationSourceLabel: "DeepSeek Harness (DSH)",
+    conversationSourceLabel: "DeepSeek Harness",
     executorName: "DeepSeek Harness",
     installURL: "https://github.com/deepseek-ai/deepseek-harness",
   },

@@ -8,6 +8,7 @@ import (
 	"errors"
 	"net/http"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"time"
 
@@ -97,24 +98,26 @@ func runIdentify(ctx context.Context, job asyncjob.Job, _ asyncjob.Reporter) (as
 			return asyncjob.Result{}, err
 		}
 	}
-	text, err := documentText(ctx, req, job.CreateUserID, row.DatasetID, row.ID)
+	// The batch importer owns this PDF's identity. Its bibliography task reads
+	// the saved original directly and must not trigger document parsing.
+	var awaiting int64
+	if err := db.Model(&orm.PaperImportItem{}).Where("document_id=? AND stage='awaiting_association'", row.ID).Count(&awaiting).Error; err != nil {
+		return asyncjob.Result{}, err
+	}
+	if awaiting > 0 {
+		return asyncjob.Result{}, nil
+	}
+	text, blocks, err := documentTextWithLayout(ctx, req, job.CreateUserID, row.DatasetID, row.ID)
 	if err != nil {
 		return identifyFailure(db, state, job, err)
 	}
-	// Restrict identity extraction to the document's front matter, never bibliography.
-	sample := text
-	if len([]rune(sample)) > 16000 {
-		sample = string([]rune(sample)[:16000])
-	}
-	var extracted struct {
-		Kind string `json:"kind"`
-		WorkInput
-	}
-	llmConfig, err := modelconfig.LoadLLMConfig(ctx, db, job.CreateUserID)
+	sample := frontMatterSample(text, blocks)
+	config, err := modelconfig.LoadLLMConfig(ctx, db, job.CreateUserID)
 	if err != nil {
 		return identifyFailure(db, state, job, err)
 	}
-	if err = internalAcademic(ctx, "metadata:extract", map[string]any{"text": sample, "llm_config": llmConfig}, &extracted); err != nil {
+	extracted, err := recognizePDFMetadata(ctx, config, sample, nil)
+	if err != nil {
 		return identifyExtractionFailure(db, state, job, err)
 	}
 	if extracted.Kind != "paper" && extracted.Kind != "other" && extracted.Kind != "unknown" {
@@ -130,7 +133,7 @@ func runIdentify(ctx context.Context, job asyncjob.Job, _ asyncjob.Reporter) (as
 			return nil
 		}
 		workID := ""
-		if extracted.Kind == "paper" {
+		if extracted.Kind == "paper" && strings.TrimSpace(extracted.Title) != "" {
 			work, method, e := findOrCreateWork(ctx, tx, extracted.WorkInput)
 			if e != nil {
 				return e
@@ -148,8 +151,98 @@ func runIdentify(ctx context.Context, job asyncjob.Job, _ asyncjob.Reporter) (as
 	})
 	return asyncjob.Result{}, err
 }
+
+type pdfRecognition struct {
+	Kind string `json:"kind"`
+	WorkInput
+}
+
+var referenceSectionHeading = regexp.MustCompile(`(?im)^[\t\r\p{Zs}]*(?:references|bibliography|参考文献)[\t\r\p{Zs}]*[:：]?[\t\r\p{Zs}]*$`)
+
+func frontMatterSample(text string, blocks []doc.DocumentLayoutBlock) string {
+	var pages [4][]string
+	hasPageNumbers := false
+	for _, block := range blocks {
+		if block.Page < 1 || strings.TrimSpace(block.Text) == "" {
+			continue
+		}
+		hasPageNumbers = true
+		if block.Page <= len(pages) {
+			pages[block.Page-1] = append(pages[block.Page-1], block.Text)
+		}
+	}
+	var sourcePages []string
+	limit := 32000
+	if hasPageNumbers {
+		limit = 7999
+		for _, lines := range pages {
+			if len(lines) > 0 {
+				sourcePages = append(sourcePages, strings.Join(lines, "\n"))
+			}
+		}
+	} else {
+		rawPages := strings.SplitN(text, "\f", len(pages)+1)
+		sourcePages = rawPages[:min(len(rawPages), len(pages))]
+	}
+	parts := make([]string, 0, len(sourcePages))
+	for _, page := range sourcePages {
+		heading := referenceSectionHeading.FindStringIndex(page)
+		if heading != nil {
+			page = page[:heading[0]]
+		}
+		runes := []rune(page)
+		parts = append(parts, string(runes[:min(limit, len(runes))]))
+		if heading != nil {
+			break
+		}
+	}
+	runes := []rune(strings.Join(parts, "\f"))
+	return string(runes[:min(32000, len(runes))])
+}
+
+func recognizePDFMetadata(ctx context.Context, config map[string]any, text string, images []string) (pdfRecognition, error) {
+	var result pdfRecognition
+	payload := map[string]any{"text": text, "llm_config": config}
+	if len(images) > 0 {
+		payload["page_images"] = images
+	}
+	err := internalAcademic(ctx, "metadata:extract", payload, &result)
+	return result, err
+}
+
+// RecognizePDFMetadata previews printed front matter before a file is committed to the library.
+func RecognizePDFMetadata(w http.ResponseWriter, r *http.Request) {
+	user, ok := requireUser(w, r)
+	if !ok {
+		return
+	}
+	var req struct {
+		DatasetID string   `json:"dataset_id"`
+		Text      string   `json:"text"`
+		Images    []string `json:"page_images"`
+	}
+	if !parseJSON(r, &req) || req.DatasetID == "" || (strings.TrimSpace(req.Text) == "" && len(req.Images) == 0) || len(req.Images) > 2 || len([]rune(req.Text)) > 32000 {
+		replyError(w, 400, "INVALID_REQUEST", "invalid PDF front matter")
+		return
+	}
+	if !doc.HasDatasetPermission(r, req.DatasetID, acl.PermissionDatasetWrite) || !academicDataset(r, user, req.DatasetID) {
+		replyError(w, 403, "FORBIDDEN", "paper collection is not writable")
+		return
+	}
+	config, err := modelconfig.LoadLLMConfig(r.Context(), store.DB(), user)
+	if err != nil {
+		replyError(w, 502, "RECOGNITION_FAILED", "题录识别模型配置不可用")
+		return
+	}
+	result, err := recognizePDFMetadata(r.Context(), config, req.Text, req.Images)
+	if err != nil {
+		replyError(w, 502, "RECOGNITION_FAILED", "无法识别 PDF 题录，请核对原文")
+		return
+	}
+	common.ReplyJSON(w, result)
+}
 func identifyExtractionFailure(db *gorm.DB, state orm.AcademicDocumentState, job asyncjob.Job, err error) (asyncjob.Result, error) {
-	// Parsing may be retried, but one recognition task makes only one LLM call.
+	// The extraction service already rechecks unresolved fields against the source pages.
 	if updateErr := db.Model(&orm.AcademicDocumentState{}).Where("document_id=? AND revision=? AND manual=?", state.DocumentID, state.Revision, false).Updates(map[string]any{"status": "failed", "error": err.Error(), "updated_at": time.Now().UTC()}).Error; updateErr != nil {
 		return asyncjob.Result{}, updateErr
 	}

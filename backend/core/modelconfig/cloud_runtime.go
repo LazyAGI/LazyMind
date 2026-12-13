@@ -133,6 +133,11 @@ func (p *CloudRuntimeProvider) ResolveRuntimeModel(ctx context.Context, modelTyp
 	return SelectedRuntimeModel{}, false, nil
 }
 
+func (p *CloudRuntimeProvider) CloudProbeConnection(ctx context.Context, role, key string) (string, string, bool, error) {
+	model, available, err := p.ResolveRuntimeModel(ctx, role, key)
+	return model.BaseURL, model.APIKey, available, err
+}
+
 func (p *CloudRuntimeProvider) CloudModelReadiness(ctx context.Context, modelType string) (modelprovider.CloudModelReadiness, error) {
 	if p.Session == nil || p.Client == nil {
 		return modelprovider.CloudModelReadiness{}, nil

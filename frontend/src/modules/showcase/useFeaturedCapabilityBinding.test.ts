@@ -55,9 +55,17 @@ describe("useFeaturedCapabilityBinding", () => {
     expect(enableBuiltinSkillMock).not.toHaveBeenCalled();
   });
 
+  it("opens topic explainer without preparing a Skill or Workflow", () => {
+    const { result } = renderHook(() => useFeaturedCapabilityBinding({ type: "page", title: "知识讲解", page_action: "open_topic_explainer" }));
+    expect(result.current.status).toBe("ready");
+    expect(result.current.mentions).toEqual([]);
+    expect(enableBuiltinSkillMock).not.toHaveBeenCalled();
+  });
+
   it("retries a failed install and clears when the binding is removed", async () => {
+    const error = new Error("offline");
     enableBuiltinSkillMock
-      .mockRejectedValueOnce(new Error("offline"))
+      .mockRejectedValueOnce(error)
       .mockResolvedValueOnce({ skillId: "skill-2", name: "Advisor" } as never);
     const { rerender, result } = renderHook(
       ({ uid }) => useFeaturedCapabilityBinding(uid ? {
@@ -69,13 +77,19 @@ describe("useFeaturedCapabilityBinding", () => {
     );
 
     await waitFor(() => expect(result.current.status).toBe("failed"));
+    expect(result.current.installError).toBe(error);
+    rerender({ uid: "bsk-advisor" });
+    expect(result.current.installError).toBe(error);
+    expect(enableBuiltinSkillMock).toHaveBeenCalledTimes(1);
     act(() => result.current.retry());
     await waitFor(() => expect(result.current.status).toBe("ready"));
+    expect(result.current.installError).toBeNull();
     expect(enableBuiltinSkillMock).toHaveBeenCalledTimes(2);
 
     rerender({ uid: undefined });
     await waitFor(() => expect(result.current.status).toBe("idle"));
     expect(result.current.mentions).toEqual([]);
+    expect(result.current.installError).toBeNull();
   });
 
   it("keeps a failed page idle but starts a new attempt after a page remount", async () => {

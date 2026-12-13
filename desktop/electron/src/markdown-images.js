@@ -31,7 +31,7 @@ async function collectMarkdownImages(filename, references, allowedRoots = []) {
         if (/^file:/i.test(source)) candidate = fileURLToPath(source);
         else {
           if (/^[a-z][a-z0-9+.-]*:/i.test(source) && !path.isAbsolute(source)) throw new Error('unsupported image URI');
-          candidate = path.resolve(path.dirname(original), decodeURIComponent(source.split('#')[0]));
+          candidate = path.resolve(path.dirname(original), decodeURIComponent(source.split(/[?#]/, 1)[0]));
         }
         candidate = await fs.realpath(candidate);
         if (!roots.some(root => containsPath(root, candidate))) throw new Error('image outside allowed folders');

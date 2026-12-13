@@ -36,7 +36,10 @@ def test_route_classifier_publishes_exact_final_deliverable(
     monkeypatch.setattr(
         context_module,
         'require_context',
-        lambda: SimpleNamespace(params={'user_input': user_text}),
+        lambda: SimpleNamespace(params={
+            'user_input': user_text,
+            'remote_inputs': {'source_image': {'path': '/bound/source.png'}} if route == 'edit' else {},
+        }),
     )
     monkeypatch.setattr(
         subagent_tools,
@@ -44,13 +47,66 @@ def test_route_classifier_publishes_exact_final_deliverable(
         lambda *args, **kwargs: calls.append((args, kwargs)) or {'status': 'ok'},
     )
 
-    result = image_workflow_support.classify_image_request()
+    result = image_workflow_support.classify_image_request(
+        route=route, rationale='The complete brief requests this deliverable.', delivery_mode=delivery_mode,
+    )
 
     assert result['route_plan']['route'] == route
     assert result['route_plan']['delivery_mode'] == delivery_mode
     assert calls[0][0][0] == 'route_plan'
     assert calls[0][0][1] == result['route_plan']
     assert calls[0][1]['internal_publish'] is True
+
+
+@pytest.mark.parametrize('source,expected', [(None, False), ({'path': '/bound/source.png'}, True)])
+def test_classifier_uses_bound_source_not_upload_words(monkeypatch, source, expected):
+    from lazymind.chat.engine.subagent import context as context_module
+    from lazymind.chat.engine.subagent import tools as subagent_tools
+
+    monkeypatch.setattr(context_module, 'require_context', lambda: SimpleNamespace(params={
+        'user_input': '画一张新的卡，不要局部身体；不要使用上传的图片。',
+        'remote_inputs': {'source_image': source},
+    }))
+    monkeypatch.setattr(subagent_tools, '_save_artifact', lambda *a, **kw: {'status': 'ok'})
+    result = image_workflow_support.classify_image_request('ordinary', 'Create a new complete illustration.')
+    assert result['route_plan']['route'] == 'ordinary'
+    assert result['route_plan']['has_upload'] is expected
+
+
+@pytest.mark.parametrize('arguments', [
+    {'route': 'edit', 'rationale': 'Change the source.'},
+    {'route': 'ordinary', 'rationale': 'New image.', 'delivery_mode': 'dynamic'},
+    {'route': 'meme', 'rationale': 'A sticker.'},
+    {'route': 'ordinary', 'rationale': ' '},
+    {'route': 'unknown', 'rationale': 'Unknown.'},
+])
+def test_classifier_rejects_unsupported_or_unbound_decisions(monkeypatch, arguments):
+    from lazymind.chat.engine.subagent import context as context_module
+    from lazymind.chat.engine.subagent import tools as subagent_tools
+
+    monkeypatch.setattr(context_module, 'require_context', lambda: SimpleNamespace(params={
+        'user_input': '修改这张上传的图片。',
+    }))
+    published = []
+    monkeypatch.setattr(subagent_tools, '_save_artifact', lambda *a, **kw: published.append(a))
+    with pytest.raises(ToolExecutionError):
+        image_workflow_support.classify_image_request(**arguments)
+    assert not published
+
+
+def test_classifier_allows_requested_source_retrieval_without_claiming_upload(monkeypatch):
+    from lazymind.chat.engine.subagent import context as context_module
+    from lazymind.chat.engine.subagent import tools as subagent_tools
+
+    monkeypatch.setattr(context_module, 'require_context', lambda: SimpleNamespace(params={
+        'user_input': '搜索指定的公开海报，将背景改为白色。',
+    }))
+    monkeypatch.setattr(subagent_tools, '_save_artifact', lambda *a, **kw: {'status': 'ok'})
+    result = image_workflow_support.classify_image_request(
+        'edit', 'Retrieve and edit the specified poster.', needs_external_material=True,
+    )
+    assert result['route_plan']['has_upload'] is False
+    assert result['route_plan']['needs_external_material'] is True
 
 
 def test_ordinary_preparer_preserves_the_immutable_request(monkeypatch) -> None:
@@ -75,6 +131,33 @@ def test_ordinary_preparer_preserves_the_immutable_request(monkeypatch) -> None:
     assert user_text in result['ordinary_prompt']
     assert [call[0][0] for call in calls] == ['material_summary', 'ordinary_prompt']
     assert all(call[1]['internal_publish'] is True for call in calls)
+
+
+@pytest.mark.parametrize('refinement', ['Use equal-size grid cells.', None, '', 42])
+def test_ordinary_refinement_retains_brief_and_reference_permissions(monkeypatch, refinement):
+    from lazymind.chat.engine.subagent import context as context_module
+    from lazymind.chat.engine.subagent import tools as subagent_tools
+
+    brief = '画六行相同大小的企鹅，不要文字。'
+    monkeypatch.setattr(context_module, 'require_context', lambda: SimpleNamespace(params={'user_input': brief}))
+    retrieval_requests, published = [], []
+    monkeypatch.setattr(image_workflow_support, '_ordinary_reference_materials',
+                        lambda request, params: retrieval_requests.append(request) or ([], 'No references.', []))
+    monkeypatch.setattr(subagent_tools, '_save_artifact', lambda *a, **kw: published.append(a) or {'status': 'ok'})
+    if refinement is not None and (not isinstance(refinement, str) or not refinement):
+        with pytest.raises(ToolExecutionError):
+            image_workflow_support.prepare_ordinary_request(refinement)
+        assert not published and not retrieval_requests
+        return
+    result = image_workflow_support.prepare_ordinary_request(refinement)
+    assert brief in result['ordinary_prompt']
+    assert retrieval_requests == [brief]
+    assert [item[0] for item in published] == ['material_summary', 'ordinary_prompt']
+    assert published[-1][1] == result['ordinary_prompt']
+    if refinement:
+        assert refinement in result['ordinary_prompt']
+    else:
+        assert 'Execution refinement' not in result['ordinary_prompt']
 
 
 def test_anchor_sheet_resolves_remote_refs_before_opening(monkeypatch, tmp_path) -> None:
@@ -119,7 +202,6 @@ def test_anchor_sheet_rejects_reused_output_reference() -> None:
 
     with pytest.raises(ToolExecutionError, match='four distinct tool outputs'):
         image_workflow_support.compose_character_anchor_sheet([duplicate] * 4)
-
 
 
 def _approved_brief(captions: list[str]) -> dict:

@@ -58,8 +58,8 @@ func TestConversationSourceIDsScopesBindingsAndVisibility(t *testing.T) {
 		want          []string
 	}{
 		{"alice", "", []string{"codex", "cursor", "imported", "local", "outbound", "workbuddy"}},
-		{"alice", "lazymind", []string{"local", "outbound"}},
-		{"alice", "deepseek-harness", []string{"imported"}},
+		{"alice", "lazymind", []string{"local"}},
+		{"alice", "deepseek-harness", []string{"imported", "outbound"}},
 		{"alice", "lazymind,deepseek-harness", []string{"imported", "local", "outbound"}},
 		{"alice", "codex,cursor,workbuddy", []string{"codex", "cursor", "workbuddy"}},
 		{"bob", "", []string{"other", "other-local"}},

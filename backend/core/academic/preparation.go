@@ -135,6 +135,7 @@ type preparationAttempt struct {
 	Model      string          `json:"model"`
 	Metrics    json.RawMessage `json:"metrics,omitempty"`
 	Error      string          `json:"error,omitempty"`
+	ErrorCode  string          `json:"error_code,omitempty"`
 }
 type expansionPreparation struct {
 	DirectionSelection  string               `json:"direction_selection,omitempty"`
@@ -159,6 +160,7 @@ type expansionPreparation struct {
 	StartedAt         *time.Time                    `json:"started_at,omitempty"`
 	FinishedAt        *time.Time                    `json:"finished_at,omitempty"`
 	Error             string                        `json:"error,omitempty"`
+	ErrorCode         string                        `json:"error_code,omitempty"`
 	RequestKey        string                        `json:"request_key,omitempty"`
 	Model             string                        `json:"model,omitempty"`
 	Metrics           json.RawMessage               `json:"metrics,omitempty"`
@@ -172,6 +174,23 @@ func init() {
 func enqueuePreparation(ctx context.Context, tx *gorm.DB, record orm.AcademicExpansion) error {
 	_, err := asyncjob.EnqueueInTransaction(ctx, tx, asyncjob.EnqueueRequest{JobType: PreparationJobType, ResourceType: "academic_expansion", ResourceID: record.ID, CreateUserID: record.UserID, IdempotencyKey: fmt.Sprintf("%s:%d", record.ID, record.PreparationRevision), Payload: map[string]any{"revision": record.PreparationRevision}, MaxAttempts: 3})
 	return err
+}
+
+// Only publish recognized protocol codes. Upstream bodies can contain private request data.
+func preparationServiceFailure(err error) (string, string) {
+	var upstream *common.HTTPError
+	if errors.As(err, &upstream) {
+		var body struct {
+			Detail struct {
+				Code string `json:"code"`
+			} `json:"detail"`
+		}
+		if upstream.StatusCode == http.StatusBadGateway && json.Unmarshal(upstream.Body, &body) == nil && body.Detail.Code == "preparation_result_missing" {
+			return body.Detail.Code, "模型结束了初步调研，但未提交有效的结构化调研结果。可在原记录中重试。"
+		}
+		return "preparation_service_failed", fmt.Sprintf("初步调研服务返回 HTTP %d，未取得可用结果。可在原记录中重试。", upstream.StatusCode)
+	}
+	return "preparation_service_failed", "未能取得初步调研服务的结果。可在原记录中重试。"
 }
 func runPreparation(ctx context.Context, job asyncjob.Job, _ asyncjob.Reporter) (asyncjob.Result, error) {
 	db := store.DB().WithContext(ctx)
@@ -213,10 +232,12 @@ func runPreparation(ctx context.Context, job asyncjob.Job, _ asyncjob.Reporter) 
 		role, err = chat.LoadDefaultChatLLMConfig(ctx, db, record.UserID)
 		llmConfig = map[string]any{"llm": role}
 	}
+	modelConfigFailed := err != nil
 	if err == nil {
 		err = internalAcademic(ctx, "preparation:run", map[string]any{"expansion_id": record.ID, "user_id": record.UserID, "revision": payload.Revision, "input": json.RawMessage(record.ResultJSON), "preparation": preparation, "llm_config": llmConfig, "depth": depth}, &output)
 	}
 	result := output.expansionPreparation
+	result.Error, result.ErrorCode = "", ""
 	// Search tools register candidates while the Agent runs. Validate against
 	// that committed discovery state, fenced to this preparation revision.
 	var latest orm.AcademicExpansion
@@ -233,7 +254,11 @@ func runPreparation(ctx context.Context, job asyncjob.Job, _ asyncjob.Reporter) 
 		status = "preparation_failed"
 		result = preparation
 		result.Metrics = attemptMetrics
-		result.Error = "初步调研未完成，请检查模型或检索配置后重试"
+		if modelConfigFailed {
+			result.ErrorCode, result.Error = "preparation_model_config_failed", "未能读取本次初步调研的模型配置，请检查所选模型后在原记录中重试。"
+		} else {
+			result.ErrorCode, result.Error = preparationServiceFailure(err)
+		}
 		if ctx.Err() != nil {
 			return asyncjob.Result{}, ctx.Err()
 		}
@@ -267,7 +292,7 @@ func runPreparation(ctx context.Context, job asyncjob.Job, _ asyncjob.Reporter) 
 	if name, ok := role["model"].(string); ok {
 		result.Model = name
 	}
-	result.Attempts = append(preparation.Attempts, preparationAttempt{Revision: payload.Revision, StartedAt: preparation.StartedAt, FinishedAt: finished, Model: result.Model, Metrics: result.Metrics, Error: result.Error})
+	result.Attempts = append(preparation.Attempts, preparationAttempt{Revision: payload.Revision, StartedAt: preparation.StartedAt, FinishedAt: finished, Model: result.Model, Metrics: result.Metrics, Error: result.Error, ErrorCode: result.ErrorCode})
 	saveErr := conversationgroup.UserTransaction(ctx, db, record.UserID, func(tx *gorm.DB) error {
 		if e := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("id=? AND preparation_revision=? AND status='preparing' AND deleted_at IS NULL", record.ID, payload.Revision).Take(&record).Error; e != nil {
 			if errors.Is(e, gorm.ErrRecordNotFound) {
@@ -454,6 +479,7 @@ func SubmitPreparation(w http.ResponseWriter, r *http.Request) {
 		p.StartedAt = nil
 		p.FinishedAt = nil
 		p.Error = ""
+		p.ErrorCode = ""
 		p.Metrics = nil
 		p.RequestKey = req.RequestKey
 		p.Questions = nil

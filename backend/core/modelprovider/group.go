@@ -718,7 +718,14 @@ func UpdateGroup(w http.ResponseWriter, r *http.Request) {
 		if err := updateConnectionSafely(tx, &parent, &row, baseURL, updates); err != nil {
 			return err
 		}
-		if err := reconcileProviderActiveKey(tx, &parent); err != nil {
+		if keys := splitAPIKeys(apiKey); credentialUnavailable && hasSharedProviderEndpoint(parent) && len(keys) == 1 {
+			if err := saveActiveProviderKey(tx, &parent, row.ID, groupKeyID(row.ID, keys[0]), false, now); err != nil {
+				return err
+			}
+			if err := refreshProviderSelectionBackup(tx, parent, row.ID, now); err != nil {
+				return err
+			}
+		} else if err := reconcileProviderActiveKey(tx, &parent); err != nil {
 			return err
 		}
 		if credentialChanged {
@@ -1078,7 +1085,8 @@ func isDefaultBaseURL(ctx context.Context, db *gorm.DB, defaultProviderID, baseU
 }
 
 type addKeyRequest struct {
-	APIKey string `json:"api_key"`
+	Activate bool   `json:"activate,omitempty"`
+	APIKey   string `json:"api_key"`
 }
 
 type addKeyResponse struct {
@@ -1221,9 +1229,14 @@ func AddKey(w http.ResponseWriter, r *http.Request) {
 		if err := updateConnectionSafely(tx, &parent, &row, connectionBaseURL(parent, row.BaseURL), encryptedUpdates); err != nil {
 			return err
 		}
-		if hasSharedProviderEndpoint(parent) && !hadStoredKeys {
+		if hasSharedProviderEndpoint(parent) && (!hadStoredKeys || req.Activate) {
 			if err := saveActiveProviderKey(tx, &parent, row.ID, groupKeyID(row.ID, newKey), false, now); err != nil {
 				return err
+			}
+			if hadStoredKeys {
+				if err := refreshProviderSelectionBackup(tx, parent, row.ID, now); err != nil {
+					return err
+				}
 			}
 		} else if err := reconcileProviderActiveKey(tx, &parent); err != nil {
 			return err

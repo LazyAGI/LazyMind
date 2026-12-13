@@ -100,6 +100,26 @@ func TestScopedBridgeEndpointOverridesOnlyItsOwnDefault(t *testing.T) {
 	}
 }
 
+func TestLocalBridgeProfileUsesSeparateHomeOnlyWhenDesktopOwnsIt(t *testing.T) {
+	t.Setenv(EnvironmentKey, "")
+	t.Setenv("LAZYMIND_RUNTIME_PROFILE", LocalBridgeProfile)
+	root := t.TempDir()
+	t.Setenv("LAZYMIND_HOME", root)
+	if home, err := Home(); err != nil || home != root {
+		t.Fatalf("Local without Desktop receipt = %q, %v", home, err)
+	}
+	if err := WriteDesktopBridgeEndpoint(root, DesktopBridgeEndpoint{}); err != nil {
+		t.Fatal(err)
+	}
+	if home, err := Home(); err != nil || home != filepath.Join(root, LocalBridgeProfile) {
+		t.Fatalf("Local with Desktop receipt = %q, %v", home, err)
+	}
+	t.Setenv("LAZYMIND_RUNTIME_PROFILE", "desktop")
+	if home, err := Home(); err != nil || home != root {
+		t.Fatalf("Desktop home changed = %q, %v", home, err)
+	}
+}
+
 func TestDesktopHomeDoesNotReNestAnExplicitEnvironment(t *testing.T) {
 	t.Setenv(EnvironmentKey, "")
 	t.Setenv("LAZYMIND_RUNTIME_PROFILE", "desktop")

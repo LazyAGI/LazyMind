@@ -685,7 +685,8 @@ def test_direct_entry_accepts_question_without_pool_and_missing_question_fails(t
 
 def test_experiment_execution_does_not_require_startup_permission_question():
     package = yaml.safe_load((PACKAGE / 'workflow.yaml').read_text())
-    assert not package['runtime'].get('clarification_fields')
+    startup_fields = {field['id'] for field in package['runtime'].get('clarification_fields', [])}
+    assert 'experiment_execution' not in startup_fields
     state = yaml.safe_load((PACKAGE / 'scenario/state.yml').read_text())
     assert 'prepare' not in state['steps']
     assert all(not item.get('required', True) for item in state['steps']['experiment']['inputs'])

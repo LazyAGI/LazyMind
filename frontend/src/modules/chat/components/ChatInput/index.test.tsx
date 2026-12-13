@@ -119,6 +119,7 @@ vi.mock("../ImageUpload", async () => {
     allowedFileTypes: [".pdf", ".csv", ".tsv", ".xls", ".xlsx"],
     allowedTextTypes: [".txt"],
     allowedUploadTypes: [".png", ".pdf", ".csv", ".tsv", ".xls", ".xlsx", ".txt"],
+    EXAMPLE_FILE_UID_PREFIX: "example-upload-",
     default: React.forwardRef(function MockImageUpload(props: {
       types: string[];
       max: number;
@@ -136,6 +137,19 @@ vi.mock("../ImageUpload", async () => {
         removeFile: (uid: string) => {
           files.current = files.current.filter(file => file.uid !== uid);
           props.updateFiles(files.current);
+        },
+        uploadExampleFiles: async (incoming: File[], signal: AbortSignal) => {
+          const examples = incoming.map(file => Object.assign(file, {
+            uid: `example-upload-${file.name}`,
+            uri: `/uploads/${file.name}`,
+          }));
+          files.current.push(...examples);
+          props.updateFiles(files.current);
+          signal.addEventListener("abort", () => {
+            files.current = files.current.filter(file => !examples.includes(file));
+            props.updateFiles(files.current);
+          }, { once: true });
+          return [];
         },
         uploadFiles: (incoming: File[]) => {
           const result = props.onBeforeAddFiles?.(incoming, files.current);
@@ -227,27 +241,120 @@ describe("ChatInput model switch save lock", () => {
     editorFocus.draftWithoutMentions.mockReset();
   });
 
+  it("sends the selected example with the workflow after a retry, preserving a removed file", async () => {
+    vi.stubGlobal("fetch", vi.fn()
+      .mockResolvedValueOnce({ ok: true, blob: async () => new Blob(["first"], { type: "text/plain" }) })
+      .mockResolvedValueOnce({ ok: false })
+      .mockResolvedValueOnce({ ok: true, blob: async () => new Blob(["second"], { type: "text/plain" }) }));
+    onTestFinished(() => { vi.unstubAllGlobals(); });
+    const createObjectURL = URL.createObjectURL;
+    const revokeObjectURL = URL.revokeObjectURL;
+    URL.createObjectURL = vi.fn(() => "blob:example");
+    URL.revokeObjectURL = vi.fn();
+    onTestFinished(() => { URL.createObjectURL = createObjectURL; URL.revokeObjectURL = revokeObjectURL; });
+
+    const onSend = vi.fn();
+    const binding: ChatMention = { mention_id: "example-writer", type: "workflow", resource_id: "builtin:writer-workflow", display_name: "AI Writer" };
+    const attachments = [
+      { name: "notes.txt", url: "/showcase-assets/notes.txt" },
+      { name: "example.txt", url: "/showcase-assets/example.txt" },
+    ];
+    render(<ChatInput value="Run this example" onChange={vi.fn()} onSend={onSend} isChatContent runInBackground
+      boundMentions={[binding]} showcaseAttachments={attachments} initialConversationSettings={{ enable_workflow: true }}
+      showConversationConfig={false} showPromptSuggestions={false} />);
+
+    expect(await screen.findByText("showcase.exampleAttachmentsFailed")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "chat.send" }));
+    expect(onSend).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: "notes.txt" }));
+    fireEvent.click(screen.getByRole("button", { name: "showcase.retryExampleAttachments" }));
+
+    expect(await screen.findByRole("button", { name: "example.txt" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "notes.txt" })).not.toBeInTheDocument();
+    expect(fetch).toHaveBeenCalledTimes(3);
+    expect(fetch).toHaveBeenLastCalledWith(attachments[1].url, { signal: expect.any(AbortSignal) });
+    fireEvent.click(screen.getByRole("button", { name: "chat.send" }));
+    await waitFor(() => expect(onSend).toHaveBeenCalledWith(expect.objectContaining({
+      mentions: [binding],
+      referencedFiles: [{ input_type: "file", uri: "/uploads/example.txt", filename: "example.txt" }],
+    })));
+  });
+
+  it("ignores a late example response from a previous task and clears only example files", async () => {
+    let finishFirst!: (response: Response) => void;
+    const loaded = { ok: true, blob: async () => new Blob(["example"], { type: "text/plain" }) } as Response;
+    vi.stubGlobal("fetch", vi.fn()
+      .mockImplementationOnce(() => new Promise<Response>((resolve) => { finishFirst = resolve; }))
+      .mockResolvedValueOnce(loaded));
+    onTestFinished(() => { vi.unstubAllGlobals(); });
+    const createObjectURL = URL.createObjectURL;
+    const revokeObjectURL = URL.revokeObjectURL;
+    URL.createObjectURL = vi.fn(() => "blob:example");
+    URL.revokeObjectURL = vi.fn();
+    onTestFinished(() => { URL.createObjectURL = createObjectURL; URL.revokeObjectURL = revokeObjectURL; });
+
+    const props = { value: "Example", onChange: vi.fn(), isChatContent: true, showConversationConfig: false, showPromptSuggestions: false };
+    const first = [{ name: "old.txt", url: "/showcase-assets/old.txt" }];
+    const second = [{ name: "new.txt", url: "/showcase-assets/new.txt" }];
+    const view = render(<ChatInput {...props} showcaseAttachments={first} />);
+    fireEvent.click(screen.getByTestId("attach-test-pdf"));
+    view.rerender(<ChatInput {...props} showcaseAttachments={second} />);
+    await screen.findByRole("button", { name: "new.txt" });
+    await act(async () => finishFirst(loaded));
+    expect(screen.queryByRole("button", { name: "old.txt" })).not.toBeInTheDocument();
+
+    view.rerender(<ChatInput {...props} />);
+    expect(screen.queryByRole("button", { name: "new.txt" })).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "paper.pdf" })).toBeInTheDocument();
+  });
+
+  it("previews the explainer prompt for a fresh draft, then uses only the saved conversation ID", () => {
+    const props = { value: "Explain eigenvectors", onChange: vi.fn(), isChatContent: false, showConversationConfig: false };
+    const view = render(<ChatInput {...props} launchAgentProfile="topic_explainer" />);
+    expect(contextPreview.build?.()).toMatchObject({
+      agent_profile: "topic_explainer",
+      input: [{ input_type: "text", text: "Explain eigenvectors" }],
+    });
+    expect(contextPreview.build?.()).not.toHaveProperty("conversation_id");
+    view.rerender(<ChatInput {...props} isChatContent sessionId="saved-explainer" launchAgentProfile="topic_explainer" />);
+    expect(contextPreview.build?.()).toMatchObject({ conversation_id: "saved-explainer" });
+    expect(contextPreview.build?.()).not.toHaveProperty("agent_profile");
+    view.rerender(<ChatInput {...props} />);
+    expect(contextPreview.build?.()).not.toHaveProperty("agent_profile");
+  });
+
   it.each(['remove', 'send'])('does not restore an attachment after %s when an old uploader finishes another file', async action => {
+    const sessionA = `review-removed-${action}-a`;
+    const sessionB = `review-removed-${action}-b`;
+    expect(useChatInputStore.getState().inputFiles[sessionA] ?? []).toEqual([]);
     uploadCompletion.deferred = true;
     onTestFinished(() => { uploadCompletion.deferred = false; uploadCompletion.finish = undefined; });
     const ref = createRef<ChatInputImperativeProps>();
-    const props = { ref, onSend: vi.fn(), value: 'draft', onChange: vi.fn(), isChatContent: true,
+    const onSend = vi.fn().mockResolvedValue(true);
+    const props = { ref, onSend, value: 'draft', onChange: vi.fn(), isChatContent: true,
       showConversationConfig: false, showHistoryButton: false, showPromptSuggestions: false };
-    const view = render(<ChatInput {...props} sessionId="review-removed-a" />);
+    const view = render(<ChatInput {...props} sessionId={sessionA} />);
     await act(async () => ref.current?.uploadFiles([new File(['first'], 'first.png', { type: 'image/png' })]));
     await act(async () => uploadCompletion.finish?.());
     await screen.findByRole('button', { name: 'first.png' });
     await act(async () => ref.current?.uploadFiles([new File(['late'], 'late.png', { type: 'image/png' })]));
     const finish = uploadCompletion.finish!;
-    view.rerender(<ChatInput {...props} sessionId="review-removed-b" />);
-    view.rerender(<ChatInput {...props} sessionId="review-removed-a" />);
-    fireEvent.click(screen.getByRole('button', { name: action === 'remove' ? 'first.png' : 'chat.send' }));
-    await waitFor(() => expect(useChatInputStore.getState().inputFiles['review-removed-a'] ?? []).toEqual([]));
+    view.rerender(<ChatInput {...props} sessionId={sessionB} />);
+    view.rerender(<ChatInput {...props} sessionId={sessionA} />);
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: action === 'remove' ? 'first.png' : 'chat.send' }));
+    });
+    if (action === 'send') {
+      expect(onSend).toHaveBeenCalledWith(expect.objectContaining({
+        referencedFiles: [{ input_type: 'image', uri: '/uploads/first.png', filename: 'first.png' }],
+      }));
+    }
+    await waitFor(() => expect(useChatInputStore.getState().inputFiles[sessionA] ?? []).toEqual([]));
     await act(async () => finish());
     await screen.findByRole('button', { name: 'late.png' });
-    expect(useChatInputStore.getState().inputFiles['review-removed-a'].map(f => f.name)).toEqual(['late.png']);
-    view.rerender(<ChatInput {...props} sessionId="review-removed-b" />);
-    view.rerender(<ChatInput {...props} sessionId="review-removed-a" />);
+    expect(useChatInputStore.getState().inputFiles[sessionA].map(f => f.name)).toEqual(['late.png']);
+    view.rerender(<ChatInput {...props} sessionId={sessionB} />);
+    view.rerender(<ChatInput {...props} sessionId={sessionA} />);
     expect(screen.queryByRole('button', { name: 'first.png' })).not.toBeInTheDocument();
   });
 
@@ -1058,9 +1165,9 @@ describe("ChatInput model switch save lock", () => {
     expect(screen.getByTestId("local-workspace-control")).toHaveTextContent("conversation-1");
   });
 
-  it("reports whether the compact resource picker is open, aligns its action icons, and closes after choosing an action", async () => {
-    render(<ChatInput value="" onChange={vi.fn()} isChatContent
-      showConversationConfig={false} showHistoryButton={false} showPromptSuggestions={false} showSkillDeposit={false} />);
+  it.each([false, true])("prioritizes attachments and knowledge in the resource picker (existing chat: %s) and closes after selection", async (isChatContent) => {
+    render(<ChatInput value="" onChange={vi.fn()} isChatContent={isChatContent}
+      showConversationConfig={false} showHistoryButton={false} showPromptSuggestions={false} showSkillDeposit />);
 
     const trigger = screen.getByRole("button", { name: "chat.addResource" });
     expect(trigger).toHaveAttribute("aria-expanded", "false");
@@ -1071,7 +1178,10 @@ describe("ChatInput model switch save lock", () => {
     const menu = document.getElementById(trigger.getAttribute("aria-controls")!)!;
     expect(menu).toContainElement(attachment);
     const actions = within(menu).getAllByRole("button");
-    expect(actions).toHaveLength(4);
+    expect(actions.map(action => action.textContent?.trim())).toEqual([
+      "chat.addAttachment", "chat.knowledgeBase", ...(isChatContent ? ["chat.skillDeposit"] : []),
+      "recording.title", "chat.promptTemplate",
+    ]);
     for (const action of actions) {
       expect.soft(action.firstElementChild).toHaveClass("chat-add-resource-menu-icon");
     }

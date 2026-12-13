@@ -142,6 +142,12 @@ config = Config(prefix='LAZYMIND', home='~/.lazyllm_rag')
 _LAZYMIND_ROOT = os.path.dirname(__file__)
 config.add('runtime_mode', str, 'cloud', 'RUNTIME_MODE',
            description='LazyMind runtime mode profile: cloud or local.')
+config.add('workflow_phase1_enabled', bool, True, 'WORKFLOW_PHASE1_ENABLED',
+           description='Enable compact authoring receipts and lossless adaptive evidence pooling.')
+config.add('workflow_serial_advance_enabled', bool, True, 'WORKFLOW_SERIAL_ADVANCE_ENABLED',
+           description='Expose bounded serial advancement using existing runtime control gates.')
+config.add('workflow_evaluation_wait_enabled', bool, True, 'WORKFLOW_EVALUATION_WAIT_ENABLED',
+           description='Allow evidence-bound scheduling of intermediate workflow assessments.')
 
 # ---------------------------------------------------------------------------
 # Chat

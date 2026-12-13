@@ -3,6 +3,8 @@ package modelprovider
 import (
 	"context"
 	"sync"
+
+	"gorm.io/gorm"
 )
 
 const (
@@ -90,4 +92,42 @@ func cloudCatalogModelUsable(model CloudCatalogModel) bool {
 
 func cloudCatalogModelSelectable(model CloudCatalogModel) bool {
 	return cloudCatalogModelUsable(model) && (model.Lifecycle == "" || model.Lifecycle == "active")
+}
+
+// The desktop Cloud session resolves credentials for an exact catalog entry.
+type cloudProbeResolver interface {
+	CloudProbeConnection(context.Context, string, string) (baseURL, token string, available bool, err error)
+}
+
+func loadCloudProbeSnapshot(ctx context.Context, groupID, modelID string) (modelProbeSnapshot, *ModelProbeResponse, error) {
+	var empty modelProbeSnapshot
+	if groupID != "cloud-system" {
+		return empty, nil, gorm.ErrRecordNotFound
+	}
+	cloudCatalogState.RLock()
+	provider := cloudCatalogState.provider
+	cloudCatalogState.RUnlock()
+	resolver, ok := provider.(cloudProbeResolver)
+	if !ok {
+		return empty, &ModelProbeResponse{Status: "failed", Code: "permission_denied"}, nil
+	}
+	catalog, err := provider.CloudModelCatalog(ctx)
+	if err != nil {
+		return empty, nil, err
+	}
+	for _, model := range catalog.Models {
+		if model.ModelKey != modelID || !cloudCatalogModelSelectable(model) {
+			continue
+		}
+		url, token, available, err := resolver.CloudProbeConnection(ctx, model.ModelType, modelID)
+		if err != nil {
+			return empty, nil, err
+		}
+		if !available {
+			break
+		}
+		kind := normalizedDeclaredModelType(model.ModelType)
+		return modelProbeSnapshot{Model: modelID, ModelType: kind, Source: "OpenAI", Vision: kind == "vlm", URL: url, APIKey: token}, nil, nil
+	}
+	return empty, &ModelProbeResponse{Status: "failed", Code: "model_not_found"}, nil
 }

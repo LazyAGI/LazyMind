@@ -2,6 +2,7 @@ import { act, fireEvent, render, screen, waitFor, within } from "@testing-librar
 import { MemoryRouter, Route, Routes, useLocation } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import DetailPage from "./DetailPage";
+import * as navigation from "@/runtime/externalNavigation";
 import { getShowcaseCase, listShowcaseCases, type ShowcaseCase } from "./api";
 
 vi.mock("react-i18next", () => ({
@@ -47,7 +48,7 @@ function task(id: string, title: string, resultTitle: string, template = "generi
   };
 }
 
-function showcaseCase(tasks: ReturnType<typeof task>[]): ShowcaseCase {
+function showcaseCase(tasks: ShowcaseCase["tasks"]): ShowcaseCase {
   return {
     id: "demo",
     source_url: "https://skillhub.example/demo",
@@ -87,6 +88,7 @@ function renderDetail(initialEntry: DetailInitialEntry = "/agent/chat/cases/demo
         <Route path="/agent/chat/cases/:caseId" element={<DetailPage />} />
         <Route path="/agent/chat/cases" element={<LocationProbe />} />
         <Route path="/agent/chat/home" element={<LocationProbe />} />
+        <Route path="/memory-management/workflows/builtin/:id" element={<LocationProbe />} />
       </Routes>
     </MemoryRouter>,
   );
@@ -130,6 +132,48 @@ describe("Showcase DetailPage", () => {
     fireEvent.click(backButton);
 
     expect(await screen.findByText("/agent/chat/home?from=featured")).toBeInTheDocument();
+  });
+
+  it("opens the bound paper workflow from its case details", async () => {
+    getShowcaseCaseMock.mockResolvedValue({
+      ...showcaseCase([task("outline", "Paper outline", "Paper draft")]),
+      type: "workflow",
+      workflow_ref: "builtin:paper-writing",
+    });
+    renderDetail();
+
+    expect(await screen.findByRole("button", { name: "showcase.detail.loadExample" })).toBeEnabled();
+    fireEvent.click(screen.getByRole("link", { name: "showcase.detail.viewWorkflow" }));
+
+    expect(await screen.findByText("/memory-management/workflows/builtin/paper-writing")).toBeInTheDocument();
+  });
+
+  it("distinguishes Writer examples from the canonical workflow and loads the selected example", async () => {
+    const weekly = { name: "inspection-notes.md", url: "/showcase-assets/writer-workflow/2.0.0/inspection-notes.md" };
+    const outline = { name: "workshop-outline.md", url: "/showcase-assets/writer-workflow/2.0.0/workshop-outline.md" };
+    getShowcaseCaseMock.mockResolvedValue({
+      ...showcaseCase([
+        { ...task("weekly", "Inspection report", "Example report"), attachments: [weekly] },
+        { ...task("outline", "Follow an outline", "Example outline"), attachments: [outline] },
+      ]),
+      id: "writer-workflow",
+      type: "workflow",
+      workflow_ref: "builtin:writer-workflow",
+    });
+    renderDetail();
+
+    expect(await screen.findByRole("link", { name: "showcase.detail.viewWorkflow" }))
+      .toHaveAttribute("href", "/memory-management/workflows/builtin/writer-workflow");
+    expect(screen.getByRole("heading", { name: "showcase.detail.examplePreview" })).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: weekly.name })).toHaveAttribute("href", weekly.url);
+    fireEvent.click(screen.getByRole("button", { name: /Follow an outline/ }));
+    expect(screen.queryByRole("link", { name: weekly.name })).not.toBeInTheDocument();
+    expect(screen.getByRole("link", { name: outline.name })).toHaveAttribute("href", outline.url);
+    expect(screen.getByRole("link", { name: "showcase.detail.downloadExampleAttachment" })).toHaveAttribute("download", outline.name);
+    fireEvent.click(screen.getByRole("button", { name: "showcase.detail.loadExample" }));
+
+    expect(await screen.findByText("/agent/chat/home?showcase_case=writer-workflow&showcase_task=outline&showcase_entry=work"))
+      .toBeInTheDocument();
   });
 
   it("falls back to the capability center when opened directly", async () => {
@@ -288,16 +332,61 @@ describe("Showcase DetailPage", () => {
     expect(screen.getByText("Configured deliverables")).toBeInTheDocument();
   });
 
-  it("renders interactive HTML results in a script-only sandbox", async () => {
+  it("opens only links in the active showcase asset through the host", async () => {
+    const source = "http://www.news.cn/fortune/";
+    const fetchAsset = vi.spyOn(window, "fetch").mockResolvedValue(new Response(
+      '<!doctype html><a href="' + source + '">新华网</a><a href="//example.org/report">Report</a><a href="#details">Details</a><a href="file:///tmp/demo">File</a>',
+      { headers: { "Content-Type": "text/html" } },
+    ));
+    const open = vi.spyOn(navigation, "openExternalUrl").mockResolvedValue(undefined);
     getShowcaseCaseMock.mockResolvedValue(showcaseCase([
       task("html", "HTML", "Interactive result", "html_preview_v1"),
     ]));
-    renderDetail();
-
-    const preview = await screen.findByTitle("Interactive result");
-    expect(preview).toHaveAttribute("src", "/showcase-assets/demo/1.0.0/preview.html");
-    expect(preview).toHaveAttribute("sandbox", "allow-scripts");
-    expect(preview.getAttribute("sandbox")).not.toContain("allow-same-origin");
-    expect(preview.closest(".showcase-result-body")).toHaveClass("is-html-preview");
+    try {
+      renderDetail();
+      const preview = await screen.findByTitle<HTMLIFrameElement>("Interactive result");
+      await waitFor(() => expect(preview.srcdoc).toContain('>新华网</a>'));
+      expect(fetchAsset).toHaveBeenCalledWith(
+        new URL("/showcase-assets/demo/1.0.0/preview.html", location.href).href,
+        expect.objectContaining({ credentials: "omit", redirect: "error", signal: expect.any(AbortSignal) }),
+      );
+      expect(preview).toHaveAttribute("sandbox", "allow-scripts");
+      expect(preview.closest(".showcase-result-body")).toHaveClass("is-html-preview");
+      const nonce = preview.srcdoc.match(/nonce: "([a-f\d]+)"/)?.[1];
+      expect(nonce).toBeTruthy();
+      const send = (url: string, origin = "null", frame = preview.contentWindow, token = nonce) =>
+        window.dispatchEvent(new MessageEvent("message", {
+          origin, source: frame, data: { type: "lazymind-preview-link", nonce: token, url },
+        }));
+      send(source, location.origin);
+      send(source, "null", window);
+      send(source, "null", preview.contentWindow, "wrong");
+      send("https://unlisted.example/");
+      send("file:///tmp/demo");
+      send("#details");
+      expect(open).not.toHaveBeenCalled();
+      send(source);
+      send("//example.org/report");
+      expect(open.mock.calls).toEqual([[source], [new URL("//example.org/report", location.href).href]]);
+    } finally {
+      open.mockRestore();
+      fetchAsset.mockRestore();
+    }
   });
+
+  it("does not fetch a showcase preview outside the pinned asset path", async () => {
+    const fetchAsset = vi.spyOn(window, "fetch");
+    const result = task("html", "HTML", "Interactive result", "html_preview_v1");
+    result.result.html_url = "//outside.example/showcase-assets/demo/1.0.0/preview.html";
+    getShowcaseCaseMock.mockResolvedValue(showcaseCase([result]));
+    try {
+      renderDetail();
+      expect(await screen.findByRole("alert")).toHaveTextContent("showcase.detailLoadError");
+      expect(screen.queryByTitle("Interactive result")).not.toBeInTheDocument();
+      expect(fetchAsset).not.toHaveBeenCalled();
+    } finally {
+      fetchAsset.mockRestore();
+    }
+  });
+
 });

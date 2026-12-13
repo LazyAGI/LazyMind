@@ -71,7 +71,10 @@ it("moves the pinned frame from its image or empty surface, while close and resi
   const initialLeft = Number.parseFloat(panel.style.left);
   fireEvent.pointerDown(image, { button: 0, pointerId: 7, clientX: 450, clientY: 150 });
   fireEvent.pointerMove(panel, { pointerId: 7, clientX: 400, clientY: 170 });
+  expect(Number.parseFloat(panel.style.left)).toBe(initialLeft);
+  expect(panel.style.transform).toContain("translate3d");
   fireEvent.pointerUp(panel, { pointerId: 7 });
+  expect(panel.style.transform).toBe("");
   expect(Number.parseFloat(panel.style.left)).toBeCloseTo(initialLeft - 50);
 
   const imageDraggedLeft = Number.parseFloat(panel.style.left);

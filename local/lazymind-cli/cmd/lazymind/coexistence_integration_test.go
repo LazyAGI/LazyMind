@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -13,6 +14,7 @@ import (
 	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync/atomic"
 	"syscall"
@@ -21,9 +23,19 @@ import (
 
 	"lazymind/agentconnector/internal/assistantbridge"
 	"lazymind/agentconnector/internal/connectorconfig"
+	"lazymind/agentconnector/internal/connectorlauncher"
+	"lazymind/agentconnector/internal/credentials"
 	"lazymind/agentconnector/internal/workflowconnector"
 	"lazymind/agentconnector/internal/workflowconnector/connectortest"
 )
+
+const isolatedBridgeTestLog = "LAZYMIND_COEXISTENCE_TEST_ISOLATED_BRIDGES"
+
+type isolatedBridgeLaunch struct {
+	Address    string
+	Executable string
+	PID        int
+}
 
 // The subprocess executes the real CLI/HTTP server, including detached launch,
 // environment routing and shutdown. No Docker or user runtime is required.
@@ -36,6 +48,18 @@ func TestMain(m *testing.M) {
 		os.Exit(0)
 	}
 	if os.Getenv("LAZYMIND_COEXISTENCE_TEST_HELPER") == "1" && len(os.Args) > 1 {
+		if path := os.Getenv(isolatedBridgeTestLog); path != "" && os.Getenv("LAZYMIND_BRIDGE_ISOLATED") == "true" &&
+			len(os.Args) == 5 && os.Args[1] == "assistant" && os.Args[2] == "serve" && os.Args[3] == "--listen" {
+			log, err := os.OpenFile(path, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0600)
+			if err == nil {
+				err = json.NewEncoder(log).Encode(isolatedBridgeLaunch{Address: os.Args[4], Executable: os.Args[0], PID: os.Getpid()})
+				_ = log.Close()
+			}
+			if err != nil {
+				fmt.Fprintln(os.Stderr, err)
+				os.Exit(1)
+			}
+		}
 		if os.Args[1] == "desktop-owner" {
 			if err := waitAsDesktopOwner(); err != nil {
 				fmt.Fprintln(os.Stderr, err)
@@ -79,6 +103,441 @@ func TestAssistantStartLeavesOtherServiceRunning(t *testing.T) {
 }
 
 func strconvQuote(value string) string { body, _ := json.Marshal(value); return string(body) }
+
+type localUpgradeCase struct {
+	name          string
+	ownership     bool
+	desktop       bool
+	nestedDesktop bool
+	failStartup   bool
+	browserRace   bool
+	dropStopReply bool
+	failEndpoint  bool
+}
+
+func TestLocalStartupReplacesRegisteredLegacyBridge(t *testing.T) {
+	for _, tc := range []localUpgradeCase{
+		{name: "legacy health"},
+		{name: "previous checkout binary", ownership: true},
+		{name: "Desktop claimed the previous directory", desktop: true},
+		{name: "Desktop receipt in a child environment", desktop: true, nestedDesktop: true},
+		{name: "replacement startup failure restores the previous Bridge", failStartup: true},
+		{name: "browser registration during release leaves Local retryable", browserRace: true},
+		{name: "lost stop response restores the previous instance", dropStopReply: true},
+		{name: "endpoint publication failure stops the replacement child", failEndpoint: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) { testLocalStartupUpgrade(t, tc) })
+	}
+}
+
+func testLocalStartupUpgrade(t *testing.T, tc localUpgradeCase) {
+	t.Helper()
+	root := t.TempDir()
+	t.Setenv("LAZYMIND_HOME", root)
+	t.Setenv("LAZYMIND_RUNTIME_PROFILE", connectorconfig.LocalBridgeProfile)
+	t.Setenv(connectorconfig.EnvironmentKey, "")
+	t.Setenv("LAZYMIND_COEXISTENCE_TEST_HELPER", "1")
+	const origin = "http://127.0.0.1:8090"
+	const identity = "origin:" + origin
+	if tc.nestedDesktop || tc.failEndpoint {
+		if _, err := connectorconfig.EnvironmentHome(root, identity); err != nil {
+			t.Fatal(err)
+		}
+	}
+	desktopHome, err := connectorconfig.Home()
+	if err != nil {
+		t.Fatal(err)
+	}
+	client := assistantbridge.ClientOptions{ID: "local:test:8090", Home: desktopHome}
+	browserHome, err := connectorconfig.EnvironmentHome(root, identity)
+	if err != nil {
+		t.Fatal(err)
+	}
+	browser := assistantbridge.ClientOptions{ID: "browser:" + identity, Home: browserHome, ServerURL: origin}
+	const token = "0000000000000000000000000000000000000000000000000000000000000000"
+	if err := os.WriteFile(filepath.Join(root, "bridge-control.token"), []byte(token), 0600); err != nil {
+		t.Fatal(err)
+	}
+	registrations, err := json.Marshal(map[string]assistantbridge.ClientOptions{client.ID: client, browser.ID: browser})
+	if err != nil {
+		t.Fatal(err)
+	}
+	registry := filepath.Join(root, "bridge-clients.json")
+	rootEndpoint := filepath.Join(root, "bridge-endpoint.json")
+	childrenLog := filepath.Join(root, "isolated-bridges.jsonl")
+	if tc.failEndpoint {
+		t.Setenv(isolatedBridgeTestLog, childrenLog)
+	}
+	if err := os.WriteFile(registry, registrations, 0600); err != nil {
+		t.Fatal(err)
+	}
+	previous := filepath.Join(root, "bridge", "bin", strings.Repeat("a", 64), filepath.Base(os.Args[0]))
+	if err := os.MkdirAll(filepath.Dir(previous), 0700); err != nil {
+		t.Fatal(err)
+	}
+	image, err := os.ReadFile(os.Args[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(previous, image, 0700); err != nil {
+		t.Fatal(err)
+	}
+	var browserReleased, oldStopped atomic.Bool
+	var browserRejoined, ownerRestored atomic.Bool
+	var legacy *httptest.Server
+	legacy = httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if r.URL.Path == "/v1/health" {
+			status := map[string]any{"version": "v12", "scope": "local", "service": "lazymind-assistant-bridge", "home": root, "platform": runtime.GOOS, "isolated": false, "executable": previous}
+			if tc.ownership {
+				status["desktop_owned_home"] = false
+			}
+			_ = json.NewEncoder(w).Encode(status)
+			return
+		}
+		var released assistantbridge.ClientOptions
+		if r.Header.Get("X-LazyMind-Bridge-Control") != token || json.NewDecoder(r.Body).Decode(&released) != nil {
+			http.Error(w, "unexpected lifecycle request", http.StatusForbidden)
+			return
+		}
+		if tc.browserRace && r.URL.Path == "/v1/clients/acquire" && released == client && browserRejoined.Load() {
+			if err := os.WriteFile(registry, registrations, 0600); err != nil {
+				http.Error(w, err.Error(), http.StatusInternalServerError)
+				return
+			}
+			ownerRestored.Store(true)
+			fmt.Fprint(w, `{}`)
+			return
+		}
+		if r.URL.Path != "/v1/clients/release" {
+			http.Error(w, "unexpected lifecycle request", http.StatusForbidden)
+			return
+		}
+		if released == browser {
+			browserReleased.Store(true)
+			fmt.Fprint(w, `{"running":true}`)
+			return
+		}
+		if released != client || !browserReleased.Load() {
+			http.Error(w, "wrong client", http.StatusConflict)
+			return
+		}
+		if tc.browserRace && browserRejoined.CompareAndSwap(false, true) {
+			body, _ := json.Marshal(map[string]assistantbridge.ClientOptions{browser.ID: browser})
+			if err := os.WriteFile(registry, body, 0600); err != nil {
+				http.Error(w, err.Error(), http.StatusInternalServerError)
+				return
+			}
+			fmt.Fprint(w, `{"running":true}`)
+			return
+		}
+		registryAfterRelease := "{}"
+		if tc.failStartup {
+			registryAfterRelease = "[]"
+		}
+		if err := os.WriteFile(registry, []byte(registryAfterRelease), 0600); err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
+		oldStopped.Store(true)
+		if tc.dropStopReply {
+			connection, _, err := w.(http.Hijacker).Hijack()
+			if err != nil {
+				t.Errorf("drop stop response: %v", err)
+				return
+			}
+			_ = legacy.Listener.Close()
+			_ = connection.Close()
+			return
+		}
+		if tc.failEndpoint {
+			if err := os.Remove(rootEndpoint); err != nil {
+				t.Errorf("obstruct endpoint publication: %v", err)
+				return
+			}
+			if err := os.Mkdir(rootEndpoint, 0700); err != nil {
+				t.Errorf("obstruct endpoint publication: %v", err)
+				return
+			}
+		}
+		fmt.Fprint(w, `{"running":false}`)
+		go legacy.Close()
+	}))
+	legacy.Start()
+	defer legacy.Close()
+	address := strings.TrimPrefix(legacy.URL, "http://")
+	if err := connectorconfig.WriteBridgeEndpoint(root, connectorconfig.BridgeEndpoint{URL: legacy.URL, Broker: legacy.URL}); err != nil {
+		t.Fatal(err)
+	}
+	wantHome := root
+	if tc.desktop {
+		wantHome = filepath.Join(root, connectorconfig.LocalBridgeProfile)
+		if err := connectorconfig.WriteDesktopBridgeEndpoint(desktopHome, connectorconfig.DesktopBridgeEndpoint{}); err != nil {
+			t.Fatal(err)
+		}
+		listener, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		address = listener.Addr().String()
+		_ = listener.Close()
+	}
+	t.Cleanup(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		if oldStopped.Load() {
+			if tc.failEndpoint {
+				if info, err := os.Stat(rootEndpoint); err == nil && info.IsDir() {
+					_ = os.Remove(rootEndpoint)
+				}
+				if health, err := assistantbridge.Health(ctx, address); err == nil && health["home"] == root {
+					base := "http://" + address
+					_ = connectorconfig.WriteBridgeEndpoint(root, connectorconfig.BridgeEndpoint{URL: base, Broker: base})
+				}
+			}
+			_ = assistantbridge.ReleaseClient(ctx, browser)
+			_ = assistantbridge.ReleaseClient(ctx, client)
+		}
+	})
+	status, err := assistantbridge.StartWithClient(t.Context(), address, client)
+	if tc.failEndpoint {
+		var publishErr *os.PathError
+		if !errors.As(err, &publishErr) || publishErr.Path != rootEndpoint {
+			t.Fatalf("expected endpoint publication failure: %v", err)
+		}
+		parent, err := assistantbridge.Health(t.Context(), address)
+		if err != nil || filepath.Base(filepath.Dir(fmt.Sprint(parent["executable"]))) != strings.Repeat("a", 64) {
+			t.Fatalf("previous Bridge was not relaunched: %v", err)
+		}
+		body, err := os.ReadFile(childrenLog)
+		if err != nil {
+			t.Fatal(err)
+		}
+		seen := false
+		for _, line := range bytes.Split(bytes.TrimSpace(body), []byte("\n")) {
+			var child isolatedBridgeLaunch
+			if err := json.Unmarshal(line, &child); err != nil {
+				t.Fatal(err)
+			}
+			if filepath.Base(filepath.Dir(child.Executable)) == strings.Repeat("a", 64) {
+				continue // The restored Bridge may start its own child again.
+			}
+			seen = true
+			if health, err := assistantbridge.Health(t.Context(), child.Address); err == nil && health["pid"] == float64(child.PID) {
+				t.Fatalf("replacement child PID %d survived rollback", child.PID)
+			}
+		}
+		if !seen {
+			t.Fatal("endpoint fault did not reach replacement child startup")
+		}
+		return
+	}
+	if tc.browserRace {
+		if err == nil || !ownerRestored.Load() || oldStopped.Load() {
+			t.Fatalf("Local registration was not restored after a client rejoined: %v", err)
+		}
+		status, err = assistantbridge.StartWithClient(t.Context(), address, client)
+	}
+	if tc.failStartup || tc.dropStopReply {
+		if err == nil || !strings.Contains(err.Error(), "previous instance was restored") {
+			t.Fatalf("replacement did not restore its previous Bridge: %v", err)
+		}
+		contents, readErr := os.ReadFile(registry)
+		if readErr != nil || !bytes.Equal(contents, registrations) {
+			t.Fatalf("previous registry was not restored: %v", readErr)
+		}
+		status, err = assistantbridge.StartWithClient(t.Context(), address, client)
+	}
+	if err != nil || status["desktop_owned_home"] != false || status["home"] != wantHome || !oldStopped.Load() {
+		t.Fatalf("Local startup did not replace the owned old Bridge: %+v, %v", status, err)
+	}
+	if next, err := assistantbridge.StartWithClient(t.Context(), address, client); err != nil || next["pid"] != status["pid"] {
+		t.Fatalf("compatible Bridge was not reused: %+v, %v", next, err)
+	}
+}
+
+func TestAssistantUpgradeDefersAgentHosts(t *testing.T) {
+	binary := filepath.Join(t.TempDir(), filepath.Base(os.Args[0]))
+	image, err := os.ReadFile(os.Args[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(binary, image, 0700); err != nil {
+		t.Fatal(err)
+	}
+	connectortest.WritePackage(t, binary, "workbuddy", "0.2.0", map[string]string{
+		"main.mjs": "", "adapter.mjs": "", "presentation.mjs": "",
+	})
+	for _, action := range []string{"commit-upgrade", "abort-upgrade"} {
+		t.Run(action, func(t *testing.T) {
+			user := t.TempDir()
+			root := t.TempDir()
+			t.Setenv("HOME", user)
+			t.Setenv("USERPROFILE", user)
+			t.Setenv("CODEX_HOME", filepath.Join(user, ".codex"))
+			t.Setenv("LAZYMIND_HOST_HOME", "")
+			t.Setenv("LAZYMIND_HOME", root)
+			t.Setenv("LAZYMIND_RUNTIME_PROFILE", "bridge")
+			t.Setenv("LAZYMIND_BRIDGE_SCOPE", "local")
+			t.Setenv("LAZYMIND_BRIDGE_ISOLATED", "false")
+			t.Setenv("LAZYMIND_BRIDGE_UPGRADE_PENDING", "true/test-upgrade")
+			t.Setenv("LAZYMIND_COEXISTENCE_TEST_HELPER", "1")
+			t.Setenv(connectorconfig.EnvironmentKey, "")
+
+			claims := make(chan string, 12)
+			core := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Method != http.MethodPost || !strings.HasSuffix(r.URL.Path, "/claim") {
+					http.NotFound(w, r)
+					return
+				}
+				select {
+				case claims <- strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer "):
+				default:
+				}
+				select {
+				case <-r.Context().Done():
+				case <-time.After(150 * time.Millisecond):
+					_, _ = fmt.Fprint(w, `{"data":{"run":null}}`)
+				}
+			}))
+			t.Cleanup(core.Close)
+			if _, err := connectorconfig.EnvironmentHome(root, "desktop"); err != nil {
+				t.Fatal(err)
+			}
+			childHome, err := connectorconfig.EnvironmentHome(root, "origin:"+core.URL)
+			if err != nil {
+				t.Fatal(err)
+			}
+			homes := map[string]string{"broker": root, "child": childHome}
+			for token, home := range homes {
+				store, err := credentials.NewStore(home, "")
+				if err != nil {
+					t.Fatal(err)
+				}
+				err = store.Save(credentials.Credentials{
+					ServerURL: core.URL, AccessToken: token, RefreshToken: "test-refresh", ExpiresIn: 3600,
+				})
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
+			listener, err := net.Listen("tcp", "127.0.0.1:0")
+			if err != nil {
+				t.Fatal(err)
+			}
+			address := listener.Addr().String()
+			_ = listener.Close()
+			cmd := exec.Command(binary, "assistant", "serve", "--listen", address)
+			_, done := startDesktopService(t, cmd)
+			pollDesktopService(t, func() bool {
+				health, err := assistantbridge.Health(t.Context(), address)
+				return err == nil && health["upgrade_pending"] == true && health["pid"] == float64(cmd.Process.Pid)
+			})
+			control, err := os.ReadFile(filepath.Join(root, "bridge-control.token"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			manage := func(ctx context.Context, action string, client assistantbridge.ClientOptions) error {
+				body, err := json.Marshal(client)
+				if err != nil {
+					return err
+				}
+				req, err := http.NewRequestWithContext(ctx, http.MethodPost, "http://"+address+"/v1/clients/"+action, bytes.NewReader(body))
+				if err != nil {
+					return err
+				}
+				req.Header.Set("X-LazyMind-Bridge-Control", string(control))
+				resp, err := http.DefaultClient.Do(req)
+				if err != nil {
+					return err
+				}
+				defer resp.Body.Close()
+				if resp.StatusCode != http.StatusOK {
+					message, _ := io.ReadAll(resp.Body)
+					return fmt.Errorf("%s returned %d: %s", action, resp.StatusCode, message)
+				}
+				return nil
+			}
+			client := assistantbridge.ClientOptions{ID: "local:test-upgrade", Home: childHome, ServerURL: core.URL}
+			defer func() {
+				ctx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
+				defer cancel()
+				_ = manage(ctx, "release", client)
+			}()
+			if err := manage(t.Context(), "acquire", client); err != nil {
+				t.Fatal(err)
+			}
+			endpoint, err := connectorconfig.ReadBridgeEndpoint(childHome)
+			if err != nil {
+				t.Fatal(err)
+			}
+			childAddress := strings.TrimPrefix(endpoint.URL, "http://")
+			health, err := assistantbridge.Health(t.Context(), childAddress)
+			if err != nil || health["upgrade_pending"] != true {
+				t.Fatalf("isolation fixture not awaiting commit: %v, %v", health, err)
+			}
+			select {
+			case who := <-claims:
+				t.Fatalf("pending %s contacted Core to claim a task", who)
+			case <-time.After(time.Second):
+			}
+			requireNoInstallation := func() {
+				t.Helper()
+				for key, home := range homes {
+					for _, path := range []string{connectorlauncher.Path(home), workflowconnector.RecordPath(home, "workbuddy")} {
+						if _, err := os.Stat(path); !errors.Is(err, os.ErrNotExist) {
+							t.Fatalf("%s changed its installation before commit: %s: %v", key, path, err)
+						}
+					}
+				}
+			}
+			requireNoInstallation()
+			upgrade := assistantbridge.ClientOptions{ID: client.ID, Home: root, OwnerPID: cmd.Process.Pid}
+			if err := manage(t.Context(), action, upgrade); err != nil {
+				t.Fatal(err)
+			}
+			if action == "abort-upgrade" {
+				select {
+				case err := <-done:
+					if err != nil {
+						t.Fatal(err)
+					}
+				case <-time.After(10 * time.Second):
+					t.Fatal("aborted Bridge did not exit")
+				}
+				if current, err := assistantbridge.Health(t.Context(), childAddress); err == nil && current["pid"] == health["pid"] {
+					t.Fatalf("aborted child PID %v still serves", health["pid"])
+				}
+				select {
+				case who := <-claims:
+					t.Fatalf("aborted %s contacted Core to claim a task", who)
+				default:
+				}
+				requireNoInstallation()
+				return
+			}
+			wait, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+			defer cancel()
+			started := map[string]bool{}
+			for len(started) < len(homes) {
+				select {
+				case who := <-claims:
+					if _, ok := homes[who]; !ok {
+						t.Fatalf("unexpected Core claim source %q", who)
+					}
+					started[who] = true
+				case <-wait.Done():
+					t.Fatalf("committed Agent hosts did not contact Core: %v", started)
+				}
+			}
+			for key, home := range homes {
+				if _, err := workflowconnector.Read(home, "workbuddy"); err != nil {
+					t.Fatalf("%s did not select the packaged connector after commit: %v", key, err)
+				}
+			}
+		})
+	}
+}
 
 func TestAssistantColdStartWithDamagedConnectorPackage(t *testing.T) {
 	for _, tc := range []struct {

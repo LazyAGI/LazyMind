@@ -400,9 +400,10 @@ def test_image_reader_reuses_llm_with_image_format(monkeypatch, tmp_path):
     model = Mock(return_value='visible screen text')
     factory = Mock(return_value=model)
     monkeypatch.setattr(ar, 'AutoModel', factory)
-    assert ar.extract_image_description(str(path)) == 'visible screen text'
+    assert ar.extract_image_description(str(path), priority=5) == 'visible screen text'
     factory.assert_called_once_with(model='llm', type='vlm')
     assert 'screen.png' in model.call_args.args[0]
+    assert model.call_args.kwargs['priority'] == 5
 
 
 def test_unavailable_image_is_explained_instead_of_silently_skipped(monkeypatch, tmp_path):
@@ -545,3 +546,39 @@ def test_pptx_reading_multiple_decks_does_not_bind_template(monkeypatch, tmp_pat
         assert report['slots'][0]['text'] == 'second'
     finally:
         lazyllm.globals['agentic_config'] = previous
+
+
+def test_image_reader_does_not_send_scheduler_priority_to_responses(monkeypatch, tmp_path):
+    import json
+    from io import BytesIO
+    import lazyllm
+    import requests
+    from PIL import Image
+
+    path = tmp_path / 'chart.png'
+    Image.new('RGB', (32, 32), 'blue').save(path)
+    model = lazyllm.OnlineChatModule(
+        source='openai_responses', model='vision-test', type='vlm', api_key='test',
+    )
+    monkeypatch.setattr(ar, 'select_vision_model_role', lambda: 'vlm')
+    monkeypatch.setattr(ar, 'AutoModel', lambda **_: model)
+    sent = []
+
+    def send(_session, request, **_kwargs):
+        sent.append(json.loads(request.body))
+        response = requests.Response()
+        response.status_code = 200
+        response._content = json.dumps({'status': 'completed', 'output': [
+            {'type': 'message', 'content': [{'type': 'output_text', 'text': 'A blue square'}]},
+        ]}).encode()
+        response._content_consumed = True
+        response.raw = BytesIO()
+        return response
+
+    monkeypatch.setattr(requests.Session, 'send', send)
+    assert ar.extract_image_description(str(path), priority=5, instruction='Read the chart') == 'A blue square'
+    assert len(sent) == 1
+    assert 'priority' not in sent[0]
+    user_input = sent[0]['input'][-1]['content']
+    assert any(item.get('type') == 'input_image' for item in user_input)
+    assert any(item.get('text') == 'Read the chart' for item in user_input)

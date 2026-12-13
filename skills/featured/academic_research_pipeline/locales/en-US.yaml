@@ -18,7 +18,7 @@ presentation:
     result_summary: Explore the generated paper, thirteen workflow stages, and a versioned AI-polish interaction
   detail:
     title: From research topic to reviewable paper
-    description: Follow a real “personal knowledge accumulation and AI” case through lightweight retrieval, six registered sources, full drafting, five-perspective review, two revision rounds, and DOCX delivery. The demo opens on stage 12 and includes mock AI polishing with a V1/V2 diff.
+    description: Follow a real “personal knowledge accumulation and AI” case through lightweight retrieval, six registered sources, full drafting, five-perspective review, two revision rounds, and DOCX delivery. The English replay opens on stage 12, presents the original Chinese manuscript, and includes simulated AI polishing with a V1/V2 comparison.
     attachment_hint: Research topic, target length, paper type, and citation style (optional)
 
 tasks:
@@ -48,5 +48,5 @@ tasks:
       template: html_preview_v1
       eyebrow: Academic paper case
       title: Combining personal knowledge accumulation with AI
-      summary: Open directly on stage twelve to inspect the real paper and process artifacts, then mock an AI polish and compare V1 with V2.
-      html_asset: paper_demo
+      summary: Review the recorded workflow stages and the original Chinese paper, then try simulated polishing and compare V1 with V2.
+      html_asset: paper_demo_en

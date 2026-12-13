@@ -363,17 +363,22 @@ def test_executor_keeps_the_configured_fs_for_skill_indexing(monkeypatch, tmp_pa
     }
 
 
-def test_executor_composes_host_context_and_disables_hooks_for_preview(monkeypatch):
+@pytest.mark.parametrize('supports_persistence', [False, True])
+def test_executor_composes_host_context_and_disables_hooks_for_preview(monkeypatch, supports_persistence):
+    monkeypatch.setattr(executor_mod, '_SUPPORTS_PERSIST_MODEL_CONTEXT', supports_persistence)
     constructor = MagicMock(side_effect=lambda **_: MagicMock())
     monkeypatch.setattr(executor_mod._agent_mod, 'ReactAgent', constructor)
     prepare = MagicMock()
     context = MagicMock(return_value='host update')
     agent = AgentExecutor().create_agent('llm', _plan(
-        before_model_request=prepare, model_context_provider=context,
+        before_model_request=prepare, model_context_provider=context, persist_model_context=True,
     ))
     agent._runtime_notice_buffer.publish('repeat notice')
     kwargs = constructor.call_args.kwargs
     assert kwargs['before_model_request'] is prepare
+    assert ('persist_model_context' in kwargs) is supports_persistence
+    if supports_persistence:
+        assert kwargs['persist_model_context'] is True
     assert kwargs['model_context_provider']() == 'repeat notice\n\nhost update'
     context.reset_mock()
     AgentExecutor().create_agent('llm', _plan(
@@ -381,6 +386,7 @@ def test_executor_composes_host_context_and_disables_hooks_for_preview(monkeypat
     ))
     kwargs = constructor.call_args.kwargs
     assert 'before_model_request' not in kwargs
+    assert 'persist_model_context' not in kwargs
     assert kwargs['model_context_provider']() is None
     context.assert_not_called()
     prepare.assert_not_called()
@@ -628,3 +634,46 @@ def test_executor_publishes_observed_tool_budget_from_real_execution(monkeypatch
     assert 'call cap' in str(second.results)
     assert budgets[0]['read_budget_evidence'] == {'limit': 1, 'used': 0, 'remaining': 1}
     assert budgets[-1]['read_budget_evidence'] == {'limit': 1, 'used': 1, 'remaining': 0}
+
+
+def test_opt_in_history_wrapper_preserves_default_compactor_and_disable_switch(monkeypatch):
+    constructor = MagicMock(return_value=MagicMock())
+    monkeypatch.setattr(executor_mod._agent_mod, 'ReactAgent', constructor)
+    base = MagicMock(return_value=([], []))
+    factory = MagicMock(return_value=base)
+    monkeypatch.setattr(executor_mod, 'make_history_compactor', factory)
+    wrapper = MagicMock(side_effect=lambda original: original)
+    original_config = executor_mod._cfg
+    enabled = {'value': True}
+    class Settings:
+        def __getitem__(self, key):
+            return enabled['value'] if key == 'context_compression_enabled' else original_config[key]
+    monkeypatch.setattr(executor_mod, '_cfg', Settings())
+    AgentExecutor().create_agent('llm', _plan(history_compactor_wrapper=wrapper))
+    wrapper.assert_called_once_with(base)
+    constructor.call_args.kwargs['history_compactor']([], 1, runtime_state={})
+    base.assert_called_once()
+    wrapper.reset_mock()
+    enabled['value'] = False
+    AgentExecutor().create_agent('llm', _plan(history_compactor_wrapper=wrapper))
+    wrapper.assert_not_called()
+    assert constructor.call_args.kwargs.get('history_compactor') is None
+
+
+def test_executor_profile_allows_complete_first_paper_read(monkeypatch):
+    from lazymind.config import config
+    constructor = MagicMock(return_value=MagicMock())
+    monkeypatch.setattr(executor_mod._agent_mod, 'ReactAgent', constructor)
+    content = json.dumps({'content': 'Full paper reasoning. ' * 1500})
+    with config.temp('context_compression_enabled', True), \
+            config.temp('context_summary_compression_enabled', False), \
+            config.temp('context_compression_spill_bytes', 16384):
+        for limit, unchanged in [(None, False), (65536, True)]:
+            AgentExecutor().create_agent('llm', _plan(first_exposure_tool_bytes=limit,
+                                                   max_input_tokens=100_000))
+            compact = constructor.call_args.kwargs['history_compactor']
+            state = {}
+            compact([], 1, runtime_state=state)
+            prior, current = compact([{'role': 'tool', 'name': 'url_fetch',
+                                       'tool_call_id': 'paper', 'content': content}], 1, runtime_state=state)
+            assert ((prior + current)[0]['content'] == content) is unchanged

@@ -17,9 +17,19 @@ type Identifiers struct {
 	DOI   string `json:"doi,omitempty"`
 	Arxiv string `json:"arxiv,omitempty"`
 }
+
+const (
+	MetadataSourceFilename = "filename"
+	MetadataSourceMissing  = "missing"
+	MetadataSourcePDF      = "pdf"
+	MetadataSourceManual   = "manual"
+)
+
 type Metadata struct {
 	Title         string      `json:"title"`
 	Authors       []string    `json:"authors"`
+	TitleSource   string      `json:"titleSource,omitempty"`
+	AuthorsSource string      `json:"authorsSource,omitempty"`
 	Venue         string      `json:"venue"`
 	Year          int         `json:"year"`
 	Abstract      string      `json:"abstract,omitempty"`
@@ -176,8 +186,22 @@ func mergeMetadata(entry orm.PaperLibraryEntry, work orm.AcademicWork, source js
 	if work.ArxivIDBase != "" {
 		m.Identifiers.Arxiv = work.ArxivIDBase
 	}
-	if m.Authors == nil {
-		m.Authors = []string{}
+	// Old uploads and bibliography forms stored platform names and missing-field
+	// labels as actual metadata. Keep them out of the effective view and exports.
+	authors := make([]string, 0, len(m.Authors))
+	for _, author := range m.Authors {
+		name := strings.TrimSpace(author)
+		if name == "" || name == "佚名" || name == "待补全" {
+			continue
+		}
+		if entry.ImportMethod == "upload" && (strings.EqualFold(name, "CNKI") || name == "中国知网") {
+			continue
+		}
+		authors = append(authors, name)
+	}
+	m.Authors = authors
+	if m.Venue == "未标注" || m.Venue == "待补全" {
+		m.Venue = ""
 	}
 	return m, nil
 }

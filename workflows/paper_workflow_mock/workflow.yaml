@@ -53,3 +53,7 @@ ui:
     slots:
     - id: handoff_receipt
       label: 交接结果
+
+i18n:
+  en-US:
+    name: Paper task handoff

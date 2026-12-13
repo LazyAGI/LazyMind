@@ -7,7 +7,7 @@ vi.mock("react-i18next", () => ({ useTranslation: () => ({ t }) }));
 vi.mock("./api", () => ({ CONVERSATION_GROUPS_CHANGED_EVENT: "groups-changed", getLatestOrganizerState: vi.fn(async () => ({ run: null })), listConversationGroups: vi.fn(), assignConversation: vi.fn(), removeConversation: vi.fn(), emitConversationGroupsChanged: vi.fn() }));
 beforeEach(() => {
   vi.clearAllMocks();
-  vi.mocked(api.getLatestOrganizerState).mockReset().mockResolvedValue({ run: null });
+  vi.mocked(api.getLatestOrganizerState).mockReset().mockResolvedValue({ run: null, latest_successful_run_id: null });
   vi.mocked(api.listConversationGroups).mockResolvedValue(Array.from({ length: 15 }, (_, i) => ({ id: `g${i}`, name: `Group ${i}` })) as api.ConversationGroup[]);
 });
 describe("conversation group picker", () => {
@@ -40,10 +40,10 @@ describe("conversation group picker", () => {
 });
 
 it("requests task groups and allows creation while the normal organizer is running", async () => {
-  vi.mocked(api.getLatestOrganizerState).mockResolvedValue({ run: { status: "running" } } as any);
+  vi.mocked(api.getLatestOrganizerState).mockImplementation(async isTaskConv => ({ run: isTaskConv ? null : { status: "running" } } as Awaited<ReturnType<typeof api.getLatestOrganizerState>>));
   render(<ConversationGroupPicker conversation={{ conversationId: "task", isTaskConv: true }} onCreate={vi.fn()} />);
   await screen.findByRole("button", { name: "Group 14" });
   expect(api.listConversationGroups).toHaveBeenCalledWith(undefined, true);
-  expect(api.getLatestOrganizerState).not.toHaveBeenCalled();
+  expect(api.getLatestOrganizerState).toHaveBeenCalledWith(true);
   expect(screen.getByRole("button", { name: "conversationOrganizer.newAndMoveEllipsis" })).toBeEnabled();
 });

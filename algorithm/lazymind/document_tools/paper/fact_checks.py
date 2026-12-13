@@ -22,8 +22,9 @@ OPERATIONS = {'numbers': NUMERIC, 'comparison': {'direction'}, 'literature': {'c
 def _pointer(inputs, path):
     parts = path.split('/')[1:]
     if not path.startswith('/') or not parts or parts[0] not in {
-            'manuscript', 'analysis', 'evidence', 'writing_materials', 'charts', 'papers', 'result_meta'}:
-        raise ValueError('来源必须指向成稿、已提供文献或图表的 JSON Pointer，不能引用模型结论。')
+            'manuscript', 'analysis', 'evidence', 'writing_materials', 'initial_materials',
+            'charts', 'papers', 'result_meta'}:
+        raise ValueError('来源必须指向成稿、初始研究材料、已提供文献或图表的 JSON Pointer，不能引用模型结论。')
     if parts[0] == 'manuscript' and path != '/manuscript':
         raise ValueError('成稿来源必须引用可定位的正文摘录，不能当作结构化上游材料。')
     value = inputs
@@ -262,6 +263,11 @@ def _adjacent_unit(text, token, extra=()):
 def _source_unit(inputs, source):
     value = _pointer(inputs, source.path)
     if source.column is not None:
+        if isinstance(value, dict) and isinstance(value.get('columns'), list) and isinstance(value.get('units'), list):
+            if source.column in value['columns']:
+                idx = value['columns'].index(source.column)
+                if idx < len(value['units']) and value['units'][idx]:
+                    return _unit(value['units'][idx])
         units = [item.get('unit') for item in (inputs.get('result_meta') or {}).get('metrics', [])
                  if item.get('column') == source.column and item.get('unit')]
         if len(set(units)) == 1:
@@ -572,7 +578,9 @@ def _check(claim, inputs, reading=None):
             if claim.category == 'figure':
                 # Check rendered text, not a chart's self-reported provenance alone.
                 if (len(values) != 2 or not (
-                        claim.sources[0].path == '/manuscript' or claim.sources[0].path.startswith('/analysis/'))
+                        claim.sources[0].path == '/manuscript'
+                        or claim.sources[0].path.startswith('/analysis/')
+                        or claim.sources[0].path.startswith('/initial_materials/'))
                         or not claim.sources[1].path.startswith('/charts/')
                         or not claim.sources[1].path.endswith('/svg')):
                     raise ValueError('图文核对需要成稿中的数值及 SVG 实际文字标注；只有图注或元数据不足以核实。')

@@ -103,7 +103,11 @@ func ConfirmOrganizer(w http.ResponseWriter, r *http.Request) {
 	uid, _ := user(r)
 	id := common.PathVar(r, "run_id")
 	err := UserTransaction(r.Context(), store.DB(), uid, func(tx *gorm.DB) error {
-		run, err := latestOrganizerResult(tx, uid)
+		var requested orm.ConversationOrganizerRun
+		if err := tx.Where("id=? AND user_id=?", id, uid).Take(&requested).Error; err != nil {
+			return err
+		}
+		run, err := latestOrganizerResult(tx, uid, requested.IsTaskConv)
 		if err != nil {
 			return err
 		}
@@ -122,7 +126,23 @@ func ConfirmOrganizer(w http.ResponseWriter, r *http.Request) {
 	getOrganizer(w, r, id, true)
 }
 
+func organizerTaskScope(w http.ResponseWriter, r *http.Request) (bool, bool) {
+	values, present := r.URL.Query()["is_task_conv"]
+	if !present {
+		return false, true
+	}
+	if len(values) != 1 || (values[0] != "false" && values[0] != "true") {
+		common.ReplyErr(w, "invalid query", http.StatusBadRequest)
+		return false, false
+	}
+	return values[0] == "true", true
+}
+
 func StartOrganizer(w http.ResponseWriter, r *http.Request) {
+	isTask, ok := organizerTaskScope(w, r)
+	if !ok {
+		return
+	}
 	uid, uname := user(r)
 	db := store.DB().WithContext(r.Context())
 	var run orm.ConversationOrganizerRun
@@ -133,12 +153,12 @@ func StartOrganizer(w http.ResponseWriter, r *http.Request) {
 	}
 	modelRaw, _ := json.Marshal(sanitizeModelConfig(llmConfig))
 	err := UserTransaction(r.Context(), db, uid, func(tx *gorm.DB) error {
-		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("user_id=? AND status IN ?", uid, []string{"pending", "running", "applying"}).Order("created_at DESC").Take(&run).Error; err == nil {
+		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("user_id=? AND is_task_conv=? AND status IN ?", uid, isTask, []string{"pending", "running", "applying"}).Order("created_at DESC").Take(&run).Error; err == nil {
 			return nil
 		} else if !errors.Is(err, gorm.ErrRecordNotFound) {
 			return err
 		}
-		previous, err := latestOrganizerResult(tx, uid)
+		previous, err := latestOrganizerResult(tx, uid, isTask)
 		if err != nil {
 			return err
 		}
@@ -148,7 +168,7 @@ func StartOrganizer(w http.ResponseWriter, r *http.Request) {
 		}
 		// Only the latest run controls recovery; completed results supersede older failures.
 		var terminal orm.ConversationOrganizerRun
-		err = tx.Where("user_id=?", uid).Order("created_at DESC").Take(&terminal).Error
+		err = tx.Where("user_id=? AND is_task_conv=?", uid, isTask).Order("created_at DESC").Take(&terminal).Error
 		if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
 			return err
 		}
@@ -159,8 +179,8 @@ func StartOrganizer(w http.ResponseWriter, r *http.Request) {
 			return errors.New("conversation organizer run cannot be restarted")
 		}
 		now := time.Now().UTC()
-		run = orm.ConversationOrganizerRun{ID: uuid.NewString(), UserID: uid, Status: "pending", Stage: "snapshot", Version: 1, ModelConfigJSON: modelRaw, CreatedAt: now, UpdatedAt: now}
-		snapshot, items, err := buildSnapshot(r.Context(), tx, run.ID, uid)
+		run = orm.ConversationOrganizerRun{ID: uuid.NewString(), UserID: uid, IsTaskConv: isTask, Status: "pending", Stage: "snapshot", Version: 1, ModelConfigJSON: modelRaw, CreatedAt: now, UpdatedAt: now}
+		snapshot, items, err := buildSnapshot(r.Context(), tx, run.ID, uid, isTask)
 		if err != nil {
 			return err
 		}
@@ -208,7 +228,7 @@ func StartOrganizer(w http.ResponseWriter, r *http.Request) {
 		return tx.Model(&orm.ConversationOrganizerRun{}).Where("id=?", run.ID).Update("job_id", job.ID).Error
 	})
 	if err != nil {
-		if isUnique(err) && store.DB().WithContext(r.Context()).Where("user_id=? AND status IN ?", uid, []string{"pending", "running", "applying"}).Order("created_at DESC").Take(&run).Error == nil {
+		if isUnique(err) && store.DB().WithContext(r.Context()).Where("user_id=? AND is_task_conv=? AND status IN ?", uid, isTask, []string{"pending", "running", "applying"}).Order("created_at DESC").Take(&run).Error == nil {
 			writeJSON(w, http.StatusAccepted, map[string]any{"run": runDTO(r.Context(), store.DB(), run, false)})
 			return
 		}
@@ -226,31 +246,38 @@ func GetOrganizer(w http.ResponseWriter, r *http.Request) {
 	getOrganizer(w, r, common.PathVar(r, "run_id"), true)
 }
 func GetLatestOrganizer(w http.ResponseWriter, r *http.Request) {
+	isTask, ok := organizerTaskScope(w, r)
+	if !ok {
+		return
+	}
 	uid, _ := user(r)
 	db := store.DB().WithContext(r.Context())
 	_ = ReconcileTerminalJobs(r.Context(), store.DB())
 	var freeCount int64
-	if err := freeConversationQuery(db, uid).Count(&freeCount).Error; err != nil {
+	if err := freeConversationQuery(db, uid, isTask).Count(&freeCount).Error; err != nil {
 		common.ReplyErr(w, err.Error(), 500)
 		return
 	}
 	var row orm.ConversationOrganizerRun
-	err := db.Where("user_id=?", uid).Order("created_at DESC").Take(&row).Error
+	err := db.Where("user_id=? AND is_task_conv=?", uid, isTask).Order("created_at DESC").Take(&row).Error
 	if err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
-			writeJSON(w, 200, map[string]any{"run": nil, "latest_successful_run_id": nil, "free_conversation_count": freeCount})
+			writeJSON(w, 200, map[string]any{"is_task_conv": isTask, "run": nil, "latest_successful_run_id": nil, "free_conversation_count": freeCount})
 			return
 		}
 		common.ReplyErr(w, err.Error(), 500)
 		return
 	}
-	var completed struct{ ID, Status string }
-	_ = db.Model(&orm.ConversationOrganizerRun{}).Select("id,status").Where("user_id=? AND status IN ?", uid, []string{"succeeded", "undone", "confirmed"}).Order("created_at DESC").Limit(1).Scan(&completed).Error
+	completed, err := latestOrganizerResult(db, uid, isTask)
+	if err != nil {
+		common.ReplyErr(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
 	var latestSuccess any = nil
 	if completed.Status == "succeeded" {
 		latestSuccess = completed.ID
 	}
-	writeJSON(w, 200, map[string]any{"run": runDTO(r.Context(), store.DB(), row, true), "latest_successful_run_id": latestSuccess, "free_conversation_count": freeCount})
+	writeJSON(w, 200, map[string]any{"is_task_conv": isTask, "run": runDTO(r.Context(), store.DB(), row, true), "latest_successful_run_id": latestSuccess, "free_conversation_count": freeCount})
 }
 func getOrganizer(w http.ResponseWriter, r *http.Request, id string, items bool) {
 	uid, _ := user(r)
@@ -342,7 +369,7 @@ func RetryOrganizer(w http.ResponseWriter, r *http.Request) {
 				return err
 			}
 		}
-		previous, err := latestOrganizerResult(tx, uid)
+		previous, err := latestOrganizerResult(tx, uid, row.IsTaskConv)
 		if err != nil {
 			return err
 		}
@@ -350,7 +377,7 @@ func RetryOrganizer(w http.ResponseWriter, r *http.Request) {
 			return errors.New("conversation organizer run cannot be retried before reviewing the current result")
 		}
 		var active int64
-		if err := tx.Model(&orm.ConversationOrganizerRun{}).Where("user_id=? AND id<>? AND status IN ?", uid, id, []string{"pending", "running", "applying"}).Count(&active).Error; err != nil {
+		if err := tx.Model(&orm.ConversationOrganizerRun{}).Where("user_id=? AND is_task_conv=? AND id<>? AND status IN ?", uid, row.IsTaskConv, id, []string{"pending", "running", "applying"}).Count(&active).Error; err != nil {
 			return err
 		}
 		if active > 0 {
@@ -439,7 +466,7 @@ func CorrectOrganizerItem(w http.ResponseWriter, r *http.Request) {
 			return gorm.ErrRecordNotFound
 		}
 		var conv orm.Conversation
-		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("id=? AND create_user_id=? AND deleted_at IS NULL AND archived_at IS NULL", cid, uid).Take(&conv).Error; err != nil {
+		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("id=? AND create_user_id=? AND is_task_conv=? AND deleted_at IS NULL AND archived_at IS NULL", cid, uid, run.IsTaskConv).Take(&conv).Error; err != nil {
 			return err
 		}
 		if err := RequireOrganizerUnlocked(r.Context(), tx, uid, []string{cid}, runID); err != nil {
@@ -447,10 +474,10 @@ func CorrectOrganizerItem(w http.ResponseWriter, r *http.Request) {
 		}
 		target := ""
 		if newGroup != nil {
-			if newGroup.Kind != "" && newGroup.Kind != KindGroup || newGroup.WorkspaceID != nil || (newGroup.IsTaskConv != nil && *newGroup.IsTaskConv) {
+			if newGroup.Kind != "" && newGroup.Kind != KindGroup || newGroup.WorkspaceID != nil || (newGroup.IsTaskConv != nil && *newGroup.IsTaskConv != run.IsTaskConv) {
 				return projectError("invalid_input", 400)
 			}
-			if err := requireOrganizerNamesUnlocked(tx, uid); err != nil {
+			if err := requireGroupNamesUnlocked(tx, uid, run.IsTaskConv); err != nil {
 				return err
 			}
 			name, scope, err := validateGroupInput(*newGroup, true)
@@ -458,7 +485,7 @@ func CorrectOrganizerItem(w http.ResponseWriter, r *http.Request) {
 				return err
 			}
 			now := time.Now().UTC()
-			g := orm.ConversationGroup{ID: uuid.NewString(), UserID: uid, Name: name, NormalizedName: normalizeName(name), Scope: scope, Version: 1, CreatedBy: CreatedByUser, CreatedAt: now, UpdatedAt: now}
+			g := orm.ConversationGroup{ID: uuid.NewString(), UserID: uid, IsTaskConv: run.IsTaskConv, Name: name, NormalizedName: normalizeName(name), Scope: scope, Version: 1, CreatedBy: CreatedByUser, CreatedAt: now, UpdatedAt: now}
 			if err := requireAvailableGroupName(tx, g); err != nil {
 				return err
 			}
@@ -526,11 +553,11 @@ func UndoOrganizer(w http.ResponseWriter, r *http.Request) {
 		if run.Status != "succeeded" {
 			return errors.New("conversation organizer run cannot be undone")
 		}
-		var latestID string
-		if err := tx.Model(&orm.ConversationOrganizerRun{}).Select("id").Where("user_id=? AND status IN ?", uid, []string{"succeeded", "undone", "confirmed"}).Order("created_at DESC").Limit(1).Scan(&latestID).Error; err != nil {
+		latest, err := latestOrganizerResult(tx, uid, run.IsTaskConv)
+		if err != nil {
 			return err
 		}
-		if latestID != runID {
+		if latest.ID != runID {
 			return errors.New("conversation organizer run cannot be undone")
 		}
 		var controlledResult organizerResult
@@ -545,7 +572,7 @@ func UndoOrganizer(w http.ResponseWriter, r *http.Request) {
 		}
 		for _, change := range changes {
 			var conv orm.Conversation
-			if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("id=? AND create_user_id=? AND deleted_at IS NULL AND archived_at IS NULL", change.ConversationID, uid).Take(&conv).Error; err != nil {
+			if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("id=? AND create_user_id=? AND is_task_conv=? AND deleted_at IS NULL AND archived_at IS NULL", change.ConversationID, uid, run.IsTaskConv).Take(&conv).Error; err != nil {
 				skipped++
 				continue
 			}

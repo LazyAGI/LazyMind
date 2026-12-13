@@ -58,7 +58,7 @@ func (s *conversationTitleService) backfill(ctx context.Context, job asyncjob.Jo
 	if batch.Status == "paused" || batch.ScanComplete {
 		return asyncjob.Result{}, nil
 	}
-	query := conversationTitleConversations(s.db.WithContext(ctx)).Where("create_user_id = ?", batch.UserID)
+	query := conversationTitleConversations(s.db.WithContext(ctx)).Where("is_ephemeral = ?", false).Where("create_user_id = ?", batch.UserID)
 	if batch.CursorTime != nil {
 		query = query.Where("updated_at < ? OR (updated_at = ? AND id < ?)", batch.CursorTime, batch.CursorTime, batch.CursorID)
 	}
@@ -250,7 +250,7 @@ func ConversationTitleBackfill(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var remaining int64
-	if err := conversationTitleConversations(db.WithContext(r.Context())).Where("create_user_id = ?", userID).
+	if err := conversationTitleConversations(db.WithContext(r.Context())).Where("is_ephemeral = ?", false).Where("create_user_id = ?", userID).
 		Where("NOT EXISTS (SELECT 1 FROM conversation_opening_metadata WHERE conversation_id = conversations.id)").Count(&remaining).Error; err != nil {
 		common.ReplyErr(w, "load remaining conversations failed", 500)
 		return

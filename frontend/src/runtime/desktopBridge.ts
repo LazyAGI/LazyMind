@@ -1,7 +1,8 @@
 import {
   ASSISTANT_BRIDGE_PLATFORM_MISMATCH,
+  ASSISTANT_BRIDGE_VERSION_MISMATCH,
+  assistantBridgeCompatibilityIssue,
   assistantBridgeJSON,
-  isAssistantBridgePlatformMismatch,
   syncLocalAssistantSession,
   type LocalAssistantSession,
   type LocalAssistantSessionClear,
@@ -10,7 +11,8 @@ import {
 export type DesktopBridgeUnavailableReason =
   | "unavailable"
   | "failed"
-  | typeof ASSISTANT_BRIDGE_PLATFORM_MISMATCH;
+  | typeof ASSISTANT_BRIDGE_PLATFORM_MISMATCH
+  | typeof ASSISTANT_BRIDGE_VERSION_MISMATCH;
 
 export type DesktopBridgeResult =
   | { ok: true }
@@ -307,7 +309,7 @@ export function getExternalBrowserBridge(): ((url: string) => Promise<void>) | u
 function localBridgeFailure(error: unknown, fallback: "unavailable" | "failed" = "unavailable"): Extract<DesktopBridgeResult, { ok: false }> {
   return {
     ok: false as const,
-    reason: isAssistantBridgePlatformMismatch(error) ? ASSISTANT_BRIDGE_PLATFORM_MISMATCH : fallback,
+    reason: assistantBridgeCompatibilityIssue(error) ?? fallback,
     error,
   };
 }
@@ -517,6 +519,19 @@ export async function agentIntegrationStatuses(refreshInstallations = false): Pr
     return { ok: true, data: payload.agents || {} };
   } catch (error) {
     return localBridgeFailure(error);
+  }
+}
+
+export async function readAgentIntegrationStatus(agent: DesktopAgent): Promise<DesktopAgentIntegrationStatus | undefined> {
+  if (getDesktopBridge()?.agentIntegrationStatuses) {
+    const result = await agentIntegrationStatuses();
+    return result.ok ? result.data[agent] : undefined;
+  }
+  try {
+    await syncCurrentLocalAssistantSession();
+    return await assistantBridgeJSON<DesktopAgentIntegrationStatus>(`/agents/${agent}`, undefined, AGENT_STATUS_TIMEOUT_MS);
+  } catch {
+    return undefined;
   }
 }
 

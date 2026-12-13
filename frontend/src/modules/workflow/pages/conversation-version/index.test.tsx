@@ -45,6 +45,25 @@ beforeEach(() => {
 afterEach(() => { cleanup(); vi.restoreAllMocks(); });
 
 describe('conversation version editor', () => {
+  it('edits and publishes a generated initial version directly', async () => {
+    const initial = { ...content, isBaseline: true, editable: true, displayVersion: 'v0.1' };
+    const saved = { ...initial, editVersion: 4, files: { ...content.files, 'scenario/state.yml': payload.stateYaml } };
+    mocks.get.mockResolvedValue(initial);
+    mocks.save.mockResolvedValue(saved);
+    mocks.flush.mockImplementation(async () => { await mocks.props.onSave?.(payload); return true; });
+    mocks.publish.mockResolvedValue({ ...saved, publishedVersion: 'v0.1', canPublish: false });
+    render(<WorkflowConversationVersionPage />);
+    await screen.findByRole('region', { name: 'Node editor' });
+    expect(mocks.props.readonly).toBe(false);
+    expect(screen.queryByRole('button', { name: '编辑此版本' })).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'chat.workflowPublishVersion' }));
+    await waitFor(() => expect(mocks.publish).toHaveBeenCalledWith('session', 'version', 4));
+    expect(mocks.save).toHaveBeenCalledWith('session', 'version', 3, payload, content.summary);
+    expect(mocks.editHistory).not.toHaveBeenCalled();
+    await waitFor(() => expect(mocks.props.initialStateYaml).toBe(payload.stateYaml));
+    expect(mocks.props.readonly).toBe(false);
+  });
+
   it.each([true, false])('uses the shared breadcrumb layout and saves before returning (baseline: %s)', async (isBaseline) => {
     mocks.get.mockResolvedValue({ ...content, isBaseline });
     render(<WorkflowConversationVersionPage />);

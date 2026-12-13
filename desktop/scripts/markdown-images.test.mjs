@@ -23,6 +23,24 @@ test('collects relative, encoded, absolute and file-URI images while preserving 
   } finally { await fs.rm(root, { recursive: true, force: true }); }
 });
 
+test('resolves local image URLs with query strings and fragments', async () => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'markdown-images-query-'));
+  try {
+    const doc = path.join(root, 'material.md');
+    const references = ['figure.png?v=2', 'figure%23draft.png?v=2#preview'];
+    await fs.writeFile(doc, references.map(source => `![Figure](${source})`).join('\n'));
+    await fs.writeFile(path.join(root, 'figure.png'), 'first figure');
+    await fs.writeFile(path.join(root, 'figure#draft.png'), 'draft figure');
+
+    const { images, warnings } = await collectMarkdownImages(doc, references);
+
+    assert.deepEqual(warnings, []);
+    assert.deepEqual(images.map(image => image.source), references);
+    assert.deepEqual(images.map(image => Buffer.from(image.content_base64, 'base64').toString()),
+      ['first figure', 'draft figure']);
+  } finally { await fs.rm(root, { recursive: true, force: true }); }
+});
+
 test('skips directories, non-images and symlinks outside the source directory', async () => {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'markdown-images-roots-'));
   try {

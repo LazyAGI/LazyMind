@@ -102,6 +102,18 @@ describe("ConversationPreview", () => {
     await waitFor(() => expect(screen.queryByRole("region")).not.toBeInTheDocument());
   });
 
+  it("replaces the keyboard preview on hover and dismisses it when the pointer leaves the list", async () => {
+    render(<>{["First", "Second"].map(title => <ConversationPreview key={title} conversationId={title} title={title}>
+      <button>{title}</button>
+    </ConversationPreview>)}</>);
+    fireEvent.focus(screen.getByRole("button", { name: "First" }));
+    await screen.findByRole("region");
+    fireEvent.mouseOver(screen.getByRole("button", { name: "Second" }));
+    await waitFor(() => expect(screen.getByRole("region")).toHaveTextContent("Second"));
+    fireEvent.pointerMove(document.body);
+    await waitFor(() => expect(screen.queryByRole("region")).toBeNull());
+  });
+
   it("hides stale previews when resizing and does not open while renaming", async () => {
     const { rerender } = render(<ConversationPreview conversationId="a" title="Name"><button>Row</button></ConversationPreview>);
     fireEvent.focus(screen.getByRole("button"));

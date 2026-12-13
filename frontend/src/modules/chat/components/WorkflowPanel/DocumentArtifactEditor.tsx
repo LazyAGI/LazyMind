@@ -497,7 +497,7 @@ export function DocumentArtifactEditor({ slot: incomingSlot, sessionId, readOnly
   const versionHistory = VersionHistory && sessionId ? <VersionHistory sessionId={sessionId} slotId={slot.slot_id}
     listIndex={slot.list_index ?? -1} revisionCount={revisionCount ?? version} currentRevision={version}
     currentVersionNumber={slot.version_number} currentValue={value} currentChangeSource={slot.change_source}
-    previewKind={writerSlot && !paperDocument ? 'writer' : undefined} resolveImageUrl={resolveImageUrl}
+    previewKind={writerSlot && !paperDocument ? 'writer' : 'markdown'} resolveImageUrl={resolveImageUrl}
     beforeOpen={writerCheckpoints ? () => flushEditor.current?.() ?? Promise.resolve(true) : undefined}
     readCurrentValue={() => getSnapshot?.(editingKey) ?? draftContent.current} contentType='text'
     readOnly={!writable} triggerLabel={String(i18n.t('chat.slots.versionHistory'))} onRollback={rollback} /> : undefined;

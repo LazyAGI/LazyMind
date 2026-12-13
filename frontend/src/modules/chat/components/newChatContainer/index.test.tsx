@@ -142,13 +142,11 @@ vi.mock("./hooks/useChatConversation", () => ({
     const [content, setContent] = useState("");
     return {
     activeStreamRef: { current: false },
-    appendAutoAdvanceTurn: vi.fn(),
     content,
     conversationMessagesCache: { current: new Map() },
     createNewChat: vi.fn(),
     currentConversationIdRef: { current: "conversation-1" },
     disconnectConversationStream: vi.fn(),
-    ensureAutoAdvanceUserTurn: vi.fn(),
     isStreaming: mocks.isStreaming,
     canStopGeneration: mocks.canStopGeneration,
     loading: mocks.loading,
@@ -325,10 +323,10 @@ describe("ChatContainerComponent wheel forwarding", () => {
   });
 
   it("disables workspace controls for document previews but enables them for ordinary chats", () => {
-    const view = render(<ChatContainerComponent sessionId="pdf-preview" allowLocalWorkspace={false} />);
+    const view = render(<ChatContainerComponent onOpenSSE={vi.fn()} parseErrorData={(data) => data} setIsChatContent={vi.fn()} setChatConfigFn={vi.fn()} sessionId="pdf-preview" allowLocalWorkspace={false} />);
     expect(screen.getByTestId("model-fallback-notifications")).toBeInTheDocument();
     expect(mocks.latestChatInputProps.allowLocalWorkspace).toBe(false);
-    view.rerender(<ChatContainerComponent sessionId="conversation-1" />);
+    view.rerender(<ChatContainerComponent onOpenSSE={vi.fn()} parseErrorData={(data) => data} setIsChatContent={vi.fn()} setChatConfigFn={vi.fn()} sessionId="conversation-1" />);
     expect(mocks.latestChatInputProps.allowLocalWorkspace).toBe(true);
   });
 

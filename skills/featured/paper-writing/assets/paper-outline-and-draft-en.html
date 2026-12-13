@@ -1,0 +1,197 @@
+<!doctype html>
+<html lang="en-US">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Depth and Residual Connections in ImageNet Classification</title>
+  <style>
+    :root {
+      color-scheme: light;
+      color: #191919;
+      background: #fff;
+      font: 16px/1.55 Georgia, "Times New Roman", serif;
+    }
+    :root:lang(zh) {
+      font-family: "Songti SC", "Noto Serif CJK SC", SimSun, serif;
+      line-height: 1.65;
+    }
+    * { box-sizing: border-box; }
+    body { margin: 0; }
+    main {
+      max-width: 47rem;
+      margin: auto;
+      padding: clamp(.8rem, 3vw, 2rem) clamp(.9rem, 4vw, 2.7rem) 2.5rem;
+      overflow-wrap: break-word;
+    }
+    header { border-bottom: 1px solid #aaa; padding-bottom: .65rem; }
+    h1, h2, figcaption, caption { line-height: 1.28; text-wrap: balance; }
+    h1 { font-size: clamp(1.35rem, 4vw, 2rem); margin: .17em 0 .32em; }
+    h2, figcaption, caption { font-size: 1.09rem; font-weight: 700; margin: 0 0 .45rem; }
+    p { margin: .25rem 0 .55rem; }
+    header p:last-child { margin-bottom: 0; }
+    .document-source, .figure-key, .table-note, .evidence, .document-note {
+      color: #444;
+      font: .81rem/1.5 system-ui, sans-serif;
+    }
+    .document-source { margin: 0; }
+    .abstract strong { margin-inline-end: .3em; }
+    figure, section, details { margin: 1rem 0 0; }
+    a { color: inherit; text-decoration-thickness: 1px; text-underline-offset: .18em; }
+    .claim { text-decoration-style: dotted; font-weight: 700; }
+    a:hover, a:focus-visible { text-decoration-style: solid; }
+    :focus-visible { outline: 2px solid currentColor; outline-offset: 2px; }
+    .figure-key { display: flex; gap: .3rem 1rem; align-items: center; flex-wrap: wrap; margin: .35rem 0; }
+    .legend { display: inline-flex; align-items: center; gap: .33rem; }
+    .symbol, .dot::before { width: .55rem; height: .55rem; border: 1.5px solid #222; }
+    .l18, .point18::before { border-radius: 50%; background: white; }
+    .l34, .point34::before { background: #222; }
+    .chart { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 0 .75rem; padding: 0 .5rem 0 0; }
+    .series-label { align-self: end; margin-bottom: .26rem; font-size: .85rem; line-height: 1; }
+    .track, .axis {
+      position: relative;
+      background-size: 20% 100%;
+      background-image: linear-gradient(to right, transparent calc(50% - .5px), #ddd calc(50% - .5px), #ddd calc(50% + .5px), transparent calc(50% + .5px));
+      font: .83rem/1.2 system-ui, sans-serif;
+      font-variant-numeric: tabular-nums;
+    }
+    .track { height: 2.15rem; }
+    .track .connector {
+      position: absolute;
+      left: min(var(--x18), var(--x34));
+      right: calc(100% - max(var(--x18), var(--x34)));
+      bottom: .58rem;
+      border-top: 1px solid #555;
+    }
+    .dot { position: absolute; bottom: .6rem; }
+    .point18 { left: var(--x18); }
+    .point34 { left: var(--x34); }
+    .dot::before {
+      content: "";
+      position: absolute;
+      transform: translate(-50%, -50%);
+    }
+    .value { position: absolute; bottom: .4rem; transform: translateX(-50%); }
+    .axis { grid-column: 2; height: 1.55rem; background: none; color: #484848; }
+    .axis span { position: absolute; top: .13rem; transform: translateX(-50%); }
+    .evidence {
+      display: none;
+      margin: .45rem 0;
+      padding: .25rem 0 .25rem .65rem;
+      border-left: 3px solid #222;
+      color: #191919;
+    }
+    .evidence:target { display: block; scroll-margin-top: .4rem; }
+    .evidence a { margin-inline-start: .55rem; white-space: nowrap; }
+    #depth-residual:target ~ .chart .residual .dot::before,
+    #depth-plain:target ~ .chart .plain .dot::before { outline: 1.5px solid #222; outline-offset: 2px; }
+    #depth-residual:target ~ .chart .residual .value,
+    #depth-plain:target ~ .chart .plain .value { font-weight: 750; }
+    #depth-residual:target ~ .chart .residual .connector,
+    #depth-plain:target ~ .chart .plain .connector { border-top-width: 2px; }
+    table { width: 100%; border-collapse: collapse; border-block: 2px solid #282828; font-size: .9rem; line-height: 1.35; }
+    caption { text-align: left; }
+    thead { border-bottom: 1px solid #777; }
+    th, td { text-align: left; vertical-align: top; padding: .39rem .36rem; }
+    tbody th { font-weight: normal; }
+    .num { text-align: right; font-variant-numeric: tabular-nums; }
+    #fixed34:target ~ table :is(.plain-row, .option-a) > :first-child,
+    #projection:target ~ table :is(.option-a, .option-c) > :first-child { box-shadow: inset 3px 0 #222; }
+    #fixed34:target ~ table :is(.plain-row, .option-a) .top1,
+    #projection:target ~ table :is(.option-a, .option-c) .top1 { font-weight: 700; text-decoration: underline; text-underline-offset: .15em; }
+    .table-note { margin-top: .45rem; }
+    .references { font-size: .88rem; padding-inline-start: 1.35rem; }
+    details { border-top: 1px solid #aaa; padding-top: .6rem; }
+    summary { cursor: pointer; font-weight: 700; }
+    ol { padding-inline-start: 1.4rem; }
+    li + li { margin-top: .3rem; }
+    @media (max-width: 27rem) {
+      main { padding-inline: .8rem; }
+      .chart { column-gap: .4rem; padding-right: .3rem; }
+      .track.plain .point18 .value { transform: translateX(-70%); }
+      .track.plain .point34 .value { transform: translateX(-30%); }
+      th, td { padding-inline: .27rem; }
+    }
+  </style>
+</head>
+<body>
+  <main class="paper-document">
+    <header>
+      <p class="document-source">Research brief · Editorial sample　|　Select an underlined value to check its evidence</p>
+      <h1>Depth and Residual Connections in ImageNet Classification</h1>
+      <p class="abstract"><strong>Abstract.</strong> Increasing depth from 18 to 34 layers changed ImageNet validation top-1 error in opposite directions. Plain-network error <a class="claim" id="claim-plain" href="#depth-plain" aria-label="Rose by 0.60 percentage points. Trace the plain-network pair in Figure 1">rose by 0.60 points</a>, while residual-network error <a class="claim" id="claim-residual" href="#depth-residual" aria-label="Fell by 2.85 percentage points. Trace the residual-network pair in Figure 1">fell by 2.85 points</a>.</p>
+    </header>
+
+    <figure aria-labelledby="depth-figure">
+      <figcaption id="depth-figure">Figure 1. Error as depth increases from 18 to 34 layers</figcaption>
+      <div class="figure-key">
+        <span>Top-1 error (%), lower is better</span>
+        <span class="legend"><span class="symbol l18" aria-hidden="true"></span>18 layers</span>
+        <span class="legend"><span class="symbol l34" aria-hidden="true"></span>34 layers</span>
+      </div>
+      <p class="evidence" id="depth-residual" tabindex="-1">Residual A at 18 and 34 layers. 27.88 − 25.03 = 2.85 percentage points (source Table 2).<a href="#claim-residual">Back to text</a></p>
+      <p class="evidence" id="depth-plain" tabindex="-1">Plain network at 18 and 34 layers. 28.54 − 27.94 = 0.60 percentage points (source Table 2).<a href="#claim-plain">Back to text</a></p>
+      <div class="chart">
+        <span class="series-label" aria-hidden="true">Plain</span>
+        <div class="track plain" role="img" aria-label="Plain: 27.94% at 18 layers and 28.54% at 34 layers." style="--x18: 68.8%; --x34: 80.8%;">
+          <span class="connector" aria-hidden="true"></span>
+          <span class="dot point18" aria-hidden="true"><span class="value">27.94</span></span>
+          <span class="dot point34" aria-hidden="true"><span class="value">28.54</span></span>
+        </div>
+        <span class="series-label" aria-hidden="true">Residual A</span>
+        <div class="track residual" role="img" aria-label="Residual A: 27.88% at 18 layers and 25.03% at 34 layers." style="--x18: 67.6%; --x34: 10.6%;">
+          <span class="connector" aria-hidden="true"></span>
+          <span class="dot point18" aria-hidden="true"><span class="value">27.88</span></span>
+          <span class="dot point34" aria-hidden="true"><span class="value">25.03</span></span>
+        </div>
+        <div class="axis" aria-hidden="true"><span style="left: 10%">25</span><span style="left: 30%">26</span><span style="left: 50%">27</span><span style="left: 70%">28</span><span style="left: 90%">29</span></div>
+      </div>
+      <p class="table-note">Redrawn from He et al., Table 2. Points show ten-crop error on the ImageNet validation set.</p>
+    </figure>
+
+    <section aria-labelledby="shortcut-effect">
+      <h2 id="shortcut-effect">Architecture at a fixed depth</h2>
+      <p>At 18 layers, the two architectures differ by just 0.06 percentage points. At 34 layers, option A improves on the plain network by <a class="claim" id="claim-fixed" href="#fixed34" aria-label="3.51 percentage points. Compare Plain and option A">3.51 points</a> at the same parameter count. Using projections at every shortcut (option C) lowers error by another <a class="claim" id="claim-projection" href="#projection" aria-label="0.84 percentage points. Compare options A and C">0.84 points</a> relative to A. Option B, which projects only when width increases, falls between them.</p>
+    </section>
+
+    <section aria-labelledby="shortcut-table">
+      <p class="evidence" id="fixed34" tabindex="-1">Plain-34 and ResNet-34 A. 28.54 − 25.03 = 3.51 percentage points (source Tables 2 and 3).<a href="#claim-fixed">Back to text</a></p>
+      <p class="evidence" id="projection" tabindex="-1">ResNet-34 A and C. 25.03 − 24.19 = 0.84 percentage points (source Table 3).<a href="#claim-projection">Back to text</a></p>
+      <table>
+        <caption id="shortcut-table">Table 1. Validation error for four 34-layer designs</caption>
+        <thead><tr><th scope="col">Network</th><th scope="col">Shortcut design</th><th scope="col" class="num">Top-1<br>error</th><th scope="col" class="num">Top-5<br>error</th></tr></thead>
+        <tbody>
+          <tr class="plain-row"><th scope="row">Plain</th><td>None</td><td class="num top1">28.54%</td><td class="num">10.02%</td></tr>
+          <tr class="option-a"><th scope="row">ResNet A</th><td>Zero padding when width increases</td><td class="num top1">25.03%</td><td class="num">7.76%</td></tr>
+          <tr class="option-b"><th scope="row">ResNet B</th><td>Projection when width increases</td><td class="num top1">24.52%</td><td class="num">7.46%</td></tr>
+          <tr class="option-c"><th scope="row">ResNet C</th><td>Projection at every shortcut</td><td class="num top1">24.19%</td><td class="num">7.40%</td></tr>
+        </tbody>
+      </table>
+      <p class="table-note">The case attachment covers source Table 2. This table adds published results from Table 3. All rows use ten-crop testing. Top-5 error counts cases where the correct class falls outside the five highest-ranked predictions.</p>
+    </section>
+
+    <section>
+      <h2>Methods and limitations</h2>
+      <p>Within-architecture comparisons measure the change with depth. Fixed-depth comparisons measure the difference between architectures. The residual networks in source Table 2 use option A. Their shortcuts use zero padding when the channel count increases, adding no trainable parameters. Source Table 3 adds learned projections. Option C has the lowest error among the 34-layer models and introduces extra parameters.</p>
+      <p>Both tables report aggregate ImageNet validation errors. They provide no independent-run variance or confidence intervals, so the particularly small difference at 18 layers describes only these reported evaluations. Extending the result to other datasets would require additional evidence.</p>
+    </section>
+
+    <section aria-labelledby="references">
+      <h2 id="references">Reference</h2>
+      <ol class="references">
+        <li>He K, Zhang X, Ren S, Sun J. <cite>Deep Residual Learning for Image Recognition.</cite> CVPR, 2016, 770–778. arXiv:1512.03385, §4.1.</li>
+      </ol>
+    </section>
+
+    <details>
+      <summary>View the manuscript outline</summary>
+      <p class="document-note">Edited English translation of the outline produced by the Paper Writing workflow.</p>
+      <ol>
+        <li><strong>Introduction.</strong> Ask how error changes with depth within each architecture and how the two architectures compare at a fixed depth.</li>
+        <li><strong>Materials and methods.</strong> Identify the source table, the evaluation metric, ten-crop testing, and option A.</li>
+        <li><strong>Results.</strong> Compare the architectures at 34 layers and describe how error changes from 18 to 34 layers for each architecture.</li>
+        <li><strong>Discussion.</strong> Explain how the four aggregate results limit conclusions about reliability and generalization.</li>
+      </ol>
+    </details>
+  </main>
+</body>
+</html>

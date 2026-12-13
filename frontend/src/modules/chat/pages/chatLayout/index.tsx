@@ -1,17 +1,26 @@
-import AcademicChatBanner from "@/modules/knowledge/components/PaperTasks/ChatBanner";
+import { AcademicSummaryContext } from '@/modules/knowledge/components/PaperTasks/academicSummaryContext';
+import AcademicChatBanner, { useAcademicChatSummary } from "@/modules/knowledge/components/PaperTasks/ChatBanner";
+import {
+  TOPIC_EXPLAINER_PROFILE,
+  readConversationAgentProfile,
+  type AgentProfile,
+} from "@/modules/chat/constants/agentProfile";
+import { TopicExplainerPreviewContext } from "@/modules/chat/components/MarkdownViewer/TopicExplainerPreviewContext";
 import WorkflowShortcuts from "../../components/WorkflowShortcuts";
+import { useWorkflowShortcutDrag } from "../../components/WorkflowShortcuts/useWorkflowShortcutDrag";
 import { FC, type ReactNode, type CSSProperties, useRef, useState, useEffect, useLayoutEffect, useCallback, useMemo } from "react";
 import { useTranslation } from "react-i18next";
 import { localizeErrorCode } from "@/components/request";
 import { Alert, Button, Dropdown, message, Space } from "antd";
 import { useLocation } from "react-router-dom";
+import { flushWorkflowEdits } from "@/modules/chat/utils/workflowEditFlush";
 import { AgentAppsAuth } from "@/components/auth";
 import type { ConversationForkCapability } from "@/api/generated/core-client";
 import { CONVERSATION_TITLE_CHANGED_EVENT, revealChatConversation, type ConversationTitleChangedDetail } from "@/modules/chat/constants/chat";
 import ForkStatus from "@/modules/chat/components/ForkConversation/ForkStatus";
 import { useForkConversation } from "@/modules/chat/components/ForkConversation/useForkConversation";
 import type { ThinkingDepth } from "@/modules/chat/store/chatThink";
-import { RightOutlined, LoadingOutlined, MessageOutlined, DownOutlined, AppstoreOutlined, UnorderedListOutlined } from "@ant-design/icons";
+import { MinusOutlined, RightOutlined, LoadingOutlined, MessageOutlined, DownOutlined, AppstoreOutlined, UnorderedListOutlined } from "@ant-design/icons";
 import { v4 as uuidv4 } from "uuid";
 import {
   ChatConversationsRequestActionEnum,
@@ -62,7 +71,10 @@ import { buildEnvironmentContext } from "@/modules/chat/utils/environment";
 import ArtifactPreview from "@/modules/chat/components/ArtifactPreview";
 import { ArtifactPreviewContext, useArtifactPreviewController } from "@/modules/chat/components/ArtifactPreview/context";
 import ArtifactPanel from "@/modules/chat/components/ArtifactPanel";
+import { collectMessageDeliveries } from "@/modules/chat/components/ArtifactPreview/messageDeliveries";
+import type { ChatMessage } from "@/modules/chat/components/newChatContainer/types";
 import TaskCenter from "@/modules/chat/components/TaskCenter";
+import { useTaskRunScope } from "@/modules/chat/components/TaskCenter/useTaskRunScope";
 import { taskCenterDisplayCount } from "@/modules/chat/components/TaskCenter/taskTimeline";
 import { useTaskCenterStore } from "@/modules/chat/store/taskCenter";
 import type { SubAgentTask } from "@/modules/chat/store/taskCenter";
@@ -92,6 +104,7 @@ import {
 const EMPTY_TASKS: SubAgentTask[] = [];
 type ExpandedRailTab = "chat" | "tasks";
 const CONVERSATION_HISTORY_RETRY_DELAYS_MS = [0, 500, 1500];
+const EMPTY_HISTORY_WINDOW = { older: "", newer: "", next: "" };
 
 async function loadConversationHistory(conversationId: string, anchorHistoryId?: string) {
   let lastError: unknown;
@@ -113,6 +126,7 @@ async function loadConversationHistory(conversationId: string, anchorHistoryId?:
 }
 
 interface IChatLayoutProps {
+  launchAgentProfile?: AgentProfile;
   conversationId?: string;
   setIsChatContent: (isChatContent: boolean) => void;
   initchatConfig: ChatConfig;
@@ -133,6 +147,7 @@ const ChatLayout: FC<IChatLayoutProps> = (props) => {
   const { t, i18n } = useTranslation();
   const {
     conversationId: routeConversationId,
+    launchAgentProfile,
     setIsChatContent,
     initchatConfig,
     setChatConfigFn,
@@ -147,9 +162,27 @@ const ChatLayout: FC<IChatLayoutProps> = (props) => {
     initPendingConversationSettings,
   } = props;
   const [sessionId, setSessionId] = useState("");
-  const [academicTask, setAcademicTask] = useState(false);
+  const [conversationProfile, setConversationProfile] = useState<{
+    id: string;
+    profile: AgentProfile | undefined;
+  }>();
+  const activeConversationId = routeConversationId || sessionId;
+  const activeAgentProfile = activeConversationId
+    ? (conversationProfile?.id === activeConversationId ? conversationProfile.profile : undefined)
+    : launchAgentProfile;
+  const isTopicExplainer = activeAgentProfile === TOPIC_EXPLAINER_PROFILE;
+  const hasContextPanel = !isTopicExplainer;
+  const [academicConversation, setAcademicConversation] = useState("");
+  const [previewConversation, setPreviewConversation] = useState<{ id: string; title?: string }>();
   const [waitingForAcademicLaunch, setWaitingForAcademicLaunch] = useState(false);
   const artifactPreview = useArtifactPreviewController(routeConversationId || sessionId);
+  const [deliveryMessages, setDeliveryMessages] = useState<{ id: string; items: ChatMessage[] }>();
+  const handleDeliveryMessages = useCallback((id: string, items: ChatMessage[]) => {
+    setDeliveryMessages({ id, items });
+  }, []);
+  const messageDeliveries = useMemo(() => deliveryMessages && deliveryMessages.id === activeConversationId
+    ? collectMessageDeliveries(deliveryMessages.id, deliveryMessages.items, activeAgentProfile)
+    : undefined, [activeAgentProfile, activeConversationId, deliveryMessages]);
   const fork = useForkConversation(routeConversationId || sessionId);
   const location = useLocation();
   const anchorHistoryId = new URLSearchParams(location.search).get("anchor_history_id") || undefined;
@@ -159,9 +192,9 @@ const ChatLayout: FC<IChatLayoutProps> = (props) => {
   const [savingForkThinkingDepthFor, setSavingForkThinkingDepthFor] = useState<string[]>([]);
   const forkThinkingDepthSavesRef = useRef(new Set<string>());
   const [loadError, setLoadError] = useState(false);
-  const [historyWindow, setHistoryWindow] = useState({ older: "", newer: "" });
+  const [historyWindow, setHistoryWindow] = useState(EMPTY_HISTORY_WINDOW);
   const [windowLoading, setWindowLoading] = useState(false);
-  const windowRequestRef = useRef(0);
+  const windowRequestRef = useRef<AbortController | null>(null);
 
   const [chatConfig, setChatConfig] = useState<ChatConfig>(
     initchatConfig || {},
@@ -179,6 +212,7 @@ const ChatLayout: FC<IChatLayoutProps> = (props) => {
   useEffect(() => {
     const renamed = (event: Event) => {
       const { conversationId, displayName } = (event as CustomEvent<ConversationTitleChangedDetail>).detail;
+      setPreviewConversation(current => current?.id === conversationId ? { id: conversationId, title: displayName } : current);
       setConversationRelation(current => current?.parentConversationId === conversationId
         ? { ...current, parentDisplayName: displayName } : current);
     };
@@ -194,6 +228,46 @@ const ChatLayout: FC<IChatLayoutProps> = (props) => {
   const [workflowPanelExpanded, setWorkflowPanelExpanded] = useState(false);
   const [expandedRailTab, setExpandedRailTab] = useState<ExpandedRailTab>("chat");
   const [railCollapsed, setRailCollapsed] = useState(false);
+  const [transcriptOpen, setTranscriptOpen] = useState(false);
+  const railHidden = workflowPanelExpanded && railCollapsed;
+  const floatingTranscript = railHidden && transcriptOpen;
+  const shortcutsRef = useRef<HTMLDivElement>(null);
+  const transcriptPaneRef = useRef<HTMLDivElement>(null);
+  const alignTranscript = useCallback(() => {
+    const dock = shortcutsRef.current;
+    const launcher = dock?.querySelector<HTMLElement>('[data-tab="chat"]');
+    const pane = transcriptPaneRef.current;
+    const bounds = dock?.offsetParent;
+    if (!launcher || !pane || !bounds) return;
+    const parent = bounds.getBoundingClientRect();
+    const button = launcher.getBoundingClientRect();
+    const x = Math.max(8, button.right - parent.left - pane.offsetWidth);
+    const belowDock = dock.getBoundingClientRect().bottom - parent.top + 8;
+    const above = button.bottom - parent.top - 8;
+    const below = bounds.clientHeight - belowDock - 8;
+    const openAbove = above >= below;
+    pane.style.setProperty("--transcript-space", Math.max(0, openAbove ? above : below) + "px");
+    const y = openAbove ? button.bottom - parent.top - pane.offsetHeight : belowDock;
+    pane.style.setProperty("--transcript-x", x + "px");
+    pane.style.setProperty("--transcript-y", y + "px");
+    const left = button.left - parent.left - x;
+    const top = button.top - parent.top - y;
+    pane.style.setProperty("--launcher-clip", `inset(${top}px ${pane.offsetWidth - left - button.width}px ${pane.offsetHeight - top - button.height}px ${left}px round 26px)`);
+  }, []);
+  const transcriptDrag = useWorkflowShortcutDrag("[data-drag-handle]", shortcutsRef, alignTranscript);
+  useLayoutEffect(() => {
+    const pane = transcriptPaneRef.current;
+    if (!railHidden || !pane?.offsetParent) return;
+    alignTranscript();
+    const observer = new ResizeObserver(alignTranscript);
+    observer.observe(pane);
+    observer.observe(pane.offsetParent);
+    return () => observer.disconnect();
+  }, [railHidden, alignTranscript]);
+  useLayoutEffect(() => {
+    if (!railHidden) setTranscriptOpen(false);
+    if (floatingTranscript) transcriptPaneRef.current?.focus({ preventScroll: true });
+  }, [floatingTranscript, railHidden]);
   const [taskTabVisited, setTaskTabVisited] = useState(false);
   const [isArtifactPanelRequested, setIsArtifactPanelRequested] = useState(false);
   const [developerModeActive, setDeveloperModeActiveState] = useState(
@@ -253,11 +327,13 @@ const ChatLayout: FC<IChatLayoutProps> = (props) => {
         if (cancelled) {
           return;
         }
+        setConversationProfile({ id: sessionId, profile: readConversationAgentProfile(detailRes.data.conversation) });
         setForkSupported(Boolean((detailRes.data.conversation as { fork_capability?: ConversationForkCapability })?.fork_capability?.supported));
         setConversationSettings(
           parseConversationRuntimeSettings(detailRes.data.conversation),
         );
         setIsTaskConversation(Boolean((detailRes.data.conversation as { is_task_conv?: boolean })?.is_task_conv));
+        setPreviewConversation({ id: sessionId, title: detailRes.data.conversation?.display_name });
         revealChatConversation(detailRes.data.conversation);
         setConversationRelation(
           getConversationRelation(detailRes.data.conversation),
@@ -314,6 +390,10 @@ const ChatLayout: FC<IChatLayoutProps> = (props) => {
   const workflowSession = useWorkflowStore((s) =>
     sessionId ? s.sessionByConversation[sessionId] ?? null : null,
   );
+  const academicSummary = useAcademicChatSummary(
+    activeConversationId === academicConversation ? activeConversationId : "",
+    sessionId === activeConversationId && workflowSession?.workflow_id === "paper_expansion" && workflowSession.status === "completed",
+  );
   useLayoutEffect(() => {
     setExpandedRailTab("chat");
     setRailCollapsed(false);
@@ -346,7 +426,10 @@ const ChatLayout: FC<IChatLayoutProps> = (props) => {
       workflowUI.tab_visibility_ready_material,
       { steps: workflowSession?.steps, projection: workflowSession?.projection },
       workflowUI.hide_skipped_steps,
-    ).length;
+    ).filter(tab => {
+      const stepIds = tab.status_step_ids?.length ? tab.status_step_ids : [tab.step_id ?? tab.id];
+      return stepIds.some(id => !workflowUI.task_presentation?.hidden_steps?.includes(id));
+    }).length;
     return count > 0 ? count : undefined;
   }, [workflowSession?.slots, workflowSession?.steps, workflowSession?.status, workflowSession?.projection, workflowUI]);
   const hasWorkflowSession = workflowSession !== null;
@@ -358,40 +441,16 @@ const ChatLayout: FC<IChatLayoutProps> = (props) => {
   );
   const chatEnabled = canChat && !workflowDefinitionChanged && !isRestoringConversation && !savingForkThinkingDepthFor.includes(sessionId);
 
-  // When the user changes KB selection during an active workflow session, persist it on the
-  // conversation so analyze_subject KB prefetch inherits filters.kb_id.
-  const kbSyncInitializedRef = useRef(false);
-  useEffect(() => {
-    kbSyncInitializedRef.current = false;
-  }, [sessionId]);
-  useEffect(() => {
-    if (!sessionId || sessionId.startsWith('temp_')) {
-      return;
-    }
-    if (!kbSyncInitializedRef.current) {
-      kbSyncInitializedRef.current = true;
-      return;
-    }
+  const changeWorkflowKnowledgeSelection = (nextConfig: ChatConfig) => {
+    setChatConfig(nextConfig);
+    if (!sessionId || sessionId.startsWith("temp_")) return;
     const session = useWorkflowStore.getState().sessionByConversation[sessionId];
-    if (!session?.session_id) {
-      return;
+    if (session?.session_id && (session.status === "active" || session.status === "waiting")) {
+      void useWorkflowStore.getState().syncSessionSearchConfig(
+        sessionId, session.session_id, buildWorkflowSearchConfig(nextConfig),
+      );
     }
-    if (session.status !== 'active' && session.status !== 'waiting') {
-      return;
-    }
-    const searchConfig = buildWorkflowSearchConfig(chatConfig);
-    void useWorkflowStore.getState().syncSessionSearchConfig(
-      sessionId,
-      session.session_id,
-      searchConfig,
-    );
-  }, [
-    sessionId,
-    hasWorkflowSession,
-    chatConfig?.knowledgeBaseId,
-    chatConfig?.creators,
-    chatConfig?.tags,
-  ]);
+  };
 
   const tasks = useTaskCenterStore((s) =>
     sessionId ? s.tasksByConversation[sessionId] ?? EMPTY_TASKS : EMPTY_TASKS,
@@ -406,27 +465,19 @@ const ChatLayout: FC<IChatLayoutProps> = (props) => {
   // suitable for the ordinary conversation file list.
   const hasConversationWorkflow = hasWorkflowSession || hasDismissedWorkflow ||
     tasks.some((task) => task.agent_type === "workflow_step");
+  const { runTasks, runSteps } = useTaskRunScope(sessionId, tasks, workflowSession, workflowSession?.steps);
   const taskDisplayCount = useMemo(
-    () => {
-      const count = taskCenterDisplayCount(tasks, workflowSession?.steps, developerModeActive, workflowMilestoneCount);
-      return !developerModeActive && workflowUI?.task_presentation?.grouped ? Math.min(count, 1) : count;
-    },
-    [
-      developerModeActive,
-      tasks,
-      workflowMilestoneCount,
-      workflowSession?.steps,
-      workflowUI?.task_presentation?.grouped,
-    ],
+    () => taskCenterDisplayCount(developerModeActive ? tasks : runTasks, runSteps, developerModeActive, workflowMilestoneCount, workflowUI?.task_presentation?.hidden_steps),
+    [developerModeActive, tasks, runTasks, runSteps, workflowMilestoneCount, workflowUI?.task_presentation?.hidden_steps],
   );
   const hasActiveSideChat = Boolean(sessionId && sideChats[sessionId]);
   const overviewIsTask = isTaskConversation || hasConversationWorkflow;
   const showingSideChat = !workflowPanelExpanded &&
     !isTaskPanelCollapsed && panelView === "sidechat" && hasActiveSideChat;
-  const chatPaneHidden = workflowPanelExpanded && (railCollapsed || expandedRailTab !== "chat");
-  const taskPaneHidden = workflowPanelExpanded && (railCollapsed || expandedRailTab !== "tasks");
-  const showingTasks = workflowPanelExpanded ? taskTabVisited :
-    !isTaskPanelCollapsed && panelView === "overview" && overviewIsTask;
+  const workbenchHidden = railHidden && !floatingTranscript;
+  const tasksSelected = workflowPanelExpanded && expandedRailTab === "tasks";
+  const chatPaneHidden = workbenchHidden || tasksSelected;
+  const showingTasks = !workflowPanelExpanded && !isTaskPanelCollapsed && panelView === "overview" && overviewIsTask;
   const showingArtifacts = !workflowPanelExpanded && !isTaskPanelCollapsed &&
     panelView === "overview" && !overviewIsTask && workflowMetadataReady && taskSnapshotReady;
   const showOrdinaryRightBox = !workflowPanelExpanded && !isTaskPanelCollapsed;
@@ -461,7 +512,7 @@ const ChatLayout: FC<IChatLayoutProps> = (props) => {
   useEffect(() => {
     const handleOpenArtifactPanel = (event: Event) => {
       const detail = (event as CustomEvent<ChatOpenArtifactPanelDetail>).detail;
-      if (!detail?.conversationId || detail.conversationId !== sessionId) return;
+      if (!hasContextPanel || !detail?.conversationId || detail.conversationId !== sessionId) return;
       if (hasConversationWorkflow || workflowPanelExpanded) {
         message.info(t("chat.artifactPanelWorkflowHint"));
         return;
@@ -472,7 +523,7 @@ const ChatLayout: FC<IChatLayoutProps> = (props) => {
     };
     window.addEventListener(CHAT_OPEN_ARTIFACT_PANEL_EVENT, handleOpenArtifactPanel);
     return () => window.removeEventListener(CHAT_OPEN_ARTIFACT_PANEL_EVENT, handleOpenArtifactPanel);
-  }, [hasConversationWorkflow, sessionId, t, workflowPanelExpanded]);
+  }, [hasContextPanel, hasConversationWorkflow, sessionId, t, workflowPanelExpanded]);
 
   const refreshConversationExecution = useTaskCenterStore(
     (s) => s.refreshConversationExecution,
@@ -531,12 +582,12 @@ const ChatLayout: FC<IChatLayoutProps> = (props) => {
     callbacks: Record<string, (e: CustomEvent) => void>,
     extras?: Record<string, unknown>,
   ) {
-    const requestConversationId =
-      sessionId || pendingClientConversationIdRef.current || uuidv4();
-    const pendingGroupId = !sessionId
+    const requestConversationId = activeConversationId || pendingClientConversationIdRef.current || uuidv4();
+    const creationProfile = activeConversationId ? undefined : launchAgentProfile;
+    const pendingGroupId = !activeConversationId && !creationProfile
       ? sessionStorage.getItem(CHAT_PENDING_CONVERSATION_GROUP_KEY)?.trim() || ""
       : "";
-    if (!sessionId) {
+    if (!activeConversationId) {
       pendingClientConversationIdRef.current = requestConversationId;
       const prepareClientConversationId =
         extras?.__prepareClientConversationId;
@@ -544,7 +595,7 @@ const ChatLayout: FC<IChatLayoutProps> = (props) => {
         prepareClientConversationId(requestConversationId);
       }
     }
-    const initialModelSelection = !sessionId
+    const initialModelSelection = !activeConversationId
       ? pendingInitialModelSelectionRef.current ??
         toChatModelSelectionRequest(
           useModelSelectionStore.getState().selections[
@@ -553,12 +604,16 @@ const ChatLayout: FC<IChatLayoutProps> = (props) => {
         )
       : undefined;
     pendingInitialModelSelectionRef.current = null;
-    // Flush any pending slot drafts before sending so the AI sees the latest content.
-    // Draft keys use the workflow session_id (not the conversation_id), so pass the
-    // workflow session_id when one is active; fall back to conversationId otherwise.
+    // Save pending slot edits before Chat resolves the workflow checkpoint.
     const activeWorkflowSession = useWorkflowStore.getState().sessionByConversation[sessionId];
     const draftSessionId = activeWorkflowSession?.session_id ?? sessionId;
     await draftStore.flushAllDrafts(draftSessionId);
+    if (activeWorkflowSession && !extras?.workflow_control
+      && !await flushWorkflowEdits(draftSessionId)) {
+      const error = t("chat.writerMarkdown.saveFailed");
+      message.error(error);
+      throw new Error(error);
+    }
 
     const hasUploadedFiles = input?.some(
       (q: Query) => q.input_type === "image" || q.input_type === "file",
@@ -623,6 +678,7 @@ const ChatLayout: FC<IChatLayoutProps> = (props) => {
       {
         action,
         conversation_id: requestConversationId,
+        ...(creationProfile ? { agent_profile: creationProfile } : {}),
         conversation: {
           search_config: {
             dataset_list: datasetList,
@@ -691,7 +747,7 @@ const ChatLayout: FC<IChatLayoutProps> = (props) => {
         // Only send the three known fields to avoid polluting the payload with API response leftovers.
         ...(() => {
           const pending = pendingConversationSettingsRef.current;
-          if (!sessionId && pending) {
+          if (!activeConversationId && !creationProfile && pending) {
             const clean: Record<string, unknown> = {};
             if (pending.enable_workflow != null) clean.enable_workflow = pending.enable_workflow;
             if (pending.enable_subagent != null) clean.enable_subagent = pending.enable_subagent;
@@ -782,9 +838,12 @@ const ChatLayout: FC<IChatLayoutProps> = (props) => {
       if (pendingId && id !== pendingId) {
         return;
       }
+      if (pendingId && !sessionIdRef.current && launchAgentProfile) {
+        setConversationProfile({ id, profile: launchAgentProfile });
+      }
       setConversationId(id);
     },
-    [setConversationId],
+    [launchAgentProfile, setConversationId],
   );
 
   const loadConversation = useCallback(async (conversationId: string) => {
@@ -792,10 +851,12 @@ const ChatLayout: FC<IChatLayoutProps> = (props) => {
     setIsRestoringConversation(true);
     setLoadError(false);
     setWindowLoading(false);
+    setHistoryWindow(EMPTY_HISTORY_WINDOW);
     setForkSupported(false);
     setConversationRelation(null);
     const owner = AgentAppsAuth.getUserInfo()?.userId;
-    windowRequestRef.current += 1;
+    windowRequestRef.current?.abort();
+    windowRequestRef.current = null;
     try {
       const [detailRes, historyRes, isGenerating] = await Promise.all([
         ChatServiceApi().conversationServiceGetConversationDetail({ conversation: conversationId }),
@@ -805,6 +866,7 @@ const ChatLayout: FC<IChatLayoutProps> = (props) => {
       ]);
       if (requestId !== loadConversationRequestRef.current || owner !== AgentAppsAuth.getUserInfo()?.userId) return;
       const conversation = detailRes.data.conversation;
+      setConversationProfile({ id: conversationId, profile: readConversationAgentProfile(conversation) });
       const isAcademicTask = Boolean((conversation as { academic_task?: boolean })?.academic_task);
       const relation = getConversationRelation(conversation);
       const depth = resolveConversationThinkingDepth(conversation);
@@ -812,7 +874,11 @@ const ChatLayout: FC<IChatLayoutProps> = (props) => {
       if (relation?.relationType !== "fork") useChatThinkStore.getState().setThinkingDepth(depth);
       forkMetadataId.current = conversationId;
       setForkSupported(Boolean((conversation as { fork_capability?: ConversationForkCapability })?.fork_capability?.supported));
-      setHistoryWindow({ older: historyRes.data.older_page_token || "", newer: historyRes.data.newer_page_token || "" });
+      setHistoryWindow({
+        older: historyRes.data.older_page_token || "",
+        newer: historyRes.data.newer_page_token || "",
+        next: historyRes.data.next_page_token || "",
+      });
       const tempData = {
         knowledgeBaseId: conversation?.search_config?.dataset_list
           ?.map((dataset: any) => dataset.id)
@@ -826,8 +892,9 @@ const ChatLayout: FC<IChatLayoutProps> = (props) => {
       setKnowledgeRefreshKey((key) => key + 1);
       setConversationSettings(parseConversationRuntimeSettings(conversation));
       setIsTaskConversation(Boolean((conversation as { is_task_conv?: boolean })?.is_task_conv));
-      setAcademicTask(isAcademicTask);
+      setAcademicConversation(isAcademicTask ? conversationId : "");
       setWaitingForAcademicLaunch(isAcademicTask && !historyRes.data.history?.length);
+      setPreviewConversation({ id: conversationId, title: conversation?.display_name });
       revealChatConversation(conversation);
       setConversationRelation(getConversationRelation(conversation));
       setConversationId(conversationId);
@@ -877,11 +944,12 @@ const ChatLayout: FC<IChatLayoutProps> = (props) => {
       chatRef.current?.disconnectConversationStream?.(sessionIdRef.current);
       sessionIdRef.current = "";
       setSessionId("");
+      setConversationProfile(undefined);
       setIsRestoringConversation(false);
       setConversationSettings(undefined);
       setConversationRelation(null);
       setForkThinkingDepth(undefined);
-      setHistoryWindow({ older: "", newer: "" });
+      setHistoryWindow(EMPTY_HISTORY_WINDOW);
       setChatConfig({});
       setChatConfigFn({});
       chatRef.current?.createNewChat();
@@ -899,7 +967,8 @@ const ChatLayout: FC<IChatLayoutProps> = (props) => {
     void loadConversation(conversationId);
     return () => {
       loadConversationRequestRef.current += 1;
-      windowRequestRef.current += 1;
+      windowRequestRef.current?.abort();
+      windowRequestRef.current = null;
     };
   }, [loadConversation, routeConversationId, setChatConfigFn, setConversationId, setIsChatContent]);
 
@@ -917,17 +986,32 @@ const ChatLayout: FC<IChatLayoutProps> = (props) => {
   }, [anchorHistoryId, isRestoringConversation]);
 
   async function loadWindowPage(direction: "older" | "newer") {
-    if (windowLoading || !historyWindow[direction]) return;
-    const request = ++windowRequestRef.current; const id = sessionId;
+    const usesOffset = !anchorHistoryId;
+    const token = usesOffset ? historyWindow.next : historyWindow[direction];
+    if (windowRequestRef.current || !token || !sessionId || sessionId !== activeConversationId) return;
+    const request = new AbortController();
+    windowRequestRef.current = request;
+    const id = sessionId;
     const owner = AgentAppsAuth.getUserInfo()?.userId;
     setWindowLoading(true);
     try {
-      const response = await ChatServiceApi().conversationServiceGetConversationHistory({ name: id, anchorPageToken: historyWindow[direction] });
-      if (request !== windowRequestRef.current || owner !== AgentAppsAuth.getUserInfo()?.userId) return;
-      setHistoryWindow((current) => ({ ...current, [direction]: response.data[`${direction}_page_token`] || "" }));
+      const response = await ChatServiceApi().conversationServiceGetConversationHistory(
+        usesOffset ? { name: id, pageToken: token } : { name: id, anchorPageToken: token },
+        { signal: request.signal },
+      );
+      if (request.signal.aborted || owner !== AgentAppsAuth.getUserInfo()?.userId) return;
+      const next = usesOffset ? response.data.next_page_token
+        : direction === "older" ? response.data.older_page_token : response.data.newer_page_token;
+      setHistoryWindow((current) => ({ ...current, [usesOffset ? "next" : direction]: next && next !== token ? next : "" }));
       chatRef.current?.mergeHistoryPage(id, response.data.history || []);
-    } catch { if (request === windowRequestRef.current && owner === AgentAppsAuth.getUserInfo()?.userId) message.error(t("chat.fork.historyLoadFailed")); }
-    finally { if (request === windowRequestRef.current) setWindowLoading(false); }
+    } catch {
+      if (!request.signal.aborted && owner === AgentAppsAuth.getUserInfo()?.userId) message.error(t("chat.fork.historyLoadFailed"));
+    } finally {
+      if (windowRequestRef.current === request) {
+        windowRequestRef.current = null;
+        setWindowLoading(false);
+      }
+    }
   }
 
   function parseErrorData(data: string) {
@@ -1002,23 +1086,57 @@ const ChatLayout: FC<IChatLayoutProps> = (props) => {
     (chatRef.current as any)?.uploadFiles?.(files);
   };
 
+  const openWorkflowRail = (tab: ExpandedRailTab) => {
+    if (tab === "tasks") openTaskPanel();
+    else setExpandedRailTab("chat");
+    setRailCollapsed(false);
+    requestAnimationFrame(() => railTabsRef.current?.querySelector<HTMLElement>('[aria-selected="true"]')?.focus({ preventScroll: true }));
+  };
+
+  const olderHistoryToken = anchorHistoryId ? historyWindow.older : historyWindow.next;
+  const newerHistoryToken = anchorHistoryId ? historyWindow.newer : "";
   const sidebarPreview = artifactPreview.target?.workflow ? null : artifactPreview.target;
+  const sidebarPreviewProfile = sidebarPreview && messageDeliveries?.some(
+    ({ target }) => target.key === sidebarPreview.key && target.mimeType === "text/html" &&
+      target.content === sidebarPreview.content,
+  ) ? activeAgentProfile : undefined;
   const isTaskPanelRestoreVisible =
-    Boolean(sessionId) && !workflowPanelExpanded && isTaskPanelCollapsed && !sidebarPreview;
+    hasContextPanel && Boolean(sessionId) && !workflowPanelExpanded && isTaskPanelCollapsed && !sidebarPreview;
   const isRetainedSidechat =
     conversationRelation?.relationType === CONVERSATION_RELATION_SIDECHAT;
   const canOpenSideChat =
     canChat &&
+    !isTopicExplainer &&
     Boolean(sessionId) &&
     !isRestoringConversation &&
     canStartSidechat(conversationRelation);
 
+  const taskCenter = <TaskCenter sessionId={sessionId} showHeader={false} hideFinalArtifacts
+    developerMode={developerModeActive} workflowSteps={workflowSession?.steps} plannedCount={workflowMilestoneCount} />;
+  const railTabs = (
+    <div ref={railTabsRef} className={floatingTranscript ? "workflow-transcript-tabs" : "expanded-rail-tabs"} role="tablist" aria-label={t("chat.workflowRailConversation")}>
+      <button type="button" data-drag-handle role="tab" aria-selected={expandedRailTab === "chat"} aria-controls="workflow-chat-content"
+        className={expandedRailTab === "chat" ? "active" : ""} onClick={() => setExpandedRailTab("chat")}>
+        {railDisplay?.status === "running" ? <LoadingOutlined aria-label={railStatus} /> : <MessageOutlined aria-hidden />}
+        <span>{t("chat.workflowRailConversation")}</span>
+        {railDisplay?.status === "waiting_input" && <span className="expanded-rail-tabs__count">{t("chat.workflowReplyNeeded")}</span>}
+      </button>
+      <button type="button" data-drag-handle role="tab" aria-selected={expandedRailTab === "tasks"} aria-controls="workflow-task-content"
+        className={expandedRailTab === "tasks" ? "active" : ""} onClick={openTaskPanel}>
+        <UnorderedListOutlined aria-hidden />
+        <span>{t("taskCenter.panelTitle")}</span>
+        {taskDisplayCount > 0 && <span className="expanded-rail-tabs__count">{taskDisplayCount}</span>}
+      </button>
+    </div>
+  );
+
   return (
+    <AcademicSummaryContext.Provider value={academicSummary}>
     <ArtifactPreviewContext.Provider value={artifactPreview}>
     <div
       className={`detail-container${workflowPanelExpanded ? " detail-container--workflow-expanded" : ""}${workflowPanelExpanded && railCollapsed ? " detail-container--rail-collapsed" : ""}`}
       onDragEnter={handleDragEnter}
-      style={{ "--context-panel-width": panelWidth ? `${panelWidth}px` : undefined } as CSSProperties}
+      style={{ "--context-panel-width": hasContextPanel && panelWidth ? `${panelWidth}px` : undefined } as CSSProperties}
       onDragLeave={handleDragLeave}
       onDragOver={handleDragOver}
       onDrop={handleDrop}
@@ -1035,105 +1153,124 @@ const ChatLayout: FC<IChatLayoutProps> = (props) => {
       )}
       {workflowPanelExpanded && !railCollapsed && (
         <button type="button" className="workflow-rail-toggle" aria-expanded
-          aria-controls="workflow-conversation-pane conversation-context-panel" aria-label={t("chat.workflowRailHide")}
+          aria-controls="workflow-chat-content workflow-task-content" aria-label={t("chat.workflowRailHide")}
           title={t("chat.workflowRailHide")} onClick={() => setRailCollapsed(true)}>
           <RightOutlined />
         </button>
       )}
-      {workflowPanelExpanded && (
-        <>
-          <WorkflowShortcuts visible={railCollapsed} selected={expandedRailTab} display={railDisplay} count={taskDisplayCount}
-            chatPane="workflow-conversation-pane" taskPane="conversation-context-panel"
-            onOpen={tab => {
-              if (tab === "tasks") openTaskPanel();
-              else setExpandedRailTab("chat");
-              setRailCollapsed(false);
-              requestAnimationFrame(() => railTabsRef.current?.querySelector<HTMLElement>('[aria-selected="true"]')?.focus({ preventScroll: true }));
-            }} />
-          {!railCollapsed && <div ref={railTabsRef} className="expanded-rail-tabs" role="tablist" aria-label={t("chat.workflowRailConversation")}>
-            <button type="button" role="tab" aria-selected={expandedRailTab === "chat"} aria-controls="workflow-conversation-pane"
-              className={expandedRailTab === "chat" ? "active" : ""} onClick={() => setExpandedRailTab("chat")}>
-              {railDisplay?.status === "running" ? <LoadingOutlined aria-label={railStatus} /> : <MessageOutlined aria-hidden />}
-              <span>{t("chat.workflowRailConversation")}</span>
-            </button>
-            <button type="button" role="tab" aria-selected={expandedRailTab === "tasks"} aria-controls="conversation-context-panel"
-              className={expandedRailTab === "tasks" ? "active" : ""} onClick={openTaskPanel}>
-              <UnorderedListOutlined aria-hidden />
-              <span>{t("taskCenter.panelTitle")}</span>
-              {taskDisplayCount > 0 && <span className="expanded-rail-tabs__count">{taskDisplayCount}</span>}
-            </button>
-          </div>}
-        </>
-      )}
-      <div id="workflow-conversation-pane" className={`chat-conversation-pane${chatPaneHidden ? " chat-conversation-pane--hidden" : ""}${isTaskPanelRestoreVisible ? " chat-conversation-pane--task-restore-visible" : ""}`}>
+      {workflowPanelExpanded && !railCollapsed && railTabs}
+      <WorkflowShortcuts visible={railHidden} chatExpanded={floatingTranscript} dockRef={shortcutsRef} selected={expandedRailTab} display={railDisplay} count={taskDisplayCount}
+        previewTitle={(previewConversation?.id === sessionId && previewConversation.title) || workflowUI?.name}
+        getPreviewText={() => chatRef.current?.getLatestMessageText?.()}
+        chatPane="workflow-conversation-pane" taskPane="workflow-task-content" chatLabel={t("chat.expandWorkflowTranscript")}
+        dragControls={transcriptDrag} onOpen={tab => {
+          if (tab === "chat") {
+            setExpandedRailTab("chat");
+            setTranscriptOpen(true);
+          } else openWorkflowRail("tasks");
+        }} />
+      <div ref={transcriptPaneRef} {...(floatingTranscript ? transcriptDrag : {})} aria-hidden={workbenchHidden || undefined}
+        role={floatingTranscript ? "dialog" : undefined} aria-label={floatingTranscript ? t("chat.workflowTranscript") : undefined}
+        tabIndex={floatingTranscript ? -1 : undefined}
+        onKeyDown={event => {
+          if (floatingTranscript && event.key === "Escape" && !event.defaultPrevented && !event.nativeEvent.isComposing) {
+            event.stopPropagation();
+            setTranscriptOpen(false);
+          }
+        }} id="workflow-conversation-pane" className={`chat-conversation-pane${railHidden ? " chat-conversation-pane--floating" : ""}${floatingTranscript ? " chat-conversation-pane--transcript-open" : ""}${workbenchHidden ? " chat-conversation-pane--hidden" : ""}${isTaskPanelRestoreVisible ? " chat-conversation-pane--task-restore-visible" : ""}`}>
+        {railHidden && <div className="workflow-transcript-toolbar" data-drag-handle role="group" aria-label={t("chat.workflowRailConversation")}>
+          <button type="button" data-drag-handle aria-label={t("chat.workflowRailShow")} title={t("chat.workflowRailShow")} onClick={() => openWorkflowRail("chat")}>
+            <span>{(previewConversation?.id === sessionId && previewConversation.title) || t("chat.workflowTranscript")}</span>{railDisplay && <small>{railStatus}</small>}
+          </button>
+          {floatingTranscript && railTabs}
+          <button type="button" data-drag-handle aria-expanded aria-label={t("chat.minimizeWorkflowTranscript")} title={t("chat.minimizeWorkflowTranscript")}
+            onClick={() => setTranscriptOpen(false)}><MinusOutlined /></button>
+        </div>}
+        {workflowPanelExpanded && <div id="workflow-task-content" hidden={!tasksSelected} className="workflow-task-content">
+          {taskTabVisited && taskCenter}
+        </div>}
+        <div id="workflow-chat-content" hidden={tasksSelected} className="workflow-chat-content">
+        {isTopicExplainer && (
+          <header className="topic-explainer-conversation-header">
+            {t("chat.topicExplainer.title")}
+          </header>
+        )}
         <ForkStatus fork={fork} source={sessionId} />
         <ConversationRelationBanner relation={conversationRelation} />
-        {academicTask && <AcademicChatBanner conversation={routeConversationId || sessionId} />}
+        <AcademicChatBanner />
         {loadError && <Alert type="error" message={t("chat.fork.historyLoadFailed")} action={<Button onClick={() => loadConversation(routeConversationId || sessionId)}>{t("chat.fork.retryRead")}</Button>} />}
-        {anchorHistoryId && (historyWindow.older || historyWindow.newer) && <Space style={{ marginBottom: 12 }}>
-          {historyWindow.older && <Button loading={windowLoading} onClick={() => loadWindowPage("older")}>{t("chat.fork.older")}</Button>}
-          {historyWindow.newer && <Button loading={windowLoading} onClick={() => loadWindowPage("newer")}>{t("chat.fork.newer")}</Button>}
+        {!isRestoringConversation && (olderHistoryToken || newerHistoryToken) && <Space style={{ marginBottom: 12 }}>
+          {olderHistoryToken && <Button loading={windowLoading} onClick={() => loadWindowPage("older")}>{t("chat.fork.older")}</Button>}
+          {newerHistoryToken && <Button loading={windowLoading} onClick={() => loadWindowPage("newer")}>{t("chat.fork.newer")}</Button>}
         </Space>}
-        <ChatContainerComponent
-          ref={chatRef}
-          canChat={chatEnabled && !(anchorHistoryId && historyWindow.newer)}
-          onFork={forkSupported ? fork.begin : undefined}
-          forkPending={fork.pending}
-          thinkingDepth={forkThinkingDepth}
-          onThinkingDepthChange={forkThinkingDepth ? saveForkThinkingDepth : undefined}
-          initialCard={isRestoringConversation ? null : <InitialCard />}
-          sessionId={sessionId}
-          onOpenSSE={onOpenSSE}
-          onOpenResumeSSE={onOpenResumeSSE}
-          onConversationIdChange={handleConversationIdChange}
-          parseErrorData={parseErrorData}
-          showHistoryButton={false}
-          runInBackground={isTaskConversation}
-          showConversationConfig={!isRetainedSidechat}
-          showSkillDeposit={!isRetainedSidechat}
-          allowKnowledgeBaseSelection={!isRetainedSidechat}
-          onOpenSideChat={canOpenSideChat ? handleOpenSideChat : undefined}
-          onIntentChange={setConversationIntent}
-          setIsChatContent={setIsChatContent}
-          chatConfig={chatConfig}
-          setChatConfig={setChatConfig}
-          setChatConfigFn={setChatConfigFn}
-          onConversationSettingsChange={(settings) => {
-            if (!sessionId) {
-              pendingConversationSettingsRef.current = settings;
-            } else {
-              setConversationSettings(settings);
+        <TopicExplainerPreviewContext.Provider value={activeAgentProfile}>
+          <ChatContainerComponent
+            ref={chatRef}
+            messageFooter={academicSummary && <AcademicChatBanner placement="footer" />}
+            canChat={chatEnabled && !(anchorHistoryId && historyWindow.newer)}
+            onFork={forkSupported ? fork.begin : undefined}
+            forkPending={fork.pending}
+            thinkingDepth={forkThinkingDepth}
+            onThinkingDepthChange={forkThinkingDepth ? saveForkThinkingDepth : undefined}
+            initialCard={isRestoringConversation ? null : <InitialCard />}
+            sessionId={sessionId}
+            launchAgentProfile={activeConversationId ? undefined : launchAgentProfile}
+            onOpenSSE={onOpenSSE}
+            onOpenResumeSSE={onOpenResumeSSE}
+            onConversationIdChange={handleConversationIdChange}
+            parseErrorData={parseErrorData}
+            showHistoryButton={false}
+            runInBackground={isTaskConversation}
+            allowMentions={!isTopicExplainer}
+            allowLocalWorkspace={!isTopicExplainer}
+            showConversationConfig={!isRetainedSidechat && !isTopicExplainer}
+            showSkillDeposit={!isRetainedSidechat && !isTopicExplainer}
+            allowKnowledgeBaseSelection={!isRetainedSidechat}
+            onOpenSideChat={canOpenSideChat ? handleOpenSideChat : undefined}
+            onIntentChange={setConversationIntent}
+            onMessageListChange={handleDeliveryMessages}
+            setIsChatContent={setIsChatContent}
+            chatConfig={chatConfig}
+            setChatConfig={changeWorkflowKnowledgeSelection}
+            setChatConfigFn={setChatConfigFn}
+            onConversationSettingsChange={(settings) => {
+              if (!sessionId) {
+                pendingConversationSettingsRef.current = settings;
+              } else {
+                setConversationSettings(settings);
+              }
+            }}
+            initialConversationSettings={conversationSettings}
+            paneHidden={chatPaneHidden}
+            hasWorkflowSession={hasWorkflowSession}
+            lockedWorkflowMode={workflowSession?.workflow_mode}
+            knowledgeRefreshKey={knowledgeRefreshKey}
+            embeddingReady={embeddingReady}
+            vlmReady={vlmReady}
+            multimodalEmbeddingReady={multimodalEmbeddingReady}
+            rerankReady={rerankReady}
+            disabledReason={
+              workflowDefinitionChanged
+                ? t("chat.workflowDefinitionChanged")
+                : autoRunning
+                  ? t("chat.autoAdvanceRunning")
+                  : chatDisabledReason
             }
-          }}
-          initialConversationSettings={conversationSettings}
-          paneHidden={chatPaneHidden}
-          hasWorkflowSession={hasWorkflowSession}
-          lockedWorkflowMode={workflowSession?.workflow_mode}
-          knowledgeRefreshKey={knowledgeRefreshKey}
-          embeddingReady={embeddingReady}
-          vlmReady={vlmReady}
-          multimodalEmbeddingReady={multimodalEmbeddingReady}
-          rerankReady={rerankReady}
-          disabledReason={
-            workflowDefinitionChanged
-              ? t("chat.workflowDefinitionChanged")
-              : autoRunning
-                ? t("chat.autoAdvanceRunning")
-                : chatDisabledReason
-          }
-          disabledDescription={
-            autoRunning || workflowDefinitionChanged
-              ? undefined
-              : chatDisabledDescription
-          }
-          disabledAction={
-            autoRunning || workflowDefinitionChanged
-              ? undefined
-              : chatDisabledAction
-          }
-        />
+            disabledDescription={
+              autoRunning || workflowDefinitionChanged
+                ? undefined
+                : chatDisabledDescription
+            }
+            disabledAction={
+              autoRunning || workflowDefinitionChanged
+                ? undefined
+                : chatDisabledAction
+            }
+          />
+        </TopicExplainerPreviewContext.Provider>
+        </div>
       </div>
-      {sessionId && !workflowPanelExpanded && !sidebarPreview && (
+      {hasContextPanel && sessionId && !workflowPanelExpanded && !sidebarPreview && (
         <button
           type="button"
           className={`task-panel-restore-btn${showOrdinaryRightBox ? " is-expanded" : ""}`}
@@ -1148,12 +1285,12 @@ const ChatLayout: FC<IChatLayoutProps> = (props) => {
           </span>
         </button>
       )}
-      {(sessionId || workflowPanelExpanded) && (
+      {hasContextPanel && (sessionId || workflowPanelExpanded) && (
         <div
-          hidden={Boolean(sidebarPreview) && !workflowPanelExpanded}
+          hidden={workflowPanelExpanded || Boolean(sidebarPreview)}
           id="conversation-context-panel"
-          className={`right-box${!showOrdinaryRightBox && !workflowPanelExpanded ? " right-box--collapsed" : ""}${!developerModeActive && !workflowPanelExpanded ? " right-box--ordinary" : ""}${workflowPanelExpanded ? " right-box--expanded-tab" : ""}${taskPaneHidden ? " right-box--tab-hidden" : ""}`}
-          aria-hidden={taskPaneHidden || (!showOrdinaryRightBox && !workflowPanelExpanded)}
+          className={`right-box${!showOrdinaryRightBox && !workflowPanelExpanded ? " right-box--collapsed" : ""}${!developerModeActive && !workflowPanelExpanded ? " right-box--ordinary" : ""}`}
+          aria-hidden={workflowPanelExpanded || !showOrdinaryRightBox}
         >
           <div className="right-box-resize-handle" onMouseDown={onPanelResizeStart} />
           {!workflowPanelExpanded && (
@@ -1193,11 +1330,10 @@ const ChatLayout: FC<IChatLayoutProps> = (props) => {
               {showingTasks && (
                 <details className="context-workbench-tasks" open>
                   <summary>{t("taskCenter.panelTitle")}<span>{taskDisplayCount}</span></summary>
-                  <TaskCenter sessionId={sessionId} showHeader={false} hideFinalArtifacts
-                    developerMode={developerModeActive} workflowSteps={workflowSession?.steps} plannedCount={workflowMilestoneCount} />
+                  {taskCenter}
                 </details>
               )}
-              {showingArtifacts && <ArtifactPanel sessionId={sessionId} overview />}
+              {showingArtifacts && <ArtifactPanel sessionId={sessionId} overview messageDeliveries={messageDeliveries} />}
             </div>
           )}
           {hasActiveSideChat && sessionId && (
@@ -1231,10 +1367,13 @@ const ChatLayout: FC<IChatLayoutProps> = (props) => {
           )}
         </div>
       )}
-      {sidebarPreview && <ArtifactPreview target={sidebarPreview} onClose={artifactPreview.close}
-        onVersions={artifactPreview.onVersions} />}
+      {sidebarPreview && <TopicExplainerPreviewContext.Provider value={sidebarPreviewProfile}>
+        <ArtifactPreview target={sidebarPreview} onClose={artifactPreview.close}
+          onVersions={artifactPreview.onVersions} />
+      </TopicExplainerPreviewContext.Provider>}
     </div>
     </ArtifactPreviewContext.Provider>
+    </AcademicSummaryContext.Provider>
   );
 };
 

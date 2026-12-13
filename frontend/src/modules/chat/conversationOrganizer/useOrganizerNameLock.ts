@@ -2,14 +2,14 @@ import { useEffect, useState } from "react";
 import { CONVERSATION_GROUPS_CHANGED_EVENT, getLatestOrganizerState } from "./api";
 
 // Only open editors/pickers subscribe; backend transactions remain authoritative.
-export default function useOrganizerNameLock(enabled = true) {
+export default function useOrganizerNameLock(enabled: boolean, isTaskConv: boolean) {
   const [locked, setLocked] = useState(false);
   useEffect(() => {
     if (!enabled) return;
     let disposed = false;
     const refresh = async () => {
       try {
-        const state = await getLatestOrganizerState();
+        const state = await getLatestOrganizerState(isTaskConv);
         if (!disposed) setLocked(Boolean(state.run && ["pending", "running", "applying"].includes(state.run.status)));
       } catch { /* Preserve the last state on disconnect. */ }
     };
@@ -23,6 +23,6 @@ export default function useOrganizerNameLock(enabled = true) {
       window.removeEventListener("focus", refresh);
       window.removeEventListener(CONVERSATION_GROUPS_CHANGED_EVENT, refresh);
     };
-  }, [enabled]);
+  }, [enabled, isTaskConv]);
   return enabled && locked;
 }

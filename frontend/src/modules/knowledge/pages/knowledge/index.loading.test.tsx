@@ -8,7 +8,7 @@ import {useDatasetPermissionStore} from '@/modules/knowledge/store/dataset_permi
 import Detail from './index';
 vi.mock('react-pdf', () => ({pdfjs: {GlobalWorkerOptions: {}}, Document: () => null, Page: () => null}));
 const surfaces=vi.hoisted(()=>({viewer:{} as Record<string,unknown>,viewerRenders:0,chat:{} as Record<string,unknown>,vocabularyEnabled:false,vocabulary:{} as Record<string,unknown>,vocabularyModal:{} as Record<string,unknown>,learningModal:{} as Record<string,unknown>}));
-vi.mock('@/modules/knowledge/components/FileViewer', async () => ({default: (await import('react')).forwardRef((_props:Record<string,unknown>, _ref) => { const props = _props; surfaces.viewer=props;surfaces.viewerRenders++;return <div>{typeof props.pdfHeaderEnd === "function" ? (props.pdfHeaderEnd as (tools:null)=>React.ReactNode)(null) : props.pdfHeaderEnd as React.ReactNode}<div data-testid="file-viewer" data-file={String(props.file || "")} data-filename={String(props.fileName || "")}/></div>;})}));
+vi.mock('@/modules/knowledge/components/FileViewer', async () => ({default: (await import('react')).forwardRef((_props:Record<string,unknown>, _ref) => { const props = _props; surfaces.viewer=props;surfaces.viewerRenders++;return <div>{props.pdfHeaderEnd as React.ReactNode}<div data-testid="file-viewer" data-file={String(props.file || "")} data-filename={String(props.fileName || "")}/></div>;})}));
 vi.mock('@/modules/knowledge/components/PdfTemporaryChat', async () => ({default: (await import('react')).forwardRef((props:Record<string,unknown>, _ref) => {surfaces.chat=props;return null;})}));
 vi.mock('@/runtime/mode', async()=>({...await vi.importActual<any>('@/runtime/mode'),isVocabularyEnabled:()=>surfaces.vocabularyEnabled}));
 vi.mock('@/modules/vocabulary/DocumentVocabularyPanel',()=>({default:(props:Record<string,unknown>)=>{surfaces.vocabulary=props;return <div data-testid="document-vocabulary">Document vocabulary</div>;}}));
@@ -260,7 +260,8 @@ it.each([false,true])('gates the notes and vocabulary reader tool by the existin
     act(()=>{(surfaces.viewer.onPdfNoteHighlightClick as (id:string)=>void)('note-id');});
     expect(screen.getByRole('tab',{name:/^Notes$|^笔记$/})).toHaveAttribute('aria-selected','true');
   }else expect(screen.queryByTestId('document-vocabulary')).not.toBeInTheDocument();
-  expect(container.querySelectorAll('.paper-workspace-dock button')).toHaveLength(3);
+  expect(screen.getByRole('button', {name: '研读结果'})).toBeVisible();
+  expect(container.querySelectorAll('.paper-workspace-dock button')).toHaveLength(4);
   expect(screen.queryByRole('button',{name:/Document details|文档详情/})).toBeNull();
 });
 
@@ -535,4 +536,21 @@ it('provides document identity for unsupported notebook parsed previews without 
   renderDocument();
   await waitFor(()=>expect(surfaces.viewer.fileName).toBe('Notebook.ipynb'));
   expect(surfaces.viewer.parsedFallbackTarget).toEqual({dataset:'library',document:'paper'});
+});
+
+it('opens and closes document actions without rerendering the PDF workspace', async () => {
+  useDatasetPermissionStore.getState().setCurrentDataset({dataset_id:'library',scene:'academic_papers'} as Dataset);
+  axiosInstance.defaults.adapter = config => config.url?.endsWith('/documents/paper')
+    ? Promise.resolve({config,status:200,statusText:'OK',headers:{},data:{display_name:'paper.pdf'}})
+    : new Promise(() => {});
+  renderDocument();
+  const trigger = await screen.findByRole('button',{name:/^Document actions$|^文档操作$/});
+  await act(async () => {});
+  const renders = surfaces.viewerRenders;
+  fireEvent.click(trigger);
+  expect(await screen.findByText('paper.pdf', {selector: '.paper-document-actions strong'})).toBeInTheDocument();
+  expect(screen.queryByRole('button',{name:/Paper information|论文信息|paperTasks.paperInfo/})).not.toBeInTheDocument();
+  expect(surfaces.viewerRenders).toBe(renders);
+  fireEvent.click(trigger);
+  expect(surfaces.viewerRenders).toBe(renders);
 });

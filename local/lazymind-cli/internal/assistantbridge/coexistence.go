@@ -23,6 +23,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"lazymind/agentconnector/internal/connectorconfig"
@@ -34,6 +35,7 @@ const bridgeProtocol = "v12"
 const bridgeProduct = "lazymind-assistant-bridge"
 const managementHeader = "X-LazyMind-Bridge-Control"
 const foregroundLauncherJobEnv = "LAZYMIND_CONNECTOR_LAUNCHER_JOB"
+const bridgeUpgradeEnv = "LAZYMIND_BRIDGE_UPGRADE_PENDING"
 
 type ClientOptions struct {
 	ID        string `json:"id"`
@@ -43,17 +45,24 @@ type ClientOptions struct {
 }
 
 type sharedBridge struct {
-	mu       sync.Mutex
-	server   *Server
-	root     string
-	token    string
-	clients  map[string]ClientOptions
-	children map[string]string
-	stopping bool
+	mu             sync.Mutex
+	server         *Server
+	root           string
+	token          string
+	clients        map[string]ClientOptions
+	children       map[string]bridgeChild
+	stopping       bool
+	upgradePending atomic.Bool
+}
+
+type bridgeChild struct {
+	url      string
+	pid      int
+	launchID string // Recorded for children started by the upgrade candidate.
 }
 
 func currentClient(options ClientOptions) (ClientOptions, string, error) {
-	home, err := connectorconfig.Home()
+	home, err := connectorconfig.DeveloperBridgeHome()
 	if err != nil {
 		return options, "", err
 	}
@@ -189,7 +198,7 @@ func bridgeEnvironment(home string, isolated bool) []string {
 	for _, item := range os.Environ() {
 		key, _, _ := strings.Cut(item, "=")
 		if key == connectorconfig.EnvironmentKey || key == "LAZYMIND_HOME" || key == "LAZYMIND_RUNTIME_PROFILE" || key == "LAZYMIND_RUNTIME_ROOT" || key == "LAZYMIND_RUNTIME_OWNER_TOKEN" ||
-			key == "LAZYMIND_BRIDGE_ISOLATED" || key == "LAZYMIND_BRIDGE_SCOPE" || strings.EqualFold(key, foregroundLauncherJobEnv) || strings.HasPrefix(key, "LAZYMIND_AGENT_") ||
+			key == "LAZYMIND_BRIDGE_ISOLATED" || key == "LAZYMIND_BRIDGE_SCOPE" || strings.EqualFold(key, bridgeUpgradeEnv) || strings.EqualFold(key, foregroundLauncherJobEnv) || strings.HasPrefix(key, "LAZYMIND_AGENT_") ||
 			strings.HasPrefix(key, "LAZYMIND_WORKFLOW_") || strings.HasPrefix(key, "LAZYMIND_DESKTOP_OWNER_") {
 			continue
 		}
@@ -208,6 +217,44 @@ func compatibleBridge(status map[string]any, home string, isolated bool) bool {
 	return status["version"] == bridgeProtocol && status["scope"] == developerScope() && bridgeMatchesScope(status, home, isolated)
 }
 
+func currentDeveloperBridge(status map[string]any, home string, isolated bool) bool {
+	return compatibleBridge(status, home, isolated) &&
+		(developerScope() != "local" || status["desktop_owned_home"] == false)
+}
+
+func usesBridgeExecutable(status map[string]any, executable string) bool {
+	running, _ := status["executable"].(string)
+	if running == executable {
+		return true
+	}
+	actual, err := os.Stat(running)
+	if err != nil {
+		return false
+	}
+	expected, err := os.Stat(executable)
+	return err == nil && os.SameFile(actual, expected)
+}
+
+func DeveloperHealth(ctx context.Context, address string) (map[string]any, error) {
+	home, err := connectorconfig.DeveloperBridgeHome()
+	if err != nil {
+		return nil, err
+	}
+	root, err := connectorconfig.RootHome(home)
+	if err != nil {
+		return nil, err
+	}
+	status, err := Health(ctx, address)
+	if err != nil {
+		return nil, err
+	}
+	if status["scope"] != developerScope() ||
+		(!bridgeMatchesScope(status, root, false) && !bridgeMatchesScope(status, home, root != home)) {
+		return nil, errors.New("Assistant Bridge endpoint belongs to a different deployment")
+	}
+	return status, nil
+}
+
 func releasableBridge(status map[string]any, home string) bool {
 	// Older scoped brokers still support authenticated deployment release.
 	version := status["version"]
@@ -215,6 +262,15 @@ func releasableBridge(status map[string]any, home string) bool {
 }
 
 func launchBridge(ctx context.Context, executable, home, address string, isolated bool) (map[string]any, error) {
+	return launchBridgeProcess(ctx, executable, home, address, isolated, "", func(status map[string]any) bool {
+		return currentDeveloperBridge(status, home, isolated)
+	})
+}
+
+func launchBridgeProcess(ctx context.Context, executable, home, address string, isolated bool, upgrade string, ready func(map[string]any) bool) (map[string]any, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	logPath := filepath.Join(home, "logs", "assistant-bridge.log")
 	if err := os.MkdirAll(filepath.Dir(logPath), 0700); err != nil {
 		return nil, err
@@ -226,6 +282,11 @@ func launchBridge(ctx context.Context, executable, home, address string, isolate
 	defer log.Close()
 	command := exec.Command(executable, "assistant", "serve", "--listen", address)
 	command.Env = bridgeEnvironment(home, isolated)
+	var launchID string
+	if upgrade != "" {
+		launchID = rand.Text()
+		command.Env = append(command.Env, bridgeUpgradeEnv+"="+upgrade+"/"+launchID)
+	}
 	command.SysProcAttr = detachedProcessAttributes()
 	command.Stdout, command.Stderr = log, log
 	done, kill, err := startBridgeProcess(command)
@@ -237,7 +298,9 @@ func launchBridge(ctx context.Context, executable, home, address string, isolate
 	timeout := time.NewTimer(10 * time.Second)
 	defer timeout.Stop()
 	for {
-		if status, err := Health(ctx, address); err == nil && compatibleBridge(status, home, isolated) {
+		if status, err := Health(ctx, address); err == nil && usesBridgeExecutable(status, executable) && ready(status) &&
+			(upgrade == "" && status["upgrade_pending"] != true ||
+				upgrade != "" && status["upgrade_pending"] == true && status["upgrade_launch"] == launchID) {
 			return status, nil
 		}
 		select {
@@ -276,10 +339,19 @@ func StartWithClient(ctx context.Context, address string, options ClientOptions)
 	if err != nil {
 		return nil, err
 	}
+	var executable string
+	if developerScope() == "local" {
+		executable, err = stageBridgeExecutable(root)
+		if err != nil {
+			return nil, err
+		}
+	}
 	candidates := []string{}
+	var registeredAddress string
 	if record, err := connectorconfig.ReadBridgeEndpoint(root); err == nil {
 		u, _ := url.Parse(record.Broker)
-		candidates = append(candidates, u.Host)
+		registeredAddress = u.Host
+		candidates = append(candidates, registeredAddress)
 	}
 	// A context endpoint is never used as the shared broker's listening address.
 	if record, err := connectorconfig.ReadBridgeEndpoint(client.Home); err == nil && record.URL == "http://"+address {
@@ -301,7 +373,7 @@ func StartWithClient(ctx context.Context, address string, options ClientOptions)
 	seen := map[string]bool{}
 	var available []string
 	var selected string
-	var status map[string]any
+	var status, legacy map[string]any
 	for _, candidate := range candidates {
 		if seen[candidate] {
 			continue
@@ -312,13 +384,21 @@ func StartWithClient(ctx context.Context, address string, options ClientOptions)
 			available = append(available, candidate)
 			continue
 		}
-		if compatibleBridge(current, root, false) {
+		if current["upgrade_pending"] != true && currentDeveloperBridge(current, root, false) && (executable == "" || usesBridgeExecutable(current, executable)) {
 			selected, status = candidate, current
 			break
+		}
+		if candidate == registeredAddress && developerScope() == "local" && current["scope"] == "local" && releasableBridge(current, root) {
+			legacy = current
 		}
 	}
 	if err := ctx.Err(); err != nil {
 		return nil, err
+	}
+	// Reuse the registered port when restarting an owned broker. Existing
+	// connectors keep their home and only reconnect to its refreshed endpoint.
+	if selected == "" && legacy != nil {
+		selected = registeredAddress
 	}
 	if selected == "" {
 		for _, candidate := range available {
@@ -333,40 +413,289 @@ func StartWithClient(ctx context.Context, address string, options ClientOptions)
 	if selected == "" {
 		return nil, errors.New("Assistant Bridge unavailable: no usable loopback address")
 	}
-	// Provision the current distribution before the deployment uses it.
 	self, err := os.Executable()
 	if err != nil {
 		return nil, err
 	}
-	if err := workflowconnector.Provision(ctx, client.Home, self, true); err != nil {
-		log.Printf("Workflow Connector package: %v", err)
+	provision := func() {
+		if err := workflowconnector.Provision(ctx, client.Home, self, true); err != nil {
+			log.Printf("Workflow Connector package: %v", err)
+		}
+	}
+	replaced := status == nil && legacy != nil
+	if !replaced {
+		provision()
 	}
 	if status == nil {
-		executable, err := stageBridgeExecutable(root)
+		if executable == "" {
+			executable, err = stageBridgeExecutable(root)
+			if err != nil {
+				return nil, err
+			}
+		}
+		if replaced {
+			status, err = replaceLocalBridge(ctx, executable, selected, root, token, client, legacy)
+		} else {
+			status, err = launchBridge(ctx, executable, root, selected, false)
+		}
 		if err != nil {
 			return nil, err
 		}
-		status, err = launchBridge(ctx, executable, root, selected, false)
-		if err != nil {
+		if replaced {
+			// Keep the current package selection if replacing the Bridge fails.
+			provision()
+		}
+	}
+	if !replaced {
+		if err := registerBridgeClient(ctx, selected, root, token, client, status); err != nil {
 			return nil, err
 		}
 	}
-	endpoint := connectorconfig.BridgeEndpoint{URL: "http://" + selected, Broker: "http://" + selected}
-	if err := connectorconfig.WriteBridgeEndpoint(root, endpoint); err != nil {
-		return nil, err
+	if developerScope() == "local" {
+		if err := retirePreviousLocalHome(ctx, root, client); err != nil {
+			log.Printf("Previous Local Assistant Bridge was preserved: %v", err)
+		}
 	}
+	return status, nil
+}
+
+func registerBridgeClient(ctx context.Context, address, root, token string, client ClientOptions, status map[string]any) error {
 	var registered struct {
 		URL string `json:"url"`
 	}
-	if err := manageBridge(ctx, selected, token, "acquire", client, &registered); err != nil {
-		return nil, err
+	if err := manageBridge(ctx, address, token, "acquire", client, &registered); err != nil {
+		return err
 	}
-	endpoint.URL = registered.URL
+	broker := "http://" + address
+	endpoint := connectorconfig.BridgeEndpoint{URL: registered.URL, Broker: broker}
 	if err := connectorconfig.WriteBridgeEndpoint(client.Home, endpoint); err != nil {
-		return nil, err
+		return err
+	}
+	if client.Home != root {
+		if err := connectorconfig.WriteBridgeEndpoint(root, connectorconfig.BridgeEndpoint{URL: broker, Broker: broker}); err != nil {
+			return err
+		}
 	}
 	status["bridge_url"] = registered.URL
-	return status, nil
+	return nil
+}
+
+func previousBridgeExecutable(root string, status map[string]any) (string, error) {
+	reported, _ := status["executable"].(string)
+	stage, err := filepath.EvalSymlinks(filepath.Join(root, "bridge", "bin"))
+	if err != nil {
+		return "", err
+	}
+	executable, err := filepath.EvalSymlinks(reported)
+	if err != nil {
+		return "", errors.New("the previous Local Bridge executable could not be located")
+	}
+	relative, err := filepath.Rel(stage, executable)
+	parts := strings.Split(relative, string(filepath.Separator))
+	if err != nil || len(parts) != 2 || len(parts[0]) != sha256.Size*2 {
+		return "", errors.New("the previous Local Bridge executable was not staged by this installation")
+	}
+	if _, err := hex.DecodeString(parts[0]); err != nil {
+		return "", errors.New("the previous Local Bridge executable was not staged by this installation")
+	}
+	info, err := os.Stat(executable)
+	if err != nil || !info.Mode().IsRegular() {
+		return "", errors.New("the previous staged Local Bridge executable is unavailable")
+	}
+	return executable, nil
+}
+
+func replaceLocalBridge(ctx context.Context, executable, address, root, token string, client ClientOptions, legacy map[string]any) (map[string]any, error) {
+	previous, err := previousBridgeExecutable(root, legacy)
+	if err != nil {
+		return nil, fmt.Errorf("upgrade Local Assistant Bridge: %w", err)
+	}
+	clients, upgradeErr := retireLocalBridge(ctx, address, root, token, client, legacy)
+	if upgradeErr != nil && clients == nil {
+		return nil, fmt.Errorf("upgrade Local Assistant Bridge: %w", upgradeErr)
+	}
+	var status map[string]any
+	if upgradeErr == nil {
+		status, upgradeErr = launchBridgeProcess(ctx, executable, root, address, false, "true", func(status map[string]any) bool {
+			return currentDeveloperBridge(status, root, false)
+		})
+	}
+	upgrade := ClientOptions{ID: client.ID, Home: root}
+	if pid, ok := status["pid"].(float64); ok {
+		upgrade.OwnerPID = int(pid)
+	}
+	if upgradeErr == nil {
+		upgradeErr = registerBridgeClient(ctx, address, root, token, client, status)
+	}
+	if upgradeErr == nil {
+		upgradeErr = manageBridge(ctx, address, token, "commit-upgrade", upgrade, nil)
+		if upgradeErr == nil {
+			delete(status, "upgrade_pending")
+			return status, nil
+		}
+	}
+	restoreCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 25*time.Second)
+	defer cancel()
+	if status != nil {
+		current, err := Health(restoreCtx, address)
+		if err == nil && current["pid"] == status["pid"] && currentDeveloperBridge(current, root, false) && current["upgrade_pending"] != true {
+			delete(status, "upgrade_pending")
+			return status, nil // The commit succeeded even though its reply was lost.
+		}
+		abortErr := manageBridge(restoreCtx, address, token, "abort-upgrade", upgrade, nil)
+		if err := waitBridgeStopped(restoreCtx, address, root, status); err != nil {
+			return nil, errors.Join(upgradeErr, abortErr, fmt.Errorf("cannot restore previous Bridge: %w", err))
+		}
+	}
+	if err := restoreLocalBridge(restoreCtx, previous, address, root, token, clients, legacy["version"]); err != nil {
+		return nil, errors.Join(upgradeErr, fmt.Errorf("cannot restore previous Bridge: %w", err))
+	}
+	return nil, fmt.Errorf("Local Assistant Bridge upgrade failed; the previous instance was restored: %w", upgradeErr)
+}
+
+func restoreLocalBridge(ctx context.Context, executable, address, root, token string, clients map[string]ClientOptions, version any) error {
+	body, err := json.Marshal(clients)
+	if err != nil {
+		return err
+	}
+	if err := localfile.Write(filepath.Join(root, "bridge-clients.json"), body, 0600); err != nil {
+		return err
+	}
+	if !listenerAbsent(address) {
+		for port := 19091; port <= 19100; port++ {
+			candidate := fmt.Sprintf("127.0.0.1:%d", port)
+			if listenerAbsent(candidate) {
+				address = candidate
+				break
+			}
+		}
+	}
+	status, err := launchBridgeProcess(ctx, executable, root, address, false, "", func(status map[string]any) bool {
+		return status["scope"] == "local" && status["version"] == version && bridgeMatchesScope(status, root, false)
+	})
+	if err != nil {
+		return err
+	}
+	for _, client := range clients {
+		if err := registerBridgeClient(ctx, address, root, token, client, status); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func retireLocalBridge(ctx context.Context, address, root, token string, client ClientOptions, status map[string]any) (map[string]ClientOptions, error) {
+	clients, err := readBridgeClients(root)
+	if err != nil {
+		return nil, err
+	}
+	owner, ok := clients[client.ID]
+	if !ok || owner.ID != client.ID {
+		return nil, errors.New("the running service has no matching Local client registration")
+	}
+	ownerRoot, err := connectorconfig.RootHome(owner.Home)
+	if err != nil || ownerRoot != root {
+		return nil, errors.New("the previous Local registration belongs to a different connector directory")
+	}
+	origin := client.ServerURL
+	if origin == "" && strings.HasPrefix(client.ID, "local:") {
+		portText := client.ID[strings.LastIndexByte(client.ID, ':')+1:]
+		if port, err := strconv.Atoi(portText); err == nil && port > 0 && port <= 65535 {
+			origin = "http://127.0.0.1:" + portText
+		}
+	}
+	identity, _ := connectorconfig.OriginIdentity(origin)
+	var browsers []ClientOptions
+	for id, registered := range clients {
+		if id == owner.ID {
+			continue
+		}
+		if id != registered.ID || !strings.HasPrefix(id, "browser:") ||
+			(registered.Home != owner.Home && (identity == "" || id != "browser:"+identity)) {
+			return nil, errors.New("the running service still has clients outside this Local deployment")
+		}
+		browsers = append(browsers, registered)
+	}
+	for _, browser := range browsers {
+		if err := manageBridge(ctx, address, token, "release", browser, nil); err != nil {
+			return nil, err
+		}
+	}
+	var released struct {
+		Running bool `json:"running"`
+	}
+	err = manageBridge(ctx, address, token, "release", owner, &released)
+	if err != nil || released.Running {
+		if err == nil {
+			err = errors.New("the running service acquired another client during upgrade")
+		}
+		restoreCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Second)
+		defer cancel()
+		current, probeErr := Health(restoreCtx, address)
+		if probeErr == nil && bridgeMatchesScope(current, root, false) && current["scope"] == "local" &&
+			current["pid"] == status["pid"] && current["executable"] == status["executable"] {
+			if restoreErr := manageBridge(restoreCtx, address, token, "acquire", owner, nil); restoreErr == nil {
+				return nil, err
+			} else {
+				err = errors.Join(err, fmt.Errorf("restore the Local registration: %w", restoreErr))
+			}
+		}
+		if stopErr := waitBridgeStopped(context.WithoutCancel(ctx), address, root, status); stopErr != nil {
+			return nil, errors.Join(err, stopErr)
+		}
+		return clients, err
+	}
+	if err := waitBridgeStopped(context.WithoutCancel(ctx), address, root, status); err != nil {
+		return nil, err
+	}
+	return clients, nil
+}
+
+// Desktop can claim the original directory between two Local launches. The new
+// directory is already live at this point and only this Local client may retire
+// the previous broker through its own receipt and control token.
+func retirePreviousLocalHome(ctx context.Context, root string, client ClientOptions) error {
+	if filepath.Base(root) != connectorconfig.LocalBridgeProfile {
+		return nil
+	}
+	previous := filepath.Dir(root)
+	owned, err := connectorconfig.DesktopBridgeRecordedInRoot(previous)
+	if err != nil || !owned {
+		return err
+	}
+	unlock, err := localfile.LockContext(ctx, filepath.Join(previous, "bridge-start.lock"))
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	clients, err := readBridgeClients(previous)
+	if err != nil {
+		return err
+	}
+	if _, ok := clients[client.ID]; !ok {
+		return nil
+	}
+	endpoint, err := connectorconfig.ReadBridgeEndpoint(previous)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	u, _ := url.Parse(endpoint.Broker)
+	status, err := Health(ctx, u.Host)
+	if err != nil || status["scope"] != "local" || !releasableBridge(status, previous) {
+		return nil
+	}
+	token, err := bridgeControlToken(previous)
+	if err != nil {
+		return err
+	}
+	clients, err = retireLocalBridge(ctx, u.Host, previous, token, client, status)
+	if clients != nil {
+		return nil // This old home was retired after the new home was published.
+	}
+	return err
 }
 
 func manageBridge(ctx context.Context, address, token, action string, client ClientOptions, output any) error {
@@ -428,13 +757,18 @@ func ReleaseClient(ctx context.Context, options ClientOptions) error {
 	if released.Running {
 		return nil
 	}
+	return waitBridgeStopped(ctx, u.Host, root, status)
+}
+
+func waitBridgeStopped(ctx context.Context, address, root string, status map[string]any) error {
 	pid, _ := status["pid"].(float64)
 	ticker := time.NewTicker(50 * time.Millisecond)
 	defer ticker.Stop()
 	deadline := time.NewTimer(5 * time.Second)
 	defer deadline.Stop()
 	for {
-		if status, err := Health(ctx, u.Host); (err != nil || !releasableBridge(status, root)) && (pid <= 0 || ownerExited(int(pid))) {
+		if status, err := Health(ctx, address); (err != nil || !releasableBridge(status, root)) &&
+			(pid > 0 && ownerExited(int(pid)) || pid <= 0 && listenerAbsent(address)) {
 			return nil
 		}
 		select {
@@ -475,10 +809,14 @@ func newSharedBridge(server *Server) (*sharedBridge, error) {
 	if err != nil {
 		return nil, err
 	}
-	shared := &sharedBridge{server: server, root: root, token: token, clients: clients, children: map[string]string{}}
+	shared := &sharedBridge{server: server, root: root, token: token, clients: clients, children: map[string]bridgeChild{}}
+	if server.upgradeLaunch != "" {
+		shared.upgradePending.Store(true)
+		return shared, nil // An upgrade can only abort children it launches.
+	}
 	for _, client := range clients {
 		if endpoint, err := connectorconfig.ReadBridgeEndpoint(client.Home); err == nil && client.Home != root {
-			shared.children[client.Home] = endpoint.URL
+			shared.children[client.Home] = bridgeChild{url: endpoint.URL}
 		}
 	}
 	return shared, nil
@@ -501,6 +839,9 @@ func (b *sharedBridge) watchOwners(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
+		}
+		if b.upgradePending.Load() {
+			continue
 		}
 		b.mu.Lock()
 		removed := map[string]bool{}
@@ -550,12 +891,23 @@ func (b *sharedBridge) endpoint(ctx context.Context, home string) (string, error
 	if err != nil || root != b.root {
 		return "", errors.New("environment does not belong to this bridge")
 	}
-	previous, previousErr := connectorconfig.ReadBridgeEndpoint(home)
-	if previousErr == nil {
-		u, _ := url.Parse(previous.URL)
-		if status, err := Health(ctx, u.Host); err == nil && compatibleBridge(status, home, true) {
-			b.children[home] = previous.URL
-			return previous.URL, nil
+	previous := b.children[home]
+	upgrading := b.upgradePending.Load()
+	if !upgrading {
+		if saved, err := connectorconfig.ReadBridgeEndpoint(home); err == nil && saved.URL != previous.url {
+			previous = bridgeChild{url: saved.URL}
+		}
+	}
+	if previous.url != "" {
+		u, _ := url.Parse(previous.url)
+		if status, err := Health(ctx, u.Host); err == nil && compatibleBridge(status, home, true) &&
+			(previous.pid == 0 || status["pid"] == float64(previous.pid) && status["upgrade_launch"] == previous.launchID) &&
+			(status["upgrade_pending"] == true) == upgrading {
+			b.children[home] = previous
+			return previous.url, nil
+		}
+		if upgrading {
+			return "", errors.New("pending environment Bridge could not be verified")
 		}
 	}
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
@@ -568,14 +920,28 @@ func (b *sharedBridge) endpoint(ctx context.Context, home string) (string, error
 	if err != nil {
 		return "", err
 	}
-	if _, err := launchBridge(ctx, executable, home, address, true); err != nil {
+	var upgrade string
+	if upgrading {
+		upgrade = strconv.Itoa(os.Getpid()) + "@" + b.server.address + "@" + b.server.upgradeLaunch
+	}
+	status, err := launchBridgeProcess(ctx, executable, home, address, true, upgrade, func(status map[string]any) bool {
+		return currentDeveloperBridge(status, home, true)
+	})
+	if err != nil {
 		return "", err
 	}
 	endpoint := connectorconfig.BridgeEndpoint{URL: "http://" + address, Broker: "http://" + b.server.address}
+	child := bridgeChild{url: endpoint.URL}
+	if upgrading {
+		pid, _ := status["pid"].(float64)
+		child.pid = int(pid)
+		child.launchID, _ = status["upgrade_launch"].(string)
+		b.children[home] = child // Abort must drain this child even if publishing its endpoint fails.
+	}
 	if err := connectorconfig.WriteBridgeEndpoint(home, endpoint); err != nil {
 		return "", err
 	}
-	b.children[home] = endpoint.URL
+	b.children[home] = child
 	return endpoint.URL, nil
 }
 
@@ -602,6 +968,28 @@ func (b *sharedBridge) handleManagement(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	switch r.URL.Path {
+	case "/v1/clients/commit-upgrade", "/v1/clients/abort-upgrade":
+		if !b.upgradePending.Load() || client.OwnerPID != os.Getpid() {
+			writeJSON(w, http.StatusConflict, map[string]string{"error": "no matching Assistant Bridge upgrade"})
+			return
+		}
+		if r.URL.Path == "/v1/clients/commit-upgrade" {
+			if _, ok := b.clients[client.ID]; !ok {
+				writeJSON(w, http.StatusConflict, map[string]string{"error": "upgrade client has not been registered"})
+				return
+			}
+			b.upgradePending.Store(false)
+			writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+			return
+		}
+		ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), 15*time.Second)
+		defer cancel()
+		if err := b.stopChildren(ctx); err != nil {
+			writeError(w, err)
+			return
+		}
+		b.stopping = true
+		b.server.respondAndStop(w, map[string]any{"ok": true})
 	case "/v1/clients/acquire":
 		if old, ok := b.clients[client.ID]; ok && old.Home != client.Home {
 			writeJSON(w, http.StatusConflict, map[string]string{"error": "client is already bound to another deployment"})
@@ -667,6 +1055,10 @@ func (b *sharedBridge) wrap(next http.Handler) http.Handler {
 			return
 		}
 		origin := r.Header.Get("Origin")
+		if b.upgradePending.Load() && r.URL.Path != "/v1/health" && r.Method != http.MethodOptions {
+			writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "Assistant Bridge upgrade is not committed"})
+			return
+		}
 		if origin == "" || r.Method == http.MethodOptions || r.URL.Path == "/v1/health" {
 			next.ServeHTTP(w, r)
 			return
@@ -764,12 +1156,35 @@ func (s *Server) validLifecycleRequest(r *http.Request) bool {
 }
 
 func (b *sharedBridge) stopChildren(ctx context.Context) error {
-	for home, endpoint := range b.children {
-		u, err := url.Parse(endpoint)
+	for home, child := range b.children {
+		if child.pid > 0 && ownerExited(child.pid) {
+			continue
+		}
+		u, err := url.Parse(child.url)
 		if err != nil {
 			return err
 		}
 		status, err := Health(ctx, u.Host)
+		if child.pid > 0 {
+			if err == nil && compatibleBridge(status, home, true) &&
+				status["pid"] == float64(child.pid) && status["upgrade_launch"] == child.launchID {
+				// Verify identity again inside the recipient, in case the
+				// process changed after the health check.
+				shutdown := child.url + "/v1/shutdown/" + strconv.Itoa(child.pid) + "/" + child.launchID
+				req, err := http.NewRequestWithContext(ctx, http.MethodPost, shutdown, nil)
+				if err != nil {
+					return err
+				}
+				req.Header.Set(managementHeader, b.token)
+				if resp, err := bridgeHTTPClient.Do(req); err == nil {
+					_ = resp.Body.Close()
+				}
+			}
+			if err := waitUpgradeChildStopped(ctx, child.pid); err != nil {
+				return err
+			}
+			continue
+		}
 		if err != nil {
 			if listenerAbsent(u.Host) {
 				continue
@@ -779,14 +1194,17 @@ func (b *sharedBridge) stopChildren(ctx context.Context) error {
 		if !compatibleBridge(status, home, true) {
 			return errors.New("environment bridge identity changed; service was preserved")
 		}
-		req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint+"/v1/shutdown", nil)
+		req, err := http.NewRequestWithContext(ctx, http.MethodPost, child.url+"/v1/shutdown", nil)
 		if err != nil {
 			return err
 		}
 		req.Header.Set(managementHeader, b.token)
 		resp, err := (&http.Client{Timeout: 5 * time.Second}).Do(req)
 		if err != nil {
-			return err
+			if stopErr := waitBridgeStopped(ctx, u.Host, home, status); stopErr != nil {
+				return errors.Join(err, stopErr)
+			}
+			continue // The child stopped before its response arrived.
 		}
 		_ = resp.Body.Close()
 		if resp.StatusCode != http.StatusOK {
@@ -805,6 +1223,23 @@ func (b *sharedBridge) stopChildren(ctx context.Context) error {
 				return ctx.Err()
 			case <-timer.C:
 			}
+		}
+	}
+	return nil
+}
+
+func waitUpgradeChildStopped(ctx context.Context, pid int) error {
+	ticker := time.NewTicker(25 * time.Millisecond)
+	defer ticker.Stop()
+	deadline := time.NewTimer(5 * time.Second)
+	defer deadline.Stop()
+	for !ownerExited(pid) {
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-deadline.C:
+			return errors.New("upgrade environment Bridge did not stop")
+		case <-ticker.C:
 		}
 	}
 	return nil

@@ -87,7 +87,7 @@ def test_successful_retry_continues_except_for_paper(retry_tool, tmp_path, workf
         'status': 'waiting', 'approval_step_id': 'generate_backgrounds',
     }}},
     {'status': 'active', 'workflow_state': {'attempt_history': {'generate_backgrounds': [{
-        'attempt': 2, 'status': 'cancelled', 'input_required': {'question': '请选择需要生成的底图风格'},
+        'attempt': 2, 'status': 'canceled', 'input_required': {'question': '请选择需要生成的底图风格'},
     }]}}},
 ])
 def test_retry_respects_failure_pause_approval_and_question(retry_tool, tmp_path, receipt):

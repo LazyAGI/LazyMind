@@ -1,5 +1,5 @@
 id: ppt-workflow
-name: AI PPT Planner
+name: AI presentation planner
 preflight_disabled: true
 description: >
   Plan a presentation from a user request, collect useful source material,
@@ -130,6 +130,8 @@ runtime:
         tools:
         - name: builtin:multimodal
           source: global
+        - name: ppt_build_native_text
+          source: package
         - name: ppt_prepare_page
           source: package
         - name: ppt_render_html
@@ -533,6 +535,8 @@ tool_scripts:
     functions: [pdf_read_text, pdf_extract_images]
   - path: scripts/external_image_tools.py
     functions: [ppt_download_material_image]
+  - path: scripts/external_native_tools.py
+    functions: [ppt_build_native_text]
   - path: scripts/external_generation_tools.py
     functions: [ppt_prepare_page, ppt_compute_timing, ppt_order_papers]
   - path: scripts/external_tools.py
@@ -994,7 +998,7 @@ ui:
 
 i18n:
   zh-CN:
-    name: AI PPT 规划
+    name: AI PPT 规划与生成
     steps:
       analyze_requirements: {label: 需求分析}
       collect_materials: {label: 收集素材}

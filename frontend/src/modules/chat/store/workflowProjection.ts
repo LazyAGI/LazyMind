@@ -140,8 +140,18 @@ export function reduceWorkflowEvent(
       return { ...next, projection: deepMerge(state.projection, { ...payloadProjection(event.payload), status: 'completed' }) };
     case 'step.patch':
       return entityId ? { ...next, steps: { ...state.steps, [entityId]: deepMerge(state.steps[entityId] ?? {}, event.payload) } } : next;
-    case 'attempt.patch':
-      return entityId ? { ...next, attempts: { ...state.attempts, [entityId]: deepMerge(state.attempts[entityId] ?? {}, event.payload) } } : next;
+    case 'attempt.patch': {
+      if (!entityId) return next;
+      const history = state.projection.attempt_history;
+      const attemptHistory = isRecord(history) ? Object.fromEntries(Object.entries(history).map(([stepId, attempts]) => [
+        stepId, Array.isArray(attempts) ? attempts.map(attempt =>
+          isRecord(attempt) && attempt.attempt_id === entityId ? deepMerge(attempt, event.payload) : attempt) : attempts,
+      ])) : undefined;
+      return { ...next,
+        projection: attemptHistory ? { ...state.projection, attempt_history: attemptHistory } : state.projection,
+        attempts: { ...state.attempts, [entityId]: deepMerge(state.attempts[entityId] ?? {}, event.payload) },
+      };
+    }
     case 'attempt.progress':
       return entityId ? { ...next, progress: { ...state.progress, [entityId]: deepMerge(state.progress[entityId] ?? {}, event.payload) } } : next;
     case 'artifact.preview': {

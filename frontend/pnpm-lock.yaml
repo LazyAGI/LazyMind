@@ -230,6 +230,9 @@ importers:
       lint-staged:
         specifier: ^17.3.0
         version: 17.3.0
+      micromark-util-types:
+        specifier: ^2.0.2
+        version: 2.0.2
       sass:
         specifier: ^1.97.3
         version: 1.97.3

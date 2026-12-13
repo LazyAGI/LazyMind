@@ -5,8 +5,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"gorm.io/gorm"
 	"io"
 	"lazymind/core/acl"
+
 	"lazymind/core/asyncjob"
 	"lazymind/core/common"
 	"lazymind/core/common/orm"
@@ -124,7 +126,7 @@ jobsLoop:
 		switch j.Status {
 		case "pending":
 			if latest {
-				s.Status = "queued"
+				s.Status, s.ErrorMessage, s.ErrorCode = "queued", "", ""
 				if j.ErrorCode == readingpolicy.QuotaErrorCode {
 					s.ErrorMessage = j.ErrorMessage
 					s.ErrorCode = j.ErrorCode
@@ -132,13 +134,15 @@ jobsLoop:
 			}
 		case "running":
 			if latest {
-				s.Status = "running"
+				s.Status, s.ErrorMessage, s.ErrorCode = "running", "", ""
 			}
 		case "failed", "canceled":
 			if latest {
 				s.Status = "failed"
 				s.ErrorMessage = "PDF parsing failed or was canceled. Retry parsing."
-				if j.ErrorCode == pdfIRTooLargeCode {
+				if j.ErrorCode == "mineru_auth_failed" || isMinerUAuthFailure(j.ErrorCode, j.ErrorMessage) {
+					s.ErrorCode, s.ErrorMessage = "mineru_auth_failed", errMinerUAuthentication.Error()
+				} else if j.ErrorCode == pdfIRTooLargeCode {
 					s.ErrorMessage = pdfIRTooLargeMessage
 				} else if j.ErrorCode == readingpolicy.QuotaErrorCode {
 					s.ErrorMessage = j.ErrorMessage
@@ -324,7 +328,11 @@ func CreatePDFIR(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	resource := pdfIRResource(row.DatasetID, row.ID)
-	job, e := enqueuePDFIR(r.Context(), store.DB(), asyncjob.EnqueueRequest{JobType: pdfIRJobType, ResourceType: "document_pdf_ir", ResourceID: resource, IdempotencyKey: pdfir.Digest(resource + hash + pdfir.Revision), Payload: pdfIRPayload{Force: req.Force, DatasetID: row.DatasetID, DocumentID: row.ID, SourceSHA256: hash, Revision: pdfir.Revision}, MaxAttempts: 2, SkipSucceeded: true, CreateUserID: store.UserID(r)}, false)
+	job, e := enqueuePDFIR(r.Context(), store.DB(), row, asyncjob.EnqueueRequest{JobType: pdfIRJobType, ResourceType: "document_pdf_ir", ResourceID: resource, IdempotencyKey: pdfir.Digest(resource + hash + pdfir.Revision), Payload: pdfIRPayload{Force: req.Force, DatasetID: row.DatasetID, DocumentID: row.ID, SourceSHA256: hash, Revision: pdfir.Revision}, MaxAttempts: 2, SkipSucceeded: true, CreateUserID: store.UserID(r)}, false)
+	if errors.Is(e, errReadingDocumentDeleted) {
+		common.ReplyErr(w, e.Error(), http.StatusConflict)
+		return
+	}
 	if e != nil {
 		common.ReplyErr(w, "enqueue PDF parsing failed", 500)
 		return
@@ -338,6 +346,12 @@ func CreatePDFIR(w http.ResponseWriter, r *http.Request) {
 func RegisterPDFIRJobs() { asyncjob.Register(pdfIRJobType, handlePDFIRJob) }
 func handlePDFIRJob(ctx context.Context, job asyncjob.Job, reporter asyncjob.Reporter) (asyncjob.Result, error) {
 	fail := func(e error) (asyncjob.Result, error) {
+		if errors.Is(e, pdfir.ErrMinerUAuth) {
+			return asyncjob.Result{Permanent: true, ErrorCode: "mineru_auth_failed"}, errMinerUAuthentication
+		}
+		if errors.Is(e, errReadingDocumentDeleted) {
+			return asyncjob.Result{Permanent: true, ErrorCode: readingDocumentDeletedCode}, e
+		}
 		if errors.Is(e, context.Canceled) {
 			return asyncjob.Result{Permanent: true, ErrorCode: asyncjob.ErrorCodeCanceled}, e
 		}
@@ -365,6 +379,9 @@ func handlePDFIRJob(ctx context.Context, job asyncjob.Job, reporter asyncjob.Rep
 	}
 	_, ext, e := loadDocumentFileMeta(ctx, p.DatasetID, p.DocumentID)
 	if e != nil {
+		if errors.Is(e, gorm.ErrRecordNotFound) {
+			return fail(errReadingDocumentDeleted)
+		}
 		return fail(errors.New("PDF document unavailable"))
 	}
 	hash, e := pdfIRHash(ext)
@@ -378,6 +395,12 @@ func handlePDFIRJob(ctx context.Context, job asyncjob.Job, reporter asyncjob.Rep
 	if e = os.MkdirAll(dir, 0700); e != nil {
 		return fail(errors.New("create PDF IR artifact directory failed"))
 	}
+	published := false
+	defer func() {
+		if !published {
+			_ = os.RemoveAll(dir)
+		}
+	}()
 	snapshot := filepath.Join(dir, "source.pdf")
 	src, e := os.Open(pdfIRSource(ext))
 	if e != nil {
@@ -399,8 +422,8 @@ func handlePDFIRJob(ctx context.Context, job asyncjob.Job, reporter asyncjob.Rep
 	if e != nil || he != nil || snapshotHash != hash {
 		return asyncjob.Result{Permanent: true}, errors.New("PDF changed while preparing parsing")
 	}
-	runCtx, cancel := context.WithCancel(ctx)
-	defer cancel()
+	runCtx, cancel := context.WithCancelCause(ctx)
+	defer cancel(nil)
 	go func() {
 		ticker := time.NewTicker(20 * time.Second)
 		defer ticker.Stop()
@@ -409,8 +432,12 @@ func handlePDFIRJob(ctx context.Context, job asyncjob.Job, reporter asyncjob.Rep
 			case <-runCtx.Done():
 				return
 			case <-ticker.C:
+				if e := checkReadingDocument(store.DB().WithContext(runCtx), p.DatasetID, p.DocumentID); errors.Is(e, errReadingDocumentDeleted) {
+					cancel(e)
+					return
+				}
 				if reporter.Heartbeat(runCtx) != nil {
-					cancel()
+					cancel(nil)
 					return
 				}
 			}
@@ -445,12 +472,18 @@ func handlePDFIRJob(ctx context.Context, job asyncjob.Job, reporter asyncjob.Rep
 		}
 		raw, e = client.Parse(runCtx, snapshot)
 		if e != nil {
+			if cause := context.Cause(runCtx); cause != nil {
+				return fail(cause)
+			}
 			return fail(e)
 		}
 		d, e = pdfir.AdaptSharedZIP(raw, hash, client.Model)
 		if e != nil {
 			return fail(errors.New("MinerU result has invalid layout data"))
 		}
+	}
+	if e = checkReadingDocument(store.DB().WithContext(runCtx), p.DatasetID, p.DocumentID); e != nil {
+		return fail(e)
 	}
 	rawPath := filepath.Join(dir, "mineru-result.zip")
 	if e = os.WriteFile(rawPath, raw, 0600); e != nil {
@@ -460,8 +493,8 @@ func handlePDFIRJob(ctx context.Context, job asyncjob.Job, reporter asyncjob.Rep
 	if e != nil || current != hash {
 		return asyncjob.Result{Permanent: true}, errors.New("PDF source changed during parsing")
 	}
-	if runCtx.Err() != nil {
-		return fail(runCtx.Err())
+	if cause := context.Cause(runCtx); cause != nil {
+		return fail(cause)
 	}
 	irPath := filepath.Join(dir, "document-ir.json")
 	if e = writePDFIRArtifact(irPath, d, pdfIRMaxArtifactBytes); e != nil {
@@ -477,6 +510,7 @@ func handlePDFIRJob(ctx context.Context, job asyncjob.Job, reporter asyncjob.Rep
 			return fail(errors.New("publish shared MinerU archive failed"))
 		}
 	}
+	published = true
 	result, _ := json.Marshal(pdfIRResult{IRPath: irPath, RawPath: rawPath})
 	return asyncjob.Result{ResultJSON: result}, nil
 }

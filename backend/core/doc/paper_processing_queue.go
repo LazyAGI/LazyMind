@@ -38,12 +38,8 @@ func queuePaperProcessing(ctx context.Context, db *gorm.DB, user, dataset string
 			if err := tx.Where("id=? AND dataset_id=? AND deleted_at IS NULL", id, dataset).Take(&task).Error; err != nil {
 				return err
 			}
-			var count int64
-			if err := tx.Model(&orm.Document{}).Where("id=? AND dataset_id=? AND deleted_at IS NULL", task.DocID, dataset).Count(&count).Error; err != nil {
+			if err := lockReadingDocument(tx, dataset, task.DocID); err != nil {
 				return err
-			}
-			if count != 1 {
-				return fmt.Errorf("document must be saved before processing is queued")
 			}
 			_, err := asyncjob.EnqueueInTransaction(ctx, tx, asyncjob.EnqueueRequest{
 				JobType: paperProcessingJob, ResourceType: "document", ResourceID: task.DocID,
@@ -53,11 +49,30 @@ func queuePaperProcessing(ctx context.Context, db *gorm.DB, user, dataset string
 			if err != nil {
 				return err
 			}
+			var ext taskExt
+			_ = json.Unmarshal(task.Ext, &ext)
+			if ext.IndexRequested {
+				generation, err := parsingEmbeddingGeneration(ctx, tx)
+				if err != nil {
+					return err
+				}
+				ext.IndexGeneration = generation
+				ext.TaskState = string(TaskStateRunning)
+				if err := tx.Model(&task).Update("ext", mustJSON(ext)).Error; err != nil {
+					return err
+				}
+				if err := markTextIndexQueued(tx, task, ext.ProcessingRevision, ext.IndexGeneration, time.Now().UTC()); err != nil {
+					return err
+				}
+			}
 			results = append(results, StartTaskResult{TaskID: id, DocumentID: task.DocID, DisplayName: task.DisplayName, Status: "STARTED", SubmitStatus: "ACCEPTED", Message: "document saved; processing queued"})
 		}
 		return nil
 	})
-	return results, err
+	if err != nil {
+		return nil, err // The transaction accepted none of these tasks.
+	}
+	return results, nil
 }
 func runPaperProcessing(ctx context.Context, job asyncjob.Job, _ asyncjob.Reporter) (result asyncjob.Result, resultErr error) {
 	var p paperProcessingPayload
@@ -79,9 +94,20 @@ func runPaperProcessing(ctx context.Context, job asyncjob.Job, _ asyncjob.Report
 		}
 		markTaskStartFailed(cleanup, p.DatasetID, task, resultErr.Error())
 		// A late failure must not overwrite a newer attempt's progress.
-		newer := db.Model(&orm.Task{}).Select("1").Where("dataset_id=? AND doc_id=? AND deleted_at IS NULL AND created_at>? AND task_type IN ?", p.DatasetID, task.DocID, task.CreatedAt, []string{string(TaskTypeParse), string(TaskTypeParseUploaded), string(TaskTypeReparse)})
-		db.Model(&orm.DocumentProcessingState{}).Where("dataset_id=? AND document_id=? AND parse_status=?", p.DatasetID, task.DocID, "running").Where("NOT EXISTS (?)", newer).
-			Updates(map[string]any{"parse_status": "failed", "parse_error_code": "READER_SUBMIT_FAILED", "parse_error_message": resultErr.Error(), "updated_at": time.Now().UTC()})
+		state := db.Model(&orm.DocumentProcessingState{}).
+			Where("dataset_id=? AND document_id=?", p.DatasetID, task.DocID).
+			Where(`NOT EXISTS (SELECT 1 FROM tasks newer WHERE newer.dataset_id = ? AND newer.doc_id = ?
+				AND newer.deleted_at IS NULL AND `+newerProcessingAttempt+`
+				AND (newer.created_at > ? OR (newer.created_at = ? AND newer.id > ?)))`, p.DatasetID, task.DocID, task.CreatedAt, task.CreatedAt, task.ID)
+		var ext taskExt
+		_ = json.Unmarshal(task.Ext, &ext)
+		if ext.IndexRequested {
+			state.Where("index_artifact_ref = ? AND index_status = ?", "core-task:"+task.ID, "queued").
+				Updates(map[string]any{"index_status": "failed", "index_error_code": "INDEX_SUBMIT_FAILED", "index_error_message": SafeProcessingMessage(resultErr.Error()), "updated_at": time.Now().UTC()})
+			return
+		}
+		state.Where("parse_status=?", "running").
+			Updates(map[string]any{"parse_status": "failed", "parse_error_code": "READER_SUBMIT_FAILED", "parse_error_message": SafeProcessingMessage(resultErr.Error()), "updated_at": time.Now().UTC()})
 	}()
 	if p.Automatic {
 		ctx = readingpolicy.AutomaticContext(ctx)

@@ -7,7 +7,7 @@ import {
   ChatConversationsResponseFinishReasonEnum,
 } from "@/api/generated/chatbot-client";
 import { RoleTypes } from "@/modules/chat/constants/common";
-import { CHAT_WORKFLOW_STEP_FEEDBACK_EVENT } from "@/modules/chat/constants/chat";
+import { CHAT_AUTO_ADVANCE_EVENT, CHAT_WORKFLOW_STEP_FEEDBACK_EVENT } from "@/modules/chat/constants/chat";
 import type { ChatInputImperativeProps } from "../../ChatInput";
 import { useChatConversation } from "./useChatConversation";
 import { useTaskCenterStore } from "@/modules/chat/store/taskCenter";
@@ -528,6 +528,94 @@ describe("useChatConversation regeneration recovery", () => {
     vi.restoreAllMocks();
   });
 
+  it.each([true, false])("resumes the system turn without a user message (generating: %s)", async (isGenerating) => {
+    const conversationId = `auto-ppt-${isGenerating}`;
+    const { stream } = createMockStream();
+    const onOpenResumeSSE = vi.fn(() => stream);
+    const { result, unmount } = renderConversation({ onOpenResumeSSE });
+    const request = { id: "original", seq: 1, query: "制作 PPT", result: "大纲已生成" };
+    const automatic = {
+      id: "automatic", seq: 2, query: "接受当前版本，继续生成",
+      synthetic_source: "driver", result: "正在生成 PPT",
+    };
+    getHistoryMock.mockResolvedValue({ data: { history: [
+      { ...automatic, run_status: isGenerating ? "generating" : "completed" },
+      request,
+    ] } });
+    act(() => result.current.replaceMessageList(conversationId, buildChatMessageListFromHistory([request])));
+
+    await act(async () => {
+      window.dispatchEvent(new CustomEvent(CHAT_AUTO_ADVANCE_EVENT, { detail: { conversationId, automaticTurn: true } }));
+    });
+    expect(onOpenResumeSSE).toHaveBeenCalledWith(conversationId, {}, { historyId: undefined, afterSequence: 0 });
+    expect(result.current.messageList.map(({ role, history_id }) => [role, history_id])).toEqual([
+      [RoleTypes.USER, "original"],
+      [RoleTypes.ASSISTANT, "original"],
+      [RoleTypes.SYSTEM, "automatic"],
+      [RoleTypes.ASSISTANT, "automatic"],
+    ]);
+
+    unmount();
+    streamManager.closeAndCleanup(conversationId);
+  });
+
+  it.each(["completed", "generating"])("preserves the previous %s reply while automatic history catches up", async (runStatus) => {
+    const conversationId = "auto-ppt-history-lag";
+    const { stream, listeners } = createMockStream();
+    const onOpenSSE = vi.fn();
+    const { result, unmount } = renderConversation({ onOpenSSE, onOpenResumeSSE: () => stream });
+    const request = { id: "original", seq: 1, query: "制作 PPT", result: "大纲已生成" };
+    getHistoryMock.mockResolvedValue({ data: { history: [{ ...request, run_status: runStatus }] } });
+    act(() => result.current.replaceMessageList(conversationId, buildChatMessageListFromHistory([request])));
+
+    await act(async () => {
+      window.dispatchEvent(new CustomEvent(CHAT_AUTO_ADVANCE_EVENT, { detail: { conversationId, automaticTurn: true } }));
+    });
+    await act(async () => listeners.get("message")?.({ data: JSON.stringify({ result: {
+      conversation_id: conversationId, history_id: "automatic", seq: 2, delta: "PPT 已生成",
+      runtime_event: { type: "run_finished", run_id: "auto-run", data: { status: "completed" } },
+    } }) }));
+
+    expect(result.current.messageList.map(({ role, delta }) => [role, delta])).toEqual([
+      [RoleTypes.USER, "制作 PPT"],
+      [RoleTypes.ASSISTANT, "大纲已生成"],
+      [RoleTypes.ASSISTANT, "PPT 已生成"],
+    ]);
+    expect(result.current.isStreaming).toBe(false);
+    await act(async () => { expect(await result.current.regenerate()).toBe(false); });
+    expect(onOpenSSE).not.toHaveBeenCalled();
+    unmount();
+    streamManager.closeAndCleanup(conversationId);
+  });
+
+  it("reconnects to the automatic turn when the stream breaks before its first frame", async () => {
+    vi.useFakeTimers();
+    const conversationId = "auto-ppt-first-frame-recovery";
+    const first = createMockStream();
+    const resumed = createMockStream();
+    const onOpenResumeSSE = vi.fn().mockReturnValueOnce(first.stream).mockReturnValueOnce(resumed.stream);
+    const { result, unmount } = renderConversation({ onOpenResumeSSE });
+    const previous = { id: "previous", seq: 1, query: "制作 PPT", result: "大纲已生成", run_status: "completed" };
+    getHistoryMock.mockResolvedValue({ data: { history: [previous] } });
+    act(() => result.current.replaceMessageList(conversationId, buildChatMessageListFromHistory([previous])));
+    await act(async () => {
+      window.dispatchEvent(new CustomEvent(CHAT_AUTO_ADVANCE_EVENT, { detail: { conversationId, automaticTurn: true } }));
+    });
+    act(() => first.listeners.get("error")?.({ type: "error", status: 0 }));
+    await act(async () => { await vi.advanceTimersByTimeAsync(1_000); });
+    expect(onOpenResumeSSE).toHaveBeenNthCalledWith(2, conversationId, {}, { historyId: undefined, afterSequence: 0 });
+    await act(async () => resumed.listeners.get("message")?.({ data: JSON.stringify({ result: {
+      conversation_id: conversationId, history_id: "automatic", seq: 2, delta: "PPT 已生成",
+    } }) }));
+    expect(result.current.messageList.map(({ role, history_id }) => [role, history_id])).toEqual([
+      [RoleTypes.USER, "previous"],
+      [RoleTypes.ASSISTANT, "previous"],
+      [RoleTypes.ASSISTANT, "automatic"],
+    ]);
+    unmount();
+    streamManager.closeAndCleanup(conversationId);
+  });
+
   it.each([zhCN, enUS])("reuses the five-second notice for live task switches without announcing snapshot history", async (messages) => {
     vi.useFakeTimers();
     const { result } = renderConversation({ t: modelFallbackTranslate(messages) });
@@ -620,6 +708,8 @@ describe("useChatConversation regeneration recovery", () => {
     } }) });
     const cursor = { run_id: "thinking-run", call_index: 1 };
     const prefix = "KEPT PREFIX<tp>COMMITTED TOOL</tp><trp>COMMITTED RESULT</trp>";
+    const committedActivity = "<think>COMMITTED SDK THINK</think><tp>COMMITTED TOOL</tp><trp>COMMITTED RESULT</trp>";
+    const finalActivity = committedActivity + "<think>\nB SDK THINK</think><think>\nFINAL THINK</think>";
     await act(async () => {
       emit({ model_output: { ...cursor, call_index: 0, phase: "commit" } });
       emit({ model_output: { ...cursor, phase: "begin" } });
@@ -630,7 +720,7 @@ describe("useChatConversation regeneration recovery", () => {
       emit({ model_output: { ...cursor, call_index: 2, phase: "begin" } });
       emit({ model_output: { ...cursor, call_index: 2 }, reasoning_content: "BAD THINK", delta: "BAD BODY" });
       emit({ model_output: { ...cursor, call_index: 2, phase: "rollback" }, delta_mode: "replace",
-        delta: prefix + "\nKEPT BODY", reasoning_content: "COMMITTED SDK THINK", sources: [], exports: [] });
+        delta: prefix + "\nKEPT BODY", thinking_activity: committedActivity, reasoning_content: "COMMITTED SDK THINK", sources: [], exports: [] });
     });
     expect(result.current.messageList[1].delta.trim()).toBe("KEPT PREFIX\nKEPT BODY");
     expect(result.current.messageList[1].reasoning_content).toContain("COMMITTED SDK THINK");
@@ -644,6 +734,7 @@ describe("useChatConversation regeneration recovery", () => {
       emit({ delta_mode: "replace", delta: prefix + "FINAL BODY", exports: [] });
     });
     const finished = result.current.messageList[1];
+    expect(finished.thinking_activity).toBe(finalActivity);
     expect(finished.delta).toBe("KEPT PREFIXFINAL BODY");
     expect(finished.reasoning_content).not.toContain("BAD");
     for (const marker of ["COMMITTED SDK THINK", "B SDK THINK", "FINAL THINK", "COMMITTED TOOL", "COMMITTED RESULT"]) {
@@ -651,17 +742,19 @@ describe("useChatConversation regeneration recovery", () => {
     }
     const metadata = { ...cursor, call_index: 3, phase: "commit" as const };
     const restored = buildChatMessageListFromHistory([{ id: "thinking-history", query: "task", result: prefix + "FINAL BODY",
-      reasoning_content: "COMMITTED SDK THINK\nB SDK THINK\nFINAL THINK", model_output: metadata, sources: [], exports: [] }]);
+      reasoning_content: "COMMITTED SDK THINK\nB SDK THINK\nFINAL THINK", thinking_activity: finalActivity, model_output: metadata, sources: [], exports: [] }]);
     expect(finished.delta).toBe(restored[1].delta);
     expect(finished.reasoning_content).toBe(restored[1].reasoning_content);
+    expect(restored[1].thinking_activity).toBe(finalActivity);
     act(() => result.current.replaceMessageList("thinking-output", restored));
     for (const resumed of [cached, cold]) {
       await act(async () => { await result.current.openResumeSSE("thinking-output"); });
       await act(async () => { resumed.listeners.get("message")?.({ data: JSON.stringify({ result: {
         conversation_id: "thinking-output", history_id: "thinking-history", model_output: metadata, delta_mode: "replace",
-        delta: prefix + "FINAL BODY", reasoning_content: "COMMITTED SDK THINK\nB SDK THINK\nFINAL THINK", sources: [], exports: [],
+        delta: prefix + "FINAL BODY", thinking_activity: finalActivity, reasoning_content: "COMMITTED SDK THINK\nB SDK THINK\nFINAL THINK", sources: [], exports: [],
       } }) }); });
       expect(result.current.messageList[1].delta).toBe(finished.delta);
+      expect(result.current.messageList[1].thinking_activity).toBe(finalActivity);
       expect(result.current.messageList[1].reasoning_content).toBe(finished.reasoning_content);
     }
   });
@@ -1428,7 +1521,7 @@ describe("useChatConversation regeneration recovery", () => {
     const initial = { id: "h2", seq: 2, query: "current question", result: "current answer" };
     const older = {
       id: "h1", seq: 1, query: "older question", result: "final answer",
-      failed_attempts: [{ run_id: "run-1", result: "partial failed answer", run_status: "failed" }],
+      failed_attempts: [{ run_id: "run-1", result: "partial failed answer", run_status: "failed" as const }],
     };
     const { result } = renderConversation();
     act(() => {
@@ -2113,7 +2206,7 @@ describe("useChatConversation regeneration recovery", () => {
       onRequestPendingChange,
     });
 
-    let send: Promise<void> | undefined;
+    let send: Promise<boolean> | undefined;
     act(() => {
       send = result.current.sendMessage({ text: "pending question" });
     });
@@ -2219,6 +2312,25 @@ describe("useChatConversation regeneration recovery", () => {
     expect(onOpenSSE.mock.lastCall?.[3]).toMatchObject({ workspace_id: "new-grant" });
     act(() => listeners.get("error")?.({ type: "error", status: 409, data: JSON.stringify(body) }));
     expect(result.current.draftWorkspace?.workspace_id).toBe("new-grant");
+  });
+
+  it("keeps a prepared document conversation in draft after creation is rejected", async () => {
+    const documentDraftId = "pdf-creation-rejected";
+    const { listeners, onOpenSSE } = createPreparedStream(documentDraftId);
+    const onConversationIdChange = vi.fn();
+    const { result } = renderConversation({ onOpenSSE, onConversationIdChange });
+
+    await act(async () => {
+      await result.current.sendMessage({ text: "Read the current document" });
+    });
+    act(() => listeners.get("error")?.({
+      type: "error",
+      status: 500,
+      data: JSON.stringify({ code: 2000000, message: "failed to ensure conversation" }),
+    }));
+
+    expect(onConversationIdChange).not.toHaveBeenCalled();
+    expect(result.current.isStreaming).toBe(false);
   });
 
   it.each([false, true])("confirms the prepared conversation after HTTP 503 (terminal contract: %s)", async (authoritative) => {
@@ -2587,7 +2699,7 @@ describe("useChatConversation regeneration recovery", () => {
     } }) }));
 
     expect(result.current.isStreaming).toBe(false);
-    expect(result.current.messageList[result.current.messageList.length - 1]).toMatchObject({ delta: "partial answer", run_status: "failed" });
+    expect(result.current.messageList[result.current.messageList.length - 1]).toMatchObject({ delta: "partial answer", run_status: "failed" as const });
     expect(stream.close).toHaveBeenCalled();
     expect(result.current.streamRecovery.status).toBe("idle");
   });
@@ -2669,6 +2781,38 @@ describe("useChatConversation regeneration recovery", () => {
       unmount();
     },
   );
+
+  it("keeps the selected conversation's stream when an earlier runtime wait finishes", async () => {
+    let ready!: () => void;
+    waitForRuntimeCapabilityMock.mockReturnValueOnce(new Promise<void>(resolve => { ready = resolve; }));
+    const onResume = vi.fn(() => createMockStream().stream);
+    const { result } = renderConversation({ onOpenResumeSSE: onResume });
+    act(() => result.current.replaceMessageList("first", []));
+    let first!: Promise<boolean>;
+    act(() => { first = result.current.openResumeSSE("first"); });
+    act(() => result.current.replaceMessageList("next", []));
+    await act(async () => { expect(await result.current.openResumeSSE("next")).toBe(true); });
+    await act(async () => { ready(); expect(await first).toBe(false); });
+    expect(onResume.mock.calls).toHaveLength(1);
+    expect(onResume).toHaveBeenCalledWith("next", {}, expect.anything());
+    expect(result.current.currentConversationIdRef.current).toBe("next");
+    expect(result.current.isStreaming).toBe(true);
+  });
+
+  it("closes an unregistered resume stream that arrives after starting a new chat", async () => {
+    const { stream } = createMockStream();
+    let opened!: (value: typeof stream) => void;
+    const onResume = vi.fn(() => new Promise<typeof stream>(resolve => { opened = resolve; }));
+    const { result } = renderConversation({ onOpenResumeSSE: onResume });
+    act(() => result.current.replaceMessageList("previous", []));
+    let resume!: Promise<boolean>;
+    await act(async () => { resume = result.current.openResumeSSE("previous"); });
+    act(() => result.current.createNewChat());
+    await act(async () => { opened(stream); expect(await resume).toBe(false); });
+    expect(stream.close).toHaveBeenCalledOnce();
+    expect(streamManager.hasActiveStream("previous")).toBe(false);
+    expect(result.current.currentConversationIdRef.current).toBe("");
+  });
 
   it("keeps temporary resume endpoint failures recoverable", async () => {
     const { stream, listeners } = createMockStream();

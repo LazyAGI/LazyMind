@@ -206,7 +206,7 @@ func TestPublicDisplayHTTPRejectionHasServerRequestID(t *testing.T) {
 }
 
 func TestTerminalSettlesPublicStageAndProgressWithPublication(t *testing.T) {
-	for _, status := range []string{"succeeded", "failed", "cancelled"} {
+	for _, status := range []string{"succeeded", "failed", "canceled"} {
 		t.Run(status, func(t *testing.T) {
 			service, db := publicTestService(t)
 			queue(t, service, "a1", "s1", "experiment")
@@ -233,9 +233,6 @@ func TestTerminalSettlesPublicStageAndProgressWithPublication(t *testing.T) {
 				t.Fatal(err)
 			}
 			expected := status
-			if status == "cancelled" {
-				expected = "canceled"
-			}
 			if len(value.Display.ProcessSteps) != 1 || value.Display.ProcessSteps[0].Status != expected || value.Display.ProcessSteps[0].FinishedAt == nil {
 				t.Fatalf("terminal public stage = %+v", value)
 			}

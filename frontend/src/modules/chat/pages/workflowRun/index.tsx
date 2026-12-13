@@ -1,7 +1,7 @@
 import { useExecutionActivity } from '@/modules/chat/components/WorkflowPanel/external/useExecutionActivity';
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { Alert, Button, Spin, Tabs } from 'antd';
-import { RightOutlined } from '@ant-design/icons';
+import { ReloadOutlined, RightOutlined } from '@ant-design/icons';
 import WorkflowShortcuts, { type WorkflowRailTab } from '@/modules/chat/components/WorkflowShortcuts';
 import TaskCenter from '@/modules/chat/components/TaskCenter';
 import { useParams } from 'react-router-dom';
@@ -15,7 +15,7 @@ import { controlActions, deliveryBanner, externalPanelAction, externalContinuati
 import { loadWorkflowRunSnapshot, watchWorkflowRun, type WorkflowRunSnapshot } from './loadRun';
 import './index.scss';
 import { workflowHostOrigin } from './hostOrigin';
-import WorkflowRequestMessage from './WorkflowRequestMessage';
+import WorkflowRequestMessage, { requestText } from './WorkflowRequestMessage';
 import WorkflowStarInvite from './WorkflowStarInvite';
 
 /** Shared run workbench: user intent goes to Core, never to an interpreted chat prompt. */
@@ -64,6 +64,8 @@ export default function WorkflowRunPage({ embedded = false, sessionId: suppliedS
   const key = `workflow-run:${window.location.origin}:${user?.tenantId ?? user?.tenant_id ?? ''}:${user?.userId ?? user?.username ?? ''}:${sessionId}`;
   const [error, setError] = useState('');
   const [syncError, setSyncError] = useState('');
+  const [streamError, setStreamError] = useState('');
+  const [refreshing, setRefreshing] = useState(false);
   const [noticeKey, setNoticeKey] = useState('');
   const [snapshot, setSnapshot] = useState<WorkflowRunSnapshot>();
   const latest = useRef<WorkflowRunSnapshot>();
@@ -114,12 +116,15 @@ export default function WorkflowRunPage({ embedded = false, sessionId: suppliedS
     setSnapshot(undefined);
     setError('');
     setSyncError('');
+    setStreamError('');
     setNoticeKey('');
     // Subscribe before the baseline read. Both paths refresh the same versioned snapshot.
     const reload = () => {
       void refresh().catch(reason => { if (!current.controller.signal.aborted) setSyncError(reason instanceof Error ? reason.message : translate.current('chat.workflowRunLoadFailed')); });
     };
-    const unsubscribe = watchWorkflowRun(sessionId, reload);
+    const unsubscribe = watchWorkflowRun(sessionId, reload, message => {
+      if (!current.controller.signal.aborted) setStreamError(message);
+    });
     reload();
     return () => { current.controller.abort(); unsubscribe(); if (lifetime.current === current) lifetime.current = undefined; setSession(key, null); };
   }, [sessionId, refresh, key, setSession]);
@@ -157,14 +162,28 @@ export default function WorkflowRunPage({ embedded = false, sessionId: suppliedS
   const bannerFromNotice = Boolean(infoBanner && (!liveDelivery || infoBanner.key === noticeKey));
 
   const splitWorkbench = !embedded;
+  const standalone = splitWorkbench && !resultsOnly;
+  const toggleWorkbenchExpand = standalone ? () => setRailCollapsed(previous => !previous) : undefined;
   const showWorkspace = Boolean(snapshot) || (splitWorkbench && conversationContent != null);
   const waitingForSnapshot = !snapshot && !error && !syncError;
-  const refreshSnapshot = () => refresh().then(() => {});
+  const refreshSnapshot = useCallback(() => refresh().then(() => {}), [refresh]);
+  const manualRefresh = async () => {
+    if (refreshing) return;
+    setRefreshing(true);
+    try { await refresh(); }
+    catch (reason) { if (lifetime.current?.key === key && !lifetime.current.controller.signal.aborted) setSyncError(String(reason)); }
+    finally { setRefreshing(false); }
+  };
 
   return <main className={`workflow-run workflow-run--embedded${resultsOnly ? ' workflow-run--results' : ''}${splitWorkbench ? ' workflow-run--workbench' : ''}`}>
-    {!embedded && !resultsOnly && <div className='workflow-run__heading'><h1>{title || t('chat.workflowPanelTitle')}</h1></div>}
+    {standalone && <header className='workflow-run__heading'>
+      <h1>{title || t('chat.workflowPanelTitle')}</h1>
+      {snapshot && <Button className='workflow-run__refresh' type='text' size='small'
+        icon={<ReloadOutlined spin={refreshing} />} disabled={refreshing} aria-busy={refreshing}
+        onClick={() => { void manualRefresh(); }}>{t('chat.workflowRunRefresh')}</Button>}
+    </header>}
     {error && <Alert type='error' showIcon closable onClose={() => setError('')} message={error} />}
-    {syncError && <Alert type='warning' showIcon message={t('chat.workflowRunSyncFailed')} description={syncError} />}
+    {(syncError || streamError) && <Alert type='warning' showIcon message={t('chat.workflowRunSyncFailed')} description={syncError || streamError} />}
     {control?.continuation === 'binding_required' && <Alert type='warning' showIcon
       message={t('chat.workflowHostBindingRequiredHint')} />}
     {!error && infoBanner && <Alert type={infoBanner.tone} showIcon
@@ -174,14 +193,13 @@ export default function WorkflowRunPage({ embedded = false, sessionId: suppliedS
       <section className='workflow-run__canvas'>
       {waitingForSnapshot && <Spin />}
       {snapshot && <>
-      {!embedded && !resultsOnly && <Button onClick={() => { void refresh().catch(reason => setError(String(reason))); }}>{t('chat.workflowRunRefresh')}</Button>}
       {control?.input_request && <WorkflowInputRequestCard request={control.input_request}
         onAnswer={answerText => act({ kind: 'answer_input', input: control.input_request!, answerText })} />}
-      <WorkflowPanel conversationId={key} onRefresh={() => refresh().then(() => {})}
-        embedded={embedded || resultsOnly} resultsOnly={resultsOnly} externalPresentation={{ activities, expanded: hostExpanded,
+      <WorkflowPanel conversationId={key} onRefresh={refreshSnapshot}
+        embedded resultsOnly={resultsOnly} externalPresentation={{ activities, expanded: standalone ? railCollapsed : hostExpanded,
           compactEmptyStates: false,
-          onToggleExpand: embedded && hostOrigin ? toggleHostExpand : undefined,
-          collapsed: embedded ? hostCollapsed : undefined,
+          onToggleExpand: embedded && hostOrigin ? toggleHostExpand : toggleWorkbenchExpand,
+          collapsed: embedded && hostCollapsed,
           onToggleCollapse: embedded && hostOrigin ? toggleHostCollapse : undefined }}
         controlAdapter={control ? {
           execute: async intent => { await act(intent); },
@@ -190,6 +208,7 @@ export default function WorkflowRunPage({ embedded = false, sessionId: suppliedS
       </>}
       </section>
       {splitWorkbench && <><WorkflowShortcuts visible={railCollapsed} selected={railTab} display={snapshot?.session.projection?.display} tasksDisabled={!snapshot}
+        previewTitle={title} getPreviewText={() => requestText(snapshot?.session.intent_context, undefined).slice(0, 240)}
         chatPane="external-workflow-rail-panel-chat" taskPane="external-workflow-rail-panel-tasks"
         onOpen={tab => {
           setRailTab(tab);
@@ -200,7 +219,9 @@ export default function WorkflowRunPage({ embedded = false, sessionId: suppliedS
         <Tabs id="external-workflow-rail" activeKey={railTab} onChange={key => setRailTab(key as WorkflowRailTab)}
           tabBarExtraContent={<Button type="text" size="small" icon={<RightOutlined />} aria-label={t('chat.workflowRailHide')}
             title={t('chat.workflowRailHide')} onClick={() => setRailCollapsed(true)} />} items={[
-          { key: 'chat', label: t('chat.workflowRailConversation'), children:
+          { key: 'chat', label: snapshot?.session.projection?.display?.status === 'waiting_input'
+            ? t('chat.workflowRailConversation') + ' · ' + t('chat.workflowReplyNeeded')
+            : t('chat.workflowRailConversation'), children:
             conversationContent ?? (snapshot && <WorkflowRequestMessage session={snapshot.session} fallback={title} />) },
           { key: 'tasks', label: t('taskCenter.panelTitle'), disabled: !snapshot, children:
             snapshot && <TaskCenter sessionId={key} workflowSteps={snapshot.session.steps}

@@ -3,7 +3,11 @@ import { localizeErrorCode } from "@/components/request";
 
 /** Only explicit per-task failures prove that an unstarted task can be retried. */
 export class ImportTaskStartError extends Error {
-  constructor(message: string, readonly rejectedTaskIds: readonly string[]) {
+  constructor(
+    message: string,
+    readonly rejectedTaskIds: readonly string[],
+    readonly acceptedDocumentIds: readonly string[] = [],
+  ) {
     super(message);
     this.name = 'ImportTaskStartError';
   }
@@ -36,7 +40,8 @@ export function assertImportTasksStarted(data: StartTasksResponse | undefined, e
       return task.display_name ? `${task.display_name}：${reason}` : reason;
     }).join("\n"), failed.filter((task) => task.status?.toUpperCase() === "FAILED"
       || ["FAILED", "REJECTED"].includes(task.submit_status?.toUpperCase() || ""))
-      .map((task) => text(task.task_id)).filter(Boolean));
+      .map((task) => text(task.task_id)).filter(Boolean),
+    tasks.filter((task) => !failed.includes(task)).map((task) => text(task.document_id)).filter(Boolean));
   }
   if (!data || !tasks.length || data.failed_count > 0 || data.started_count !== tasks.length || tasks.length < expectedCount || data.started_count < data.requested_count) {
     throw new Error("导入任务未全部启动，服务返回了失败或不完整的结果。请在导入任务中查看详情后重试。");

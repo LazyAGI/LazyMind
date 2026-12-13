@@ -13,7 +13,7 @@ import (
 const PaperGuideJobType = paperguide.JobType
 
 func paperGuideService() paperguide.Service {
-	return paperguide.Service{FeatureEnabled: PaperGuideEnabled, Repo: paperguide.Repository{DB: store.DB(), PrepareCheckpoint: preparePaperGuideCheckpoint, CheckpointGuard: paperGuideCheckpointGuard}, Source: paperGuideSource{}, Authorize: authorizePaperGuide, ResolveModel: resolvePaperGuideModel, Call: func(ctx context.Context, task string, input map[string]any, cfg map[string]any) (json.RawMessage, error) {
+	return paperguide.Service{Repo: paperguide.Repository{DB: store.DB(), PrepareCheckpoint: preparePaperGuideCheckpoint, CheckpointGuard: paperGuideCheckpointGuard}, Source: paperGuideSource{}, Authorize: authorizePaperGuide, ResolveModel: resolvePaperGuideModel, Call: func(ctx context.Context, task string, input map[string]any, cfg map[string]any) (json.RawMessage, error) {
 		result, e := algo.RunStructuredTask(ctx, algo.StructuredTaskRequest{
 			Task: task, Version: paperguide.TaskVersion, Input: input, LLMConfig: cfg,
 			TransportTimeout: paperguide.ModelAttemptTimeout(task),
@@ -37,6 +37,8 @@ func paperGuideService() paperguide.Service {
 					class = "timeout"
 				case "invalid_model_output":
 					class = "schema"
+				case "balance_exhausted", "credit_balance_exhausted":
+					class = "balance_exhausted"
 				case "rate_limited":
 					class = "rate_limited"
 				case "model_refusal":

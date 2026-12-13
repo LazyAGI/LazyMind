@@ -1,11 +1,15 @@
-import { cloneElement, useEffect, useRef, useState, type HTMLAttributes, type ReactElement } from "react";
-import { Popover, type TooltipRef } from "antd";
+import { cloneElement, useEffect, useRef, useState, type HTMLAttributes, type ReactElement, type ComponentRef, type MouseEvent, type DragEvent } from "react";
+import { Popover } from "antd";
+import { create } from "zustand";
 import dayjs from "dayjs";
 import { useTranslation } from "react-i18next";
 import { useConversationRunningStore } from "@/modules/chat/store/conversationRunning";
 import { ChatServiceApi } from "../utils/request";
 import { CONVERSATION_RELATION_FORK, getConversationRelation, type ConversationRelation } from "../utils/conversationRelation";
 import "./ConversationPreview.scss";
+
+const previewOverflow = { adjustX: 0, adjustY: 0, shiftY: 12 } as const;
+const useActivePreview = create<{ trigger: object | null }>(() => ({ trigger: null }));
 
 interface ConversationPreviewProps {
   conversationId: string;
@@ -23,8 +27,14 @@ export default function ConversationPreview({
   conversationId, title, summary, updateTime, isTask, relation, groupName, disabled, children,
 }: ConversationPreviewProps) {
   const { t } = useTranslation();
-  const ref = useRef<TooltipRef>(null);
-  const [open, setOpen] = useState(false);
+  const ref = useRef<ComponentRef<typeof Popover>>(null);
+  const open = useActivePreview(state => state.trigger === ref);
+  const setOpen = (next: boolean) => {
+    if (next || useActivePreview.getState().trigger === ref) useActivePreview.setState({ trigger: next ? ref : null });
+  };
+  useEffect(() => () => {
+    if (useActivePreview.getState().trigger === ref) useActivePreview.setState({ trigger: null });
+  }, []);
   const [layout, setLayout] = useState({ offset: 8, width: 300 });
   const [source, setSource] = useState<{ id: string; relation: ConversationRelation | null } | null>(null);
   const status = useConversationRunningStore(state => {
@@ -66,9 +76,20 @@ export default function ConversationPreview({
     if (!open) return;
     const close = () => setOpen(false);
     const onKeyDown = (event: KeyboardEvent) => { if (event.key === "Escape") close(); };
+    let timer: number | undefined;
+    const onPointerMove = (event: PointerEvent) => {
+      const target = event.target;
+      if (target instanceof Node && (ref.current?.nativeElement?.contains(target) || ref.current?.popupElement?.contains(target))) {
+        window.clearTimeout(timer);
+        timer = undefined;
+      } else if (timer === undefined) timer = window.setTimeout(close, 120);
+    };
+    document.addEventListener("pointermove", onPointerMove);
     window.addEventListener("resize", close);
     document.addEventListener("keydown", onKeyDown);
     return () => {
+      window.clearTimeout(timer);
+      document.removeEventListener("pointermove", onPointerMove);
       window.removeEventListener("resize", close);
       document.removeEventListener("keydown", onKeyDown);
     };
@@ -92,7 +113,7 @@ export default function ConversationPreview({
     trigger={["hover", "focus"]}
     placement="rightTop"
     align={{ offset: [layout.offset, 0] }}
-    autoAdjustOverflow={{ adjustX: 0, adjustY: 0, shiftY: 12 }}
+    autoAdjustOverflow={previewOverflow}
     arrow={false}
     mouseEnterDelay={0.25}
     mouseLeaveDelay={0.12}
@@ -111,7 +132,7 @@ export default function ConversationPreview({
       {updated?.isValid() && <time className="record-preview-time" dateTime={updateTime}>{t("chat.conversationPreviewUpdated", { time: updated.format("YYYY/MM/DD HH:mm") })}</time>}
     </section>}
   >{cloneElement(children, {
-    onClickCapture: event => { setOpen(false); children.props.onClickCapture?.(event); },
-    onDragStartCapture: event => { setOpen(false); children.props.onDragStartCapture?.(event); },
+    onClickCapture: (event: MouseEvent<HTMLElement>) => { setOpen(false); children.props.onClickCapture?.(event); },
+    onDragStartCapture: (event: DragEvent<HTMLElement>) => { setOpen(false); children.props.onDragStartCapture?.(event); },
   })}</Popover>;
 }

@@ -65,6 +65,11 @@ func projectOrdinarySession(ctx context.Context, db *gorm.DB, session *orm.Workf
 	}
 	current := map[string]orm.WorkflowSessionStep{}
 	for _, row := range attempts {
+		// Invalidated attempts belong to history. Until a replacement is admitted,
+		// project the logical step from the graph instead of reviving old details.
+		if row.Validity == "stale" {
+			continue
+		}
 		current[row.StepID] = row
 	}
 	groups, err := ordinaryParallelGroups(ctx, db, session.ID)
@@ -110,7 +115,6 @@ func projectOrdinarySession(ctx context.Context, db *gorm.DB, session *orm.Workf
 			continue
 		}
 		node := graph.Nodes[stepID]
-		rawArtifactSlots := map[string]string{}
 		view := taskdisplay.NewTask()
 		row, exists := current[stepID]
 		if exists && row.TaskID != "" {
@@ -119,28 +123,6 @@ func projectOrdinarySession(ctx context.Context, db *gorm.DB, session *orm.Workf
 				view, err = subagent.OrdinaryTask(ctx, db, &task)
 				if err != nil {
 					return out, err
-				}
-				// The task adapter does not know the pinned Workflow slot policy.
-				// Filter its raw artifacts too, including outputs without a slot revision yet.
-				if len(view.StageArtifacts) > 0 {
-					var originals []orm.SubAgentArtifact
-					if err := db.WithContext(ctx).Select("id", "slot").Where("task_id = ?", row.TaskID).Find(&originals).Error; err != nil {
-						return out, err
-					}
-					hiddenIDs := map[string]bool{}
-					for _, original := range originals {
-						rawArtifactSlots[original.ID] = original.Slot
-						if hiddenSlots[original.Slot] {
-							hiddenIDs[original.ID] = true
-						}
-					}
-					visible := view.StageArtifacts[:0]
-					for _, artifact := range view.StageArtifacts {
-						if !hiddenIDs[strings.Split(artifact.ArtifactID, ":")[0]] {
-							visible = append(visible, artifact)
-						}
-					}
-					view.StageArtifacts = visible
 				}
 			} else if !errors.Is(err, gorm.ErrRecordNotFound) {
 				return out, err
@@ -169,7 +151,7 @@ func projectOrdinarySession(ctx context.Context, db *gorm.DB, session *orm.Workf
 			// SubAgent row. Only expose task_id when the adapter actually exists.
 			view.AttemptID, view.ExecutionID = taskdisplay.String(row.ID), row.ID
 			view.Status = ordinaryAttemptStatus(row)
-			if row.Status == "cancelled" && row.TerminalCode == "WORKFLOW_INPUT_REQUIRED" {
+			if row.Status == "canceled" && row.TerminalCode == "WORKFLOW_INPUT_REQUIRED" {
 				var result struct {
 					InputRequired struct {
 						Question string `json:"question"`
@@ -183,30 +165,11 @@ func projectOrdinarySession(ctx context.Context, db *gorm.DB, session *orm.Workf
 			applyOrdinaryAttemptEvents(&view, row, events)
 			// Slot revisions establish explicit visibility and attempt ownership for
 			// hosted outputs too. Do not promote unrelated task artifacts to slots.
-			artifacts, err := ordinaryAttemptArtifacts(ctx, db, session.ID, row, graph, view.DisplayKey, hiddenSlots)
+			artifacts, err := ordinaryAttemptArtifacts(ctx, db, session, row, graph, view.DisplayKey, hiddenSlots)
 			if err != nil {
 				return out, err
 			}
-			// A bound SubAgent artifact and its slot revision reference the same
-			// saved output. Use the slot identity once so final refs resolve too.
-			bound := map[string]bool{}
-			boundSingleSlots := map[string]bool{}
-			for _, artifact := range artifacts {
-				if graph.MaterialCardinalities[artifact.slot] != "list" {
-					boundSingleSlots[artifact.slot] = true
-				}
-				if artifact.sourceID != "" {
-					bound[artifact.sourceID] = true
-				}
-			}
-			unbound := view.StageArtifacts[:0]
-			for _, artifact := range view.StageArtifacts {
-				rawID := strings.Split(artifact.ArtifactID, ":")[0]
-				if !bound[rawID] && !boundSingleSlots[rawArtifactSlots[rawID]] {
-					unbound = append(unbound, artifact)
-				}
-			}
-			view.StageArtifacts = unbound
+			view.StageArtifacts = []taskdisplay.PublicArtifact{}
 			for _, artifact := range artifacts {
 				// Human edits can become inline Markdown; keep a user-facing filename.
 				if name := documentNames[artifact.slot]; name != "" && artifact.item.Name == artifact.slot {
@@ -222,7 +185,6 @@ func projectOrdinarySession(ctx context.Context, db *gorm.DB, session *orm.Workf
 		for i := range view.StageArtifacts {
 			view.StageArtifacts[i].ProducerDisplayKey = view.DisplayKey
 		}
-		view.StageArtifacts = deduplicateOrdinaryArtifacts(view.StageArtifacts)
 		out.Tasks = append(out.Tasks, view)
 	}
 	timed, timingErr := tasktiming.Snapshot(ctx, db, session.CreateUserID, session.ConversationID, session.ID, time.Now().UTC())
@@ -240,12 +202,14 @@ func ordinaryAttemptStatus(row orm.WorkflowSessionStep) string {
 	if row.Validity != "" && row.Validity != "effective" {
 		return row.Validity
 	}
+	if (row.Status == "interrupted" || row.Status == "canceled") &&
+		(row.TerminalCode == "WORKFLOW_STOP_REQUESTED" || row.TerminalCode == "WORKFLOW_STOPPED") {
+		return "paused"
+	}
 	switch row.Status {
 	case "queued", "claimed":
 		// Admission starts user-visible execution, including queueing and setup.
 		return "running"
-	case "cancelled":
-		return "canceled"
 	}
 	return row.Status
 }
@@ -366,9 +330,11 @@ type ordinarySlotArtifact struct {
 	revisionID string
 }
 
-func ordinaryAttemptArtifacts(ctx context.Context, db *gorm.DB, sessionID string, row orm.WorkflowSessionStep, graph *graphengine.CompiledStateGraph, displayKey string, hiddenSlots map[string]bool) ([]ordinarySlotArtifact, error) {
+// ordinaryAttemptArtifacts defines the unpaginated public outputs shared by the
+// task list and graph counts, including native and hosted attempts.
+func ordinaryAttemptArtifacts(ctx context.Context, db *gorm.DB, session *orm.WorkflowSession, row orm.WorkflowSessionStep, graph *graphengine.CompiledStateGraph, displayKey string, hiddenSlots map[string]bool) ([]ordinarySlotArtifact, error) {
 	var revisions []orm.WorkflowSlotRevision
-	if err := db.WithContext(ctx).Where("session_id = ? AND (producer_attempt_id = ? OR ((producer_attempt_id = '' OR producer_attempt_id IS NULL) AND step_id = ? AND attempt = ?)) AND validity IN ?", sessionID, row.ID, row.StepID, row.Attempt, []string{"", "effective"}).Order("created_at ASC, id ASC").Find(&revisions).Error; err != nil {
+	if err := db.WithContext(ctx).Where("session_id = ? AND (producer_attempt_id = ? OR ((producer_attempt_id = '' OR producer_attempt_id IS NULL) AND step_id = ? AND attempt = ?)) AND validity IN ?", session.ID, row.ID, row.StepID, row.Attempt, []string{"", "effective"}).Order("created_at ASC, id ASC").Find(&revisions).Error; err != nil {
 		return nil, err
 	}
 	// A saved edit is another revision of one artifact, not another deliverable.
@@ -418,8 +384,7 @@ func ordinaryAttemptArtifacts(ctx context.Context, db *gorm.DB, sessionID string
 				return nil, err
 			}
 			contentType = human.ContentType
-		}
-		if revision.ArtifactSeq != nil && row.TaskID != "" {
+		} else if revision.ArtifactSeq != nil && row.TaskID != "" {
 			var original orm.SubAgentArtifact
 			if err := db.WithContext(ctx).Where("task_id = ? AND slot = ? AND seq = ? AND hidden = ?", row.TaskID, revision.Slot, *revision.ArtifactSeq, false).First(&original).Error; err != nil {
 				if errors.Is(err, gorm.ErrRecordNotFound) {
@@ -436,19 +401,48 @@ func ordinaryAttemptArtifacts(ctx context.Context, db *gorm.DB, sessionID string
 			result = append(result, ordinarySlotArtifact{artifact, revision.SlotID, revision.Selected, sourceID, revision.ID})
 		}
 	}
-	return result, nil
-}
-
-func deduplicateOrdinaryArtifacts(items []taskdisplay.PublicArtifact) []taskdisplay.PublicArtifact {
-	result := []taskdisplay.PublicArtifact{}
-	seen := map[string]bool{}
-	for _, item := range items {
-		if !seen[item.ArtifactID] {
-			seen[item.ArtifactID] = true
-			result = append(result, item)
+	// Include native outputs without slot revisions, using the same execution,
+	// visibility and file-list expansion rules as the public task projection.
+	if row.TaskID != "" {
+		var task orm.SubAgentTask
+		if err := db.WithContext(ctx).Select("id", "execution_id", "workspace_path").Where("id = ? AND conversation_id = ?", row.TaskID, session.ConversationID).First(&task).Error; err == nil {
+			var originals []orm.SubAgentArtifact
+			if err := db.WithContext(ctx).Where("task_id = ? AND execution_id = ? AND hidden = ?", task.ID, task.ExecutionID, false).Order("created_at ASC, id ASC").Find(&originals).Error; err != nil {
+				return nil, err
+			}
+			// Bound raw records and slot revisions represent the same output.
+			bound, boundSingleSlots := map[string]bool{}, map[string]bool{}
+			for _, artifact := range result {
+				if artifact.sourceID != "" {
+					bound[artifact.sourceID] = true
+				}
+				if graph.MaterialCardinalities[artifact.slot] != "list" {
+					boundSingleSlots[artifact.slot] = true
+				}
+			}
+			unbound := []ordinarySlotArtifact{}
+			for _, original := range originals {
+				if hiddenSlots[original.Slot] || bound[original.ID] || boundSingleSlots[original.Slot] {
+					continue
+				}
+				for _, item := range subagent.OrdinaryArtifacts([]orm.SubAgentArtifact{original}, task.WorkspacePath, displayKey) {
+					unbound = append(unbound, ordinarySlotArtifact{item: item, slot: original.Slot})
+				}
+			}
+			result = append(unbound, result...)
+		} else if !errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil, err
 		}
 	}
-	return result
+	unique := make([]ordinarySlotArtifact, 0, len(result))
+	seen := map[string]bool{}
+	for _, artifact := range result {
+		if !seen[artifact.item.ArtifactID] {
+			seen[artifact.item.ArtifactID] = true
+			unique = append(unique, artifact)
+		}
+	}
+	return unique, nil
 }
 
 type ordinaryPageCursor struct {

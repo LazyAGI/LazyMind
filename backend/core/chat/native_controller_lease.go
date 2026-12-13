@@ -3,6 +3,7 @@ package chat
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"time"
 
@@ -102,7 +103,50 @@ func renewNativeControllerLease(ctx context.Context, cache state.Store, conversa
 	})
 }
 
+// A timed-out renewal is not proof of lost ownership while the last confirmed
+// lease is still valid. Retry on the heartbeat cadence, bounded by that lease;
+// expired leases and explicit ownership rejection still stop the controller.
+func maintainNativeControllerLease(ctx context.Context, run string, validUntil time.Time, renew func(context.Context) error) error {
+	ticker := time.NewTicker(15 * time.Second)
+	defer ticker.Stop()
+	expiry := time.NewTimer(time.Until(validUntil))
+	defer expiry.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-expiry.C:
+			return fmt.Errorf("native controller lease expired")
+		case <-ticker.C:
+			started := time.Now()
+			deadline := started.Add(terminalWriteTimeout)
+			if validUntil.Before(deadline) {
+				deadline = validUntil
+			}
+			updateCtx, cancel := context.WithDeadline(ctx, deadline)
+			err := renew(updateCtx)
+			cancel()
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			if err != nil {
+				if errors.Is(err, context.DeadlineExceeded) && time.Now().Before(validUntil) {
+					log.Logger.Warn().Err(err).Str("run_id", run).Time("lease_valid_until", validUntil).
+						Msg("native controller renewal timed out within valid lease")
+					continue
+				}
+				return err
+			}
+			// Renewal writes its deadline after entering the run lock. Using the
+			// call's start is conservative and never extends an unconfirmed lease.
+			validUntil = started.Add(nativeControllerLeaseTTL)
+			expiry.Reset(time.Until(validUntil))
+		}
+	}
+}
+
 func startNativeControllerLease(ctx context.Context, cache state.Store, conversation, history, run string, cancelRun context.CancelFunc) (func(), error) {
+	started := time.Now()
 	if err := renewNativeControllerLease(ctx, cache, conversation, history, run, true); err != nil {
 		return nil, err
 	}
@@ -110,29 +154,17 @@ func startNativeControllerLease(ctx context.Context, cache state.Store, conversa
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		ticker := time.NewTicker(15 * time.Second)
-		defer ticker.Stop()
-		for {
-			select {
-			case <-leaseCtx.Done():
-				return
-			case <-ticker.C:
-				updateCtx, cancel := context.WithTimeout(leaseCtx, terminalWriteTimeout)
-				err := renewNativeControllerLease(updateCtx, cache, conversation, history, run, false)
-				cancel()
-				if err != nil {
-					if leaseCtx.Err() != nil {
-						return
-					}
-					log.Logger.Error().Err(err).Str("run_id", run).Msg("native controller lease lost")
-					terminalCtx, finish := terminalWriteContext(ctx)
-					resolveRunTerminal(terminalCtx, cache, conversation, history, run, &RunTerminal{Status: "failed", Reason: "runtime_failure", Code: "native_controller_lease_lost"}, "controller_lease")
-					finish()
-					cancelRun()
-					return
-				}
-			}
+		err := maintainNativeControllerLease(leaseCtx, run, started.Add(nativeControllerLeaseTTL), func(updateCtx context.Context) error {
+			return renewNativeControllerLease(updateCtx, cache, conversation, history, run, false)
+		})
+		if leaseCtx.Err() != nil {
+			return
 		}
+		log.Logger.Error().Err(err).Str("run_id", run).Msg("native controller lease lost")
+		terminalCtx, finish := terminalWriteContext(ctx)
+		resolveRunTerminal(terminalCtx, cache, conversation, history, run, &RunTerminal{Status: "failed", Reason: "runtime_failure", Code: "native_controller_lease_lost"}, "controller_lease")
+		finish()
+		cancelRun()
 	}()
 	return func() { stop(); <-done }, nil
 }

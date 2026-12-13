@@ -110,7 +110,7 @@ interface PinnedWindowProps {
 
 function PinnedWindow({ pin, viewport, active, zh, onUpdate, onRemove, onMinimize }: PinnedWindowProps) {
   const panelRef = useRef<HTMLDivElement>(null);
-  const moving = useRef<PinGesture>();
+  const moving = useRef<PinGesture & { position?: { x: number; y: number } }>();
   const resizing = useRef<PinGesture>();
   const updateRef = useRef(onUpdate);
   updateRef.current = onUpdate;
@@ -137,8 +137,22 @@ function PinnedWindow({ pin, viewport, active, zh, onUpdate, onRemove, onMinimiz
     const panel = panelRef.current;
     if (!gesture || !panel) return;
     const { width, height, x, y } = gesture.initial;
-    panel.style.left = `${clamp(x + event.clientX - gesture.startX, viewport.left + 8, viewport.left + viewport.width - width - 8)}px`;
-    panel.style.top = `${clamp(y + event.clientY - gesture.startY, viewport.top + 8, viewport.top + viewport.height - height - 8)}px`;
+    const nextX = clamp(x + event.clientX - gesture.startX, viewport.left + 8, viewport.left + viewport.width - width - 8);
+    const nextY = clamp(y + event.clientY - gesture.startY, viewport.top + 8, viewport.top + viewport.height - height - 8);
+    gesture.position = { x: nextX, y: nextY };
+    panel.style.transform = `translate3d(${nextX - x}px, ${nextY - y}px, 0)`;
+  };
+
+  const finishMove = () => {
+    const gesture = moving.current;
+    const panel = panelRef.current;
+    if (!gesture || !panel) return;
+    moving.current = undefined;
+    if (!gesture.position) return;
+    panel.style.left = `${gesture.position.x}px`;
+    panel.style.top = `${gesture.position.y}px`;
+    panel.style.transform = '';
+    commitGeometry();
   };
 
   const resize = (event: PointerEvent<HTMLElement>) => {
@@ -176,8 +190,8 @@ function PinnedWindow({ pin, viewport, active, zh, onUpdate, onRemove, onMinimiz
       event.preventDefault();
     }}
     onPointerMove={move}
-    onPointerUp={() => { moving.current = undefined; commitGeometry(); }}
-    onPointerCancel={() => { moving.current = undefined; commitGeometry(); }}
+    onPointerUp={finishMove}
+    onPointerCancel={finishMove}
     onKeyDown={event => {
       if (event.target instanceof Element && event.target.closest("button")) return;
       const step = 12;

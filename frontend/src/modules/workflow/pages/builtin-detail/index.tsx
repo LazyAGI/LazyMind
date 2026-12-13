@@ -1,6 +1,6 @@
 import { useState, useEffect } from 'react';
 import { useParams, useNavigate } from 'react-router-dom';
-import { Breadcrumb, Skeleton, Alert } from 'antd';
+import { Breadcrumb, Skeleton, Alert, Tag } from 'antd';
 import { useTranslation } from 'react-i18next';
 import { getBuiltinWorkflow } from '../../workflowDraftApi';
 import type { BuiltinWorkflow } from '../../workflowDraftApi';
@@ -10,7 +10,8 @@ import { localizeErrorCode } from '@/components/request';
 export default function BuiltinWorkflowDetailPage() {
   const { workflowId } = useParams<{ workflowId: string }>();
   const navigate = useNavigate();
-  const { t } = useTranslation();
+  const { i18n, t } = useTranslation();
+  const locale = i18n.resolvedLanguage || i18n.language;
 
   const [workflow, setWorkflow] = useState<BuiltinWorkflow | null>(null);
   const [loading, setLoading] = useState(true);
@@ -18,13 +19,21 @@ export default function BuiltinWorkflowDetailPage() {
 
   useEffect(() => {
     if (!workflowId) return;
+    let active = true;
     setLoading(true);
     setError(null);
     getBuiltinWorkflow(workflowId)
-      .then((data) => setWorkflow(data))
-      .catch(() => setError(localizeErrorCode('2000509')))
-      .finally(() => setLoading(false));
-  }, [workflowId]);
+      .then((data) => {
+        if (active) setWorkflow(data);
+      })
+      .catch(() => {
+        if (active) setError(localizeErrorCode('2000509'));
+      })
+      .finally(() => {
+        if (active) setLoading(false);
+      });
+    return () => { active = false; };
+  }, [workflowId, locale]);
 
   if (loading) {
     return (
@@ -82,6 +91,8 @@ export default function BuiltinWorkflowDetailPage() {
       initialStateYaml={stateYaml}
       initialScenarioContent={workflow.scenario_raw}
       workflowName={workflowName}
+      catalogSteps={workflow.steps}
+      topbarExtra={workflow.id === 'paper-writing' && workflow.revision_no ? <Tag>v{workflow.revision_no}</Tag> : undefined}
       readonly={true}
       showEmptyHint={false}
       onClose={() => navigate('/memory-management/skills?skillView=workflows')}

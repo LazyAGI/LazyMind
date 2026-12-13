@@ -51,7 +51,7 @@ func (r *ChatRunner) Availability() (bool, string) {
 }
 
 func (r *ChatRunner) Sessions(ctx context.Context) ([]chatagent.NativeSession, error) {
-	return agentcatalog.CodexSessions(ctx)
+	return ListSessions(ctx, r.configured)
 }
 
 func (r *ChatRunner) Run(ctx context.Context, run chatagent.Run, emit func(chatagent.Event) error) error {

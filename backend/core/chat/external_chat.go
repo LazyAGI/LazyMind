@@ -336,7 +336,21 @@ func externalConversationThread(
 		Take(&binding).Error
 	if err == nil {
 		threadID := strings.TrimSpace(binding.ProviderThreadID)
-		return threadID, strings.TrimSpace(binding.HostID), threadID != "", nil
+		if provider == ChatExecutorDSH && !binding.ManagedByLazyMind {
+			if binding.ExecutionHostID == "" {
+				return "", "", false, errors.New("DSH connector must sync this conversation before it can resume")
+			}
+			var active int64
+			if err := db.WithContext(ctx).Model(&orm.ExternalAgentSession{}).
+				Where("owner_user_id = ? AND provider = ? AND host_id = ? AND provider_thread_id = ? AND active = ?", owner, provider, binding.HostID, threadID, true).
+				Count(&active).Error; err != nil {
+				return "", "", false, err
+			}
+			if active == 0 {
+				return "", "", false, errors.New("DSH thread is no longer available")
+			}
+		}
+		return threadID, binding.ExecutionHost(), threadID != "", nil
 	}
 	if !errors.Is(err, gorm.ErrRecordNotFound) {
 		return "", "", false, err

@@ -209,6 +209,7 @@ export default function TaskEntryDefaults({
           className="settings-entry-defaults-choice"
           optionType="button"
           buttonStyle="solid"
+          name={`entry-${kind}-thinking_depth`}
           value={profile.thinking_depth}
           disabled={controlsDisabled}
           aria-label={t('settingsPage.tasks.thinkingDepth')}
@@ -288,6 +289,7 @@ export default function TaskEntryDefaults({
           className="settings-entry-defaults-choice"
           optionType="button"
           buttonStyle="solid"
+          name={`entry-${kind}-workflow`}
           value={workflowValue}
           disabled={controlsDisabled || !workflowsEnabled}
           aria-label={t('chat.conversationConfigWorkflowExecution')}

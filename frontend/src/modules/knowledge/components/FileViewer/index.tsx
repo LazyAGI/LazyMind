@@ -63,11 +63,14 @@ interface FileViewerProps {
   onPdfNoteHighlightClick?: (id:string) => void;
   pdfHeaderCenter?: ReactNode;
   pdfHeaderStart?: ReactNode;
-  pdfHeaderEnd?: ReactNode | ((tools: ReactNode) => ReactNode);
+  pdfHeaderEnd?: ReactNode;
   onPdfStudyOpenChange?: (open: boolean) => void;
+  studyResultsHost?: HTMLElement | null;
+  onOpenStudyResults?: () => void;
   onPdfIRDocumentChange?: (document: import("@/modules/knowledge/api/pdfIR").PdfIRDocument | undefined) => void;
   onPdfOutlineChange?: (outline: import("@/modules/knowledge/api/pdfOutline").PdfNativeOutlineItem[]) => void;
   pdfNavigateTo?: {id: string; requestId: number};
+  pdfQuoteRequest?: {quote: string; requestId: number};
   pdfNavigateToPage?: {page: number; requestId: number};
   pdfNavigateToPosition?: {page:number;progress:number;requestId:number;sourceLocator?:boolean;bbox?:number[]};
   pdfIRTarget?: import("@/modules/knowledge/api/pdfIR").PdfIRTarget;
@@ -435,9 +438,11 @@ const FileViewer = forwardRef<FileViewerRef, FileViewerProps>((props, ref) => {
             key={`${props.pdfIRTarget?.dataset || ""}:${props.pdfIRTarget?.document || ""}:${props.file || ""}`}
             onStudyOpenChange={props.onPdfStudyOpenChange}
             pdfIRTarget={props.pdfIRTarget}
+            studyResultsHost={props.studyResultsHost} onOpenStudyResults={props.onOpenStudyResults}
             onPdfIRDocumentChange={props.onPdfIRDocumentChange}
             onPdfOutlineChange={props.onPdfOutlineChange}
             pdfNavigateTo={props.pdfNavigateTo}
+            pdfQuoteRequest={props.pdfQuoteRequest}
             pdfNavigateToPage={props.pdfNavigateToPage}
             pdfNavigateToPosition={props.pdfNavigateToPosition}
             savedNoteHighlights={props.pdfNoteHighlights}
@@ -560,10 +565,12 @@ const FileViewer = forwardRef<FileViewerRef, FileViewerProps>((props, ref) => {
     props.pdfToolbarMode,
     props.pdfSelectableText,
     props.paperMode,
+    props.studyResultsHost, props.onOpenStudyResults,
     props.onPdfIRDocumentChange,
     props.onPdfOutlineChange,
     props.pdfNavigateTo,
     props.pdfNavigateToPage,
+    props.pdfQuoteRequest,
     props.pdfNavigateToPosition,
     props.pdfNoteHighlights,
     props.onPdfNoteHighlightClick,
@@ -630,7 +637,7 @@ const FileViewer = forwardRef<FileViewerRef, FileViewerProps>((props, ref) => {
           <div className="pdf-reader-header-start">{props.pdfHeaderStart}</div>
           {props.pdfHeaderCenter && <div className="paper-mode-switch-slot">{props.pdfHeaderCenter}</div>}
           <div />
-          <div className="pdf-reader-header-end">{typeof props.pdfHeaderEnd === "function" ? props.pdfHeaderEnd(null) : props.pdfHeaderEnd}</div>
+          <div className="pdf-reader-header-end">{props.pdfHeaderEnd}</div>
         </nav>
       </div>}
       {props.paragraphSelectionMode?<div className="file-viewer-paragraph-selection-panel"><div className="file-viewer-paragraph-selection-bar"><span>{t("learning.paragraphSelectionInstruction")}</span><strong>{t("learning.paragraphSelectionCount",{count:paragraphSelections.length})}</strong>{paragraphSelections.length?<button type="button" onClick={()=>setParagraphSelections([])}>{t("learning.clearParagraphSelections")}</button>:null}<button type="button" onClick={props.onParagraphSelectionCancel}>{t("learning.exitParagraphSelection")}</button><button type="button" disabled={!paragraphSelections.length} onClick={()=>props.onParagraphSelectionConfirm?.(paragraphSelections)}>{t("common.confirm")}</button></div>{paragraphSelections.length?<div className="file-viewer-paragraph-selection-list">{paragraphSelections.map((item,index)=><div key={`${item.page}-${item.text}-${index}`} title={item.text}><span>{index+1}. {item.text}</span><button type="button" aria-label={t("learning.removeSelectedParagraph",{index:index+1})} onClick={()=>setParagraphSelections(current=>current.filter((_,currentIndex)=>currentIndex!==index))}>×</button></div>)}</div>:null}</div>:null}

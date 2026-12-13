@@ -526,12 +526,14 @@ class WorkflowClient:
 
     def create_workflow_draft(self, name: str, skill_id: str = '', revision_id: str = '',
                               tree_hash: str = '', files: Optional[Dict[str, str]] = None,
-                              source_type: str = '') -> WorkflowResponse:
+                              source_type: str = '', *, idempotency_key: str = '',
+                              task_context: Optional[Dict[str, Any]] = None, diagnose: bool = False) -> WorkflowResponse:
         source_type = source_type or ('skill' if skill_id else 'blank')
         return self._decode(self.transport.post(
             self.base_url + '/workflow-authoring/v1/drafts',
             json={'name': name, 'skill_id': skill_id, 'revision_id': revision_id,
-                  'tree_hash': tree_hash, 'files': files or {}, 'source_type': source_type},
+                  'tree_hash': tree_hash, 'files': files or {}, 'source_type': source_type,
+                  'idempotency_key': idempotency_key, 'task_context': task_context, 'diagnose': diagnose},
             headers=self._headers(), timeout=self.timeout,
         ))
 
@@ -570,6 +572,19 @@ class WorkflowClient:
             headers=self._headers(), timeout=self.timeout,
         ))
 
+    def update_workflow_draft_files(self, draft_id: str, files: Dict[str, str],
+                                    expected_version: int, *, diagnose: bool = True,
+                                    request_update: str = '',
+                                    task_context: Optional[Dict[str, Any]] = None) -> WorkflowResponse:
+        """Atomically update related files against one observed draft version."""
+        return self._decode(self.transport.put(
+            f'{self.base_url}/workflow-authoring/v1/drafts/{quote(draft_id, safe="")}/files',
+            json={'files': files, 'expected_version': expected_version, 'diagnose': diagnose,
+                  'request_update': request_update,
+                  **({'task_context': task_context} if task_context is not None else {})},
+            headers=self._headers(), timeout=self.timeout,
+        ))
+
     def validate_workflow_draft(self, draft_id: str) -> WorkflowResponse:
         return self._decode(self.transport.post(
             f'{self.base_url}/workflow-drafts/{quote(draft_id, safe="")}:validate',
@@ -584,6 +599,19 @@ class WorkflowClient:
         return self._decode(self.transport.post(
             f'{self.base_url}/workflow-authoring/v1/drafts/{quote(draft_id, safe="")}:publish',
             json={}, headers=self._headers(), timeout=self.timeout,
+        ))
+
+    def start_workflow_draft(self, draft_id: str, expected_version: int, conversation_id: str,
+                             request_context: str, workflow_mode: str,
+                             input_bindings: Optional[Dict[str, Any]] = None) -> WorkflowResponse:
+        """Start an unpublished conversation workflow from an exact authored draft."""
+        return self._decode(self.transport.post(
+            f'{self.base_url}/workflow-authoring/v1/drafts/{quote(draft_id, safe="")}:start',
+            json={'expected_version': expected_version, 'conversation_id': conversation_id,
+                  'request_context': request_context, 'workflow_mode': workflow_mode,
+                  'trigger_history_id': self.trigger_history_id,
+                  'input_bindings': normalize_input_bindings(input_bindings)},
+            headers=self._headers(), timeout=self.timeout,
         ))
 
     def start_skill_workflow_task(self, agent_type: str, skill: Dict[str, Any],

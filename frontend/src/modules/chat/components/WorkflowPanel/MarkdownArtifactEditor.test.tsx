@@ -1,3 +1,4 @@
+import { renderMarkdownInEditMode } from '@/test/markdownEditMode';
 vi.mock('./writerListNumberingPlugin', () => ({ writerListNumberingPlugin: () => ({}) }));
 vi.mock('./writerImageDownloadPlugin', () => ({ writerImageDownloadPlugin: () => ({}) }));
 vi.mock('./writerLocalSourcePlugin', () => ({ writerLocalSourcePlugin: () => ({}), writerLocalCodeEditor: {} }));
@@ -59,7 +60,7 @@ vi.mock('@mdxeditor/editor', async (importOriginal) => {
         <div className='mdxeditor-toolbar'>{toolbar}</div>
         <div className='mdxeditor-root-contenteditable'>
           <div
-            contentEditable
+            contentEditable={!props.readOnly}
             data-testid='markdown-editable'
             suppressContentEditableWarning
             onInput={(event) => {
@@ -118,6 +119,7 @@ vi.mock('@ant-design/icons', () => ({
   CommentOutlined: () => null,
   DisconnectOutlined: () => null,
   DownOutlined: () => null,
+  FileTextOutlined: () => null,
   FontSizeOutlined: () => null,
   HighlightOutlined: () => null,
   LinkOutlined: () => null,
@@ -357,7 +359,7 @@ describe('MarkdownArtifactEditor MDX compatibility', () => {
       ordered_style: 'hierarchical' as const,
       entries: { 'sec-1': { mode: 'unordered' as const, label: '' } },
     };
-    const { rerender } = render(<MarkdownArtifactEditor {...props} numbering={unordered} />);
+    const { rerender } = renderMarkdownInEditMode(<MarkdownArtifactEditor {...props} numbering={unordered} />);
     const heading = document.createElement('h2');
     heading.textContent = 'Heading';
     screen.getByTestId('markdown-editable').append(heading);
@@ -371,6 +373,7 @@ describe('MarkdownArtifactEditor MDX compatibility', () => {
     rerender(<MarkdownArtifactEditor {...props} numbering={unordered} readOnly />);
     await waitFor(() => expect(control).not.toBeInTheDocument());
     rerender(<MarkdownArtifactEditor {...props} numbering={unordered} />);
+    fireEvent.click(screen.getByRole('button', { name: 'chat.slots.editText' }));
     await screen.findByRole('button', { name: 'chat.writerIR.numberingSettings' });
     rerender(<MarkdownArtifactEditor {...props} numbering={{
       ...unordered,
@@ -382,9 +385,9 @@ describe('MarkdownArtifactEditor MDX compatibility', () => {
   });
 
   it.each([12, 40])('keeps the unordered heading control connected to the heading across a %spx gutter', async (gutter) => {
-    render(<MarkdownArtifactEditor markdown={'<a id="block-sec-1"></a>\n## Heading'}
+    renderMarkdownInEditMode(<MarkdownArtifactEditor markdown={'<a id="block-sec-1"></a>\n## Heading'}
       sourceRevision={1} onSave={async () => 1}
-      numbering={{ entries: { 'sec-1': { mode: 'unordered', label: '' } } }} />);
+      numbering={{ ordered_style: 'hierarchical', entries: { 'sec-1': { mode: 'unordered', label: '' } } }} />);
     const surface = document.querySelector<HTMLElement>('.writer-markdown-editor__surface')!;
     vi.spyOn(surface, 'getBoundingClientRect').mockReturnValue({ ...rect(), left: 100, width: 400 });
     const heading = document.createElement('h2');
@@ -405,7 +408,7 @@ describe('MarkdownArtifactEditor MDX compatibility', () => {
   });
 
   it('shows the level on empty headings and removes the hint when text is entered', async () => {
-    render(<MarkdownArtifactEditor markdown='# Title' sourceRevision={1} onSave={async () => 1} />);
+    renderMarkdownInEditMode(<MarkdownArtifactEditor markdown='# Title' sourceRevision={1} onSave={async () => 1} />);
     const editable = screen.getByTestId('markdown-editable');
     const heading = document.createElement('h2');
     heading.innerHTML = '<br><button data-writer-outline-control="sec-1" contenteditable="false">Instructions</button>';
@@ -421,7 +424,7 @@ describe('MarkdownArtifactEditor MDX compatibility', () => {
   });
 
   it('keeps the empty-heading control visible above the heading in a compact gutter', async () => {
-    const { container } = render(<MarkdownArtifactEditor markdown='# Title' sourceRevision={1} onSave={async () => 1} />);
+    const { container } = renderMarkdownInEditMode(<MarkdownArtifactEditor markdown='# Title' sourceRevision={1} onSave={async () => 1} />);
     const editable = screen.getByTestId('markdown-editable');
     const heading = document.createElement('h2');
     heading.innerHTML = '<br>';
@@ -769,7 +772,7 @@ describe('MarkdownArtifactEditor rewrite selection highlight', () => {
   });
 
   it('keeps the selection highlighted while AI polish is open and clears it on close', async () => {
-    const { container } = render(<Harness />);
+    const { container } = renderMarkdownInEditMode(<Harness />);
     const paragraph = container.querySelector('p');
     const textNode = paragraph?.firstChild;
     expect(paragraph).not.toBeNull();
@@ -804,7 +807,7 @@ describe('MarkdownArtifactEditor rewrite selection highlight', () => {
   });
 
   it('keeps the editor selection state during toolbar mousedown', async () => {
-    const { container } = render(<Harness />);
+    const { container } = renderMarkdownInEditMode(<Harness />);
     const paragraph = container.querySelector('p');
     const textNode = paragraph?.firstChild;
     expect(paragraph).not.toBeNull();
@@ -831,7 +834,7 @@ describe('MarkdownArtifactEditor rewrite selection highlight', () => {
   });
 
   it('positions the selection toolbar in the scrollable editor surface', async () => {
-    const { container } = render(<Harness />);
+    const { container } = renderMarkdownInEditMode(<Harness />);
     const editor = container.querySelector<HTMLElement>('.writer-markdown-editor');
     const surface = container.querySelector<HTMLElement>('.writer-markdown-editor__surface');
     const toolbar = container.querySelector<HTMLElement>('.mdxeditor-toolbar');
@@ -896,7 +899,7 @@ describe('MarkdownArtifactEditor rewrite selection highlight', () => {
 
   it('offers the chat citation action inside the selection toolbar', async () => {
     const onCiteSelection = vi.fn();
-    const { container } = render(
+    const { container } = renderMarkdownInEditMode(
       <MarkdownArtifactEditor
         markdown='Alpha beta gamma'
         sourceRevision={1}
@@ -924,7 +927,7 @@ describe('MarkdownArtifactEditor rewrite selection highlight', () => {
   it('selects a whole chat paragraph after hovering its leading gutter for one second', () => {
     vi.useFakeTimers();
     try {
-      const { container } = render(
+      const { container } = renderMarkdownInEditMode(
         <MarkdownArtifactEditor
           markdown='Alpha beta gamma'
           sourceRevision={1}
@@ -967,11 +970,11 @@ describe('MarkdownArtifactEditor rewrite selection highlight', () => {
       <MarkdownArtifactEditor
         markdown={markdown}
         sourceRevision={1}
-        numbering={{ entries: { 'sec-1': { label } } }}
+        numbering={{ ordered_style: 'hierarchical', entries: label === undefined ? {} : { 'sec-1': { label } } }}
         onSave={onSave}
       />
     );
-    const { container, rerender } = render(renderEditor('1.1'));
+    const { container, rerender } = renderMarkdownInEditMode(renderEditor('1.1'));
     const paragraph = container.querySelector('p')!;
     const range = document.createRange();
     range.setStart(paragraph.firstChild!, 0);
@@ -998,7 +1001,7 @@ describe('MarkdownArtifactEditor rewrite selection highlight', () => {
   });
 
   it('reports the controlled reference dropdown expanded state', async () => {
-    const { container } = render(<Harness />);
+    const { container } = renderMarkdownInEditMode(<Harness />);
     const paragraph = container.querySelector('p');
     const textNode = paragraph?.firstChild;
     expect(paragraph).not.toBeNull();
@@ -1027,7 +1030,7 @@ describe('MarkdownArtifactEditor rewrite selection highlight', () => {
   });
 
   it('keeps overflow actions available from the compact toolbar menu', async () => {
-    const { container } = render(<Harness />);
+    const { container } = renderMarkdownInEditMode(<Harness />);
     const paragraph = container.querySelector('p');
     const textNode = paragraph?.firstChild;
     expect(textNode).not.toBeNull();
@@ -1053,7 +1056,7 @@ describe('MarkdownArtifactEditor rewrite selection highlight', () => {
 
   it('applies and saves a cross-reference to an anchored image', async () => {
     const onSave = vi.fn(async () => 12);
-    const { container } = render(<ImageReferenceHarness onSave={onSave} />);
+    const { container } = renderMarkdownInEditMode(<ImageReferenceHarness onSave={onSave} />);
     const paragraph = container.querySelector('p');
     const textNode = paragraph?.firstChild;
     expect(paragraph).not.toBeNull();
@@ -1092,7 +1095,7 @@ describe('MarkdownArtifactEditor rewrite selection highlight', () => {
       return 0;
     });
     const onSave = vi.fn(async () => 8);
-    const { container } = render(<ReferenceHarness onSave={onSave} />);
+    const { container } = renderMarkdownInEditMode(<ReferenceHarness onSave={onSave} />);
     const surface = container.querySelector<HTMLElement>('.writer-markdown-editor__surface');
     const reference = container.querySelector<HTMLAnchorElement>('p a[href="#block-sec-1"]');
     const textNode = reference?.firstChild;
@@ -1143,7 +1146,7 @@ describe('MarkdownArtifactEditor conflict refresh', () => {
   it('keeps the local draft when saving the refreshed revision conflicts again', async () => {
     const onSave = vi.fn().mockRejectedValue({ response: { status: 409 } });
     const onRefresh = vi.fn();
-    const { rerender } = render(
+    const { rerender } = renderMarkdownInEditMode(
       <MarkdownArtifactEditor markdown='Original document' sourceRevision={1} onSave={onSave} onRefresh={onRefresh} />,
     );
     const editable = screen.getByTestId('markdown-editable');
@@ -1160,7 +1163,7 @@ describe('MarkdownArtifactEditor conflict refresh', () => {
 
   it('recovers from a rejected autosave after refresh without silently discarding the draft', async () => {
     const onSave = vi.fn().mockRejectedValue({ response: { status: 409 } });
-    const { rerender, container } = render(
+    const { rerender, container } = renderMarkdownInEditMode(
       <MarkdownArtifactEditor markdown='Original document' sourceRevision={1} onSave={onSave} onRefresh={refresh} />,
     );
     function refresh() {
@@ -1183,7 +1186,7 @@ describe('MarkdownArtifactEditor conflict refresh', () => {
   it('refreshes the remote version while preserving local text until the user chooses it', async () => {
     const onSave = vi.fn();
     const onRefresh = vi.fn();
-    const { rerender, container } = render(
+    const { rerender, container } = renderMarkdownInEditMode(
       <MarkdownArtifactEditor markdown='Original document' sourceRevision={1} onSave={onSave} onRefresh={onRefresh} />,
     );
     const editable = screen.getByTestId('markdown-editable');
@@ -1204,7 +1207,7 @@ describe('MarkdownArtifactEditor conflict refresh', () => {
     const onSave = vi.fn();
     const onContentChange = vi.fn();
     const remote = '\nFresh **remote**.\n\n';
-    const { rerender } = render(<MarkdownArtifactEditor markdown='Old **source**.' sourceRevision={1} onSave={onSave} onContentChange={onContentChange} />);
+    const { rerender } = renderMarkdownInEditMode(<MarkdownArtifactEditor markdown='Old **source**.' sourceRevision={1} onSave={onSave} onContentChange={onContentChange} />);
     const editable = screen.getByTestId('markdown-editable');
     editable.textContent = 'Unsaved local changes.';
     fireEvent.input(editable);
@@ -1221,7 +1224,7 @@ describe('MarkdownArtifactEditor conflict refresh', () => {
 
   it('saves the explicitly chosen local version against the refreshed revision', async () => {
     const onSave = vi.fn(async () => ({ markdown: 'Local document', revision: 3 }));
-    const { rerender } = render(
+    const { rerender } = renderMarkdownInEditMode(
       <MarkdownArtifactEditor markdown='Original document' sourceRevision={1} onSave={onSave} onRefresh={vi.fn()} />,
     );
     const editable = screen.getByTestId('markdown-editable');
@@ -1238,7 +1241,7 @@ describe('MarkdownArtifactEditor autosave', () => {
   it('exposes unsaved Markdown for copying without invoking save', () => {
     const onSave = vi.fn();
     let snapshot: (() => unknown) | undefined;
-    render(
+    renderMarkdownInEditMode(
       <SlotEditingContext.Provider value={{
         setEditing: vi.fn(),
         registerFlush: () => () => undefined,
@@ -1259,7 +1262,7 @@ describe('MarkdownArtifactEditor autosave', () => {
   it('groups Writer edits across working-draft autosaves until five seconds after the last edit', async () => {
     vi.useFakeTimers();
     const save = vi.fn(async (_text: string, base: number, _mode?: string) => base + 1);
-    const view = render(<MarkdownArtifactEditor markdown='Initial' sourceRevision={1} writerCheckpoints onSave={save} />);
+    const view = renderMarkdownInEditMode(<MarkdownArtifactEditor markdown='Initial' sourceRevision={1} writerCheckpoints onSave={save} />);
     try {
       const field = screen.getByTestId('markdown-editable');
       const type = (text: string) => { field.textContent = text; fireEvent.input(field); };
@@ -1282,7 +1285,7 @@ describe('MarkdownArtifactEditor autosave', () => {
   it('uses a checkpoint when pending edits are flushed at a version boundary', async () => {
     const onSave = vi.fn(async () => 8);
     let flush: (() => Promise<boolean>) | undefined;
-    render(
+    renderMarkdownInEditMode(
       <SlotEditingContext.Provider value={{
         setEditing: vi.fn(),
         registerFlush: (_key, callback) => {
@@ -1316,7 +1319,7 @@ describe('MarkdownArtifactEditor autosave', () => {
       callback(0);
       return 0;
     });
-    const { container } = render(<BackendUpdateHarness />);
+    const { container } = renderMarkdownInEditMode(<BackendUpdateHarness />);
     const surface = container.querySelector<HTMLElement>('.writer-markdown-editor__surface');
     const editable = screen.getByTestId('markdown-editable');
     expect(surface).not.toBeNull();
@@ -1346,7 +1349,7 @@ describe('MarkdownArtifactEditor autosave', () => {
       const onSave = vi.fn(() => new Promise<{ markdown: string; revision: number }>((resolve) => {
         resolveSave = resolve;
       }));
-      const { container } = render(
+      const { container } = renderMarkdownInEditMode(
         <MarkdownArtifactEditor
           markdown='Initial draft'
           sourceRevision={7}
@@ -1384,7 +1387,7 @@ describe('MarkdownArtifactEditor autosave', () => {
     vi.useFakeTimers();
     try {
       const onSave = vi.fn(async () => 8);
-      render(
+      renderMarkdownInEditMode(
         <MarkdownArtifactEditor
           markdown='Initial draft'
           sourceRevision={7}
@@ -1431,7 +1434,7 @@ describe('MarkdownArtifactEditor autosave', () => {
           ? new Promise<number>((resolve) => { resolveFirstSave = resolve; })
           : Promise.resolve(9)
       ));
-      render(
+      renderMarkdownInEditMode(
         <MarkdownArtifactEditor
           markdown='Initial draft'
           sourceRevision={7}
@@ -1492,7 +1495,7 @@ it('does not publish attempted edits made in read-only source mode', async () =>
 });
 
 it('ignores source edits when switching back to the rich editor', () => {
- const {container}=render(<MarkdownArtifactEditor markdown='Original paragraph' sourceRevision={1} onSave={async()=>1} />);
+ const {container}=renderMarkdownInEditMode(<MarkdownArtifactEditor markdown='Original paragraph' sourceRevision={1} onSave={async()=>1} />);
  document.querySelector('details.writer-document-options')?.setAttribute('open', '');
  fireEvent(document.querySelector('details.writer-document-options')!, new Event('toggle'));
  fireEvent.click(screen.getByRole('button',{name:'chat.writerSource.source'}));
@@ -1508,7 +1511,7 @@ it('preserves source spelling across successive rich-text saves', async () => {
  const normalized = 'Old [https://example.org](https://example.org) A \\& B.';
  let revision=1;
  const onSave=vi.fn(async(markdown:string)=>({markdown,revision:++revision}));
- render(<MarkdownArtifactEditor markdown={source} sourceRevision={1} onSave={onSave} />);
+ renderMarkdownInEditMode(<MarkdownArtifactEditor markdown={source} sourceRevision={1} onSave={onSave} />);
  await act(async()=>mdxMocks.onChange?.(normalized,true));
  await act(async()=>mdxMocks.onChange?.(normalized.replace('Old','First'),false));
  await waitFor(()=>expect(onSave).toHaveBeenCalledTimes(1),{timeout:2500});
@@ -1526,16 +1529,20 @@ describe('multi-paragraph review while editing', () => {
     { target: { target_start: 13, target_end: 17 }, preview: { old_text: 'Last', new_text: 'Better' } },
   ] } as import('@/modules/chat/utils/request').RewriteSelectionPreview;
   function Review({ onSave }: { onSave: (text: string, revision: number) => Promise<{ markdown: string; revision: number }> }) {
-    const [reviewing, setReviewing] = useState(true);
-    return <MarkdownArtifactEditor markdown={source} sourceRevision={3} onSave={onSave}
+    const [reviewing, setReviewing] = useState(false);
+    return <><button onClick={() => setReviewing(true)}>Review suggestions</button><MarkdownArtifactEditor markdown={source} sourceRevision={3} onSave={onSave}
       rewritePreview={reviewing ? { paragraph: document.createElement('p'), sourceMarkdown: source, sessionId: '', slotId: '', listIndex: 0, preview: result } : null}
-      onRewritePreviewApplied={() => setReviewing(false)} onRewritePreviewRejected={() => setReviewing(false)} />;
+      onRewritePreviewApplied={() => setReviewing(false)} onRewritePreviewRejected={() => setReviewing(false)} /></>;
+  }
+  function startReview(onSave: React.ComponentProps<typeof Review>['onSave']) {
+    renderMarkdownInEditMode(<Review onSave={onSave} />);
+    fireEvent.click(screen.getByRole('button', { name: 'Review suggestions' }));
   }
   it('applies only reviewed paragraphs and retains edits made during the save', async () => {
     let finish!: (result: { markdown: string; revision: number }) => void;
     const save = vi.fn().mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }))
       .mockImplementation(async (markdown, revision) => ({ markdown, revision: revision + 1 }));
-    render(<Review onSave={save} />);
+    startReview(save);
     act(() => mdxMocks.onChange?.('First\n\nEdited elsewhere\n\nLast'));
     fireEvent.click(screen.getByRole('button', { name: 'chat.artifactRewrite.batchApply' }));
     await waitFor(() => expect(save).toHaveBeenCalledTimes(1));
@@ -1547,7 +1554,7 @@ describe('multi-paragraph review while editing', () => {
   });
   it('rejecting review leaves the edited draft intact', async () => {
     const save = vi.fn(async (markdown: string, revision: number) => ({ markdown, revision: revision + 1 }));
-    render(<Review onSave={save} />);
+    startReview(save);
     act(() => mdxMocks.onChange?.('First\n\nEdited elsewhere\n\nLast'));
     fireEvent.click(screen.getByRole('button', { name: 'chat.artifactRewrite.batchReject' }));
     await waitFor(() => expect(save).toHaveBeenCalled(), { timeout: 2500 });
@@ -1555,7 +1562,7 @@ describe('multi-paragraph review while editing', () => {
   });
   it('accepts paragraphs separately and keeps intervening edits in the later save', async () => {
     const save = vi.fn(async (markdown: string, revision: number) => ({ markdown, revision: revision + 1 }));
-    render(<Review onSave={save} />);
+    startReview(save);
     const first = screen.getAllByRole('group', { name: 'chat.artifactRewrite.batchParagraph' })[0];
     fireEvent.click(within(first).getByRole('button', { name: 'chat.artifactRewrite.paragraphApply' }));
     await waitFor(() => expect(save).toHaveBeenCalledTimes(1));
@@ -1569,7 +1576,7 @@ describe('multi-paragraph review while editing', () => {
   });
   it('keeps a changed review target instead of overwriting it', async () => {
     const save = vi.fn(async (markdown: string, revision: number) => ({ markdown, revision: revision + 1 }));
-    render(<Review onSave={save} />);
+    startReview(save);
     act(() => mdxMocks.onChange?.('Changed target\n\nKeep\n\nLast'));
     expect(screen.getAllByRole('button', { name: 'chat.artifactRewrite.paragraphApply' })[0]).toBeDisabled();
     expect(screen.getByText('chat.writerLocal.expired')).toBeInTheDocument();
