@@ -3,12 +3,18 @@ package doc
 import (
 	"context"
 	"encoding/json"
-	"gorm.io/gorm"
-	"lazymind/core/common/orm"
-	"lazymind/core/common/readonlyorm"
+	"slices"
 	"sort"
 	"strings"
+
+	"gorm.io/gorm"
+
+	"lazymind/core/common/orm"
+	"lazymind/core/common/readonlyorm"
 )
+
+// Each candidate can bind to both the Core and external identity columns.
+const documentMetadataBatchSize = 400
 
 func loadMergedDocumentsWithDB(ctx context.Context, db, lazyDB *gorm.DB, docIDs []string, datasetID, keyword, pid string, applyPIDFilter bool, limit, offset int) ([]mergedDocRow, int64, error) {
 	if len(docIDs) == 0 {
@@ -16,17 +22,28 @@ func loadMergedDocumentsWithDB(ctx context.Context, db, lazyDB *gorm.DB, docIDs 
 	}
 
 	var docs []orm.Document
+	docByID := make(map[string]orm.Document)
 	docQuery := db.WithContext(ctx).
-		Where("deleted_at IS NULL").
-		Where("(id IN ? OR lazyllm_doc_id IN ?)", docIDs, docIDs)
+		Where("deleted_at IS NULL")
 	if datasetID != "" {
 		docQuery = docQuery.Where("dataset_id = ?", datasetID)
 	}
 	if applyPIDFilter {
 		docQuery = docQuery.Where("COALESCE(p_id, '') = ?", pid)
 	}
-	if err := docQuery.Order("updated_at DESC").Find(&docs).Error; err != nil {
-		return nil, 0, err
+	for ids := range slices.Chunk(docIDs, documentMetadataBatchSize) {
+		var batch []orm.Document
+		if err := docQuery.Session(&gorm.Session{}).
+			Where("(id IN ? OR lazyllm_doc_id IN ?)", ids, ids).
+			Order("updated_at DESC").Find(&batch).Error; err != nil {
+			return nil, 0, err
+		}
+		for _, doc := range batch {
+			if _, seen := docByID[doc.ID]; !seen {
+				docByID[doc.ID] = doc
+				docs = append(docs, doc)
+			}
+		}
 	}
 	if len(docs) == 0 {
 		return []mergedDocRow{}, 0, nil
@@ -35,6 +52,7 @@ func loadMergedDocumentsWithDB(ctx context.Context, db, lazyDB *gorm.DB, docIDs 
 	datasetIDs := make([]string, 0, len(docs))
 	datasetSeen := make(map[string]struct{}, len(docs))
 	externalIDs := make([]string, 0, len(docs))
+	externalSeen := make(map[string]struct{}, len(docs))
 	for _, doc := range docs {
 		if doc.DatasetID != "" {
 			if _, ok := datasetSeen[doc.DatasetID]; !ok {
@@ -43,15 +61,18 @@ func loadMergedDocumentsWithDB(ctx context.Context, db, lazyDB *gorm.DB, docIDs 
 			}
 		}
 		if extID := strings.TrimSpace(doc.LazyllmDocID); extID != "" {
-			externalIDs = append(externalIDs, extID)
+			if _, ok := externalSeen[extID]; !ok {
+				externalSeen[extID] = struct{}{}
+				externalIDs = append(externalIDs, extID)
+			}
 		}
 	}
 
 	datasetDisplayByID := make(map[string]string, len(datasetIDs))
-	if len(datasetIDs) > 0 {
+	for ids := range slices.Chunk(datasetIDs, documentMetadataBatchSize) {
 		var datasets []orm.Dataset
 		if err := db.WithContext(ctx).
-			Where("id IN ? AND deleted_at IS NULL", datasetIDs).
+			Where("id IN ? AND deleted_at IS NULL", ids).
 			Find(&datasets).Error; err != nil {
 			return nil, 0, err
 		}
@@ -61,11 +82,11 @@ func loadMergedDocumentsWithDB(ctx context.Context, db, lazyDB *gorm.DB, docIDs 
 	}
 
 	baseByExternalID := make(map[string]readonlyorm.LazyLLMDocRow, len(externalIDs))
-	if len(externalIDs) > 0 {
+	for ids := range slices.Chunk(externalIDs, documentMetadataBatchSize) {
 		var baseRows []readonlyorm.LazyLLMDocRow
 		baseQuery := lazyDB.WithContext(ctx).
 			Table((readonlyorm.LazyLLMDocRow{}).TableName()).
-			Where("doc_id IN ?", externalIDs)
+			Where("doc_id IN ?", ids)
 		if keyword != "" && strings.TrimSpace(datasetID) == "" {
 			like := "%" + strings.ToLower(strings.ReplaceAll(keyword, "%", "\\%")) + "%"
 			baseQuery = baseQuery.Where("LOWER(filename) LIKE ? OR LOWER(path) LIKE ?", like, like)
@@ -79,11 +100,11 @@ func loadMergedDocumentsWithDB(ctx context.Context, db, lazyDB *gorm.DB, docIDs 
 	}
 
 	latestTaskStatusByExternalID := make(map[string]string, len(externalIDs))
-	if len(externalIDs) > 0 {
+	for ids := range slices.Chunk(externalIDs, documentMetadataBatchSize) {
 		var extTasks []readonlyorm.LazyLLMDocServiceTaskRow
 		if err := lazyDB.WithContext(ctx).
 			Table((readonlyorm.LazyLLMDocServiceTaskRow{}).TableName()).
-			Where("doc_id IN ?", externalIDs).
+			Where("doc_id IN ?", ids).
 			Order("updated_at DESC").
 			Find(&extTasks).Error; err != nil {
 			return nil, 0, err
@@ -96,37 +117,39 @@ func loadMergedDocumentsWithDB(ctx context.Context, db, lazyDB *gorm.DB, docIDs 
 	}
 
 	coreIDs := make([]string, 0, len(docs))
-	docByID := make(map[string]orm.Document, len(docs))
 	for _, doc := range docs {
 		coreIDs = append(coreIDs, doc.ID)
-		docByID[doc.ID] = doc
 	}
 	latestTaskDataSourceByExternalID := make(map[string]string, len(externalIDs))
-	if len(coreIDs) > 0 {
-		var coreTasks []orm.Task
+	var coreTasks []orm.Task
+	for ids := range slices.Chunk(coreIDs, documentMetadataBatchSize) {
+		var batch []orm.Task
 		if err := db.WithContext(ctx).
-			Where("doc_id IN ? AND deleted_at IS NULL", coreIDs).
+			Where("doc_id IN ? AND deleted_at IS NULL", ids).
 			Order("updated_at DESC").
-			Find(&coreTasks).Error; err != nil {
+			Find(&batch).Error; err != nil {
 			return nil, 0, err
 		}
-		for _, task := range coreTasks {
-			doc, ok := docByID[task.DocID]
-			if !ok {
-				continue
-			}
-			extID := strings.TrimSpace(doc.LazyllmDocID)
-			if extID == "" {
-				continue
-			}
-			if _, ok := latestTaskDataSourceByExternalID[extID]; ok {
-				continue
-			}
-			var ext taskExt
-			_ = json.Unmarshal(task.Ext, &ext)
-			if s := strings.TrimSpace(ext.DataSourceType); s != "" {
-				latestTaskDataSourceByExternalID[extID] = s
-			}
+		coreTasks = append(coreTasks, batch...)
+	}
+	// Core documents that share an external identity can fall in different batches.
+	sort.SliceStable(coreTasks, func(i, j int) bool { return coreTasks[i].UpdatedAt.After(coreTasks[j].UpdatedAt) })
+	for _, task := range coreTasks {
+		doc, ok := docByID[task.DocID]
+		if !ok {
+			continue
+		}
+		extID := strings.TrimSpace(doc.LazyllmDocID)
+		if extID == "" {
+			continue
+		}
+		if _, ok := latestTaskDataSourceByExternalID[extID]; ok {
+			continue
+		}
+		var ext taskExt
+		_ = json.Unmarshal(task.Ext, &ext)
+		if s := strings.TrimSpace(ext.DataSourceType); s != "" {
+			latestTaskDataSourceByExternalID[extID] = s
 		}
 	}
 

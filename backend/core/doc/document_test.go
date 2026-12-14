@@ -293,6 +293,32 @@ func TestLoadDocumentFallsBackWhenStoredTypeIsNull(t *testing.T) {
 	}
 }
 
+func TestLoadMergedDocumentsBatchesLargeIDLists(t *testing.T) {
+	db := newDocumentTestDB(t)
+	now := time.Now().UTC()
+	docs := []orm.Document{
+		{ID: "recent", LazyllmDocID: "lazy-recent", DatasetID: "dataset-1", DisplayName: "recent.md", BaseModel: orm.BaseModel{CreatedAt: now, UpdatedAt: now}},
+		{ID: "older", DatasetID: "dataset-1", DisplayName: "older.md", BaseModel: orm.BaseModel{CreatedAt: now.Add(-time.Hour), UpdatedAt: now.Add(-time.Hour)}},
+	}
+	if err := db.Create(&docs).Error; err != nil {
+		t.Fatal(err)
+	}
+	ids := make([]string, 17_000)
+	for i := range ids {
+		ids[i] = fmt.Sprintf("unmatched-%d", i)
+	}
+	ids[0], ids[len(ids)/2], ids[len(ids)-1] = "recent", "lazy-recent", "older"
+	for offset, want := range []string{"recent", "older"} {
+		rows, total, err := loadMergedDocumentsByDocIDs(t.Context(), ids, "dataset-1", "", "", false, 1, offset)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if total != 2 || len(rows) != 1 || rows[0].DocID != want {
+			t.Fatalf("page %d: want %s and total 2, got %+v and total %d", offset, want, rows, total)
+		}
+	}
+}
+
 func TestLoadMergedDocumentsUsesCoreUpdatedAtWhenNewerThanReadonlyBase(t *testing.T) {
 	db := newDocumentTestDB(t)
 	ctx := context.Background()
