@@ -10,6 +10,8 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"syscall"
+	"time"
 
 	"lazymind/agentconnector/internal/localfile"
 )
@@ -294,15 +296,28 @@ func WriteBridgeEndpoint(home string, endpoint BridgeEndpoint) error {
 	if err := endpoint.validate(); err != nil {
 		return err
 	}
+	return publishEndpoint(filepath.Join(home, "bridge-endpoint.json"), endpoint)
+}
+
+func publishEndpoint(path string, endpoint any) error {
 	body, err := json.Marshal(endpoint)
 	if err != nil {
 		return err
 	}
-	path := filepath.Join(home, "bridge-endpoint.json")
-	if err := localfile.Write(path, body, 0600); err != nil {
-		return &os.PathError{Op: "publish Bridge endpoint", Path: path, Err: err}
+	// On Windows a reader can briefly prevent replacement of the old record.
+	// Keep it intact and retry publication only while holding the writer lock.
+	const windowsSharingViolation = syscall.Errno(32)
+	for attempt := 0; ; attempt++ {
+		err := localfile.Write(path, body, 0600)
+		if err == nil {
+			return nil
+		}
+		busy := errors.Is(err, os.ErrPermission) || errors.Is(err, windowsSharingViolation)
+		if runtime.GOOS != "windows" || !busy || attempt == 4 {
+			return &os.PathError{Op: "publish Assistant Bridge endpoint", Path: path, Err: err}
+		}
+		time.Sleep(10 * time.Millisecond << attempt)
 	}
-	return nil
 }
 
 const desktopBridgeEndpointFile = "desktop-bridge-endpoint.json"
@@ -331,11 +346,7 @@ func WriteDesktopBridgeEndpoint(home string, endpoint DesktopBridgeEndpoint) err
 			return err
 		}
 	}
-	body, err := json.Marshal(endpoint)
-	if err != nil {
-		return err
-	}
-	return localfile.Write(filepath.Join(home, desktopBridgeEndpointFile), body, 0600)
+	return publishEndpoint(filepath.Join(home, desktopBridgeEndpointFile), endpoint)
 }
 
 // DesktopBridgeRecorded distinguishes a Desktop installation even while its

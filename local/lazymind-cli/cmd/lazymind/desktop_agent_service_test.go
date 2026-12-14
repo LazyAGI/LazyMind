@@ -2,12 +2,10 @@ package main
 
 import (
 	"bytes"
-	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
-	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -57,8 +55,10 @@ func desktopServiceEnvironment(t *testing.T) string {
 
 func awaitDesktopService(t *testing.T, home string) connectorconfig.DesktopBridgeEndpoint {
 	t.Helper()
+	var endpoint connectorconfig.DesktopBridgeEndpoint
 	pollDesktopService(t, func() bool {
-		endpoint, err := connectorconfig.ReadDesktopBridgeEndpoint(home)
+		var err error
+		endpoint, err = connectorconfig.ReadDesktopBridgeEndpoint(home)
 		if err != nil {
 			return false
 		}
@@ -66,10 +66,6 @@ func awaitDesktopService(t *testing.T, home string) connectorconfig.DesktopBridg
 		return err == nil && health["version"] == connectorconfig.DesktopProtocol && health["scope"] == "desktop" && health["home"] == home &&
 			health["pid"] == float64(endpoint.PID) && health["isolated"] == true
 	})
-	endpoint, err := connectorconfig.ReadDesktopBridgeEndpoint(home)
-	if err != nil {
-		t.Fatal(err)
-	}
 	return endpoint
 }
 
@@ -100,16 +96,16 @@ func startDesktopService(t *testing.T, cmd *exec.Cmd) (io.WriteCloser, <-chan er
 		t.Fatal(err)
 	}
 	done := make(chan error, 1)
-	exited := make(chan struct{})
 	go func() {
-		defer close(exited)
-		done <- cmd.Wait()
+		defer close(done)
+		err := cmd.Wait()
 		_ = log.Close()
+		done <- err
 	}()
 	t.Cleanup(func() {
 		_ = stdin.Close()
 		_ = cmd.Process.Kill()
-		<-exited
+		<-done
 		if t.Failed() {
 			value, _ := os.ReadFile(log.Name())
 			t.Logf("Desktop Agent service diagnostics: %s", value)
@@ -234,18 +230,9 @@ func TestDesktopAgentServiceUsesExistingPairingAfterRestart(t *testing.T) {
 	if _, err := connectorconfig.ReadDesktopBridgeEndpoint(home); !errors.Is(err, connectorconfig.ErrDesktopBridgeUnavailable) {
 		t.Fatalf("Desktop endpoint did not go offline: %v", err)
 	}
-	listener, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	localAddress := listener.Addr().String()
-	_ = listener.Close()
+	localAddress := unusedBridgeTestAddress(t)
 	const localClient = "local-test"
-	t.Cleanup(func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-		defer cancel()
-		_ = runAssistant(ctx, []string{"stop", "--client-id", localClient}, io.Discard, io.Discard)
-	})
+	cleanUpBridgeClient(t, assistantbridge.ClientOptions{ID: localClient})
 	if err := runAssistant(t.Context(), []string{"start", "--listen", localAddress, "--client-id", localClient}, io.Discard, io.Discard); err != nil {
 		t.Fatalf("Local failed to start after Desktop stopped: %v", err)
 	}

@@ -5,7 +5,32 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"testing/synctest"
+	"time"
 )
+
+func TestDesktopRestartWhilePreviousEndpointIsOpen(t *testing.T) {
+	home := t.TempDir()
+	first := DesktopBridgeEndpoint{URL: "http://127.0.0.1:19091", PID: 100}
+	if err := WriteDesktopBridgeEndpoint(home, first); err != nil {
+		t.Fatal(err)
+	}
+	reader, err := os.Open(filepath.Join(home, desktopBridgeEndpointFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reader.Close()
+	next := DesktopBridgeEndpoint{URL: "http://127.0.0.1:19092", PID: 101}
+	synctest.Test(t, func(t *testing.T) {
+		time.AfterFunc(25*time.Millisecond, func() { _ = reader.Close() })
+		if err := WriteDesktopBridgeEndpoint(home, next); err != nil {
+			t.Fatal(err)
+		}
+	})
+	if got, err := ReadDesktopBridgeEndpoint(home); err != nil || got != next {
+		t.Fatalf("published endpoint = %+v, want %+v: %v", got, next, err)
+	}
+}
 
 func TestEnvironmentHomesPreserveExistingOwnerAndIsolateSecondDeployment(t *testing.T) {
 	for _, desktopFirst := range []bool{true, false} {

@@ -151,7 +151,7 @@ func TestAssistantBridgeReleaseStatusWhenPersistenceFails(t *testing.T) {
 		return os.Mkdir(path, 0700)
 	})
 	status, err := ReleaseClientStatus(t.Context(), options)
-	if err == nil || status != (ClientRelease{}) || !strings.Contains(err.Error(), "publish Bridge endpoint") {
+	if err == nil || status != (ClientRelease{}) || !strings.Contains(err.Error(), "publish Assistant Bridge endpoint") {
 		t.Fatalf("failed release = %+v, err = %v", status, err)
 	}
 	path := filepath.Join(home, "bridge-endpoint.json")
