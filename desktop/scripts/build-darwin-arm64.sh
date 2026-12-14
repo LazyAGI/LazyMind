@@ -44,6 +44,22 @@ PNPM_BIN="${PNPM:-pnpm}"
 UV_BIN="${UV:-uv}"
 GO_BUILD_FLAGS=(-trimpath -buildvcs=false -ldflags="-s -w")
 GO_INSTALL_FLAGS=(-trimpath -ldflags="-s -w")
+
+# Xcode 16.3 on macos-15 and the local Command Line Tools share SDK 15.4.
+if [[ -d /Applications/Xcode_16.3.app/Contents/Developer ]]; then
+  export DEVELOPER_DIR=/Applications/Xcode_16.3.app/Contents/Developer
+fi
+if ! macos_sdk="$(xcrun --sdk macosx15.4 --show-sdk-path 2>/dev/null)"; then
+  macos_sdk="$(xcrun --sdk macosx --show-sdk-path)"
+  echo "macOS SDK 15.4 unavailable, using ${macos_sdk}" >&2
+fi
+export SDKROOT="${macos_sdk}"
+export MACOSX_DEPLOYMENT_TARGET=14.0
+# Include the target in Go's cgo cache key as well as the final link.
+export CGO_CFLAGS="${CGO_CFLAGS:--O2 -g} -mmacosx-version-min=${MACOSX_DEPLOYMENT_TARGET}"
+export CGO_LDFLAGS="${CGO_LDFLAGS:--O2 -g} -mmacosx-version-min=${MACOSX_DEPLOYMENT_TARGET}"
+echo "==> Building for macOS ${MACOSX_DEPLOYMENT_TARGET} with ${SDKROOT}"
+
 UNSIGNED_TEST_GO_FLAGS=()
 MANAGER_PROFILE_FLAGS=()
 CORE_LDFLAGS="-s -w"

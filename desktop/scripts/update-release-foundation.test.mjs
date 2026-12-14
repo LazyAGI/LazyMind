@@ -112,6 +112,16 @@ for (const mode of ["adhoc", "developer-id"]) {
     const f = builderFixture(t, mode);
     await f.config.afterPack(f.context);
     if (mode === "developer-id") await f.config.afterSign(f.context);
+    for (const { args } of f.commands.filter(({ args }) => args.includes("--sign"))) {
+      const page = args.indexOf("--pagesize");
+      if (mode === "adhoc") {
+        assert.ok(page >= 0, `missing signing page size for ${args.at(-1)}`);
+        assert.equal(args[page + 1], "4096");
+      } else {
+        assert.equal(page, -1, "preserve Developer ID signing defaults");
+      }
+    }
+    assert.equal(f.config.mac.minimumSystemVersion, "14.0");
     const manifest = JSON.parse(fs.readFileSync(path.join(f.runtime, "manifest.json"), "utf8"));
     for (const name of ["lark-cli", "feishu-credential-helper"]) {
       const bytes = fs.readFileSync(path.join(f.bin, name));

@@ -23,7 +23,7 @@ function buildRecordingHelper({ outDir, arch = process.arch, identity = process.
   fs.writeFileSync(path.join(built, 'Contents/Resources/build-id'), digest);
   const target = arch === 'x64' ? 'x86_64' : 'arm64';
   execFileSync('xcrun', ['swiftc', '-swift-version', '5', '-O', '-target', `${target}-apple-macos14.0`, source, keyboardSource, '-o', path.join(built, 'Contents/MacOS/LazyMindRecorder'), '-framework', 'AppKit', '-framework', 'ScreenCaptureKit', '-framework', 'ApplicationServices'], { stdio: 'inherit' });
-  const signing = ['--force', '--sign', identity, ...(identity === '-' ? ['--timestamp=none'] : ['--options', 'runtime', '--timestamp']), ...(keychain ? ['--keychain', keychain] : []), built];
+  const signing = ['--force', '--sign', identity, ...(identity === '-' ? ['--timestamp=none', '--pagesize', '4096'] : ['--options', 'runtime', '--timestamp']), ...(keychain ? ['--keychain', keychain] : []), built];
   execFileSync('codesign', signing, { stdio: 'inherit' });
   execFileSync('codesign', ['--verify', '--strict', built]);
   fs.rmSync(app, { recursive: true, force: true }); fs.renameSync(built, app); fs.rmSync(staging, { recursive: true, force: true });
