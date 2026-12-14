@@ -1017,3 +1017,6 @@ DROP TABLE IF EXISTS embedding_index_states;
 
 DROP TABLE IF EXISTS workflow_action_jobs;
 DROP TABLE IF EXISTS reading_usage;
+
+-- +migrate Dialect postgres,sqlite
+ALTER TABLE skill_market_items DROP COLUMN display_i18n;

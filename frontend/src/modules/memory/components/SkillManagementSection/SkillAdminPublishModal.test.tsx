@@ -16,6 +16,8 @@ vi.mock("../../skillApi", () => skillApiMocks);
 vi.mock("../../skillUpload", async (importOriginal) => ({ ...(await importOriginal<typeof import("../../skillUpload")>()), uploadSkillTempFile: skillApiMocks.uploadSkillTempFile }));
 
 const labels: Record<string, string> = {
+  "admin.memorySkillMarketDisplayName": "中文展示名称",
+  "admin.memorySkillMarketDisplayDescription": "中文展示简介",
   "admin.memorySkillAdminPublishTitle": "管理员上架技能",
   "admin.memorySkillAdminPublishDesc": "上架到技能广场，供团队成员查看和安装。",
   "admin.memorySkillAdminPublishMethodLink": "仓库链接",
@@ -72,8 +74,10 @@ describe("SkillAdminPublishModal", () => {
     skillApiMocks.publishSkillToMarket.mockRejectedValueOnce({ response: { status: 400, data: { data: { code: "github_multiple_skills" } } } });
     const onClose = vi.fn();
     render(<MemoryRouter><SkillAdminPublishModal open t={t} onClose={onClose} onPublished={vi.fn().mockResolvedValue(undefined)} /></MemoryRouter>);
-    const input = screen.getByRole("textbox");
+    const input = screen.getByPlaceholderText("请输入仓库链接");
     fireEvent.change(input, { target: { value: "https://github.com/example/skills" } });
+    fireEvent.change(screen.getByLabelText("中文展示名称"), {target:{value:"文档助手"}});
+    fireEvent.change(screen.getByLabelText("中文展示简介"), {target:{value:"整理文档并生成报告"}});
     fireEvent.click(screen.getByRole("button", { name: "上架技能" }));
     await screen.findByRole("alert");
     fireEvent.change(input, { target: { value: "https://github.com/example/skills/tree/main/writer" } });
@@ -89,7 +93,9 @@ describe("SkillAdminPublishModal", () => {
     const onPublished = vi.fn().mockResolvedValue(undefined);
     const onClose = vi.fn();
     render(<MemoryRouter><SkillAdminPublishModal open t={t} onClose={onClose} onPublished={onPublished} /></MemoryRouter>);
-    fireEvent.change(screen.getByRole("textbox"), { target: { value: "https://github.com/example/skill" } });
+    fireEvent.change(screen.getByPlaceholderText("请输入仓库链接"), { target: { value: "https://github.com/example/skill" } });
+    fireEvent.change(screen.getByLabelText("中文展示名称"), {target:{value:"文档助手"}});
+    fireEvent.change(screen.getByLabelText("中文展示简介"), {target:{value:"整理文档并生成报告"}});
     fireEvent.click(screen.getByRole("button", { name: "上架技能" }));
     const signal = skillApiMocks.publishSkillToMarket.mock.calls[0]?.[1]?.signal as AbortSignal;
     expect(screen.getByRole("status")).toHaveTextContent("导入");
@@ -110,6 +116,8 @@ describe("SkillAdminPublishModal", () => {
     fireEvent.click(screen.getByRole("tab", { name: "本地上传" }));
     fireEvent.change(document.querySelector('input[type="file"]')!, { target: { files: [new File(["zip"], "writer.zip")] } });
     await screen.findByText("writer.zip");
+    fireEvent.change(screen.getByLabelText("中文展示名称"), {target:{value:"文档助手"}});
+    fireEvent.change(screen.getByLabelText("中文展示简介"), {target:{value:"整理文档并生成报告"}});
     fireEvent.click(screen.getByRole("button", { name: "上架技能" }));
     await waitFor(() => expect(within(screen.getByRole("dialog")).getByRole("status")).toHaveTextContent("40"));
     expect(document.querySelector('input[type="file"]')).toBeDisabled();
@@ -133,7 +141,9 @@ describe("SkillAdminPublishModal", () => {
     const onClose = vi.fn();
     const errorToast = vi.spyOn(message, "error");
     render(<MemoryRouter><SkillAdminPublishModal open t={t} onClose={onClose} onPublished={vi.fn().mockRejectedValue(new Error("refresh failed"))} /></MemoryRouter>);
-    fireEvent.change(screen.getByRole("textbox"), { target: { value: "https://github.com/example/skill" } });
+    fireEvent.change(screen.getByPlaceholderText("请输入仓库链接"), { target: { value: "https://github.com/example/skill" } });
+    fireEvent.change(screen.getByLabelText("中文展示名称"), {target:{value:"文档助手"}});
+    fireEvent.change(screen.getByLabelText("中文展示简介"), {target:{value:"整理文档并生成报告"}});
     fireEvent.click(screen.getByRole("button", { name: "上架技能" }));
     await waitFor(() => expect(onClose).toHaveBeenCalledTimes(1));
     expect(errorToast).not.toHaveBeenCalled();
@@ -164,6 +174,8 @@ describe("SkillAdminPublishModal", () => {
     fireEvent.change(screen.getByPlaceholderText("请输入仓库链接"), {
       target: { value: ` ${url} ` },
     });
+    fireEvent.change(screen.getByLabelText("中文展示名称"), {target:{value:"文档助手"}});
+    fireEvent.change(screen.getByLabelText("中文展示简介"), {target:{value:"整理文档并生成报告"}});
     fireEvent.click(screen.getByRole("button", { name: "上架技能" }));
 
     await waitFor(() => {
@@ -172,6 +184,8 @@ describe("SkillAdminPublishModal", () => {
           type: "url",
           url,
         },
+        display_name: "文档助手",
+        display_description: "整理文档并生成报告",
       }, expect.objectContaining({ silentError: true, signal: expect.anything() }));
     });
     expect(onPublished).toHaveBeenCalledTimes(1);
@@ -182,6 +196,8 @@ describe("SkillAdminPublishModal", () => {
     mount();
     const url = "https://github.com/example/large/tree/release/writer?plain=1#readme";
     fireEvent.change(screen.getByPlaceholderText("请输入仓库链接"), { target: { value: ` ${url} ` } });
+    fireEvent.change(screen.getByLabelText("中文展示名称"), {target:{value:"文档助手"}});
+    fireEvent.change(screen.getByLabelText("中文展示简介"), {target:{value:"整理文档并生成报告"}});
     fireEvent.click(screen.getByRole("button", { name: "上架技能" }));
     const alert = await screen.findByRole("alert");
     expect(alert).toHaveTextContent("导入大小限制");
@@ -195,6 +211,8 @@ describe("SkillAdminPublishModal", () => {
     skillApiMocks.publishSkillToMarket.mockRejectedValueOnce({ response: { status: 400, data: { data: { code: "github_multiple_skills" } } } });
     mount();
     fireEvent.change(screen.getByPlaceholderText("请输入仓库链接"), { target: { value: "https://github.com/example/skills" } });
+    fireEvent.change(screen.getByLabelText("中文展示名称"), {target:{value:"文档助手"}});
+    fireEvent.change(screen.getByLabelText("中文展示简介"), {target:{value:"整理文档并生成报告"}});
     fireEvent.click(screen.getByRole("button", { name: "上架技能" }));
     expect(await screen.findByRole("alert")).toHaveTextContent("具体技能目录或 SKILL.md 链接");
     expect(screen.queryByRole("button", { name: "去对话中安装" })).not.toBeInTheDocument();

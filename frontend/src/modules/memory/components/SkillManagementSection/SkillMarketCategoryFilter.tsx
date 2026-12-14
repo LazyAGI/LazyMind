@@ -14,11 +14,12 @@ interface Props {
   groups: { category: MarketCategory; skills: StructuredAsset[] }[];
   onChange: (value: MarketCategoryFilter) => void;
   tags: string[];
+  tagLabels?: Record<string, string>;
   tag: string;
   onTagChange: (value: string) => void;
 }
 
-export default function SkillMarketCategoryFilter({ t, value, groups, onChange, tags, tag, onTagChange }: Props) {
+export default function SkillMarketCategoryFilter({ t, value, groups, onChange, tags, tagLabels = {}, tag, onTagChange }: Props) {
   const [open, setOpen] = useState(false);
   const counts = new Map(groups.map(group => [group.category, group.skills.length]));
   const label = (name: string, count: number) => (
@@ -36,7 +37,7 @@ export default function SkillMarketCategoryFilter({ t, value, groups, onChange, 
     { type: 'divider' },
     { type: 'group', key: 'tags', label: t('admin.memorySkillMarketTags'), children: [
       { key: 'tag:all', label: t('admin.memorySkillMarketAllTags') },
-      ...tags.map(name => ({ key: `tag:${name}`, label: name })),
+      ...tags.map(name => ({ key: `tag:${name}`, label: tagLabels[name] || name })),
     ] },
   );
   return (
