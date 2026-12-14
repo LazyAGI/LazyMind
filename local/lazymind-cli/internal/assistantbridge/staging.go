@@ -106,11 +106,41 @@ func verifiedExecutable(path, build string) (string, error) {
 	return path, nil
 }
 
+const directBuildMarker = ".direct-build"
+
+// Only the direct service marks a successfully published build. An unknown
+// directory must remain protected from cleanup and trigger legacy checks.
+func publishedDirectBuild(dir string) bool {
+	id := filepath.Base(dir)
+	marker := filepath.Join(dir, directBuildMarker)
+	if info, err := os.Lstat(marker); !validBridgeBuild(id) || err != nil || !info.Mode().IsRegular() {
+		return false
+	}
+	data, err := os.ReadFile(marker)
+	return err == nil && string(data) == id
+}
+
+func mayHaveLegacyBuilds(root string) bool {
+	base := filepath.Join(root, "bridge", "bin")
+	entries, err := os.ReadDir(base)
+	if errors.Is(err, os.ErrNotExist) {
+		return false
+	}
+	if err != nil || len(entries) == 0 {
+		return true
+	}
+	for _, entry := range entries {
+		if !entry.IsDir() || !publishedDirectBuild(filepath.Join(base, entry.Name())) {
+			return true
+		}
+	}
+	return false
+}
+
 // Called under the home start lock after a successful publication. Only a
 // successful direct launch can tag a build. Legacy directories may still be
 // shared with other homes, so an untagged build is never a cleanup candidate.
 func pruneStagedBuilds(home, current, previous string) {
-	const tag = ".direct-build"
 	base := filepath.Join(home, "bridge", "bin")
 	for _, path := range []string{filepath.Dir(base), base, filepath.Join(base, current)} {
 		if info, err := os.Lstat(path); err != nil || !info.IsDir() {
@@ -123,7 +153,7 @@ func pruneStagedBuilds(home, current, previous string) {
 	if err != nil {
 		return
 	}
-	if err := localfile.Write(filepath.Join(base, current, tag), []byte(current), 0600); err != nil {
+	if err := localfile.Write(filepath.Join(base, current, directBuildMarker), []byte(current), 0600); err != nil {
 		return
 	}
 	entries, err := os.ReadDir(base)
@@ -135,7 +165,7 @@ func pruneStagedBuilds(home, current, previous string) {
 	_ = connectorlauncher.WithTarget(ctx, home, func(target string) {
 		for _, entry := range entries {
 			id := entry.Name()
-			if !entry.IsDir() || !validBridgeBuild(id) || id == current || id == previous {
+			if !entry.IsDir() || id == current || id == previous {
 				continue
 			}
 			dir := filepath.Join(base, id)
@@ -144,8 +174,7 @@ func pruneStagedBuilds(home, current, previous string) {
 					continue
 				}
 			}
-			data, err := os.ReadFile(filepath.Join(dir, tag))
-			if err == nil && string(data) == id {
+			if publishedDirectBuild(dir) {
 				_ = os.RemoveAll(dir)
 			}
 		}

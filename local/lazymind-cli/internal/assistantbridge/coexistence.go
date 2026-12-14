@@ -201,6 +201,16 @@ func bridgeAddresses(requested, previous string) []string {
 	return addresses
 }
 
+// ReadBridgeEndpoint has already validated the PID and build/instance IDs of
+// direct endpoints. Check deployment ownership before using the address.
+func (client ClientOptions) endpoint() (connectorconfig.BridgeEndpoint, error) {
+	endpoint, err := connectorconfig.ReadBridgeEndpoint(client.Home)
+	if err == nil && (endpoint.Broker != "" || endpoint.Scope != developerScope() || endpoint.Origin != client.ServerURL) {
+		err = errors.New("Assistant Bridge registration belongs to a different deployment")
+	}
+	return endpoint, err
+}
+
 func DeveloperHealthForClient(ctx context.Context, address string, options ClientOptions) (map[string]any, error) {
 	client, err := currentClient(options)
 	if err != nil {
@@ -210,7 +220,7 @@ func DeveloperHealthForClient(ctx context.Context, address string, options Clien
 	if err != nil {
 		return nil, err
 	}
-	endpoint, err := connectorconfig.ReadBridgeEndpoint(client.Home)
+	endpoint, err := client.endpoint()
 	if err != nil {
 		return nil, fmt.Errorf("read Assistant Bridge endpoint: %w", err)
 	}
@@ -221,10 +231,6 @@ func DeveloperHealthForClient(ctx context.Context, address string, options Clien
 }
 
 func verifiedBridge(ctx context.Context, client ClientOptions, endpoint connectorconfig.BridgeEndpoint) (map[string]any, error) {
-	if endpoint.Broker != "" || endpoint.InstanceID == "" || endpoint.BuildID == "" || endpoint.PID <= 0 ||
-		endpoint.Scope != developerScope() || endpoint.Origin != client.ServerURL {
-		return nil, errors.New("Assistant Bridge registration belongs to a different deployment")
-	}
 	status, err := Health(ctx, endpointAddress(endpoint))
 	if err != nil {
 		return nil, fmt.Errorf("cannot verify Assistant Bridge identity: %w", err)
@@ -280,16 +286,13 @@ func StartWithClient(ctx context.Context, address string, options ClientOptions)
 	}
 	defer unlock()
 
-	endpoint, err := connectorconfig.ReadBridgeEndpoint(client.Home)
+	endpoint, err := client.endpoint()
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return nil, err
 	}
 	var existing map[string]any
 	var previousAddress string
 	if err == nil {
-		if endpoint.Broker != "" || endpoint.PID <= 0 || endpoint.InstanceID == "" {
-			return nil, errors.New("Assistant Bridge endpoint has not been migrated")
-		}
 		previousAddress = endpointAddress(endpoint)
 		if !ownerExited(endpoint.PID) {
 			existing, err = verifiedBridge(ctx, client, endpoint)
@@ -308,14 +311,15 @@ func StartWithClient(ctx context.Context, address string, options ClientOptions)
 		}
 		return existing, nil
 	}
+	if existing != nil && (len(endpoint.Owners) != 1 || endpoint.Owners[0] != client.ID) {
+		return nil, errors.New("other deployments own this Assistant Bridge; stop them before changing the build or port")
+	}
+	// Reject an occupied explicit port before staging or launching a process.
+	if address != "" && (existing == nil || portChanged) && !listenerAbsent(address) {
+		return nil, fmt.Errorf("Assistant Bridge address %s is already in use", address)
+	}
 	var restore string
 	if existing != nil {
-		if len(endpoint.Owners) != 1 || endpoint.Owners[0] != client.ID {
-			return nil, errors.New("other deployments own this Assistant Bridge; stop them before changing the build or port")
-		}
-		if portChanged && !listenerAbsent(address) {
-			return nil, fmt.Errorf("Assistant Bridge address %s is already in use", address)
-		}
 		restore, err = previousBridgeExecutable(client.Home, endpoint.BuildID, existing)
 		if err != nil {
 			return nil, fmt.Errorf("cannot verify previous Assistant Bridge build: %w", err)
@@ -326,7 +330,7 @@ func StartWithClient(ctx context.Context, address string, options ClientOptions)
 		return nil, err
 	}
 	if existing != nil {
-		if err := stopBridge(ctx, previousAddress, client.Home, endpoint); err != nil {
+		if err := stopBridge(ctx, client.Home, endpoint); err != nil {
 			return nil, err
 		}
 	}
@@ -386,10 +390,12 @@ func launchBridge(ctx context.Context, client ClientOptions, executable string, 
 	deadline := time.NewTimer(25 * time.Second)
 	defer deadline.Stop()
 	check := func() (map[string]any, bool) {
-		endpoint, err := connectorconfig.ReadBridgeEndpoint(client.Home)
-		if err != nil || endpoint.InstanceID != launch.InstanceID || endpoint.BuildID != launch.BuildID ||
-			!slices.Contains(launch.Addresses, endpointAddress(endpoint)) {
+		endpoint, err := client.endpoint()
+		if endpoint.InstanceID != launch.InstanceID || endpoint.BuildID != launch.BuildID {
 			return nil, false
+		}
+		if err != nil || !slices.Contains(launch.Addresses, endpointAddress(endpoint)) {
+			return nil, true
 		}
 		status, _ := verifiedBridge(context.WithoutCancel(ctx), client, endpoint)
 		return status, true
@@ -467,18 +473,12 @@ func ReleaseClientStatus(ctx context.Context, options ClientOptions) (ClientRele
 	defer unlock()
 
 	inactive := ClientRelease{OK: true}
-	endpoint, err := connectorconfig.ReadBridgeEndpoint(client.Home)
+	endpoint, err := client.endpoint()
 	if errors.Is(err, os.ErrNotExist) {
 		return inactive, nil
 	}
 	if err != nil {
 		return ClientRelease{}, err
-	}
-	if endpoint.Broker != "" {
-		return ClientRelease{}, errors.New("Assistant Bridge endpoint has not been migrated")
-	}
-	if endpoint.InstanceID == "" || endpoint.PID <= 0 || endpoint.Scope != developerScope() || endpoint.Origin != client.ServerURL {
-		return ClientRelease{}, errors.New("Assistant Bridge registration belongs to a different deployment")
 	}
 	owner := slices.Index(endpoint.Owners, client.ID)
 	if ownerExited(endpoint.PID) {
@@ -503,7 +503,7 @@ func ReleaseClientStatus(ctx context.Context, options ClientOptions) (ClientRele
 			return ClientRelease{}, err
 		}
 	} else {
-		if err := stopBridge(ctx, endpointAddress(endpoint), client.Home, endpoint); err != nil {
+		if err := stopBridge(ctx, client.Home, endpoint); err != nil {
 			return ClientRelease{}, err
 		}
 		if err := connectorconfig.RemoveBridgeEndpoint(client.Home); err != nil {
@@ -513,12 +513,20 @@ func ReleaseClientStatus(ctx context.Context, options ClientOptions) (ClientRele
 	return ClientRelease{OK: true, Released: true, Running: remaining > 0, RemainingClients: &remaining}, nil
 }
 
-func stopBridge(ctx context.Context, address, home string, endpoint connectorconfig.BridgeEndpoint) error {
+func stopBridge(ctx context.Context, home string, endpoint connectorconfig.BridgeEndpoint) error {
 	token, err := bridgeControlToken(home)
 	if err != nil {
 		return err
 	}
-	request, err := http.NewRequestWithContext(ctx, http.MethodPost, "http://"+address+"/v1/shutdown/"+url.PathEscape(endpoint.InstanceID), nil)
+	target := strings.TrimSuffix(endpoint.URL, "/") + "/v1/shutdown/" + url.PathEscape(endpoint.InstanceID)
+	if err := requestShutdown(ctx, target, token); err != nil {
+		return err
+	}
+	return waitForBridgeExit(ctx, endpoint.PID, "", 8*time.Second)
+}
+
+func requestShutdown(ctx context.Context, target, token string) error {
+	request, err := http.NewRequestWithContext(ctx, http.MethodPost, target, nil)
 	if err != nil {
 		return err
 	}
@@ -530,16 +538,20 @@ func stopBridge(ctx context.Context, address, home string, endpoint connectorcon
 	if !result.OK {
 		return errors.New("Assistant Bridge did not acknowledge shutdown")
 	}
+	return nil
+}
+
+// Legacy endpoints also require the old listener to disappear. A direct
+// instance is identified by its PID even if another process reuses the port.
+func waitForBridgeExit(ctx context.Context, pid int, address string, timeout time.Duration) error {
+	ctx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
 	ticker := time.NewTicker(50 * time.Millisecond)
 	defer ticker.Stop()
-	deadline := time.NewTimer(8 * time.Second)
-	defer deadline.Stop()
-	for !ownerExited(endpoint.PID) {
+	for (pid > 0 && !ownerExited(pid)) || (address != "" && !listenerAbsent(address)) {
 		select {
 		case <-ctx.Done():
-			return ctx.Err()
-		case <-deadline.C:
-			return errors.New("Assistant Bridge shutdown timed out; inspect the bridge log")
+			return fmt.Errorf("waiting for Assistant Bridge shutdown: %w", ctx.Err())
 		case <-ticker.C:
 		}
 	}

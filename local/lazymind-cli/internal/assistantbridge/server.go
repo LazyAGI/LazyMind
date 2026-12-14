@@ -161,16 +161,24 @@ func (s *Server) Serve(ctx context.Context, provision func(context.Context, bool
 			if err != nil {
 				return err
 			}
-			releaseStart = unlock
-			defer func() { releaseStart() }()
+			releaseStart = sync.OnceFunc(unlock)
+			defer releaseStart()
+		} else if err := ensureDeveloperHome(s.store.Directory()); err != nil {
+			return err
 		}
-		var unlock func()
-		var err error
-		launch, unlock, err = s.prepareDeveloperBridge(runCtx, payload)
+
+		// The process lock spans startup, publication and the entire serving lifetime.
+		lockCtx, stopWaiting := context.WithTimeout(runCtx, time.Second)
+		unlock, err := localfile.LockContext(lockCtx, filepath.Join(s.store.Directory(), "bridge-serve.lock"))
+		stopWaiting()
+		if err != nil {
+			return fmt.Errorf("cannot establish exclusive Assistant Bridge ownership: %w", err)
+		}
+		defer unlock()
+		launch, err = s.prepareDeveloperBridge(payload)
 		if err != nil {
 			return err
 		}
-		defer unlock()
 	}
 	listener, err := listenBridge(launch.Addresses)
 	if err != nil {
@@ -229,7 +237,6 @@ func (s *Server) Serve(ctx context.Context, provision func(context.Context, bool
 		}
 		s.ready.Store(true)
 		releaseStart()
-		releaseStart = func() {}
 	}
 	log.Printf("LazyMind Agent service (%s) listening on %s", s.scope, s.address)
 	workers.Go(func() { runAgentHosts(runCtx) })
@@ -249,58 +256,40 @@ func (s *Server) Serve(ctx context.Context, provision func(context.Context, bool
 	return nil
 }
 
-func (s *Server) prepareDeveloperBridge(ctx context.Context, payload string) (bridgeLaunch, func(), error) {
+func (s *Server) prepareDeveloperBridge(payload string) (bridgeLaunch, error) {
 	home := s.store.Directory()
 	var launch bridgeLaunch
 	if payload != "" {
 		if err := json.Unmarshal([]byte(payload), &launch); err != nil || launch.InstanceID == "" ||
 			!validBridgeBuild(launch.BuildID) || len(launch.Addresses) == 0 || len(launch.Owners) == 0 {
-			return launch, nil, errors.New("invalid Assistant Bridge launch")
+			return launch, errors.New("invalid Assistant Bridge launch")
 		}
 		if err := s.SetDeveloperOrigin(launch.Origin); err != nil || s.origin != launch.Origin {
-			return launch, nil, errors.New("invalid Assistant Bridge launch origin")
+			return launch, errors.New("invalid Assistant Bridge launch origin")
 		}
 		for _, address := range launch.Addresses {
 			canonical, err := bridgeAddress(address)
 			if err != nil || canonical != address {
-				return launch, nil, errors.New("invalid Assistant Bridge launch address")
+				return launch, errors.New("invalid Assistant Bridge launch address")
 			}
 		}
 	}
 
-	if err := ensureDeveloperHome(home); err != nil {
-		return launch, nil, err
-	}
-	// The process lock prevents duplicate starts before endpoint publication,
-	// including when a previous Local Assistant Bridge is still starting.
-	lockCtx, cancel := context.WithTimeout(ctx, time.Second)
-	defer cancel()
-	unlock, err := localfile.LockContext(lockCtx, filepath.Join(home, "bridge-serve.lock"))
-	if err != nil {
-		return launch, nil, fmt.Errorf("cannot establish exclusive Assistant Bridge ownership: %w", err)
-	}
-	prepared := false
-	defer func() {
-		if !prepared {
-			unlock()
-		}
-	}()
-
 	record, err := connectorconfig.ReadBridgeEndpoint(home)
-	if err == nil && (record.Broker != "" || record.PID <= 0 || !ownerExited(record.PID)) {
-		return launch, nil, errors.New("existing Assistant Bridge registration was preserved")
+	if err == nil && (record.Broker != "" || !ownerExited(record.PID)) {
+		return launch, errors.New("existing Assistant Bridge registration was preserved")
 	}
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
-		return launch, nil, err
+		return launch, err
 	}
 	if payload == "" {
 		build, err := openCurrentBuild()
 		if err != nil {
-			return launch, nil, err
+			return launch, err
 		}
 		defer build.Close()
 		if _, err := build.stage(home); err != nil {
-			return launch, nil, err
+			return launch, err
 		}
 		launch = bridgeLaunch{
 			InstanceID: rand.Text(), BuildID: build.id, Origin: s.origin,
@@ -309,11 +298,7 @@ func (s *Server) prepareDeveloperBridge(ctx context.Context, payload string) (br
 	}
 	s.instanceID, s.buildID = launch.InstanceID, launch.BuildID
 	s.token, err = bridgeControlToken(home)
-	if err != nil {
-		return launch, nil, err
-	}
-	prepared = true
-	return launch, unlock, nil
+	return launch, err
 }
 
 func listenBridge(addresses []string) (net.Listener, error) {
@@ -685,8 +670,7 @@ func (s *Server) handleSession(writer http.ResponseWriter, request *http.Request
 
 func (s *Server) sessionOriginMatches(origin, server string) bool {
 	if s.scope != "desktop" && s.origin != "" {
-		canonical, err := developerOrigin(server)
-		return err == nil && canonical == s.origin
+		return s.originMatchesEnvironment(server)
 	}
 	return origin == "" || sameOrigin(origin, server)
 }

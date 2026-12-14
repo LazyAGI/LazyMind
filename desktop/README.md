@@ -427,8 +427,14 @@ A repeated start reuses the same build. Changing the build or the listen port
 requires the other checkouts sharing that environment to release it first.
 Replacement briefly interrupts the service. If the new process fails to start,
 the CLI tries once to restore the verified previous direct build and reports
-the failure. When an older shared service cannot be identified safely, stop
-it from its original checkout before retrying.
+the failure.
+
+When upgrading Local, start the new version while the old service is running.
+If only a browser registration remains after stopping the old version, restart
+the old version in the original checkout with the same frontend port and
+client ID. Leave it running and retry the upgrade. A browser registration
+alone cannot authorize a shutdown. Stop unrelated deployments from their own
+checkouts. Keep the existing credentials and pairing files.
 
 Desktop stages the PPT export scripts into a content-addressed directory under
 the user runtime's `deps/editable-ppt/export-runtime` before linking Node

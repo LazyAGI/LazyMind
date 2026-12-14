@@ -2303,17 +2303,7 @@ func TestRuntimeManagerDownFallbackClearsDiagnostic(t *testing.T) {
 	if err != nil || stateAfter.OverallStatus != "stopped" || stateAfter.Diagnostic != nil {
 		t.Fatalf("stopped state = %+v, err=%v", stateAfter, err)
 	}
-	var bridgeCalls []Command
-	for _, call := range runner.calls {
-		if call.Name == binary {
-			bridgeCalls = append(bridgeCalls, call)
-		}
-	}
-	if len(bridgeCalls) != 1 {
-		t.Fatalf("Assistant Bridge stop attempts = %v", bridgeCalls)
-	}
-	assertCommand(t, bridgeCalls[0], binary, "assistant", "stop", "--client-id", "local:"+paths.RepoRoot+":28090",
-		"--server-url", "http://localhost:28090")
+	assertAssistantCommands(t, runner.calls, paths, state.Config.FrontendPort, "stop")
 	if strings.Contains(output.String(), "shutdown.failed") {
 		t.Fatalf("fallback success emitted failure event: %s", output.String())
 	}
@@ -2517,18 +2507,7 @@ func TestRuntimeManagerUpRetriesPortConflictAndClearsDiagnostic(t *testing.T) {
 	if state.Config.FrontendPort == firstFrontendPort {
 		t.Fatalf("frontend port did not move from %d", firstFrontendPort)
 	}
-	var bridgeCalls []Command
-	for _, call := range runner.calls {
-		if call.Name == executablePath(paths.BinDir, "lazymind") {
-			bridgeCalls = append(bridgeCalls, call)
-		}
-	}
-	if len(bridgeCalls) != 1 {
-		t.Fatalf("Assistant Bridge attempts = %v, want one after the retry", bridgeCalls)
-	}
-	port := strconv.Itoa(state.Config.FrontendPort)
-	assertCommand(t, bridgeCalls[0], executablePath(paths.BinDir, "lazymind"), "assistant", "start",
-		"--client-id", "local:"+repo+":"+port, "--server-url", "http://localhost:"+port)
+	assertAssistantCommands(t, runner.calls, paths, state.Config.FrontendPort, "start")
 }
 
 func commandPort(cmd Command) int {

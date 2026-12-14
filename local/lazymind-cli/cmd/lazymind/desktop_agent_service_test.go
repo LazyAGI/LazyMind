@@ -416,22 +416,10 @@ func TestOptionalComposeBridgeLeavesDesktopAndLegacyServicesAlone(t *testing.T) 
 
 func TestDesktopAgentServiceStartsWithDamagedConnectorPackage(t *testing.T) {
 	home := desktopServiceEnvironment(t)
-	self, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
-	payload, err := os.ReadFile(self)
-	if err != nil {
-		t.Fatal(err)
-	}
-	distribution := t.TempDir()
-	executable := filepath.Join(distribution, filepath.Base(self))
-	if err := os.WriteFile(executable, payload, 0700); err != nil {
-		t.Fatal(err)
-	}
+	executable := copyBridgeTestBinary(t, "")
 	connectortest.WriteMinimalPackage(t, executable, "codex")
 	connectortest.WriteMinimalPackage(t, executable, "workbuddy")
-	badEntry := filepath.Join(distribution, "workflow-connectors", "workbuddy", "main.mjs")
+	badEntry := filepath.Join(filepath.Dir(executable), "workflow-connectors", "workbuddy", "main.mjs")
 	if err := os.WriteFile(badEntry, []byte("// corrupted"), 0600); err != nil {
 		t.Fatal(err)
 	}

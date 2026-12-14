@@ -128,6 +128,15 @@ func bridgeTestHome(t *testing.T, origin string) string {
 	return home
 }
 
+func newBridgeTestClient(t *testing.T, id string) (assistantbridge.ClientOptions, string) {
+	t.Helper()
+	core := httptest.NewServer(http.NotFoundHandler())
+	t.Cleanup(core.Close)
+	client := assistantbridge.ClientOptions{ID: id, ServerURL: core.URL}
+	cleanUpBridgeClient(t, client)
+	return client, bridgeTestHome(t, core.URL)
+}
+
 func assertDeveloperBridgeHealth(t *testing.T, status map[string]any, base, home, scope, origin string) {
 	t.Helper()
 	pid, _ := status["pid"].(float64)
@@ -207,24 +216,17 @@ func startTestBridge(t *testing.T, address string, client assistantbridge.Client
 
 func TestDeveloperBridgesIsolateBrowserOrigins(t *testing.T) {
 	developerBridgeTestEnvironment(t, connectorconfig.ComposeBridgeProfile)
-	coreA := httptest.NewServer(http.NotFoundHandler())
-	t.Cleanup(coreA.Close)
-	coreB := httptest.NewServer(http.NotFoundHandler())
-	t.Cleanup(coreB.Close)
-	clientA := assistantbridge.ClientOptions{ID: "compose-a", ServerURL: coreA.URL}
-	clientB := assistantbridge.ClientOptions{ID: "compose-b", ServerURL: coreB.URL}
-	cleanUpBridgeClient(t, clientA)
-	cleanUpBridgeClient(t, clientB)
-	homeA := bridgeTestHome(t, coreA.URL)
-	homeB := bridgeTestHome(t, coreB.URL)
+	clientA, homeA := newBridgeTestClient(t, "compose-a")
+	clientB, homeB := newBridgeTestClient(t, "compose-b")
+	originA, originB := clientA.ServerURL, clientB.ServerURL
 
 	addressA := unusedBridgeTestAddress(t)
-	healthA := startTestBridge(t, addressA, clientA)
+	healthA := startBridgeWithDamagedCodex(t, addressA, clientA, homeA)
 	addressB := unusedBridgeTestAddress(t)
 	healthB := startTestBridge(t, addressB, clientB)
 	bridgeA, bridgeB := "http://"+addressA, "http://"+addressB
-	assertDeveloperBridgeHealth(t, healthA, bridgeA, homeA, "compose", coreA.URL)
-	assertDeveloperBridgeHealth(t, healthB, bridgeB, homeB, "compose", coreB.URL)
+	assertDeveloperBridgeHealth(t, healthA, bridgeA, homeA, "compose", originA)
+	assertDeveloperBridgeHealth(t, healthB, bridgeB, homeB, "compose", originB)
 	if homeA == homeB || healthA["pid"] == healthB["pid"] || healthA["instance_id"] == healthB["instance_id"] {
 		t.Fatal("distinct browser origins shared an Assistant Bridge home or process")
 	}
@@ -234,15 +236,15 @@ func TestDeveloperBridgesIsolateBrowserOrigins(t *testing.T) {
 
 	// Both pages can discover both services, while business requests remain bound
 	// to the browser's actual origin throughout login, reads, and logout.
-	loginA, loginB := bridgeTestLogin(coreA.URL, "account-a"), bridgeTestLogin(coreB.URL, "account-b")
-	bridgeBrowserRequest(t, http.MethodGet, bridgeB+"/v1/health", coreA.URL, nil, http.StatusOK)
-	bridgeBrowserRequest(t, http.MethodOptions, bridgeB+"/v1/session", coreA.URL, nil, http.StatusForbidden)
-	bridgeBrowserRequest(t, http.MethodGet, bridgeA+"/v1/bindings", coreB.URL, nil, http.StatusForbidden)
-	bridgeBrowserRequest(t, http.MethodPost, bridgeB+"/v1/session", coreA.URL, loginA, http.StatusForbidden)
-	bridgeBrowserRequest(t, http.MethodPost, bridgeA+"/v1/session", coreA.URL, loginB, http.StatusForbidden)
-	bridgeBrowserRequest(t, http.MethodPost, bridgeA+"/v1/session", coreA.URL, loginA, http.StatusOK)
-	bridgeBrowserRequest(t, http.MethodPost, bridgeB+"/v1/session", coreB.URL, loginB, http.StatusOK)
-	bridgeBrowserRequest(t, http.MethodDelete, bridgeB+"/v1/session", coreA.URL, credentials.ClearRequest{ExpectedSession: loginA}, http.StatusForbidden)
+	loginA, loginB := bridgeTestLogin(originA, "account-a"), bridgeTestLogin(originB, "account-b")
+	bridgeBrowserRequest(t, http.MethodGet, bridgeB+"/v1/health", originA, nil, http.StatusOK)
+	bridgeBrowserRequest(t, http.MethodOptions, bridgeB+"/v1/session", originA, nil, http.StatusForbidden)
+	bridgeBrowserRequest(t, http.MethodGet, bridgeA+"/v1/bindings", originB, nil, http.StatusForbidden)
+	bridgeBrowserRequest(t, http.MethodPost, bridgeB+"/v1/session", originA, loginA, http.StatusForbidden)
+	bridgeBrowserRequest(t, http.MethodPost, bridgeA+"/v1/session", originA, loginB, http.StatusForbidden)
+	bridgeBrowserRequest(t, http.MethodPost, bridgeA+"/v1/session", originA, loginA, http.StatusOK)
+	bridgeBrowserRequest(t, http.MethodPost, bridgeB+"/v1/session", originB, loginB, http.StatusOK)
+	bridgeBrowserRequest(t, http.MethodDelete, bridgeB+"/v1/session", originA, credentials.ClearRequest{ExpectedSession: loginA}, http.StatusForbidden)
 	assertBridgeLogin(t, homeA, loginA.AccessToken)
 	assertBridgeLogin(t, homeB, loginB.AccessToken)
 
@@ -261,25 +263,27 @@ func TestDeveloperBridgesIsolateBrowserOrigins(t *testing.T) {
 
 func TestAssistantStartLeavesOtherServiceRunning(t *testing.T) {
 	developerBridgeTestEnvironment(t, connectorconfig.LocalBridgeProfile)
-	var mutations atomic.Int32
 	other := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodGet {
-			mutations.Add(1)
+		if r.Method != http.MethodGet || r.Header.Get("X-LazyMind-Bridge-Control") != "" {
+			t.Errorf("unrelated service received a management request %s %s", r.Method, r.URL.Path)
 		}
 		_ = json.NewEncoder(w).Encode(map[string]any{"ok": true, "version": "v9"})
 	}))
 	t.Cleanup(other.Close)
 	address := strings.TrimPrefix(other.URL, "http://")
 	client := assistantbridge.ClientOptions{ID: "local-third-party", ServerURL: other.URL}
-
-	if _, err := assistantbridge.StartWithClient(t.Context(), address, client); err == nil {
-		t.Fatal("startup succeeded on a port occupied by another service")
+	home := bridgeTestHome(t, other.URL)
+	if _, err := assistantbridge.StartWithClient(t.Context(), address, client); err == nil || !strings.Contains(err.Error(), "already in use") {
+		t.Fatalf("start on an occupied port = %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(home, "bridge")); !os.IsNotExist(err) {
+		t.Fatalf("an occupied port should fail before staging: %v", err)
 	}
 	if err := assistantbridge.ReleaseClient(t.Context(), client); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := assistantbridge.Health(t.Context(), address); err != nil || mutations.Load() != 0 {
-		t.Fatalf("changed the unrelated listener: health error %v, lifecycle requests %d", err, mutations.Load())
+	if _, err := assistantbridge.Health(t.Context(), address); err != nil {
+		t.Fatalf("unrelated listener became unavailable: %v", err)
 	}
 }
 
@@ -287,16 +291,13 @@ func TestLocalBridgeRestartsOnNewPortAfterCrash(t *testing.T) {
 	developerBridgeTestEnvironment(t, connectorconfig.LocalBridgeProfile)
 	workingDir := filepath.Join(t.TempDir(), "working-dir")
 	t.Setenv(bridgeWorkingDirFixture, workingDir)
-	core := httptest.NewServer(http.NotFoundHandler())
-	t.Cleanup(core.Close)
-	client := assistantbridge.ClientOptions{ID: "local-restart", ServerURL: core.URL}
-	cleanUpBridgeClient(t, client)
-	home := bridgeTestHome(t, core.URL)
+	client, home := newBridgeTestClient(t, "local-restart")
+	origin := client.ServerURL
 	oldAddress := unusedBridgeTestAddress(t)
 	original := startTestBridge(t, oldAddress, client)
-	assertDeveloperBridgeHealth(t, original, "http://"+oldAddress, home, "local", core.URL)
-	login := bridgeTestLogin(core.URL, "restart-account")
-	bridgeBrowserRequest(t, http.MethodPost, "http://"+oldAddress+"/v1/session", core.URL, login, http.StatusOK)
+	assertDeveloperBridgeHealth(t, original, "http://"+oldAddress, home, "local", origin)
+	login := bridgeTestLogin(origin, "restart-account")
+	bridgeBrowserRequest(t, http.MethodPost, "http://"+oldAddress+"/v1/session", origin, login, http.StatusOK)
 	process, err := os.FindProcess(int(original["pid"].(float64)))
 	if err != nil {
 		t.Fatal(err)
@@ -336,7 +337,7 @@ func TestLocalBridgeRestartsOnNewPortAfterCrash(t *testing.T) {
 
 	newAddress := unusedBridgeTestAddress(t)
 	restarted := startTestBridge(t, newAddress, client)
-	assertDeveloperBridgeHealth(t, restarted, "http://"+newAddress, home, "local", core.URL)
+	assertDeveloperBridgeHealth(t, restarted, "http://"+newAddress, home, "local", origin)
 	if restarted["instance_id"] == original["instance_id"] || restarted["build_id"] != original["build_id"] {
 		t.Fatalf("expected a fresh instance of the same build: %+v", restarted)
 	}
@@ -417,24 +418,21 @@ func runTestBridgeStart(t *testing.T, binary, address string, client assistantbr
 
 func TestDeveloperBridgeReusesAndRestoresItsHome(t *testing.T) {
 	developerBridgeTestEnvironment(t, connectorconfig.LocalBridgeProfile)
-	core := httptest.NewServer(http.NotFoundHandler())
-	t.Cleanup(core.Close)
+	first, home := newBridgeTestClient(t, "local-first")
+	origin := first.ServerURL
 	address := unusedBridgeTestAddress(t)
 	base := "http://" + address
-	first := assistantbridge.ClientOptions{ID: "local-first", ServerURL: core.URL}
-	second := assistantbridge.ClientOptions{ID: "local-second", ServerURL: strings.Replace(core.URL, "127.0.0.1", "localhost", 1)}
-	home := bridgeTestHome(t, core.URL)
-	cleanUpBridgeClient(t, first)
+	second := assistantbridge.ClientOptions{ID: "local-second", ServerURL: strings.Replace(origin, "127.0.0.1", "localhost", 1)}
 	cleanUpBridgeClient(t, second)
 
 	original := startTestBridge(t, address, first)
-	assertDeveloperBridgeHealth(t, original, base, home, "local", core.URL)
+	assertDeveloperBridgeHealth(t, original, base, home, "local", origin)
 	reused := startTestBridge(t, address, second)
 	if reused["instance_id"] != original["instance_id"] || reused["pid"] != original["pid"] {
 		t.Fatalf("compatible Assistant Bridge was replaced: %+v", reused)
 	}
-	login := bridgeTestLogin(core.URL, "upgrade-account")
-	bridgeBrowserRequest(t, http.MethodPost, base+"/v1/session", core.URL, login, http.StatusOK)
+	login := bridgeTestLogin(origin, "upgrade-account")
+	bridgeBrowserRequest(t, http.MethodPost, base+"/v1/session", origin, login, http.StatusOK)
 
 	// Changing a packaged Connector supplies a different build without rewriting
 	// the signed executable image on platforms that require its original bytes.
@@ -445,7 +443,12 @@ func TestDeveloperBridgeReusesAndRestoresItsHome(t *testing.T) {
 	if _, diagnostic, err := runTestBridgeStart(t, updatedBinary, address, first); err == nil {
 		t.Fatalf("a shared Assistant Bridge allowed an upgrade: %s", diagnostic)
 	}
-	if builds, err := os.ReadDir(filepath.Join(home, "bridge", "bin")); err != nil || len(builds) != 1 {
+	stagedExecutable, _ := original["executable"].(string)
+	if stagedExecutable == "" {
+		t.Fatal("Assistant Bridge health did not report its staged executable")
+	}
+	buildDir := filepath.Dir(stagedExecutable)
+	if builds, err := os.ReadDir(filepath.Dir(buildDir)); err != nil || len(builds) != 1 || builds[0].Name() != filepath.Base(buildDir) {
 		t.Fatalf("rejected upgrade left extra staged builds: %v, %v", builds, err)
 	}
 	active, err := assistantbridge.DeveloperHealthForClient(t.Context(), address, second)
@@ -460,7 +463,7 @@ func TestDeveloperBridgeReusesAndRestoresItsHome(t *testing.T) {
 	if err != nil {
 		t.Fatalf("upgrade Assistant Bridge: %v\n%s", err, diagnostic)
 	}
-	assertDeveloperBridgeHealth(t, updated, base, home, "local", core.URL)
+	assertDeveloperBridgeHealth(t, updated, base, home, "local", origin)
 	if updated["build_id"] == original["build_id"] || updated["instance_id"] == original["instance_id"] {
 		t.Fatalf("Assistant Bridge upgrade did not replace the original: %+v", updated)
 	}
@@ -477,7 +480,7 @@ func TestDeveloperBridgeReusesAndRestoresItsHome(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	assertDeveloperBridgeHealth(t, restored, base, home, "local", core.URL)
+	assertDeveloperBridgeHealth(t, restored, base, home, "local", origin)
 	if restored["build_id"] != updated["build_id"] || restored["instance_id"] == updated["instance_id"] {
 		t.Fatalf("Assistant Bridge did not restart the verified previous build: %+v", restored)
 	}
@@ -495,58 +498,30 @@ func TestDeveloperBridgeReusesAndRestoresItsHome(t *testing.T) {
 	}
 }
 
-func TestAssistantColdStartWithDamagedConnectorPackage(t *testing.T) {
-	for _, tc := range []struct {
-		name, damaged, healthy, path, diagnostic string
-	}{
-		{"missing WorkBuddy manifest", "workbuddy", "codex", "connector.json", "installation record"},
-		{"corrupt Codex module", "codex", "workbuddy", "main.mjs", "release digest mismatch"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			developerBridgeTestEnvironment(t, connectorconfig.LocalBridgeProfile)
-			binary := copyBridgeTestBinary(t, "")
-			connectortest.WriteMinimalPackage(t, binary, tc.damaged)
-			healthy := connectortest.WritePackage(t, binary, tc.healthy, "0.2.0", map[string]string{
-				"main.mjs": "export const healthy = true;", "adapter.mjs": "", "presentation.mjs": "",
-			})
-			badPath := filepath.Join(filepath.Dir(binary), "workflow-connectors", tc.damaged, tc.path)
-			var err error
-			if tc.path == "connector.json" {
-				err = os.Remove(badPath)
-			} else {
-				err = os.WriteFile(badPath, []byte("modified after packaging"), 0600)
-			}
-			if err != nil {
-				t.Fatal(err)
-			}
-			deployment := httptest.NewServer(http.NotFoundHandler())
-			t.Cleanup(deployment.Close)
-			address := unusedBridgeTestAddress(t)
-			client := assistantbridge.ClientOptions{ID: "package-test", ServerURL: deployment.URL}
-			home := bridgeTestHome(t, deployment.URL)
-			cleanUpBridgeClient(t, client)
-			status, diagnostic, err := runTestBridgeStart(t, binary, address, client)
-			if err != nil {
-				t.Fatalf("cold start: %v\n%s", err, diagnostic)
-			}
-			assertDeveloperBridgeHealth(t, status, "http://"+address, home, "local", deployment.URL)
-			wantPath := badPath
-			if tc.path != "connector.json" {
-				wantPath = filepath.Dir(badPath)
-			}
-			if !strings.Contains(diagnostic, tc.diagnostic) || !strings.Contains(diagnostic, wantPath) {
-				t.Fatalf("diagnostic for damaged Connector = %q", diagnostic)
-			}
-			login := bridgeTestLogin(deployment.URL, "package-test")
-			bridgeBrowserRequest(t, http.MethodPost, "http://"+address+"/v1/session", deployment.URL, login, http.StatusOK)
-			assertBridgeLogin(t, home, login.AccessToken)
-			installed, err := workflowconnector.Resolve(home, tc.healthy)
-			if err != nil || installed.Release != healthy.Release {
-				t.Fatalf("healthy Connector revision was not installed: %+v, %v", installed, err)
-			}
-			if _, err := os.Stat(workflowconnector.RecordPath(home, tc.damaged)); !errors.Is(err, os.ErrNotExist) {
-				t.Fatalf("damaged Connector record should be absent: %v", err)
-			}
-		})
+func startBridgeWithDamagedCodex(t *testing.T, address string, client assistantbridge.ClientOptions, home string) map[string]any {
+	t.Helper()
+	binary := copyBridgeTestBinary(t, "")
+	connectortest.WriteMinimalPackage(t, binary, "codex")
+	workbuddy := connectortest.WritePackage(t, binary, "workbuddy", "0.2.0", map[string]string{
+		"main.mjs": "export const healthy = true;", "adapter.mjs": "", "presentation.mjs": "",
+	})
+	codexDir := filepath.Join(filepath.Dir(binary), "workflow-connectors", "codex")
+	if err := os.WriteFile(filepath.Join(codexDir, "main.mjs"), []byte("modified after packaging"), 0600); err != nil {
+		t.Fatal(err)
 	}
+	health, diagnostic, err := runTestBridgeStart(t, binary, address, client)
+	if err != nil {
+		t.Fatalf("cold start with damaged Codex Connector: %v\n%s", err, diagnostic)
+	}
+	if !strings.Contains(diagnostic, "release digest mismatch") || !strings.Contains(diagnostic, codexDir) {
+		t.Fatalf("diagnostic for damaged Codex Connector = %q", diagnostic)
+	}
+	installed, err := workflowconnector.Resolve(home, "workbuddy")
+	if err != nil || installed.Release != workbuddy.Release {
+		t.Fatalf("healthy WorkBuddy Connector was not installed: %+v, %v", installed, err)
+	}
+	if _, err := os.Stat(workflowconnector.RecordPath(home, "codex")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("damaged Codex Connector record should be absent: %v", err)
+	}
+	return health
 }

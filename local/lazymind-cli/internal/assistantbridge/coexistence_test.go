@@ -2,38 +2,20 @@ package assistantbridge
 
 import (
 	"context"
-	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"reflect"
 	"runtime"
 	"slices"
 	"strings"
-	"sync/atomic"
 	"testing"
 	"time"
 
 	"lazymind/agentconnector/internal/connectorconfig"
 	"lazymind/agentconnector/internal/localfile"
 )
-
-func TestListenerAbsentRecognizesClosedLoopbackPort(t *testing.T) {
-	listener, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	address := listener.Addr().String()
-	if listenerAbsent(address) {
-		t.Fatal("active listener reported absent")
-	}
-	if err := listener.Close(); err != nil {
-		t.Fatal(err)
-	}
-	if !listenerAbsent(address) {
-		t.Fatal("closed listener reported active")
-	}
-}
 
 func TestAssistantBridgeUsesRequestedPortOrScansDefaultRange(t *testing.T) {
 	t.Setenv("LAZYMIND_ASSISTANT_BRIDGE_URL", "")
@@ -132,125 +114,54 @@ func TestAssistantBridgePreservesUnverifiedLiveListener(t *testing.T) {
 		{field: "ready", value: false},
 	} {
 		t.Run(test.field, func(t *testing.T) {
-			root := t.TempDir()
-			t.Setenv("LAZYMIND_HOME", root)
-			t.Setenv("LAZYMIND_RUNTIME_PROFILE", "")
-			options := ClientOptions{ID: "checkout", ServerURL: "http://localhost:8090"}
-			client, err := currentClient(options)
-			if err != nil {
-				t.Fatal(err)
-			}
-			var mutations atomic.Int32
-			status := directTestHealth(client)
-			status[test.field] = test.value
-			listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				if r.Method == http.MethodGet && r.URL.Path == "/v1/health" {
-					writeJSON(w, http.StatusOK, status)
-					return
-				}
-				mutations.Add(1)
-			}))
-			defer listener.Close()
-			recordDirectTestEndpoint(t, client, listener.URL, []string{client.ID})
+			options, _ := stubDirectListener(t, []string{"checkout"}, func(_ string, health map[string]any) error {
+				health[test.field] = test.value
+				return nil
+			})
 			if _, err := StartWithClient(t.Context(), "", options); err == nil {
 				t.Fatal("start accepted a different live listener")
 			}
 			if err := ReleaseClient(t.Context(), options); err == nil {
 				t.Fatal("release accepted a different live listener")
 			}
-			if mutations.Load() != 0 {
-				t.Fatalf("live listener received %d control requests", mutations.Load())
-			}
 		})
 	}
 }
 
 func TestAssistantBridgeReleaseKeepsOtherOwners(t *testing.T) {
-	t.Setenv("LAZYMIND_HOME", t.TempDir())
-	t.Setenv("LAZYMIND_RUNTIME_PROFILE", "")
-	options := ClientOptions{ID: "checkout-a", ServerURL: "http://localhost:8090"}
-	client, err := currentClient(options)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var mutations atomic.Int32
-	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method == http.MethodGet && r.URL.Path == "/v1/health" {
-			writeJSON(w, http.StatusOK, directTestHealth(client))
-			return
-		}
-		mutations.Add(1)
-	}))
-	defer listener.Close()
-	recordDirectTestEndpoint(t, client, listener.URL, []string{options.ID, "checkout-b"})
-	first, err := ReleaseClientStatus(t.Context(), options)
-	if err != nil || !first.OK || !first.Released || !first.Running || first.RemainingClients == nil || *first.RemainingClients != 1 {
-		t.Fatalf("first release = %+v, err = %v", first, err)
-	}
-	repeated, err := ReleaseClientStatus(t.Context(), options)
-	if err != nil || !repeated.OK || repeated.Released || !repeated.Running || repeated.RemainingClients != nil {
-		t.Fatalf("repeated release = %+v, err = %v", repeated, err)
-	}
-	endpoint, err := connectorconfig.ReadBridgeEndpoint(client.Home)
-	if err != nil || !slices.Equal(endpoint.Owners, []string{"checkout-b"}) || mutations.Load() != 0 {
-		t.Fatalf("remaining owners=%v mutations=%d err=%v", endpoint.Owners, mutations.Load(), err)
-	}
+	options, home := stubDirectListener(t, []string{"checkout-a", "checkout-b"}, nil)
+	remaining := 1
+	assertDirectRelease(t, options, ClientRelease{OK: true, Released: true, Running: true, RemainingClients: &remaining})
+	assertDirectRelease(t, options, ClientRelease{OK: true, Running: true})
+	assertDirectOwners(t, home, []string{"checkout-b"})
 }
 
 func TestAssistantBridgeReleaseStatusWithoutEndpoint(t *testing.T) {
-	t.Setenv("LAZYMIND_HOME", t.TempDir())
-	t.Setenv("LAZYMIND_RUNTIME_PROFILE", "")
-	status, err := ReleaseClientStatus(t.Context(), ClientOptions{ID: "checkout"})
-	if err != nil || status != (ClientRelease{OK: true}) {
-		t.Fatalf("release without endpoint = %+v, err = %v", status, err)
-	}
+	setDirectTestHome(t)
+	assertDirectRelease(t, ClientOptions{ID: "checkout"}, ClientRelease{OK: true})
 }
 
 func TestAssistantBridgeReleaseStatusWhenPersistenceFails(t *testing.T) {
-	t.Setenv("LAZYMIND_HOME", t.TempDir())
-	t.Setenv("LAZYMIND_RUNTIME_PROFILE", "")
-	options := ClientOptions{ID: "checkout-a", ServerURL: "http://localhost:8090"}
-	client, err := currentClient(options)
-	if err != nil {
-		t.Fatal(err)
-	}
-	path := filepath.Join(client.Home, "bridge-endpoint.json")
-	backup := path + ".backup"
-	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodGet || r.URL.Path != "/v1/health" {
-			t.Errorf("unexpected request %s %s", r.Method, r.URL.Path)
-			w.WriteHeader(http.StatusBadRequest)
-			return
+	owners := []string{"checkout-a", "checkout-b"}
+	options, home := stubDirectListener(t, owners, func(home string, _ map[string]any) error {
+		path := filepath.Join(home, "bridge-endpoint.json")
+		if err := os.Rename(path, path+".backup"); err != nil {
+			return err
 		}
-		if err := os.Rename(path, backup); err != nil {
-			t.Error(err)
-			w.WriteHeader(http.StatusInternalServerError)
-			return
-		}
-		if err := os.Mkdir(path, 0700); err != nil {
-			t.Error(err)
-			w.WriteHeader(http.StatusInternalServerError)
-			return
-		}
-		writeJSON(w, http.StatusOK, directTestHealth(client))
-	}))
-	defer listener.Close()
-	owners := []string{options.ID, "checkout-b"}
-	recordDirectTestEndpoint(t, client, listener.URL, owners)
+		return os.Mkdir(path, 0700)
+	})
 	status, err := ReleaseClientStatus(t.Context(), options)
 	if err == nil || status != (ClientRelease{}) || !strings.Contains(err.Error(), "publish Bridge endpoint") {
 		t.Fatalf("failed release = %+v, err = %v", status, err)
 	}
+	path := filepath.Join(home, "bridge-endpoint.json")
 	if err := os.Remove(path); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Rename(backup, path); err != nil {
+	if err := os.Rename(path+".backup", path); err != nil {
 		t.Fatal(err)
 	}
-	endpoint, err := connectorconfig.ReadBridgeEndpoint(client.Home)
-	if err != nil || !slices.Equal(endpoint.Owners, owners) {
-		t.Fatalf("failed release changed owners: %v, err = %v", endpoint.Owners, err)
-	}
+	assertDirectOwners(t, home, owners)
 }
 
 func TestAssistantBridgeSharesLocalProcessLock(t *testing.T) {
@@ -261,52 +172,101 @@ func TestAssistantBridgeSharesLocalProcessLock(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer unlock()
-	err = s.Serve(t.Context(), func(context.Context, bool) {
-		t.Error("contending process provisioned the Workflow Connector")
-	}, func(context.Context) {
-		t.Error("contending process ran the agent hosts")
-	})
-	if err == nil || !strings.Contains(err.Error(), "exclusive Assistant Bridge ownership") {
-		t.Fatalf("process lock did not block startup: %v", err)
-	}
-}
-
-func directTestHealth(client ClientOptions) map[string]any {
-	return map[string]any{
-		"service": bridgeProduct, "version": bridgeProtocol, "platform": runtime.GOOS, "home": client.Home,
-		"scope": "local", "desktop_owned_home": false, "origin": client.ServerURL, "pid": os.Getpid(),
-		"build_id": strings.Repeat("a", 64), "instance_id": "original", "ready": true,
-	}
-}
-
-func recordDirectTestEndpoint(t *testing.T, client ClientOptions, endpointURL string, owners []string) {
-	t.Helper()
-	err := connectorconfig.WriteBridgeEndpoint(client.Home, connectorconfig.BridgeEndpoint{
-		URL: endpointURL, PID: os.Getpid(), Scope: "local", Origin: client.ServerURL, Owners: owners,
-		BuildID: strings.Repeat("a", 64), InstanceID: "original",
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	assertBlockedStartup(t, s, "exclusive Assistant Bridge ownership")
 }
 
 func TestAssistantBridgeBindFailureDoesNotProvisionOrRunHosts(t *testing.T) {
 	s := newTestServer(t, t.TempDir())
-	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	listener := httptest.NewServer(http.NotFoundHandler())
+	t.Cleanup(listener.Close)
+	s.address = listener.Listener.Addr().String()
+	if listenerAbsent(s.address) {
+		t.Fatal("active listener reported absent")
+	}
+	assertBlockedStartup(t, s, "could not bind")
+	listener.Close()
+	if !listenerAbsent(s.address) {
+		t.Fatal("closed listener reported active")
+	}
+}
+
+func assertBlockedStartup(t *testing.T, s *Server, want string) {
+	t.Helper()
+	err := s.Serve(t.Context(), func(context.Context, bool) {
+		t.Error("blocked startup provisioned the Workflow Connector")
+	}, func(context.Context) {
+		t.Error("blocked startup ran the agent hosts")
+	})
+	if err == nil || !strings.Contains(err.Error(), want) {
+		t.Fatalf("startup error = %v, want %q", err, want)
+	}
+	if _, err := connectorconfig.ReadBridgeEndpoint(s.store.Directory()); !os.IsNotExist(err) {
+		t.Fatalf("blocked startup published an endpoint: %v", err)
+	}
+}
+
+func setDirectTestHome(t *testing.T) {
+	t.Helper()
+	t.Setenv("LAZYMIND_HOME", t.TempDir())
+	t.Setenv("LAZYMIND_RUNTIME_PROFILE", "")
+	t.Setenv("LAZYMIND_ASSISTANT_BRIDGE_URL", "")
+	t.Setenv("LAZYMIND_ASSISTANT_ORIGIN", "")
+	t.Setenv(connectorconfig.EnvironmentKey, "")
+}
+
+func stubDirectListener(t *testing.T, owners []string, beforeHealth func(string, map[string]any) error) (ClientOptions, string) {
+	t.Helper()
+	setDirectTestHome(t)
+	options := ClientOptions{ID: owners[0], ServerURL: "http://localhost:8090"}
+	client, err := currentClient(options)
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer listener.Close()
-	s.address = listener.Addr().String()
-	if err := s.Serve(t.Context(), func(context.Context, bool) {
-		t.Error("failed bind provisioned the Workflow Connector")
-	}, func(context.Context) {
-		t.Error("failed bind ran the agent hosts")
-	}); err == nil {
-		t.Fatal("binding an occupied port succeeded")
+	endpoint := connectorconfig.BridgeEndpoint{
+		PID: os.Getpid(), Scope: "local", Origin: client.ServerURL, Owners: owners,
+		BuildID: strings.Repeat("a", 64), InstanceID: "original",
 	}
-	if _, err := connectorconfig.ReadBridgeEndpoint(s.store.Directory()); !os.IsNotExist(err) {
-		t.Fatalf("failed bind published an endpoint: %v", err)
+	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet || r.URL.Path != "/v1/health" {
+			t.Errorf("unexpected Assistant Bridge request %s %s", r.Method, r.URL.Path)
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		health := map[string]any{
+			"service": bridgeProduct, "version": bridgeProtocol, "platform": runtime.GOOS, "home": client.Home,
+			"scope": endpoint.Scope, "desktop_owned_home": false, "origin": endpoint.Origin, "pid": endpoint.PID,
+			"build_id": endpoint.BuildID, "instance_id": endpoint.InstanceID, "ready": true,
+		}
+		if beforeHealth != nil {
+			if err := beforeHealth(client.Home, health); err != nil {
+				t.Error(err)
+				w.WriteHeader(http.StatusInternalServerError)
+				return
+			}
+		}
+		writeJSON(w, http.StatusOK, health)
+	}))
+	t.Cleanup(listener.Close)
+	endpoint.URL = listener.URL
+	if err := connectorconfig.WriteBridgeEndpoint(client.Home, endpoint); err != nil {
+		t.Fatal(err)
+	}
+	return options, client.Home
+}
+
+func assertDirectRelease(t *testing.T, options ClientOptions, want ClientRelease) {
+	t.Helper()
+	status, err := ReleaseClientStatus(t.Context(), options)
+	if err != nil || !reflect.DeepEqual(status, want) {
+		t.Fatalf("release = %+v, want %+v, err = %v", status, want, err)
+	}
+}
+
+func assertDirectOwners(t *testing.T, home string, want []string) {
+	t.Helper()
+	endpoint, err := connectorconfig.ReadBridgeEndpoint(home)
+	if err != nil || !slices.Equal(endpoint.Owners, want) {
+		t.Fatalf("registered owners = %v, want %v, err = %v", endpoint.Owners, want, err)
 	}
 }
 
