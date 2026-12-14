@@ -78,6 +78,18 @@ func TestExactWorkflowContinueAllowlist(t *testing.T) {
 	}
 }
 
+func TestExactContinueAfterEditingWorkflowInputs(t *testing.T) {
+	session := orm.WorkflowSession{ID: "ppt-run", StateVersion: 3, ControllerHost: "lazymind"}
+	view := displaystate.View{Status: "waiting", Reason: "inputs_changed"}
+	command := exactWorkflowContinueCommand("继续", session, view)
+	if want := (workflow.NativeControlCommand{SessionID: session.ID, Kind: "continue", ExpectedStateVersion: 3}); command == nil || *command != want {
+		t.Fatalf("edited inputs should use the panel's regeneration command: got %+v, want %+v", command, want)
+	}
+	if exactWorkflowContinueCommand("继续，但先修改底图", session, view) != nil {
+		t.Fatal("a message with edit instructions must not start regeneration")
+	}
+}
+
 func TestExactContinueUsesNativeAdmissionAndVersionCheck(t *testing.T) {
 	db := newSidechatTestDB(t)
 	sidechatTestConversation(t, db, "exact-chat", "owner", "continue")

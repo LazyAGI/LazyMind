@@ -34,8 +34,7 @@ func CheckRepairAcceptance(ctx context.Context, envelope []byte, c Config, reque
 		return Decision{}, failure("request_invalid", nil)
 	}
 	blocked := Decision{Status: "blocked", Reason: "repair_target_not_accepted"}
-	_, hadRAG := req.Components["rag"]
-	if c.UpdaterProtocol != 2 || req.CurrentID != c.ReleaseID || req.SourceHadRAG != hadRAG {
+	if c.UpdaterProtocol != 2 || req.CurrentID != c.ReleaseID {
 		return blocked, nil
 	}
 	for _, id := range policy.Revoked {
@@ -45,9 +44,6 @@ func CheckRepairAcceptance(ctx context.Context, envelope []byte, c Config, reque
 	}
 	for _, acceptance := range policy.RepairAcceptances {
 		if acceptance.SourceID != req.SourceID || acceptance.FailedTargetID != req.FailedID || acceptance.RepairID != c.ReleaseID || acceptance.SourceDataProfile != req.DataProfile {
-			continue
-		}
-		if matchSourceComponents(acceptance.ComponentTransitions, LocalState{Components: req.Components, ComponentMetadata: req.Metadata}, c) != "" {
 			continue
 		}
 		for _, target := range policy.Releases {

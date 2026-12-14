@@ -13,6 +13,7 @@ func init() {
 	}
 	for _, source := range []string{
 		"component_install_failed",
+		"component_runtime_not_ready",
 		"component_space_insufficient",
 		"installed component runtime identity unavailable",
 		"component_state_unknown",

@@ -117,5 +117,17 @@ def _log_skill_organize_result(payload: SkillOrganizeRequest, taskid: str, futur
         LOG.info(f'[SkillOrganize] skill organize completed: {payload.requestid} \
             task={taskid} for user {payload.user_id}')
         LOG.info(f'[SkillOrganize] skill organize result: {result.model_dump()}')
+    except asyncio.CancelledError:
+        from lazymind.review.service.skill_organize import SkillOrganizeWorkerUnavailable, record_skill_organize_failed
+
+        cancel_skill_organize(payload.requestid, user_id=payload.user_id)
+        disarm_skill_organize_cancel(payload.requestid, user_id=payload.user_id)
+        try:
+            record_skill_organize_failed(
+                payload, taskid,
+                SkillOrganizeWorkerUnavailable('Skill organize worker shut down before completing the run.'),
+            )
+        except Exception as exc:
+            LOG.exception(f'[SkillOrganize] failed to record worker shutdown task={taskid}: {exc}')
     except Exception as exc:
         LOG.exception(f'[SkillOrganize] skill organize failed in background task={taskid}: {exc}')

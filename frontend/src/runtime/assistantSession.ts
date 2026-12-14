@@ -66,7 +66,7 @@ async function discoverAssistantBridge(): Promise<string> {
         if (health.upgrade_pending) return undefined;
         if (health.scope !== scope && health.scope !== undefined) return undefined;
         if (platform && health.platform !== platform) return ASSISTANT_BRIDGE_PLATFORM_MISMATCH;
-        if (health.version !== "v12") {
+        if (health.version !== "v12" && !(health.version === "v13" && health.scope === "local" && health.isolated === true)) {
           return health.version ? ASSISTANT_BRIDGE_VERSION_MISMATCH : undefined;
         }
         if (health.scope !== scope) return undefined;

@@ -1,4 +1,4 @@
-import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import HistoryMenu from "./HistoryMenu";
 import { getDocumentConversationsPage } from "./history";
@@ -32,7 +32,7 @@ it("shows readable summaries and lets the reader retry a failed switch", async (
   expect(screen.getByRole("status")).toHaveTextContent("正在打开");
   await act(async () => finish(false));
   expect(screen.getByRole("alert")).toHaveTextContent("打开失败，请重试");
-  expect(screen.getByRole("button", { name: /注意力的分块策略/ })).toHaveAttribute("aria-current", "true");
+  expect(await screen.findByRole("button", { name: /^注意力的分块策略/ })).toHaveAttribute("aria-current", "true");
   fireEvent.click(screen.getByRole("button", { name: /实验设计/ }));
   await act(async () => {});
   expect(select).toHaveBeenLastCalledWith(second);
@@ -51,4 +51,31 @@ it("loads older conversations only when requested", async () => {
   fireEvent.click(screen.getByRole("button", { name: "加载更早的对话" }));
   expect(await screen.findByRole("button", { name: /较早对话/ })).toBeInTheDocument();
   expect(getDocumentConversationsPage).toHaveBeenLastCalledWith("d", "p", expect.any(AbortSignal), "25");
+});
+
+it("deletes only the confirmed history row and keeps it on failure", async () => {
+  const second = { ...row, conversation_id: "second", display_name: "实验设计" };
+  let rows = [row, second];
+  vi.mocked(getDocumentConversationsPage).mockImplementation(async () => ({ rows, nextPageToken: undefined }));
+  const remove = vi.fn().mockRejectedValueOnce(new Error("offline")).mockImplementationOnce(async (id) => {
+    rows = rows.filter(item => item.conversation_id !== id);
+  });
+  const select = vi.fn();
+  render(<HistoryMenu dataset="d" document="p" active="first" zh onSelect={select} onDelete={remove} />);
+  fireEvent.click(screen.getByRole("button", { name: "历史对话" }));
+  const deleteRow = await screen.findByRole("button", { name: "删除对话：实验设计" });
+  fireEvent.click(deleteRow);
+  const dialog = await screen.findByRole("dialog");
+  fireEvent.click(within(dialog).getByRole("button", { name: /取\s*消/ }));
+  expect(remove).not.toHaveBeenCalled();
+
+  fireEvent.click(deleteRow);
+  fireEvent.click(within(await screen.findByRole("dialog")).getByRole("button", { name: /删\s*除/ }));
+  expect(await screen.findByRole("alert")).toHaveTextContent("删除失败");
+  expect(remove).toHaveBeenCalledWith("second");
+
+  fireEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: /删\s*除/ }));
+  await waitFor(() => expect(screen.queryByRole("button", { name: /实验设计/ })).toBeNull());
+  expect(await screen.findByRole("button", { name: /^注意力的分块策略/ })).toHaveAttribute("aria-current", "true");
+  expect(select).not.toHaveBeenCalled();
 });

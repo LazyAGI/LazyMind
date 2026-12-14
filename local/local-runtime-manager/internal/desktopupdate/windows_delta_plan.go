@@ -83,6 +83,7 @@ type windowsDeltaPlan struct {
 	requiresFull                bool
 	replaced                    map[string]string // target path to its authenticated source predecessor
 	uninstaller                 *installedManifestEntry
+	storageMarker               string
 	sourceVersion               string
 	registeredUninstaller       func(string, string) (func(), error)
 	historicalUninstaller       func(context.Context, installedManifestEntry) (bool, error)

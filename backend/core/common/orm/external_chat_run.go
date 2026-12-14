@@ -111,6 +111,7 @@ type ExternalChatHost struct {
 	Installed         bool      `gorm:"column:installed;not null" json:"installed"`
 	Ready             bool      `gorm:"column:ready;not null" json:"ready"`
 	UnavailableReason string    `gorm:"column:unavailable_reason;type:varchar(512);not null;default:''" json:"unavailable_reason,omitempty"`
+	ReportVersion     uint16    `gorm:"column:report_version;type:integer;not null;default:0" json:"-"`
 	LastSeen          time.Time `gorm:"column:last_seen;not null;index" json:"last_seen"`
 	UpdatedAt         time.Time `gorm:"column:updated_at;not null" json:"updated_at"`
 }

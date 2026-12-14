@@ -94,6 +94,9 @@ def run_native(args):
         smoke = SimpleNamespace(source=source_dir, target=target_dir, app=app, report=args.report.resolve(), runtime_root=None,
                                 policy_url=actual['policyURL'], signer=actual['signingIdentity'], selected=selected, provision_only=True)
         SMOKE['run'](smoke)
+        if args.platform == 'windows':
+            install_dir, smoke.runtime_root = PROBE['windows_default_install_paths'](Path(os.environ['LOCALAPPDATA']))
+            smoke.app = install_dir / 'LazyMind.exe'
         smoke.provision_only = False
         SMOKE['run'](smoke)
 

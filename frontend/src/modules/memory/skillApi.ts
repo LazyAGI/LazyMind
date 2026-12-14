@@ -1080,13 +1080,34 @@ export async function getSkillOrganizeTask(
   requestId: string,
   signal?: AbortSignal,
 ): Promise<SkillOrganizeTaskRecord | null> {
-  return querySkillOrganizeTask({ requestid: requestId.trim() }, signal);
+  const requestid = requestId.trim();
+  try {
+    return await querySkillOrganizeTask({ requestid }, signal);
+  } catch (error) {
+    // Core's request-specific endpoint wraps a persisted failure in a 500.
+    const envelope = toRawObject((error as { response?: { data?: unknown } })?.response?.data);
+    const failure = toRawObject(envelope?.data);
+    if (failure?.status !== "failed") throw error;
+    return {
+      task: null, requestId: requestid, status: "failed", runStatus: "failed", resultCount: 0,
+      error: toStringValue(failure.error, ""),
+      errorCode: toStringValue(failure.code, ""),
+      failedStage: toStringValue(failure.failed_stage, ""),
+      mode: "", skills: [],
+    };
+  }
 }
 
 export async function getRunningSkillOrganizeTask(
   signal?: AbortSignal,
 ): Promise<SkillOrganizeTaskRecord | null> {
   return querySkillOrganizeTask({ status: "running" }, signal);
+}
+
+export async function getLatestSkillOrganizeTask(
+  signal?: AbortSignal,
+): Promise<SkillOrganizeTaskRecord | null> {
+  return querySkillOrganizeTask({}, signal);
 }
 
 const skillOrganizeTerminalStatuses = new Set<SkillOrganizeTaskStatus>([
@@ -1107,24 +1128,45 @@ export async function waitForSkillOrganize(
   signal?: AbortSignal,
   onProgress?: (task: SkillOrganizeTaskRecord) => void,
 ): Promise<SkillOrganizeTaskRecord> {
+  let consecutiveFailures = 0;
   while (!signal?.aborted) {
-    const task = await getSkillOrganizeTask(requestId, signal);
-    if (task) {
-      onProgress?.(task);
-      if (skillOrganizeTerminalStatuses.has(task.status)) {
-        return task;
-      }
+    let task: SkillOrganizeTaskRecord | null = null;
+    try {
+      task = await getSkillOrganizeTask(requestId, signal);
+      consecutiveFailures = 0;
+    } catch (error) {
+      const status = (error as { response?: { status?: number } })?.response?.status;
+      consecutiveFailures += 1;
+      if (signal?.aborted || (status !== undefined && status < 500) || consecutiveFailures >= 3) throw error;
     }
-    await new Promise((resolve) => window.setTimeout(resolve, 2000));
+    if (task && !signal?.aborted) {
+      onProgress?.(task);
+      if (skillOrganizeTerminalStatuses.has(task.status)) return task;
+    }
+    await new Promise<void>((resolve) => {
+      if (signal?.aborted) {
+        resolve();
+        return;
+      }
+      const finish = () => {
+        window.clearTimeout(timer);
+        signal?.removeEventListener("abort", finish);
+        resolve();
+      };
+      const timer = window.setTimeout(finish, 2000);
+      signal?.addEventListener("abort", finish, { once: true });
+    });
   }
   throw new DOMException("Polling canceled", "AbortError");
 }
 
 export async function listSkillOrganizeTasks(
   pageSize = 20,
+  signal?: AbortSignal,
 ): Promise<SkillOrganizeTaskRecord[]> {
   const response = await axiosInstance.get(`${coreBasePath}/skill-organize/tasks`, {
     params: { page: 1, page_size: pageSize },
+    signal,
   });
   const payload = unwrapEnvelope<unknown>(response.data);
   const raw = toRawObject(payload);
@@ -1163,6 +1205,7 @@ export interface SkillOrganizeApprovalItem {
   deleteKeys: string[];
   dependsOn: string[];
   content: string;
+  error?: string;
 }
 
 export interface SkillOrganizeApprovalTask {
@@ -1193,6 +1236,7 @@ function normalizeOrganizeApprovalItem(value: unknown): SkillOrganizeApprovalIte
     deleteKeys: toStringArray(raw.delete_keys),
     dependsOn: toStringArray(raw.depends_on),
     content: toStringValue(raw.content),
+    error: toStringValue(raw.error),
   };
 }
 
