@@ -9465,6 +9465,7 @@ export interface SkillOrganizeApprovalItemOpenAPIResponse {
     'content'?: string;
     'delete_keys'?: Array<string>;
     'depends_on'?: Array<string>;
+    'error'?: string;
     'id': string;
     'source_keys'?: Array<string>;
     'source_skill_ids'?: Array<string>;
@@ -69186,7 +69187,7 @@ export const SkillsApiAxiosParamCreator = function (configuration?: Configuratio
             };
         },
         /**
-         * Returns pending and accepted plan items after the organize task has finished writing. Items from a running task are omitted.
+         * Returns pending, stale and accepted plan items once the organize task finishes writing, including item-level approval errors.
          * @summary List completed skill organize approvals
          * @param {*} [options] Override http request option.
          * @throws {RequiredError}
@@ -70172,7 +70173,7 @@ export const SkillsApiFp = function(configuration?: Configuration) {
             return (axios, basePath) => createRequestFunction(localVarAxiosArgs, globalAxios, BASE_PATH, configuration)(axios, localVarOperationServerBasePath || basePath);
         },
         /**
-         * Returns pending and accepted plan items after the organize task has finished writing. Items from a running task are omitted.
+         * Returns pending, stale and accepted plan items once the organize task finishes writing, including item-level approval errors.
          * @summary List completed skill organize approvals
          * @param {*} [options] Override http request option.
          * @throws {RequiredError}
@@ -70549,7 +70550,7 @@ export const SkillsApiFactory = function (configuration?: Configuration, basePat
             return localVarFp.apiCoreBuiltinSkillsGet(options).then((request) => request(axios, basePath));
         },
         /**
-         * Returns pending and accepted plan items after the organize task has finished writing. Items from a running task are omitted.
+         * Returns pending, stale and accepted plan items once the organize task finishes writing, including item-level approval errors.
          * @summary List completed skill organize approvals
          * @param {*} [options] Override http request option.
          * @throws {RequiredError}
@@ -71021,7 +71022,7 @@ export class SkillsApi extends BaseAPI {
     }
 
     /**
-     * Returns pending and accepted plan items after the organize task has finished writing. Items from a running task are omitted.
+     * Returns pending, stale and accepted plan items once the organize task finishes writing, including item-level approval errors.
      * @summary List completed skill organize approvals
      * @param {*} [options] Override http request option.
      * @throws {RequiredError}
