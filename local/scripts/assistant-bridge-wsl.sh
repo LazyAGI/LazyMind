@@ -3,8 +3,8 @@
 set -eu
 
 case "${1-}" in
-    start|stop) action=$1 ;;
-    *) echo 'Usage: assistant-bridge-wsl.sh <start|stop>' >&2; exit 1 ;;
+    start|stop|status|connect) action=$1 ;;
+    *) echo 'Usage: assistant-bridge-wsl.sh <start|stop|status|connect>' >&2; exit 1 ;;
 esac
 [ "$#" -eq 1 ] || { echo 'Unexpected Assistant Bridge arguments.' >&2; exit 1; }
 if ! command -v powershell.exe >/dev/null 2>&1 || ! command -v wslpath >/dev/null 2>&1; then
@@ -51,10 +51,19 @@ fi
 # A shell-visible zero is insufficient: a launcher failure such as 0xFFFD0000
 # can appear as zero in WSL. Require the helper's postcondition acknowledgement.
 reply=$(printf '%s' "$reply" | tr -d '\r')
-if [ "$reply" != "LAZYMIND_ASSISTANT_BRIDGE_OK:$action" ]; then
-    echo 'Windows Assistant Bridge did not acknowledge completion; startup/stop was not verified.' >&2
-    exit 1
-fi
+receipt="LAZYMIND_ASSISTANT_BRIDGE_OK:$action"
+newline='
+'
+case "$action:$reply" in
+    "start:$receipt"|"stop:$receipt") ;;
+    status:*"$newline$receipt"|connect:*"$newline$receipt")
+        printf '%s\n' "${reply%"$newline$receipt"}"
+        ;;
+    *)
+        echo 'Windows Assistant Bridge did not acknowledge completion.' >&2
+        exit 1
+        ;;
+esac
 
 if [ "$action" = start ]; then
     rm -f "$repo_root/local/build/bin/lazymind"

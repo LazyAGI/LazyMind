@@ -33,7 +33,12 @@ func TestBridgeBootstrapInWindowsPowerShell(t *testing.T) {
 			logPath := filepath.Join(dir, "bridge.log")
 			executable := filepath.Join(dir, "missing.exe")
 			if !tc.fail {
-				staged, err := stageBridgeExecutable(dir)
+				build, err := openCurrentBuild()
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer build.Close()
+				staged, err := build.stage(dir)
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -88,6 +93,6 @@ func TestDetachedServiceRequestsBreakawayWhenInAJob(t *testing.T) {
 	}
 	t.Setenv("LAZYMIND_CONNECTOR_LAUNCHER_JOB", "1")
 	if detachedProcessAttributes().CreationFlags&windows.CREATE_BREAKAWAY_FROM_JOB == 0 {
-		t.Fatal("shared Assistant would be killed with foreground MCP")
+		t.Fatal("Assistant Bridge would be killed with foreground MCP")
 	}
 }

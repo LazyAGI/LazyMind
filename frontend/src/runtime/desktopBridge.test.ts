@@ -33,7 +33,9 @@ function mockBridgeRequests() {
   vi.spyOn(globalThis, "fetch").mockImplementation((input, init) => {
     if (String(input).endsWith("/health")) {
       return Promise.resolve(new Response(JSON.stringify({
-        service: "lazymind-assistant-bridge", version: "v12", scope: "compose", platform: browserClientPlatform(), isolated: false,
+        service: "lazymind-assistant-bridge", version: "v13", scope: "compose", platform: browserClientPlatform(),
+        origin: window.location.origin, home: "/test/bridge", pid: 600, instance_id: "instance", build_id: "build",
+        desktop_owned_home: false, ready: true,
       })));
     }
     return request(input, init);
@@ -47,6 +49,7 @@ describe("browser Assistant Bridge session synchronization", () => {
     vi.stubEnv("VITE_LAZYMIND_ASSISTANT_BRIDGE_URL", "http://127.0.0.1:19091");
     vi.stubEnv("VITE_LAZYMIND_MODE", "cloud");
     vi.restoreAllMocks();
+    vi.spyOn(navigator, "platform", "get").mockReturnValue("Linux");
     mocks.user.mockReset();
     mocks.user.mockReturnValue({ token: "access", refreshToken: "refresh" });
     Reflect.deleteProperty(window, "lazymindDesktop");

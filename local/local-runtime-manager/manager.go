@@ -474,6 +474,7 @@ func (m *RuntimeManager) Up(ctx context.Context, cfg RuntimeConfig, paths Runtim
 	if err := m.stopStaleRuntimeIfNeeded(ctx, state, stateCfg, paths); err != nil {
 		return err
 	}
+	m.stopOptionalLocalAssistantBridge(ctx, stateCfg, paths, state)
 	if err := m.killStaleRuntimeProcesses(ctx, stateCfg, paths); err != nil {
 		return err
 	}
@@ -880,6 +881,7 @@ func (m *RuntimeManager) startRuntimeAttempt(ctx context.Context, attempt int, c
 	if err := writeRuntimeState(paths.StateFile, *state); err != nil {
 		return err
 	}
+	m.startOptionalLocalAssistantBridge(ctx, cfg, paths)
 	m.printReadySummary(cfg)
 	if cfg.MaintenanceMode == installerWarmupMaintenanceMode {
 		return nil
@@ -1186,6 +1188,7 @@ func (m *RuntimeManager) Down(ctx context.Context, cfg RuntimeConfig, paths Runt
 		return nil
 	}
 	cfg = applyStateConfig(cfg, state)
+	defer m.stopOptionalLocalAssistantBridge(ctx, cfg, paths, state)
 	if err := m.rememberRuntimeProcesses(cfg, paths); err != nil {
 		return err
 	}
@@ -1563,6 +1566,7 @@ func (m *RuntimeManager) reportExistingRuntime(ctx context.Context, state Runtim
 	if err := writeRuntimeState(paths.StateFile, state); err != nil {
 		return err
 	}
+	m.startOptionalLocalAssistantBridge(ctx, cfg, paths)
 	_, _ = fmt.Fprintf(m.out, "local runtime already running\nprocess-compose: %s\n", state.ProcessCompose.APIRoot)
 	return nil
 }
@@ -1695,7 +1699,7 @@ func (m *RuntimeManager) printReadySummary(cfg RuntimeConfig) {
 	_, _ = fmt.Fprintf(m.out, "local runtime ready\n")
 	_, _ = fmt.Fprintf(m.out, "process-compose: http://127.0.0.1:%d\n", cfg.ProcessComposePort)
 	_, _ = fmt.Fprintf(m.out, "sqlite-server: http://127.0.0.1:%d\n", cfg.SQLiteServerPort)
-	_, _ = fmt.Fprintf(m.out, "frontend: http://localhost:%d\n", cfg.FrontendPort)
+	_, _ = fmt.Fprintf(m.out, "frontend: %s\n", frontendOrigin(cfg.FrontendPort))
 	if cfg.NetworkProfile == "lan" {
 		if ip := firstLANIPv4(); ip != "" {
 			_, _ = fmt.Fprintf(m.out, "frontend LAN: http://%s:%d\n", ip, cfg.FrontendPort)

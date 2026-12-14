@@ -77,26 +77,22 @@ func TestEnvironmentHomeSurvivesLogoutAndDoesNotReassignPrimary(t *testing.T) {
 	}
 }
 
-func TestScopedBridgeEndpointOverridesOnlyItsOwnDefault(t *testing.T) {
+func TestCheckedBridgeURLRejectsMissingOrLegacyEndpoints(t *testing.T) {
 	t.Setenv(EnvironmentKey, "")
-	t.Setenv("LAZYMIND_RUNTIME_PROFILE", "")
-	t.Setenv("LAZYMIND_ASSISTANT_BRIDGE_URL", "")
+	const address = "http://127.0.0.1:19100"
+	t.Setenv("LAZYMIND_ASSISTANT_BRIDGE_URL", address)
 	root := t.TempDir()
-	t.Setenv("LAZYMIND_HOME", root)
-	if err := WriteBridgeEndpoint(root, BridgeEndpoint{URL: "http://127.0.0.1:19100", Broker: "http://127.0.0.1:19100"}); err != nil {
+	if _, err := CheckedBridgeURL(t.Context(), root); err == nil {
+		t.Fatal("used an unregistered address")
+	}
+	if err := WriteBridgeEndpoint(root, BridgeEndpoint{URL: address, Broker: address}); err != nil {
 		t.Fatal(err)
 	}
-	got, err := URL("LAZYMIND_ASSISTANT_BRIDGE_URL", DefaultBridgeURL)
-	if err != nil || got != "http://127.0.0.1:19100" {
-		t.Fatalf("url=%s err=%v", got, err)
+	if _, err := CheckedBridgeURL(t.Context(), root); err == nil {
+		t.Fatal("used an obsolete Assistant Bridge")
 	}
-	t.Setenv("LAZYMIND_ASSISTANT_BRIDGE_URL", "http://127.0.0.1:20200")
-	got, err = URL("LAZYMIND_ASSISTANT_BRIDGE_URL", DefaultBridgeURL)
-	if err != nil || got != "http://127.0.0.1:20200" {
-		t.Fatal("explicit configuration was ignored")
-	}
-	if err := WriteBridgeEndpoint(root, BridgeEndpoint{URL: "https://remote.example", Broker: DefaultBridgeURL}); err == nil {
-		t.Fatal("accepted nonlocal bridge")
+	if err := WriteBridgeEndpoint(root, BridgeEndpoint{URL: "https://remote.example", Broker: address}); err == nil {
+		t.Fatal("accepted nonlocal Assistant Bridge")
 	}
 }
 

@@ -218,6 +218,25 @@ func (c *CLI) Run(ctx context.Context, args []string) error {
 			_, _ = io.WriteString(c.out, "\n")
 		}
 		return nil
+	case "assistant-bridge":
+		if len(args) < 2 {
+			return errors.New("assistant-bridge requires start, stop, status, or connect")
+		}
+		action := args[1]
+		switch action {
+		case "start", "stop", "status", "connect":
+		default:
+			return fmt.Errorf("unknown assistant-bridge action %q", action)
+		}
+		opts, err := parseCommonArgs("assistant-bridge", args[2:], c.errOut)
+		if err != nil {
+			return err
+		}
+		cfg, paths, err := newRuntimeConfigWithOptions(opts, true)
+		if err != nil {
+			return err
+		}
+		return manager.LocalAssistantBridge(ctx, action, cfg, paths)
 	case "reset":
 		scope, opts, err := parseResetArgs(args[1:], c.errOut)
 		if err != nil {
@@ -488,6 +507,7 @@ func (c *CLI) usage() {
 	_, _ = io.WriteString(c.out, "  local-runtime-manager warmup --maintenance installer-warmup\n")
 	_, _ = io.WriteString(c.out, "  local-runtime-manager down\n")
 	_, _ = io.WriteString(c.out, "  local-runtime-manager status --json\n")
+	_, _ = io.WriteString(c.out, "  local-runtime-manager assistant-bridge start|stop|status|connect\n")
 	_, _ = io.WriteString(c.out, "  local-runtime-manager reset --scope kb|all\n")
 	_, _ = io.WriteString(c.out, "  local-runtime-manager service --name file-watcher --action build|start|stop\n")
 	_, _ = io.WriteString(c.out, "  local-runtime-manager guard --owner-pid <pid>\n")

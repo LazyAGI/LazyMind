@@ -1,11 +1,21 @@
 import { resolveRuntimeMode } from "./mode";
 
-export const LOCAL_ASSISTANT_BRIDGE = `${(import.meta.env.VITE_LAZYMIND_ASSISTANT_BRIDGE_URL || "http://127.0.0.1:19091").replace(/\/$/, "")}/v1`;
-let discoveredBridge: string | undefined;
-let bridgeDiscovery: Promise<string> | undefined;
+const DEVELOPER_BRIDGE_PROTOCOL = "v13";
+const BRIDGE_BASES = Array.from({ length: 10 }, (_, index) => `http://127.0.0.1:${19091 + index}/v1`);
 const CLIENT_PLATFORM_HEADER = "X-LazyMind-Client-Platform";
 export const ASSISTANT_BRIDGE_PLATFORM_MISMATCH = "platform_mismatch";
 export const ASSISTANT_BRIDGE_VERSION_MISMATCH = "bridge_version_mismatch";
+
+interface DiscoveredBridge {
+  base: string;
+  instanceID: string;
+}
+
+type BridgeProbeResult = DiscoveredBridge | typeof ASSISTANT_BRIDGE_PLATFORM_MISMATCH
+  | typeof ASSISTANT_BRIDGE_VERSION_MISMATCH | undefined;
+
+let discoveredBridge: DiscoveredBridge | undefined;
+let bridgeDiscovery: Promise<DiscoveredBridge> | undefined;
 
 export class AssistantBridgeRequestError extends Error {
   constructor(
@@ -39,68 +49,103 @@ export function browserClientPlatform(): "windows" | "darwin" | "linux" | "" {
   return "";
 }
 
-// Discover before sending a mutation. A failed POST is never automatically replayed.
-async function discoverAssistantBridge(): Promise<string> {
-  if (bridgeDiscovery) return bridgeDiscovery;
-  bridgeDiscovery = (async () => {
-    const platform = browserClientPlatform();
-    const mode = resolveRuntimeMode({ VITE_LAZYMIND_MODE: import.meta.env.VITE_LAZYMIND_MODE });
-    const scope = mode === "local" ? "local" : "compose";
-    const configured = Boolean(import.meta.env.VITE_LAZYMIND_ASSISTANT_BRIDGE_URL);
-    const probe = async (base: string) => {
-      const controller = new AbortController();
-      const timeout = window.setTimeout(() => controller.abort(), 1200);
-      try {
-        const response = await fetch(`${base}/health`, { cache: "no-store", signal: controller.signal });
-        if (!response.ok) return undefined;
-        const health = await response.json() as {
-          service?: string;
-          version?: string;
-          platform?: string;
-          isolated?: boolean;
-          scope?: string;
-          desktop_owned_home?: boolean;
-          upgrade_pending?: boolean;
-        };
-        if (health.service !== "lazymind-assistant-bridge" || (!configured && health.isolated !== false)) return undefined;
-        if (health.upgrade_pending) return undefined;
-        if (health.scope !== scope && health.scope !== undefined) return undefined;
-        if (platform && health.platform !== platform) return ASSISTANT_BRIDGE_PLATFORM_MISMATCH;
-        if (health.version !== "v12") {
-          return health.version ? ASSISTANT_BRIDGE_VERSION_MISMATCH : undefined;
-        }
-        if (health.scope !== scope) return undefined;
-        if (scope === "local" && health.desktop_owned_home !== false) {
-          return ASSISTANT_BRIDGE_VERSION_MISMATCH;
-        }
-        return "ready" as const;
-      } catch { return undefined; }
-      finally { window.clearTimeout(timeout); }
-    };
-    const preferred = configured ? LOCAL_ASSISTANT_BRIDGE : discoveredBridge;
-    // A port can be reused by a different service while the page stays open.
-    const preferredResult = preferred ? await probe(preferred) : undefined;
-    if (preferred && preferredResult === "ready") return preferred;
-    discoveredBridge = undefined;
-    const candidates = configured ? [] : Array.from({ length: 10 }, (_, index) =>
-      `http://127.0.0.1:${19091 + index}/v1`).filter(base => base !== preferred);
-    const results = await Promise.all(candidates.map(probe));
-    const ready = results.indexOf("ready");
-    if (ready >= 0) {
-      discoveredBridge = candidates[ready];
-      return discoveredBridge;
+function originIdentity(value: unknown): string | undefined {
+  if (typeof value !== "string") return undefined;
+  const match = /^(https?):\/\/([^/?#@\\\s]+)\/?$/i.exec(value);
+  if (!match || match[0] !== value) return undefined;
+  // Go's OriginIdentity preserves an explicit port and treats localhost as 127.0.0.1.
+  const host = match[2].toLowerCase().replace(/^localhost(?=:|$)/, "127.0.0.1");
+  return `${match[1].toLowerCase()}://${host}`;
+}
+
+function configuredBridgeBase(value: string): string | undefined {
+  const identity = originIdentity(value);
+  if (!identity?.startsWith("http://") || !/:\d+$/.test(identity)) return undefined;
+  try {
+    const url = new URL(identity);
+    const host = url.hostname;
+    if (host === "[::1]" || /^127(?:\.\d{1,3}){3}$/.test(host) || /^\[::ffff:7f[\da-f]{2}:/.test(host)) {
+      return `${url.origin}/v1`;
     }
-    const issues = [preferredResult, ...results];
-    if (issues.includes(ASSISTANT_BRIDGE_VERSION_MISMATCH)) {
-      throw new AssistantBridgeRequestError("The local Assistant Bridge uses an incompatible protocol version.", ASSISTANT_BRIDGE_VERSION_MISMATCH);
+  } catch { return undefined; }
+  return undefined;
+}
+
+async function probeAssistantBridge(base: string, origin: string, scope: string, platform: string): Promise<BridgeProbeResult> {
+  const controller = new AbortController();
+  const timeout = window.setTimeout(() => controller.abort(), 1200);
+  try {
+    const response = await fetch(`${base}/health`, { cache: "no-store", redirect: "error", signal: controller.signal });
+    if (!response.ok) return undefined;
+    const health = await response.json() as Record<string, unknown> | null;
+    if (health?.service !== "lazymind-assistant-bridge" || health.scope !== scope || originIdentity(health.origin) !== origin) {
+      return undefined;
     }
-    if (issues.includes(ASSISTANT_BRIDGE_PLATFORM_MISMATCH)) {
-      throw new AssistantBridgeRequestError("The local Assistant Bridge is running on another platform.", ASSISTANT_BRIDGE_PLATFORM_MISMATCH);
+    if (typeof health.version !== "string" || !health.version) return undefined;
+    if (health.version !== DEVELOPER_BRIDGE_PROTOCOL) return ASSISTANT_BRIDGE_VERSION_MISMATCH;
+    if (health.ready !== true || health.desktop_owned_home !== false || typeof health.platform !== "string" || !health.platform) {
+      return undefined;
     }
-    throw new AssistantBridgeRequestError("未找到本机助理桥接服务。开发环境可运行 make assistant-bridge-start 后重试。", "bridge_unavailable");
-  })();
-  try { return await bridgeDiscovery; }
-  finally { bridgeDiscovery = undefined; }
+    if (health.platform !== platform) return ASSISTANT_BRIDGE_PLATFORM_MISMATCH;
+    if (typeof health.instance_id !== "string" || !health.instance_id || typeof health.build_id !== "string" || !health.build_id ||
+        typeof health.home !== "string" || !health.home || typeof health.pid !== "number" ||
+        !Number.isInteger(health.pid) || health.pid <= 0) return undefined;
+    return { base, instanceID: health.instance_id };
+  } catch { return undefined; }
+  finally { window.clearTimeout(timeout); }
+}
+
+function unavailableBridge() {
+  return new AssistantBridgeRequestError("未找到当前环境的 Assistant Bridge。开发环境可运行 make assistant-bridge-start 后重试。", "bridge_unavailable");
+}
+
+function selectAssistantBridge(results: BridgeProbeResult[]): DiscoveredBridge {
+  const matches = results.filter(result => typeof result === "object");
+  if (matches.length === 1) return matches[0];
+  if (matches.length > 1) {
+    throw new AssistantBridgeRequestError("多个 Assistant Bridge 匹配当前环境。请保留一个实例后重试。", "bridge_ambiguous");
+  }
+  if (results.includes(ASSISTANT_BRIDGE_VERSION_MISMATCH)) {
+    throw new AssistantBridgeRequestError("The local Assistant Bridge uses an incompatible protocol version.", ASSISTANT_BRIDGE_VERSION_MISMATCH);
+  }
+  if (results.includes(ASSISTANT_BRIDGE_PLATFORM_MISMATCH)) {
+    throw new AssistantBridgeRequestError("The local Assistant Bridge is running on another platform.", ASSISTANT_BRIDGE_PLATFORM_MISMATCH);
+  }
+  throw unavailableBridge();
+}
+
+async function discoverAssistantBridge(): Promise<DiscoveredBridge> {
+  const origin = typeof window !== "undefined" ? originIdentity(window.location.origin) : undefined;
+  const platform = browserClientPlatform();
+  const mode = resolveRuntimeMode({ VITE_LAZYMIND_MODE: import.meta.env.VITE_LAZYMIND_MODE });
+  if (!origin || !platform || mode === "desktop") throw unavailableBridge();
+  const scope = mode === "local" ? "local" : "compose";
+  const probe = (base: string) => probeAssistantBridge(base, origin, scope, platform);
+
+  const configured = import.meta.env.VITE_LAZYMIND_ASSISTANT_BRIDGE_URL;
+  if (configured) {
+    const base = configuredBridgeBase(configured);
+    if (!base) throw unavailableBridge();
+    return selectAssistantBridge([await probe(base)]);
+  }
+
+  const previous = discoveredBridge;
+  if (previous) {
+    // The same port can serve a different deployment or instance after a restart.
+    const verified = await probe(previous.base);
+    if (typeof verified === "object" && verified.instanceID === previous.instanceID) return verified;
+    if (discoveredBridge === previous) discoveredBridge = undefined;
+  }
+
+  if (!bridgeDiscovery) {
+    bridgeDiscovery = Promise.all(BRIDGE_BASES.map(probe))
+      .then(results => {
+        discoveredBridge = selectAssistantBridge(results);
+        return discoveredBridge;
+      })
+      .finally(() => { bridgeDiscovery = undefined; });
+  }
+  return bridgeDiscovery;
 }
 
 interface SessionUser {
@@ -148,13 +193,15 @@ export async function assistantBridgeFetch(
     const headers = new Headers(init?.headers);
     const platform = browserClientPlatform();
     if (platform) headers.set(CLIENT_PLATFORM_HEADER, platform);
-    return await fetch(`${bridge}${path}`, {
+    // Do not forward credentials to a redirect or replay a failed mutation.
+    return await fetch(`${bridge.base}${path}`, {
       ...init,
       headers,
+      redirect: "error",
       signal: init?.signal ? AbortSignal.any([init.signal, controller.signal]) : controller.signal,
     });
   } catch (error) {
-    discoveredBridge = undefined;
+    if (discoveredBridge?.instanceID === bridge.instanceID) discoveredBridge = undefined;
     throw error;
   } finally {
     window.clearTimeout(timeout);

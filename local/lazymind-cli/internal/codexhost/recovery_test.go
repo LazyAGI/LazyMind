@@ -9,12 +9,39 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"testing"
 	"time"
 
+	"lazymind/agentconnector/internal/connectorconfig"
 	"lazymind/agentconnector/internal/credentials"
 	"lazymind/agentconnector/internal/workflowhost"
 )
+
+func recoveryServer(t *testing.T, home string, handler http.Handler) *httptest.Server {
+	t.Helper()
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/v1/health" {
+			handler.ServeHTTP(w, r)
+			return
+		}
+		if r.Header.Get("Authorization") != "" {
+			t.Error("probe exposed pairing")
+		}
+		json.NewEncoder(w).Encode(map[string]any{
+			"service": connectorconfig.BridgeProduct, "version": connectorconfig.DeveloperProtocol,
+			"platform": runtime.GOOS, "home": home, "scope": "local", "origin": "",
+			"pid": 42, "build_id": "build", "instance_id": "test", "desktop_owned_home": false, "ready": true,
+		})
+	}))
+	if err := connectorconfig.WriteBridgeEndpoint(home, connectorconfig.BridgeEndpoint{
+		URL: server.URL, Scope: "local", PID: 42, BuildID: "build", InstanceID: "test",
+	}); err != nil {
+		server.Close()
+		t.Fatal(err)
+	}
+	return server
+}
 
 func recoveryFixture(t *testing.T) (string, *credentials.Store, workflowhost.Pairing) {
 	t.Helper()
@@ -46,7 +73,7 @@ func TestExecutionRequestsRecoveryButTransientAndDisabledConnectionsDoNot(t *tes
 		t.Run(scenario, func(t *testing.T) {
 			home, _, pair := recoveryFixture(t)
 			requests := 0
-			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			server := recoveryServer(t, home, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				requests++
 				if r.Method != "POST" || r.URL.Path != "/v1/codex/recovery" || r.Header.Get("Authorization") != "Bearer "+pair.Token || r.Header.Get("X-LazyMind-Connector-Id") != pair.ConnectorID {
 					t.Error("unpaired recovery request")
@@ -165,7 +192,7 @@ func TestOfflineExecutionSavesItsExactRecoveryIntentBeforeReturning(t *testing.T
 	startupDesktopReady = func(context.Context, int) (bool, error) { return false, nil }
 	intent := RecoveryIntent{ID: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", ThreadID: "11111111-2222-3333-4444-555555555555", Tool: "workflow.start", Arguments: json.RawMessage(`{"workflow_id":"ppt","idempotency_key":"same-start-key-123456"}`)}
 	var received RecoverySubmission
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	server := recoveryServer(t, home, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if err := json.NewDecoder(r.Body).Decode(&received); err != nil {
 			t.Error(err)
 		}
@@ -188,7 +215,7 @@ func TestCompletedResultPresentationRequestsNoExecutionReplay(t *testing.T) {
 			home, _, _ := recoveryFixture(t)
 			startupDesktopReady = func(context.Context, int) (bool, error) { return scenario == "connected", nil }
 			posts, gets := 0, 0
-			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			server := recoveryServer(t, home, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				if r.Method == "GET" {
 					gets++
 					if scenario == "denied" {

@@ -4,8 +4,11 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -33,6 +36,16 @@ func TestConnectionResolverReadsCurrentStateAndRejectsRevocation(t *testing.T) {
 	t.Setenv(connectorconfig.EnvironmentKey, path)
 	t.Setenv("LAZYMIND_WEB_URL", "file:///obsolete")
 	t.Setenv("LAZYMIND_ASSISTANT_BRIDGE_URL", "http://remote.example:9999")
+	service := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		json.NewEncoder(w).Encode(map[string]any{
+			"service": connectorconfig.BridgeProduct, "version": connectorconfig.DesktopProtocol, "home": home,
+			"platform": runtime.GOOS, "pid": 42, "scope": "desktop", "isolated": true,
+		})
+	}))
+	defer service.Close()
+	if err := connectorconfig.WriteDesktopBridgeEndpoint(home, connectorconfig.DesktopBridgeEndpoint{URL: service.URL, PID: 42}); err != nil {
+		t.Fatal(err)
+	}
 	read := func(want string) {
 		t.Helper()
 		var out bytes.Buffer
@@ -43,7 +56,7 @@ func TestConnectionResolverReadsCurrentStateAndRejectsRevocation(t *testing.T) {
 		if err := json.Unmarshal(out.Bytes(), &result); err != nil {
 			t.Fatal(err)
 		}
-		if result["webUrl"] != want || result["bridgeUrl"] != connectorconfig.DefaultBridgeURL {
+		if result["webUrl"] != want || result["bridgeUrl"] != service.URL {
 			t.Fatalf("unexpected endpoints: %+v", result)
 		}
 		for _, secret := range []string{value.AccessToken, value.RefreshToken, pair.Token} {

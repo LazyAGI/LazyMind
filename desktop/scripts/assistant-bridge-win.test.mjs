@@ -26,6 +26,7 @@ function fixture(t, binary) {
   const env = { ...process.env, LOCALAPPDATA: path.join(root, 'app-data'), USERPROFILE: root,
     LAZYMIND_HOME: '/invalid/wsl/home', LAZYMIND_LOCAL_BUILD_ROOT: '/invalid/wsl/build',
     LAZYMIND_WSL_BRIDGE_SCRIPT: script, LAZYMIND_WSL_BRIDGE_SOURCE: source,
+    LAZYMIND_WSL_BRIDGE_PORT: '8090', LAZYMIND_WSL_BRIDGE_DEPLOYMENT: 'compose',
     BRIDGE_PROBE_LOG: path.join(root, 'calls.jsonl'), BRIDGE_PROBE_MODE: 'success' };
   const digest = binary ? createHash('sha256').update(readFileSync(binary)).digest('hex') : '';
   const installed = path.join(env.LOCALAPPDATA, 'LazyMind/assistant-bridge', digest, 'lazymind.exe');
@@ -52,8 +53,10 @@ test('Windows PowerShell preserves literal paths and normalizes native failures'
     const f = fixture(t, binary);
     success(f.run('start'), 'start');
     assert.ok(existsSync(f.installed));
+    const clientArguments = ['--client-id', `compose:${f.source}:8090`, '--server-url', 'http://localhost:8090'];
     assert.deepEqual(f.calls().map(call => [call.executable, call.args]), [
-      [f.installed, ['assistant', 'start', '--client-id', `compose:${f.source}:8090`, '--server-url', 'http://localhost:8090']], [f.installed, ['assistant', 'status']],
+      [f.installed, ['assistant', 'start', ...clientArguments]],
+      [f.installed, ['assistant', 'status', ...clientArguments]],
     ]);
     assert.ok(f.calls().every(call => call.home === '' && call.buildRoot === '' && call.profile === 'compose-bridge'));
     success(f.run('start'), 'start');
@@ -115,12 +118,27 @@ test('Windows PowerShell preserves literal paths and normalizes native failures'
     assert.notEqual(f.calls().at(-1).executable, upgradedExecutable);
   });
   await t.test('stop with no executable is idempotent', t => success(fixture(t).run('stop'), 'stop'));
-  await t.test('Local startup does not bind to a Compose origin', t => {
+  await t.test('Local start, status, connect and stop use the runtime frontend origin', t => {
     const f = fixture(t, binary);
     f.env.LAZYMIND_WSL_BRIDGE_DEPLOYMENT = 'local';
+    f.env.LAZYMIND_WSL_BRIDGE_PORT = '8097';
+    const clientArguments = ['--client-id', `local:${f.source}:8097`, '--server-url', 'http://localhost:8097'];
     success(f.run('start'), 'start');
-    assert.deepEqual(f.calls()[0].args, ['assistant', 'start', '--client-id', `local:${f.source}:8090`]);
-    assert.equal(f.calls()[0].profile, 'local-bridge');
+    const status = f.run('status');
+    assert.equal(status.status, 0, status.stderr);
+    assert.match(status.stdout, /LAZYMIND_ASSISTANT_BRIDGE_OK:status/);
+    const connect = f.run('connect');
+    assert.equal(connect.status, 0, connect.stderr);
+    assert.match(connect.stdout, /LAZYMIND_ASSISTANT_BRIDGE_OK:connect/);
+    success(f.run('stop'), 'stop');
+    assert.deepEqual(f.calls().map(call => call.args), [
+      ['assistant', 'start', ...clientArguments],
+      ['assistant', 'status', ...clientArguments],
+      ['assistant', 'status', ...clientArguments],
+      ['internal', 'agent', 'codex', 'connect'],
+      ['assistant', 'stop', ...clientArguments],
+    ]);
+    assert.ok(f.calls().every(call => call.profile === 'local-bridge' && call.origin === 'http://localhost:8097'));
   });
   for (const mode of ['missing-script', 'missing-source', 'fail-start', 'fail-status', 'invalid-json', 'not-running', 'wrong-platform', 'string-running']) {
     await t.test(`start fails truthfully for ${mode}`, t => {
@@ -160,7 +178,9 @@ test('real Windows Bridge starts, reports native staged identity and stops', {
     success(started, 'start');
     const env = { ...f.env, LAZYMIND_RUNTIME_PROFILE: 'compose-bridge' };
     delete env.LAZYMIND_HOME;
-    const result = spawnSync(f.installed, ['assistant', 'status'], { env, encoding: 'utf8', timeout: 10000 });
+    const statusArgs = ['assistant', 'status', '--client-id', `compose:${f.source}:8090`,
+      '--server-url', 'http://localhost:8090'];
+    const result = spawnSync(f.installed, statusArgs, { env, encoding: 'utf8', timeout: 10000 });
     assert.equal(result.status, 0, result.stderr);
     const health = JSON.parse(result.stdout);
     assert.equal(health.running, true);
@@ -168,7 +188,7 @@ test('real Windows Bridge starts, reports native staged identity and stops', {
     assert.equal(health.scope, 'compose');
     assert.ok(health.executable.toLowerCase().includes('bridge\\bin\\'), 'daemon uses immutable staging outside the launcher');
     success(f.run('stop'), 'stop');
-    const stopped = spawnSync(f.installed, ['assistant', 'status'], { env, encoding: 'utf8', timeout: 10000 });
+    const stopped = spawnSync(f.installed, statusArgs, { env, encoding: 'utf8', timeout: 10000 });
     assert.notEqual(stopped.status, 0, 'Bridge listener must be closed after stop');
   } finally {
     f.run('stop');

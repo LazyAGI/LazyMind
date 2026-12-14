@@ -5,10 +5,10 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"net/url"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 
 	"lazymind/agentconnector/internal/localfile"
@@ -28,6 +28,9 @@ type environmentMarker struct {
 const (
 	LocalBridgeProfile   = "local-bridge"
 	ComposeBridgeProfile = "compose-bridge"
+	DeveloperProtocol    = "v13"
+	DesktopProtocol      = "v12"
+	BridgeProduct        = "lazymind-assistant-bridge"
 )
 
 var ErrDesktopBridgeUnavailable = errors.New("Desktop Agent service is unavailable; open LazyMind Desktop, then reconnect")
@@ -38,11 +41,29 @@ type DesktopBridgeEndpoint struct {
 }
 
 type BridgeEndpoint struct {
-	URL    string `json:"url"`
-	Broker string `json:"broker"`
+	URL        string   `json:"url"`
+	Broker     string   `json:"broker,omitempty"` // Read only while retiring pre-v13 developer services.
+	PID        int      `json:"pid,omitempty"`
+	Scope      string   `json:"scope,omitempty"`
+	Origin     string   `json:"origin,omitempty"`
+	InstanceID string   `json:"instance_id,omitempty"`
+	BuildID    string   `json:"build_id,omitempty"`
+	Owners     []string `json:"owners,omitempty"`
 }
 
 func Home() (string, error) {
+	home, err := profileHome()
+	if err != nil || os.Getenv(EnvironmentKey) != "" {
+		return home, err
+	}
+	switch os.Getenv("LAZYMIND_RUNTIME_PROFILE") {
+	case LocalBridgeProfile, ComposeBridgeProfile:
+		return environmentForOrigin(home, os.Getenv("LAZYMIND_ASSISTANT_ORIGIN"))
+	}
+	return home, nil
+}
+
+func profileHome() (string, error) {
 	if c, err := Current(); err != nil {
 		return "", err
 	} else if c != nil {
@@ -112,7 +133,7 @@ func OriginIdentity(origin string) (string, error) {
 		return "", errors.New("LazyMind environment requires an HTTP(S) origin")
 	}
 	host := strings.ToLower(u.Host)
-	if u.Hostname() == "localhost" {
+	if strings.EqualFold(u.Hostname(), "localhost") {
 		host = "127.0.0.1"
 		if u.Port() != "" {
 			host += ":" + u.Port()
@@ -213,10 +234,48 @@ func EnvironmentHome(root, identity string) (string, error) {
 	}
 	home := filepath.Join(root, "environments", environmentID(identity))
 	marker, _ := json.Marshal(environmentMarker{Root: root, Identity: identity})
-	if err := localfile.Write(filepath.Join(home, "environment.json"), marker, 0600); err != nil {
+	path = filepath.Join(home, "environment.json")
+	if previous, err := os.ReadFile(path); err == nil && string(previous) == string(marker) {
+		return home, nil
+	}
+	if err := localfile.Write(path, marker, 0600); err != nil {
 		return "", err
 	}
 	return home, nil
+}
+
+func (e BridgeEndpoint) validate() error {
+	const key = "LAZYMIND_ASSISTANT_BRIDGE_URL"
+	if err := ValidateURL(key, e.URL); err != nil {
+		return err
+	}
+	if e.Broker != "" {
+		return ValidateURL(key, e.Broker)
+	}
+	if e.PID <= 0 || e.InstanceID == "" || e.BuildID == "" || (e.Scope != "compose" && e.Scope != "local") {
+		return errors.New("incomplete Assistant Bridge endpoint")
+	}
+	return nil
+}
+
+// Matches binds callers to the instance that actually published this endpoint.
+// An unrelated listener can reuse the port between invocations.
+func (e BridgeEndpoint) Matches(status map[string]any, home string) bool {
+	return e.Broker == "" && e.InstanceID != "" && e.BuildID != "" && e.PID > 0 &&
+		status["service"] == BridgeProduct && status["version"] == DeveloperProtocol &&
+		status["platform"] == runtime.GOOS && status["home"] == home &&
+		status["scope"] == e.Scope && status["desktop_owned_home"] == false &&
+		status["origin"] == e.Origin && status["pid"] == float64(e.PID) &&
+		status["build_id"] == e.BuildID && status["instance_id"] == e.InstanceID
+}
+
+// RemoveBridgeEndpoint requires the same home lock used to publish it.
+func RemoveBridgeEndpoint(home string) error {
+	err := os.Remove(filepath.Join(home, "bridge-endpoint.json"))
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	return err
 }
 
 func ReadBridgeEndpoint(home string) (BridgeEndpoint, error) {
@@ -228,20 +287,12 @@ func ReadBridgeEndpoint(home string) (BridgeEndpoint, error) {
 	if err := json.Unmarshal(body, &endpoint); err != nil {
 		return endpoint, err
 	}
-	if err := ValidateURL("LAZYMIND_ASSISTANT_BRIDGE_URL", endpoint.URL); err != nil {
-		return endpoint, err
-	}
-	if err := ValidateURL("LAZYMIND_ASSISTANT_BRIDGE_URL", endpoint.Broker); err != nil {
-		return endpoint, err
-	}
-	return endpoint, nil
+	return endpoint, endpoint.validate()
 }
 
 func WriteBridgeEndpoint(home string, endpoint BridgeEndpoint) error {
-	for _, value := range []string{endpoint.URL, endpoint.Broker} {
-		if err := ValidateURL("LAZYMIND_ASSISTANT_BRIDGE_URL", value); err != nil {
-			return err
-		}
+	if err := endpoint.validate(); err != nil {
+		return err
 	}
 	body, err := json.Marshal(endpoint)
 	if err != nil {
@@ -287,20 +338,6 @@ func WriteDesktopBridgeEndpoint(home string, endpoint DesktopBridgeEndpoint) err
 	return localfile.Write(filepath.Join(home, desktopBridgeEndpointFile), body, 0600)
 }
 
-func bridgeFallback(home, fallback string) (string, error) {
-	desktop, err := ReadDesktopBridgeEndpoint(home)
-	if err == nil {
-		return desktop.URL, nil
-	}
-	if !errors.Is(err, os.ErrNotExist) {
-		return "", err
-	}
-	if os.Getenv("LAZYMIND_DESKTOP_OWNER_PID") != "" {
-		return "", ErrDesktopBridgeUnavailable
-	}
-	return developerBridgeURL(home, fallback)
-}
-
 // DesktopBridgeRecorded distinguishes a Desktop installation even while its
 // service is offline. Its old endpoint is never a developer Bridge candidate.
 func DesktopBridgeRecorded(home string) (bool, error) {
@@ -318,19 +355,40 @@ func DesktopBridgeRecordedInRoot(root string) (bool, error) {
 	return DesktopBridgeRecorded(filepath.Join(root, "environments", environmentID("desktop")))
 }
 
-// DeveloperBridgeHome keeps Local startup independent of a Desktop receipt,
-// including the offline receipt left after the application is uninstalled.
-func DeveloperBridgeHome() (string, error) {
-	home, err := Home()
+// DeveloperEnvironmentHome resolves the explicit deployment once. The caller's
+// inherited origin must not create a second environment or select another home.
+func DeveloperEnvironmentHome(serverURL string) (string, error) {
+	if os.Getenv(EnvironmentKey) != "" && serverURL != "" {
+		return "", errors.New("a managed connection cannot switch Assistant Bridge environments")
+	}
+	home, err := profileHome()
 	if err != nil {
 		return "", err
 	}
 	switch os.Getenv("LAZYMIND_RUNTIME_PROFILE") {
 	case LocalBridgeProfile, ComposeBridgeProfile, "bridge":
-		return home, nil
 	default:
-		return localDeveloperHome(home)
+		home, err = localDeveloperHome(home)
+		if err != nil {
+			return "", err
+		}
 	}
+	return environmentForOrigin(home, serverURL)
+}
+
+func environmentForOrigin(home, serverURL string) (string, error) {
+	if serverURL == "" {
+		return home, nil
+	}
+	identity, err := OriginIdentity(serverURL)
+	if err != nil {
+		return "", err
+	}
+	root, err := RootHome(home)
+	if err != nil {
+		return "", err
+	}
+	return EnvironmentHome(root, identity)
 }
 
 func localDeveloperHome(home string) (string, error) {
@@ -343,15 +401,4 @@ func localDeveloperHome(home string) (string, error) {
 		return "", err
 	}
 	return filepath.Join(root, LocalBridgeProfile), nil
-}
-
-func developerBridgeURL(home, fallback string) (string, error) {
-	endpoint, err := ReadBridgeEndpoint(home)
-	if errors.Is(err, os.ErrNotExist) {
-		return fallback, nil
-	}
-	if err != nil {
-		return "", fmt.Errorf("read Assistant Bridge endpoint: %w", err)
-	}
-	return endpoint.URL, nil
 }

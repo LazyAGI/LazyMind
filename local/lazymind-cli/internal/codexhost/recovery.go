@@ -186,7 +186,7 @@ func recoveryCall(ctx context.Context, home, method, path string, input, output 
 	if err != nil {
 		return err
 	}
-	address, err := connectorconfig.BridgeAddress()
+	base, err := connectorconfig.CheckedBridgeURL(ctx, home)
 	if err != nil {
 		return err
 	}
@@ -198,7 +198,7 @@ func recoveryCall(ctx context.Context, home, method, path string, input, output 
 		}
 		body = bytes.NewReader(encoded)
 	}
-	req, err := http.NewRequestWithContext(ctx, method, "http://"+address+path, body)
+	req, err := http.NewRequestWithContext(ctx, method, base+path, body)
 	if err != nil {
 		return err
 	}

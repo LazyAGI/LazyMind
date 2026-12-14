@@ -399,20 +399,32 @@ release for that host. WorkBuddy has one registration per operating-system
 user. Turn on WorkBuddy in the target deployment to switch the registration.
 Approve the new MCP registration in WorkBuddy if prompted.
 
-For optional Docker development, run `make assistant-bridge-start` after
-starting Compose. The developer Bridge uses its own connector home and the
-frontend port of that checkout. Use `make assistant-bridge-stop` from the
-matching checkout and port to stop it. Compose startup and shutdown leave the
-host integration independent. WSL runs the native Windows launcher.
+### Assistant Bridge for Local and Compose
 
-The Local source runtime automatically uses a separate `local-bridge` connector
-directory when Desktop owns the default connector home, including after
-Desktop is uninstalled. Start and stop the Local Bridge from the same checkout.
-Local startup stages the Bridge from that checkout and automatically replaces
-an older Bridge registered solely for this Local deployment. A restart within
-the same connector directory retains its credentials and Agent registrations.
-Developer Bridge startup chooses an available loopback address when another
-listener is incompatible. Browser clients discover it on ports 19091–19100.
+| Deployment | Start | Check | Stop |
+| --- | --- | --- | --- |
+| Desktop | Open the app | Settings → External Agent Integration | Quit the app |
+| Local | `make local-up` | `make assistant-bridge-status LAZYMIND_ASSISTANT_DEPLOYMENT=local` | `make local-down` |
+| Compose | `make assistant-bridge-start` after starting Compose | `make assistant-bridge-status` | `make assistant-bridge-stop` |
+
+Run each command in the checkout that started the service. Local uses the
+frontend port selected at startup, including a fallback port. Compose uses
+`LAZYMIND_FRONTEND_PORT` and leaves the optional Assistant Bridge running
+when Compose stops. WSL launches the native Windows executable.
+
+Each developer environment has its own Assistant Bridge process and credential
+directory. A Desktop installation reserves its directory even while offline.
+A browser looks for its own deployment and frontend origin on loopback ports
+19091–19100. Closing a tab leaves the service running. For direct CLI use,
+pass the same `--server-url http://localhost:<frontend-port>` and
+`--client-id <checkout-id>` to `lazymind assistant start`, `status` and `stop`.
+
+A repeated start reuses the same build. Changing the build or the listen port
+requires the other checkouts sharing that environment to release it first.
+Replacement briefly interrupts the service. If the new process fails to start,
+the CLI tries once to restore the verified previous direct build and reports
+the failure. When an older shared service cannot be identified safely, stop
+it from its original checkout before retrying.
 
 Desktop stages the PPT export scripts into a content-addressed directory under
 the user runtime's `deps/editable-ppt/export-runtime` before linking Node

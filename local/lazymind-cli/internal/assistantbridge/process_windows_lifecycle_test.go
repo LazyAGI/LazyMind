@@ -190,7 +190,7 @@ func runDetachedLifecycleForeground(root string, clearMarker bool) error {
 	defer log.Close()
 	command := exec.Command(self, "-test.run="+lifecycleHelper)
 	command.SysProcAttr = detachedProcessAttributes()
-	command.Env = append(bridgeEnvironment(filepath.Join(root, "state"), false), lifecycleRoleKey+"=daemon")
+	command.Env = append(bridgeEnvironment(filepath.Join(root, "state"), ""), lifecycleRoleKey+"=daemon")
 	command.Stdout, command.Stderr = log, log
 	if _, _, err := startBridgeProcess(command); err != nil {
 		return fmt.Errorf("start detached service: %w", err)

@@ -53,7 +53,7 @@ func ownerExited(pid int) bool {
 
 func detachedProcessAttributes() *syscall.SysProcAttr {
 	flags := uint32(syscall.CREATE_NEW_PROCESS_GROUP | windows.DETACHED_PROCESS)
-	// A shared Bridge must outlive both the connector launcher and Desktop.
+	// A detached Assistant Bridge must outlive the connector launcher.
 	if os.Getenv(foregroundLauncherJobEnv) == "1" || currentProcessInJob() {
 		flags |= windows.CREATE_BREAKAWAY_FROM_JOB
 	}

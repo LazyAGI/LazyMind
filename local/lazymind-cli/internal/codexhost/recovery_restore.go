@@ -168,11 +168,11 @@ func deliverRecovery(ctx context.Context, home, request string, intent RecoveryI
 	if err != nil {
 		return err
 	}
-	address, err := connectorconfig.BridgeAddress()
+	base, err := connectorconfig.CheckedBridgeURL(ctx, home)
 	if err != nil {
 		return err
 	}
-	command := backgroundCommand(ctx, c.Node, installed.EntryPath(), "--recover-intent", "--pairing-file", c.PairingFile, "--cdp-port", strconv.Itoa(c.Port), "--bridge-url", "http://"+address)
+	command := backgroundCommand(ctx, c.Node, installed.EntryPath(), "--recover-intent", "--pairing-file", c.PairingFile, "--cdp-port", strconv.Itoa(c.Port), "--bridge-url", base)
 	command.Stdin = bytes.NewReader(body)
 	command.WaitDelay = time.Second
 	var stderr bytes.Buffer

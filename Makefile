@@ -1,10 +1,13 @@
 # Code style: Python (flake8) + Go (gofmt). Mirrors algorithm/lazyllm Makefile pattern.
-.PHONY: help lint install-flake8 install-golangci-lint lint-python lint-go lint-state-backend-boundary lint-workflow-naming lint-migration-immutability lint-test-locations test test-hermetic test-hermetic-setup test-hermetic-check featured-check skills-build skills-materialize skills-verify-lock build up up-build kong-refresh local-pandoc local-runtime-manager-build lazymind-cli-build assistant-bridge-start assistant-bridge-stop local-up local-up-lan local-down local-clean local-reset local-win-doctor local-win-build local-win-up local-win-up-lan local-win-down local-win-status local-win-clean local-win-reset down clear reset-kb reset-all fresh-start compose-host-permissions file-watcher-dirs file-watcher-build file-watcher-run file-watcher-start file-watcher-stop desktop-dev desktop-dev-down desktop-darwin-arm64 desktop-darwin-arm64-dmg desktop-darwin-arm64-clean desktop-windows-x64 desktop-windows-x64-installer desktop-windows-x64-clean desktop-cache-clean desktop-clean
+.PHONY: help lint install-flake8 install-golangci-lint lint-python lint-go lint-state-backend-boundary lint-workflow-naming lint-migration-immutability lint-test-locations test test-hermetic test-hermetic-setup test-hermetic-check featured-check skills-build skills-materialize skills-verify-lock build up up-build kong-refresh local-pandoc local-runtime-manager-build lazymind-cli-build assistant-bridge-start assistant-bridge-stop assistant-bridge-status local-up local-up-lan local-down local-clean local-reset local-win-doctor local-win-build local-win-up local-win-up-lan local-win-down local-win-status local-win-clean local-win-reset down clear reset-kb reset-all fresh-start compose-host-permissions file-watcher-dirs file-watcher-build file-watcher-run file-watcher-start file-watcher-stop desktop-dev desktop-dev-down desktop-darwin-arm64 desktop-darwin-arm64-dmg desktop-darwin-arm64-clean desktop-windows-x64 desktop-windows-x64-installer desktop-windows-x64-clean desktop-cache-clean desktop-clean
 .DEFAULT_GOAL := help
 
 LOCAL_CONFIG_ENV ?= local/config.env
 LOCAL_CONFIG_ENV_EXAMPLE ?= local/config.env.example
 _LOCAL_CONFIG_TARGETS := local-runtime-manager-build localup local-up local-up-lan local-down local-clean local-reset reset-kb reset-all fresh-start
+ifeq ($(LAZYMIND_ASSISTANT_DEPLOYMENT),local)
+_LOCAL_CONFIG_TARGETS += assistant-bridge-start assistant-bridge-stop assistant-bridge-status codex-workflow-install
+endif
 _NEEDS_LOCAL_CONFIG := $(filter $(_LOCAL_CONFIG_TARGETS),$(MAKECMDGOALS))
 ifneq (,$(_NEEDS_LOCAL_CONFIG))
 _LOCAL_CONFIG_BOOTSTRAP := $(shell if [ ! -f "$(LOCAL_CONFIG_ENV)" ]; then mkdir -p "$(dir $(LOCAL_CONFIG_ENV))"; cp "$(LOCAL_CONFIG_ENV_EXAMPLE)" "$(LOCAL_CONFIG_ENV)"; fi)
@@ -64,8 +67,10 @@ LOCAL_WIN_SCRIPT := $(CURDIR)/local/scripts/local-win.ps1
 DESKTOP_WIN_SCRIPT := $(CURDIR)/desktop/scripts/build-windows-x64.ps1
 LAZYMIND_LOCAL_DOWN_TIMEOUT ?= 150s
 LAZYMIND_ASSISTANT_DEPLOYMENT ?= compose
-_ASSISTANT_CLIENT_ARGS = --client-id "$(LAZYMIND_ASSISTANT_DEPLOYMENT):$(CURDIR):$(LAZYMIND_FRONTEND_PORT)" $(if $(filter compose,$(LAZYMIND_ASSISTANT_DEPLOYMENT)),--server-url "http://localhost:$(LAZYMIND_FRONTEND_PORT)")
-_ASSISTANT_PROFILE = $(if $(filter local,$(LAZYMIND_ASSISTANT_DEPLOYMENT)),local-bridge,compose-bridge)
+_COMPOSE_ASSISTANT_ORIGIN = http://localhost:$(LAZYMIND_FRONTEND_PORT)
+_COMPOSE_ASSISTANT_ENV = LAZYMIND_RUNTIME_PROFILE=compose-bridge LAZYMIND_ASSISTANT_ORIGIN="$(_COMPOSE_ASSISTANT_ORIGIN)"
+_COMPOSE_ASSISTANT_CLIENT_ARGS = --client-id "compose:$(CURDIR):$(LAZYMIND_FRONTEND_PORT)" --server-url "$(_COMPOSE_ASSISTANT_ORIGIN)"
+_LOCAL_ASSISTANT_COMMAND = LAZYMIND_ASSISTANT_WSL="$(HOST_IS_WSL)" "$(LOCAL_RUNTIME_MANAGER_BIN)" assistant-bridge
 comma := ,
 
 # ---------------------------------------------------------------------------
@@ -252,11 +257,12 @@ GOLANGCI_LINT ?= $(shell command -v golangci-lint 2>/dev/null || printf '%s/bin/
 
 help:
 	@echo "LazyMind Make targets:"
-	@echo "  make up         - Start Docker services and the local Assistant Bridge"
+	@echo "  make up         - Start Docker services"
 	@echo "                    file-watcher runs in compose by default"
 	@echo "                    Use LAZYMIND_FILE_WATCHER_MODE=host for host-process debugging"
 	@echo "                    Use SERVICES=svc1,svc2 to start specific services only"
-	@echo "  make up-build   - Build images, start services, restart Kong, and start the Assistant Bridge"
+	@echo "  make up-build   - Build images, start Docker services, and restart Kong"
+	@echo "  make assistant-bridge-start/stop/status - Manage the optional Compose Assistant Bridge"
 	@echo "  make kong-refresh - Restart Kong only (fixes 上游服务错误 / Kong 502 after a partial compose rebuild)"
 	@echo "                    Use SERVICES=svc1,svc2 to target specific services"
 	@echo "  make local-up - Build/start local LazyMind without containers"
@@ -278,7 +284,7 @@ help:
 	@echo "  make local-win-doctor - Check native Windows local-runtime prerequisites"
 	@echo "  make local-clean - Remove repo-local local/build application artifacts"
 	@echo "  make local-reset - Stop local runtime, clear user-path runtime data, and remove local/build"
-	@echo "  make down       - Stop Cloud/Kong compose services and the Assistant Bridge"
+	@echo "  make down       - Stop Cloud/Kong compose services"
 	@echo "                    Use SERVICES=svc1,svc2 to stop specific services only"
 	@echo "  make build      - Build compose services (mineru profile only when needed)"
 	@echo "                    Use SERVICES=svc1,svc2 to build specific services"
@@ -600,24 +606,43 @@ lazymind-cli-build: workflow-connectors-build
 # The desktop connect action and this development entry point share the installed Connector.
 .PHONY: codex-workflow-install
 codex-workflow-install: assistant-bridge-start
-	@LAZYMIND_RUNTIME_PROFILE="$(_ASSISTANT_PROFILE)" "$(LAZYMIND_CLI_BIN)" internal agent codex connect
+ifeq ($(LAZYMIND_ASSISTANT_DEPLOYMENT),local)
+	@$(_LOCAL_ASSISTANT_COMMAND) connect
+else ifeq ($(HOST_IS_WSL),1)
+	@sh local/scripts/assistant-bridge-wsl.sh connect
+else
+	@$(_COMPOSE_ASSISTANT_ENV) "$(LAZYMIND_CLI_BIN)" internal agent codex connect
+endif
 
 assistant-bridge-start: lazymind-cli-build
-ifeq ($(HOST_IS_WSL),1)
+ifeq ($(LAZYMIND_ASSISTANT_DEPLOYMENT),local)
+	@$(_LOCAL_ASSISTANT_COMMAND) start
+else ifeq ($(HOST_IS_WSL),1)
 	@sh local/scripts/assistant-bridge-wsl.sh start
 else
 	@if [ "$(LAZYMIND_CLI_FILENAME)" = "lazymind.exe" ]; then rm -f "$(LOCAL_BUILD_DIR)/bin/lazymind"; fi
-	@LAZYMIND_RUNTIME_PROFILE="$(_ASSISTANT_PROFILE)" "$(LAZYMIND_CLI_BIN)" assistant start $(_ASSISTANT_CLIENT_ARGS) >/dev/null
+	@$(_COMPOSE_ASSISTANT_ENV) "$(LAZYMIND_CLI_BIN)" assistant start $(_COMPOSE_ASSISTANT_CLIENT_ARGS) >/dev/null
 endif
-	@echo "✅ LazyMind 助理桥接器已启动；可在设置 → 外部 Agent 集成中启用本机能力"
+	@echo "✅ Assistant Bridge 已启动，可在设置 → 外部 Agent 集成中启用本机能力"
 
 assistant-bridge-stop:
-ifeq ($(HOST_IS_WSL),1)
+ifeq ($(LAZYMIND_ASSISTANT_DEPLOYMENT),local)
+	@if [ -x "$(LOCAL_RUNTIME_MANAGER_BIN)" ]; then $(_LOCAL_ASSISTANT_COMMAND) stop; fi
+else ifeq ($(HOST_IS_WSL),1)
 	@sh local/scripts/assistant-bridge-wsl.sh stop
 else
 	@if [ -x "$(LAZYMIND_CLI_BIN)" ]; then \
-		LAZYMIND_RUNTIME_PROFILE="$(_ASSISTANT_PROFILE)" "$(LAZYMIND_CLI_BIN)" assistant stop $(_ASSISTANT_CLIENT_ARGS) >/dev/null || true; \
+		$(_COMPOSE_ASSISTANT_ENV) "$(LAZYMIND_CLI_BIN)" assistant stop $(_COMPOSE_ASSISTANT_CLIENT_ARGS) >/dev/null; \
 	fi
+endif
+
+assistant-bridge-status:
+ifeq ($(LAZYMIND_ASSISTANT_DEPLOYMENT),local)
+	@$(_LOCAL_ASSISTANT_COMMAND) status
+else ifeq ($(HOST_IS_WSL),1)
+	@sh local/scripts/assistant-bridge-wsl.sh status
+else
+	@$(_COMPOSE_ASSISTANT_ENV) "$(LAZYMIND_CLI_BIN)" assistant status $(_COMPOSE_ASSISTANT_CLIENT_ARGS)
 endif
 
 desktop-dev:
@@ -707,21 +732,20 @@ endif
 .PHONY: localup
 localup: local-up
 
-local-up: skills-materialize local-pandoc local-runtime-manager-build lazymind-cli-build
-	@$(MAKE) --no-print-directory assistant-bridge-start LAZYMIND_ASSISTANT_DEPLOYMENT=local || \
-		echo "The optional developer Assistant Bridge could not start."
-	@$(LOCAL_PANDOC_ENV) "$(LOCAL_RUNTIME_MANAGER_BIN)" up
-
-local-up-lan: skills-materialize local-pandoc local-runtime-manager-build lazymind-cli-build
-	@$(MAKE) --no-print-directory assistant-bridge-start LAZYMIND_ASSISTANT_DEPLOYMENT=local || \
-		echo "The optional developer Assistant Bridge could not start."
-	@$(LOCAL_PANDOC_ENV) LAZYMIND_LOCAL_NETWORK_PROFILE=lan LAZYMIND_LOCAL_AUTO_LOGIN_ALLOW_LAN=true "$(LOCAL_RUNTIME_MANAGER_BIN)" up
+local-up-lan: _LOCAL_NETWORK_ARGS := LAZYMIND_LOCAL_NETWORK_PROFILE=lan LAZYMIND_LOCAL_AUTO_LOGIN_ALLOW_LAN=true
+local-up local-up-lan: skills-materialize local-pandoc local-runtime-manager-build
+	@bridge_mode=stop; \
+	if $(MAKE) --no-print-directory lazymind-cli-build; then \
+		bridge_mode=start; \
+	else \
+		echo "Could not build the optional developer Assistant Bridge." >&2; \
+	fi; \
+	$(LOCAL_PANDOC_ENV) $(_LOCAL_NETWORK_ARGS) LAZYMIND_LOCAL_ASSISTANT_BRIDGE="$$bridge_mode" \
+		LAZYMIND_ASSISTANT_WSL="$(HOST_IS_WSL)" "$(LOCAL_RUNTIME_MANAGER_BIN)" up
 
 local-down:
-	@$(MAKE) --no-print-directory assistant-bridge-stop LAZYMIND_ASSISTANT_DEPLOYMENT=local || \
-		echo "Could not stop the optional developer Assistant Bridge."
 	@if [ -x "$(LOCAL_RUNTIME_MANAGER_BIN)" ]; then \
-		"$(LOCAL_RUNTIME_MANAGER_BIN)" down; \
+		LAZYMIND_LOCAL_ASSISTANT_BRIDGE=stop LAZYMIND_ASSISTANT_WSL="$(HOST_IS_WSL)" "$(LOCAL_RUNTIME_MANAGER_BIN)" down; \
 	else \
 		echo "ℹ️  No Local Runtime manager found; skipping"; \
 	fi

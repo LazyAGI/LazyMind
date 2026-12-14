@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
-	"net/http/httptest"
 	"reflect"
 	"strings"
 	"testing"
@@ -32,7 +31,7 @@ func TestRecoveryReturnsToOriginalChatAndAcknowledgesOnlyAcceptedHandoff(t *test
 			home, _, pair := recoveryFixture(t)
 			request := RecoveryRequest{ID: strings.Repeat("a", 32), ThreadID: "11111111-2222-3333-4444-555555555555", ConnectionIssue: ConnectionIssue{CanRestart: true}, Intents: []RecoveryIntent{{ID: strings.Repeat("b", 32), ThreadID: "11111111-2222-3333-4444-555555555555", Tool: "workflow.start", Arguments: json.RawMessage(`{"idempotency_key":"same-stable-key-123456","workflow_id":"ppt"}`)}}}
 			acks, completed := 0, false
-			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			server := recoveryServer(t, home, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				if r.Header.Get("Authorization") != "Bearer "+pair.Token {
 					t.Error("unpaired recovery")
 				}
@@ -102,7 +101,7 @@ func TestRecoveryReturnsToOriginalChatAndAcknowledgesOnlyAcceptedHandoff(t *test
 func TestRecoveryRetriesTransientVerificationAfterStartup(t *testing.T) {
 	home, _, _ := recoveryFixture(t)
 	request := RecoveryRequest{ID: strings.Repeat("c", 32), ThreadID: "11111111-2222-3333-4444-555555555555", ViewOnly: true, ConnectionIssue: ConnectionIssue{CanRestart: true}}
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	server := recoveryServer(t, home, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == "GET" {
 			json.NewEncoder(w).Encode(RecoveryResponse{Request: &request})
 			return

@@ -16,7 +16,7 @@ func main() {
 	_ = json.NewEncoder(log).Encode(map[string]any{
 		"args": os.Args[1:], "executable": executable,
 		"home": os.Getenv("LAZYMIND_HOME"), "buildRoot": os.Getenv("LAZYMIND_LOCAL_BUILD_ROOT"),
-		"profile": os.Getenv("LAZYMIND_RUNTIME_PROFILE"),
+		"profile": os.Getenv("LAZYMIND_RUNTIME_PROFILE"), "origin": os.Getenv("LAZYMIND_ASSISTANT_ORIGIN"),
 	})
 	_ = log.Close()
 	action, mode := os.Args[2], os.Getenv("BRIDGE_PROBE_MODE")

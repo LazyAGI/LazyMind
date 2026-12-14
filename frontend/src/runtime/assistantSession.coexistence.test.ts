@@ -1,152 +1,203 @@
+// @vitest-environment-options {"url":"http://localhost:8090"}
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+
+const origin = "http://127.0.0.1:8090";
+const base = (port: number) => "http://127.0.0.1:" + port + "/v1";
+
+function health(overrides: Record<string, unknown> = {}) {
+  return {
+    service: "lazymind-assistant-bridge",
+    version: "v13",
+    platform: "linux",
+    scope: "compose",
+    origin,
+    ready: true,
+    home: "/test/bridge-home",
+    pid: 600,
+    instance_id: "bridge-instance",
+    build_id: "bridge-build",
+    desktop_owned_home: false,
+    ...overrides,
+  };
+}
+
+function mockBridgeRequests(listeners: Record<number, Record<string, unknown>>) {
+  return vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+    const url = new URL(String(input));
+    if (url.pathname !== "/v1/health") return Response.json({ ok: true });
+    const status = listeners[Number(url.port)];
+    return status ? Response.json(status) : new Response(null, { status: 404 });
+  });
+}
+
+function businessRequests(fetch: ReturnType<typeof mockBridgeRequests>) {
+  return fetch.mock.calls.filter(([url]) => !String(url).endsWith("/health"));
+}
 
 beforeEach(() => {
   vi.resetModules();
   vi.stubEnv("VITE_LAZYMIND_ASSISTANT_BRIDGE_URL", "");
   vi.stubEnv("VITE_LAZYMIND_MODE", "cloud");
-});
-afterEach(() => { vi.unstubAllEnvs(); vi.restoreAllMocks(); });
-
-it("skips an incompatible default service and sends the session only to the compatible broker", async () => {
-  const fetch = vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
-    const url = String(input);
-    if (url.endsWith("/health")) {
-      if (url.includes(":19091/")) return new Response(JSON.stringify({ service: "lazymind-assistant-bridge", version: "v11", platform: "linux", isolated: false }));
-      if (url.includes(":19092/")) return new Response(JSON.stringify({ service: "lazymind-assistant-bridge", version: "v12", platform: "linux", isolated: false, scope: "compose" }));
-      if (url.includes(":19093/")) return new Response(JSON.stringify({ service: "lazymind-assistant-bridge", version: "v12", platform: "linux", isolated: false, scope: "local" }));
-      return new Response(JSON.stringify({ version: "v8" }));
-    }
-    expect(url).toBe("http://127.0.0.1:19092/v1/session");
-    expect(init?.method).toBe("POST");
-    return new Response("{}");
-  });
   vi.spyOn(navigator, "platform", "get").mockReturnValue("Linux");
+});
+
+afterEach(() => {
+  vi.unstubAllEnvs();
+  vi.restoreAllMocks();
+});
+
+it("hands the session to the only matching deployment and treats localhost as 127.0.0.1", async () => {
+  const fetch = mockBridgeRequests({
+    19091: health({ origin: "http://127.0.0.1:8091" }),
+    19092: health({ scope: "local" }),
+    19093: health({ origin: "https://127.0.0.1:8090" }),
+    19094: health({ version: "v12" }),
+    19095: health(),
+  });
   const { syncLocalAssistantSession } = await import("./assistantSession");
-  await syncLocalAssistantSession({ token: "access", refreshToken: "refresh" }, "http://localhost:8090", 1000);
-  expect(fetch.mock.calls.filter(([, init]) => init?.method === "POST")).toHaveLength(1);
+
+  await syncLocalAssistantSession({ token: "access", refreshToken: "refresh" }, window.location.origin, 1000);
+
+  expect(businessRequests(fetch)).toEqual([
+    [base(19095) + "/session", expect.objectContaining({ method: "POST", redirect: "error" })],
+  ]);
+});
+
+it.each([
+  ["unidentified", { service: "unrelated-service" }],
+  ["unassigned", { origin: "" }],
+  ["missing origin", { origin: undefined }],
+  ["wrong port", { origin: "http://127.0.0.1:8091" }],
+  ["different loopback address", { origin: "http://127.0.0.2:8090" }],
+  ["non-origin URL", { origin: "http://127.0.0.1:8090/settings" }],
+  ["old without origin", { version: "v12", origin: undefined }],
+  ["missing ownership", { desktop_owned_home: undefined }],
+  ["Desktop-owned", { desktop_owned_home: true }],
+  ["starting", { ready: false }],
+  ["missing instance ID", { instance_id: undefined }],
+] as const)("leaves a %s listener untouched", async (_description, overrides) => {
+  const fetch = mockBridgeRequests({ 19091: health(overrides) });
+  const { assistantBridgeFetch } = await import("./assistantSession");
+
+  await expect(assistantBridgeFetch("/session", { method: "POST", body: "private" }, 1000))
+    .rejects.toMatchObject({ code: "bridge_unavailable" });
+
+  expect(businessRequests(fetch)).toHaveLength(0);
+});
+
+it.each([
+  [{ version: "v12" }, "bridge_version_mismatch"],
+  [{ platform: "windows" }, "platform_mismatch"],
+] as const)("reports compatibility issues for the current deployment", async (overrides, code) => {
+  vi.stubEnv("VITE_LAZYMIND_MODE", "local");
+  const fetch = mockBridgeRequests({ 19091: health({ scope: "local", ...overrides }) });
+  const { assistantBridgeFetch } = await import("./assistantSession");
+
+  await expect(assistantBridgeFetch("/session", { method: "POST", body: "private" }, 1000))
+    .rejects.toMatchObject({ code });
+
+  expect(businessRequests(fetch)).toHaveLength(0);
+});
+
+it("does not choose between two compatible listeners for the same deployment", async () => {
+  const fetch = mockBridgeRequests({
+    19091: health(),
+    19092: health({ instance_id: "other-bridge-instance" }),
+  });
+  const { assistantBridgeFetch } = await import("./assistantSession");
+
+  await expect(assistantBridgeFetch("/session", { method: "POST", body: "private" }, 1000))
+    .rejects.toMatchObject({ code: "bridge_ambiguous" });
+
+  expect(businessRequests(fetch)).toHaveLength(0);
+});
+
+it("revalidates the cached instance before a mutation and scans again after replacement", async () => {
+  const listeners: Record<number, Record<string, unknown>> = {
+    19091: health(),
+  };
+  const fetch = mockBridgeRequests(listeners);
+  const { assistantBridgeFetch } = await import("./assistantSession");
+  await assistantBridgeFetch("/agents", undefined, 1000);
+  fetch.mockClear();
+
+  await assistantBridgeFetch("/session", { method: "POST" }, 1000);
+  expect(fetch.mock.calls.map(([url]) => url)).toEqual([
+    base(19091) + "/health", base(19091) + "/session",
+  ]);
+
+  listeners[19091] = health({ instance_id: "replacement" });
+  listeners[19092] = health({ instance_id: "second-candidate" });
+  fetch.mockClear();
+
+  await expect(assistantBridgeFetch("/session", { method: "DELETE" }, 1000))
+    .rejects.toMatchObject({ code: "bridge_ambiguous" });
+  expect(businessRequests(fetch)).toHaveLength(0);
+
+  listeners[19091] = health({ origin: "http://127.0.0.1:8091" });
+  fetch.mockClear();
+
+  await assistantBridgeFetch("/session", { method: "DELETE" }, 1000);
+  expect(businessRequests(fetch)).toEqual([
+    [base(19092) + "/session", expect.objectContaining({ method: "DELETE" })],
+  ]);
+});
+
+it("validates an explicitly configured port before each request and leaves other ports alone", async () => {
+  vi.stubEnv("VITE_LAZYMIND_MODE", "local");
+  vi.stubEnv("VITE_LAZYMIND_ASSISTANT_BRIDGE_URL", "http://127.0.0.1:19091");
+  const listeners = { 19091: health({ scope: "local" }), 19092: health({ scope: "local" }) };
+  const fetch = mockBridgeRequests(listeners);
+  const { assistantBridgeFetch } = await import("./assistantSession");
+  await assistantBridgeFetch("/agents", undefined, 1000);
+
+  for (const [overrides, code] of [
+    [{ origin: "http://127.0.0.1:8091" }, "bridge_unavailable"],
+    [{ scope: "compose" }, "bridge_unavailable"],
+    [{ version: "v12" }, "bridge_version_mismatch"],
+    [{ platform: "windows" }, "platform_mismatch"],
+  ] as const) {
+    listeners[19091] = health({ scope: "local", ...overrides });
+    fetch.mockClear();
+    await expect(assistantBridgeFetch("/session", { method: "POST", body: "private" }, 1000))
+      .rejects.toMatchObject({ code });
+    expect(fetch.mock.calls.map(([url]) => url)).toEqual([base(19091) + "/health"]);
+  }
+});
+
+it("keeps Desktop mode off developer listeners when IPC is unavailable", async () => {
+  vi.stubEnv("VITE_LAZYMIND_MODE", "desktop");
+  const fetch = mockBridgeRequests({ 19091: health() });
+  const { assistantBridgeFetch } = await import("./assistantSession");
+  await expect(assistantBridgeFetch("/agents", undefined, 1000)).rejects.toMatchObject({ code: "bridge_unavailable" });
+  expect(fetch).not.toHaveBeenCalled();
+});
+
+it("does not contact a configured address outside loopback", async () => {
+  vi.stubEnv("VITE_LAZYMIND_ASSISTANT_BRIDGE_URL", "http://127.example.test:19091");
+  const fetch = mockBridgeRequests({});
+  const { assistantBridgeFetch } = await import("./assistantSession");
+  await expect(assistantBridgeFetch("/session", { method: "POST" }, 1000)).rejects.toMatchObject({ code: "bridge_unavailable" });
+  expect(fetch).not.toHaveBeenCalled();
+});
+
+it("does not send credentials when the browser platform is unknown", async () => {
+  vi.spyOn(navigator, "platform", "get").mockReturnValue("");
+  vi.spyOn(navigator, "userAgent", "get").mockReturnValue("Unknown browser");
+  const fetch = mockBridgeRequests({ 19091: health() });
+  const { assistantBridgeFetch } = await import("./assistantSession");
+  await expect(assistantBridgeFetch("/session", { method: "POST" }, 1000)).rejects.toMatchObject({ code: "bridge_unavailable" });
+  expect(fetch).not.toHaveBeenCalled();
 });
 
 it("does not replay a mutation after a lost response", async () => {
-  vi.spyOn(navigator, "platform", "get").mockReturnValue("Linux");
   const fetch = vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
-    if (String(input).endsWith("/health")) return new Response(JSON.stringify({ service: "lazymind-assistant-bridge", version: "v12", platform: "linux", isolated: false, scope: "compose" }));
+    if (input === base(19091) + "/health") return Response.json(health());
+    if (String(input).endsWith("/health")) return new Response(null, { status: 404 });
     throw new TypeError("connection lost after submission");
   });
   const { assistantBridgeFetch } = await import("./assistantSession");
+
   await expect(assistantBridgeFetch("/agents/codex/connect", { method: "POST" }, 1000)).rejects.toThrow("connection lost");
-  expect(fetch.mock.calls.filter(([, init]) => init?.method === "POST")).toHaveLength(1);
-});
-
-it("never submits credentials to an unidentified local listener", async () => {
-  const fetch = vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response(JSON.stringify({ ok: true })));
-  const { assistantBridgeFetch } = await import("./assistantSession");
-  await expect(assistantBridgeFetch("/session", { method: "POST", body: "private" }, 1000)).rejects.toMatchObject({ code: "bridge_unavailable" });
-  expect(fetch.mock.calls.every(([, init]) => !init?.body)).toBe(true);
-});
-
-it("reports an outdated local Bridge without submitting the session to it", async () => {
-  vi.stubEnv("VITE_LAZYMIND_MODE", "local");
-  vi.spyOn(navigator, "platform", "get").mockReturnValue("Linux");
-  const fetch = vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
-    if (String(input) === "http://127.0.0.1:19091/v1/health") {
-      return new Response(JSON.stringify({ service: "lazymind-assistant-bridge", version: "v11", platform: "linux", isolated: false }));
-    }
-    throw new TypeError("connection refused");
-  });
-  const { assistantBridgeFetch } = await import("./assistantSession");
-  await expect(assistantBridgeFetch("/session", { method: "POST", body: "private" }, 1000)).rejects.toMatchObject({
-    code: "bridge_version_mismatch",
-  });
-  expect(fetch.mock.calls.every(([url, init]) => String(url).endsWith("/health") && !init?.body)).toBe(true);
-});
-
-it.each([false, true])("rechecks the Bridge before sending credentials (configured address: %s)", async (configured) => {
-  vi.stubEnv("VITE_LAZYMIND_MODE", "local");
-  if (configured) vi.stubEnv("VITE_LAZYMIND_ASSISTANT_BRIDGE_URL", "http://127.0.0.1:19091");
-  vi.spyOn(navigator, "platform", "get").mockReturnValue("Linux");
-  let version = "v12";
-  const fetch = vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
-    const url = String(input);
-    if (url === "http://127.0.0.1:19091/v1/health") {
-      return new Response(JSON.stringify({ service: "lazymind-assistant-bridge", version, platform: "linux", isolated: false, scope: "local", desktop_owned_home: false }));
-    }
-    if (url.endsWith("/health")) throw new TypeError("connection refused");
-    return new Response("{}");
-  });
-  const { assistantBridgeFetch } = await import("./assistantSession");
-  await assistantBridgeFetch("/agents", undefined, 1000);
-  version = "v11";
-  fetch.mockClear();
-  await expect(assistantBridgeFetch("/session", { method: "POST", body: "private" }, 1000)).rejects.toMatchObject({
-    code: "bridge_version_mismatch",
-  });
-  expect(fetch.mock.calls.every(([url, init]) => String(url).endsWith("/health") && !init?.body)).toBe(true);
-});
-
-
-it("routes a Local browser to its developer service when a Compose Bridge is also running", async () => {
-  vi.stubEnv("VITE_LAZYMIND_MODE", "local");
-  vi.spyOn(navigator, "platform", "get").mockReturnValue("Linux");
-  const fetch = vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
-    const url = String(input);
-    if (url.endsWith("/health")) {
-      const scope = url.includes(":19093/") ? "local" : "compose";
-      return new Response(JSON.stringify({ service: "lazymind-assistant-bridge", version: "v12", platform: "linux", isolated: false, scope, desktop_owned_home: false }));
-    }
-    expect(url).toBe("http://127.0.0.1:19093/v1/agents");
-    return new Response("{}");
-  });
-  const { assistantBridgeFetch } = await import("./assistantSession");
-  await assistantBridgeFetch("/agents", undefined, 1000);
-  expect(fetch).toHaveBeenCalledWith("http://127.0.0.1:19093/v1/agents", expect.anything());
-});
-
-it.each([false, true])("sends Local sessions only to a Bridge with verified ownership (fixed address: %s)", async (configured) => {
-  vi.stubEnv("VITE_LAZYMIND_MODE", "local");
-  if (configured) vi.stubEnv("VITE_LAZYMIND_ASSISTANT_BRIDGE_URL", "http://127.0.0.1:19091");
-  vi.spyOn(navigator, "platform", "get").mockReturnValue("Linux");
-  let updatedBridgeReady = true;
-  const health = { service: "lazymind-assistant-bridge", version: "v12", platform: "linux", isolated: false, scope: "local" };
-  const fetch = vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
-    const url = String(input);
-    if (url === "http://127.0.0.1:19091/v1/health") return Response.json(health);
-    if (url === "http://127.0.0.1:19092/v1/health" && updatedBridgeReady) {
-      return Response.json({ ...health, desktop_owned_home: false });
-    }
-    if (url.endsWith("/health")) return new Response(null, { status: 404 });
-    return Response.json({});
-  });
-  const { assistantBridgeFetch } = await import("./assistantSession");
-  const sync = () => assistantBridgeFetch("/session", { method: "POST", body: "private" }, 1000);
-  if (!configured) {
-    await sync();
-    expect(fetch.mock.calls.filter(([, init]) => init?.method === "POST").map(([url]) => url)).toEqual([
-      "http://127.0.0.1:19092/v1/session",
-    ]);
-    updatedBridgeReady = false;
-    fetch.mockClear();
-  }
-  await expect(sync()).rejects.toMatchObject({ code: "bridge_version_mismatch" });
-  expect(fetch.mock.calls.every(([url, init]) => String(url).endsWith("/health") && !init?.body)).toBe(true);
-});
-
-it("keeps Local sessions off the replacement until its upgrade is committed", async () => {
-  vi.stubEnv("VITE_LAZYMIND_MODE", "local");
-  vi.stubEnv("VITE_LAZYMIND_ASSISTANT_BRIDGE_URL", "http://127.0.0.1:19091");
-  vi.spyOn(navigator, "platform", "get").mockReturnValue("Linux");
-  let pending = true;
-  const fetch = vi.spyOn(globalThis, "fetch").mockImplementation(async (request) => {
-    if (String(request).endsWith("/health")) {
-      return Response.json({ service: "lazymind-assistant-bridge", version: "v12", platform: "linux", isolated: false,
-        scope: "local", desktop_owned_home: false, upgrade_pending: pending });
-    }
-    return Response.json({});
-  });
-  const { assistantBridgeFetch } = await import("./assistantSession");
-  const sync = () => assistantBridgeFetch("/session", { method: "POST", body: "session-fixture" }, 1000);
-  await expect(sync()).rejects.toMatchObject({ code: "bridge_unavailable" });
-  expect(fetch.mock.calls.every(([url, init]) => String(url).endsWith("/health") && !init?.body)).toBe(true);
-  pending = false;
-  await sync();
-  expect(fetch.mock.calls.filter(([, init]) => init?.method === "POST")).toHaveLength(1);
+  expect(businessRequests(fetch)).toHaveLength(1);
 });

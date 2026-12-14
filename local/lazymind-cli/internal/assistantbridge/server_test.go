@@ -433,6 +433,9 @@ func TestExecutableBindingChangesCancelAndClearOnlyRelatedLogin(t *testing.T) {
 func TestBrowserSessionCanBeSavedAndCleared(t *testing.T) {
 	home := t.TempDir()
 	server := newTestServer(t, home)
+	if err := server.SetDeveloperOrigin("http://127.0.0.1:8090"); err != nil {
+		t.Fatal(err)
+	}
 	handler := server.routes()
 	body := []byte(`{"server_url":"http://127.0.0.1:8090","access_token":"access","refresh_token":"refresh"}`)
 	request := httptest.NewRequest(http.MethodPost, "/v1/session", bytes.NewReader(body))
@@ -457,6 +460,9 @@ func TestBrowserSessionCanBeSavedAndCleared(t *testing.T) {
 
 func TestBrowserSessionRejectsAnotherServerOrigin(t *testing.T) {
 	server := newTestServer(t, t.TempDir())
+	if err := server.SetDeveloperOrigin("http://127.0.0.1:8090"); err != nil {
+		t.Fatal(err)
+	}
 	request := httptest.NewRequest(http.MethodPost, "/v1/session", bytes.NewReader(
 		[]byte(`{"server_url":"http://127.0.0.1:8091","access_token":"access","refresh_token":"refresh"}`),
 	))
@@ -473,6 +479,9 @@ func TestBrowserSessionLateClearPreservesReplacement(t *testing.T) {
 		t.Run(fmt.Sprintf("body-length=%d", len(body)), func(t *testing.T) {
 			home := t.TempDir()
 			server := newTestServer(t, home)
+			if err := server.SetDeveloperOrigin("http://127.0.0.1:8090"); err != nil {
+				t.Fatal(err)
+			}
 			if err := server.store.Save(credentials.Credentials{ServerURL: "http://127.0.0.1:8090", AccessToken: "new", RefreshToken: "new-refresh"}); err != nil {
 				t.Fatal(err)
 			}
@@ -554,6 +563,9 @@ func TestBrowserHealthReportsBridgeIdentityAcrossPlatforms(t *testing.T) {
 
 func TestBrowserPreflightAllowsClientPlatformHeader(t *testing.T) {
 	server := newTestServer(t, t.TempDir())
+	if err := server.SetDeveloperOrigin("http://127.0.0.1:8090"); err != nil {
+		t.Fatal(err)
+	}
 	request := httptest.NewRequest(http.MethodOptions, "/v1/agents", nil)
 	request.Header.Set("Origin", "http://127.0.0.1:8090")
 	request.Header.Set("Access-Control-Request-Headers", clientPlatformHeader)
