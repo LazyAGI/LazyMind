@@ -328,7 +328,13 @@ fi
 (cd "${ROOT}/backend/core" && "${GO_BIN}" build -trimpath -buildvcs=false -ldflags="${CORE_LDFLAGS}" -o "${RUNTIME_ROOT}/bin/core" .)
 (cd "${ROOT}/backend/scan-control-plane" && "${GO_BIN}" build "${GO_BUILD_FLAGS[@]}" -o "${RUNTIME_ROOT}/bin/scan-control-plane" ./cmd/scan-control-plane)
 (cd "${ROOT}/backend/file-watcher" && "${GO_BIN}" build "${GO_BUILD_FLAGS[@]}" -o "${RUNTIME_ROOT}/bin/file-watcher" ./cmd/main.go)
-GOBIN="${RUNTIME_ROOT}/bin" "${GO_BIN}" install "${GO_INSTALL_FLAGS[@]}" github.com/f1bonacc1/process-compose@v1.116.0
+# The upstream update check writes a probe inside the app during startup verification.
+# Pin Version too: otherwise Process Compose's init re-enables CheckForUpdates.
+PROCESS_COMPOSE_VERSION=v1.116.0
+GOBIN="${RUNTIME_ROOT}/bin" "${GO_BIN}" install -trimpath \
+  -ldflags="-s -w -X github.com/f1bonacc1/process-compose/src/config.Version=${PROCESS_COMPOSE_VERSION} \
+    -X github.com/f1bonacc1/process-compose/src/config.CheckForUpdates=false" \
+  "github.com/f1bonacc1/process-compose@${PROCESS_COMPOSE_VERSION}"
 GOBIN="${RUNTIME_ROOT}/bin" "${GO_BIN}" install "${GO_INSTALL_FLAGS[@]}" github.com/caddyserver/caddy/v2/cmd/caddy@v2.10.2
 
 echo "==> Building frontend desktop dist"
