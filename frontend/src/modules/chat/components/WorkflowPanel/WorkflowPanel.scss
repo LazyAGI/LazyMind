@@ -144,7 +144,7 @@
       flex: 1 1 0;
       min-height: 0;
       overflow-y: auto;
-      overscroll-behavior: contain;
+      overscroll-behavior: contain auto;
       scrollbar-gutter: stable;
     }
 
@@ -155,7 +155,7 @@
       flex: 1 1 0;
       min-height: 0;
       overflow-y: auto;
-      overscroll-behavior: contain;
+      overscroll-behavior: contain auto;
     }
 
     .workflow-panel__tab-content--list > .workflow-panel__named-slot {
@@ -211,7 +211,7 @@
       // Collapsed mode caps body height; expanded must use the full panel height.
       max-height: none;
       overflow: auto;
-      overscroll-behavior: contain;
+      overscroll-behavior: contain auto;
     }
 
     .workflow-panel__tab-content--list
@@ -273,7 +273,7 @@
       flex: 1 1 0;
       min-height: 0;
       overflow-y: auto;
-      overscroll-behavior: contain;
+      overscroll-behavior: contain auto;
 
       .composite-grid__row--documents .writer-markdown-editor__surface {
         max-height: clamp(280px, calc(100dvh - 350px), 680px);
@@ -854,9 +854,17 @@
     display: flex;
     flex-direction: column;
     overflow: hidden;
+    // Let vertical scrolling pass from artifacts to their tab and panel, but not into chat.
+    overscroll-behavior-y: contain;
     max-height: min(44dvh, 420px);
     min-height: 80px;
     padding: 8px 12px;
+
+    .writer-markdown-editor__surface,
+    .workflow-slot__text,
+    .workflow-slot--json-block {
+      overscroll-behavior: contain auto;
+    }
 
     > [role='tabpanel']:not([hidden]) {
       display: flex;
@@ -875,7 +883,7 @@
       flex: 1 1 auto;
       min-height: 0;
       overflow-y: auto;
-      overscroll-behavior: contain;
+      overscroll-behavior: contain auto;
       scrollbar-gutter: stable;
     }
 
@@ -895,7 +903,7 @@
       flex: 1 1 auto;
       min-height: 0;
       overflow-y: auto;
-      overscroll-behavior: contain;
+      overscroll-behavior: contain auto;
       scrollbar-gutter: stable;
     }
 
@@ -1005,7 +1013,7 @@
         flex: 1 1 auto;
         min-height: 0;
         overflow-y: auto;
-        overscroll-behavior: contain;
+        overscroll-behavior: contain auto;
       }
 
       .writer-ir__outline-rail,

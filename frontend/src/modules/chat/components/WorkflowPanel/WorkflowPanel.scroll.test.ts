@@ -1,5 +1,6 @@
 import { afterEach, beforeAll, describe, expect, it } from 'vitest';
 import css from './WorkflowPanel.scss?inline';
+import productCss from './ProductProject.scss?inline';
 import progressCss from './PaperAnalysisProgress.scss?inline';
 import runCss from '@/modules/chat/pages/workflowRun/index.scss?inline';
 
@@ -7,7 +8,7 @@ import editorCss from './MarkdownArtifactEditor.scss?inline';
 
 beforeAll(() => {
   const style = document.createElement('style');
-  style.textContent = editorCss + css + progressCss + runCss;
+  style.textContent = editorCss + css + productCss + progressCss + runCss;
   document.head.appendChild(style);
 });
 afterEach(() => {
@@ -58,6 +59,19 @@ function renderMarkdownDocument(parent: Element) {
 }
 
 describe('workflow material scrolling contract', () => {
+  it.each([false, true])('lets material and tab boundaries scroll the product panel (expanded=%s)', expanded => {
+    const panel = renderLongTab('list', expanded);
+    const body = panel.querySelector('.workflow-panel__body')!;
+    body.insertAdjacentHTML('afterbegin', '<section class="product-project">Current project</section>');
+    const tab = body.querySelector('.workflow-panel__tab-content')!;
+    const surface = renderMarkdownDocument(tab.lastElementChild!);
+    expect(getComputedStyle(body).overflowY).toBe('scroll');
+    expect(getComputedStyle(body).overscrollBehavior).toBe('contain');
+    for (const block of [tab, surface, tab.querySelector('.workflow-slot__text')!]) {
+      expect(getComputedStyle(block).overscrollBehavior).toBe('contain auto');
+    }
+  });
+
   it.each([false, true])('keeps the hosted analysis timeline scrollable with expanded=%s', expanded => {
     document.documentElement.classList.add('workflow-run-embed');
     const panel = renderLongTab('list', expanded);
