@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   Alert,
   Button,
@@ -68,17 +68,23 @@ export default function SkillShareCenterModal(props: SkillShareCenterModalProps)
   const [organizeLoading, setOrganizeLoading] = useState(false);
   const [organizeError, setOrganizeError] = useState("");
 
+  const organizeHistoryRequest = useRef<AbortController | null>(null);
   const loadOrganizeHistory = async () => {
+    organizeHistoryRequest.current?.abort();
+    const controller = new AbortController();
+    organizeHistoryRequest.current = controller;
     setOrganizeLoading(true);
     setOrganizeError("");
     try {
-      setOrganizeTasks(await listSkillOrganizeTasks(50));
+      const tasks = await listSkillOrganizeTasks(50, controller.signal);
+      if (!controller.signal.aborted) setOrganizeTasks(tasks);
     } catch (error) {
+      if (controller.signal.aborted) return;
       setOrganizeTasks([]);
       setOrganizeError(skillOrganizeErrorText("", "", t));
       console.error("Load skill organize history failed:", error);
     } finally {
-      setOrganizeLoading(false);
+      if (!controller.signal.aborted) setOrganizeLoading(false);
     }
   };
 
@@ -87,6 +93,7 @@ export default function SkillShareCenterModal(props: SkillShareCenterModalProps)
       return;
     }
     void loadOrganizeHistory();
+    return () => organizeHistoryRequest.current?.abort();
   }, [activeTab, skillShareCenterOpen]);
 
   const skillLabel = (value: string) => {
@@ -167,11 +174,11 @@ export default function SkillShareCenterModal(props: SkillShareCenterModalProps)
                     <div key={item.requestId || item.task?.id} className="memory-skill-share-card">
                       <div className="memory-skill-share-card-head">
                         <div className="memory-skill-share-card-title">
-                          <strong>{skillOrganizeStatusLabel(item.status, t)}</strong>
+                          <strong>{skillOrganizeStatusLabel(item.status, t, item.errorCode)}</strong>
                           {mode ? <span>{mode}</span> : null}
                         </div>
                         <Tag color={item.status === "failed" ? "error" : item.status === "completed" || item.status === "done" ? "success" : "processing"}>
-                          {skillOrganizeStatusLabel(item.status, t)}
+                          {skillOrganizeStatusLabel(item.status, t, item.errorCode)}
                         </Tag>
                       </div>
                       <div className="memory-skill-share-card-body">

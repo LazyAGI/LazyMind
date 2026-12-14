@@ -87,6 +87,7 @@ interface AskCardProps {
   disabled?: boolean;
   /** Persisted completion, distinct from a temporarily disabled or superseded card. */
   answered?: boolean;
+  confirmedByHistory?: boolean;
   /** Cached answers to pre-populate (index → serialized answer) */
   savedAnswers?: Record<number, AnswerState>;
   /** Chat card scope for retaining the current question across navigation/reloads. */
@@ -277,6 +278,7 @@ function AskCardContent({
   vlmReady,
   disabled = false,
   answered = false,
+  confirmedByHistory = false,
   savedAnswers,
   navigationKey,
   onAnswerChange,
@@ -469,7 +471,7 @@ function AskCardContent({
       ));
       const accepted = await onSubmit({ text: lines.join("\n"), structured, files });
       if (accepted === false) setSubmitFailed(editorial);
-      else if (!askPending.user_env_delete) setSubmitted(true);
+      else if (!askPending.user_env_delete && !confirmedByHistory) setSubmitted(true);
     } catch {
       setSubmitFailed(editorial);
     } finally {

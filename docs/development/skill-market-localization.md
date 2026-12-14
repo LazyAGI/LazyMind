@@ -61,3 +61,9 @@ locales:
 ![宽桌面窗口](assets/skill-market-localization/desktop-wide.png)
 
 ![桌面内的窄容器](assets/skill-market-localization/desktop-embedded.png)
+
+## 主线冲突修复（2026-12-14）
+
+合入 `origin/main` 的 `9f71f6563`，保留 #1090 的安装失败详情与错误状态恢复测试。合并卡片中文展示与主线新增用例，同步标签 API 的测试 mock；迁移目录总数按实际 171 项更新。使用隔离 Core schema owner 数据库重新生成两端指纹 `14641fb23f5e521df3a5e64ad93b09af961e6f5238217096cd4282658c09056a`，不沿用冲突任一侧的旧值。OpenAPI 客户端重新生成并更新缓存。
+
+本地验证：23 个前端测试文件、218 项测试；相关 7 个 Go 包（含修复后完整 migrate）；Core 桌面升级／展示契约；完整 Local Runtime Manager；15 项锁校验选择器测试；OpenAPI freshness；Vite 生产构建均通过。离线构建生成 132 个技能预览、2 个本地包和 52 个精选能力，89 份中文展示齐全；原 lock 字节不变。PostgreSQL 测试因本地无 DSN 跳过，交由本次 CI 验证。

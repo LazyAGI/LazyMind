@@ -7,6 +7,7 @@ from time import perf_counter
 from typing import Any
 
 import lazyllm
+from requests import HTTPError
 from lazyllm import AutoModel, LOG
 
 from lazymind.common.maintenance import MaintenanceCancelled, check_cancelled
@@ -23,7 +24,7 @@ from lazymind.review.skill_organize.config import (
     STAGE_SUMMARY,
     STAGE_VALIDATION,
 )
-from lazymind.review.skill_organize.db import insert_skill_organize_result
+from lazymind.review.skill_organize.db import OrganizeSourceChanged, insert_skill_organize_result
 from lazymind.review.skill_organize.approval import build_approval_items
 from lazymind.review.skill_organize.materializer import materialize_organized_draft
 from lazymind.review.skill_organize.metadata_client import load_search_metadata
@@ -48,6 +49,10 @@ _cancel_guard = Lock()
 
 class SkillOrganizeCancelled(MaintenanceCancelled):
     pass
+
+
+class SkillOrganizeWorkerUnavailable(RuntimeError):
+    category = 'worker_unavailable'
 
 
 def arm_skill_organize_cancel(requestid: str, *, user_id: str = '') -> Event:
@@ -217,7 +222,7 @@ def run_skill_organize(
             if event.is_set():
                 raise SkillOrganizeCancelled('Skill organize was cancelled.')
 
-    with lazyllm.new_session(resolved_taskid), cancellable_model_calls(ensure_active):
+    with lazyllm.new_session(resolved_taskid), cancellable_model_calls(ensure_active, enforce_timeout=True):
         previous_agentic_config = _set_skill_remote_context(request)
         try:
             ensure_active()
@@ -326,13 +331,18 @@ def _run_skill_organize(
             started_at=started_at,
             duration_ms=_duration_ms(started_perf),
         )
-        write_stage_file(work_dir, taskid, STAGE_RESULT, organize_result)
         inserted_count = insert_skill_organize_result(
             record_id=taskid,
             requestid=request.requestid,
             user_id=request.user_id,
             organize_result=organize_result,
         )
+        if inserted_count == 0:
+            raise SkillOrganizeCancelled('Skill organize is no longer active.')
+        try:
+            write_stage_file(work_dir, taskid, STAGE_RESULT, organize_result)
+        except OSError as exc:
+            LOG.warning(f'[SkillOrganize] could not write local result artifact task={taskid}: {exc}')
         LOG.info(f'[SkillOrganize] completed request={request.requestid} task={taskid} inserted_count={inserted_count}')
         return SkillOrganizeResult(
             success=True,
@@ -368,7 +378,6 @@ def _run_skill_organize(
             'duration_ms': _duration_ms(started_perf),
             'created_at': datetime.now().isoformat(),
         }
-        write_stage_file(work_dir, taskid, STAGE_RESULT, error_result)
         inserted_count = 0
         try:
             inserted_count = insert_skill_organize_result(
@@ -379,6 +388,10 @@ def _run_skill_organize(
             )
         except Exception as insert_exc:
             LOG.exception(f'[SkillOrganize] failed to insert failed run stats: {insert_exc}')
+        try:
+            write_stage_file(work_dir, taskid, STAGE_RESULT, error_result)
+        except OSError as artifact_error:
+            LOG.warning(f'[SkillOrganize] could not write local error artifact task={taskid}: {artifact_error}')
         return SkillOrganizeResult(
             success=False,
             requestid=request.requestid,
@@ -427,7 +440,8 @@ def _build_organize_result(
         'requestid': request.requestid,
         'taskid': taskid,
         'userid': request.user_id,
-        'status': 'completed',
+        'status': 'completed' if fs_apply['approval_items'] else 'skipped',
+        **({} if fs_apply['approval_items'] else {'error_code': 'skill_organize_no_changes'}),
         'plans': plan.get('plans', []),
         'fs_draft': {
             'delete_keys': draft.get('delete_keys', []),
@@ -445,13 +459,28 @@ def _build_organize_result(
     }
 
 
+def _list_organize_source_files(store: SkillRemoteStore, category: str, name: str) -> dict[str, str]:
+    try:
+        return store.list_files(category, name)
+    except (FileNotFoundError, KeyError) as exc:
+        raise OrganizeSourceChanged(f'Skill package {category}/{name} no longer exists.') from exc
+    except (HTTPError, RuntimeError) as exc:
+        http_error = exc if isinstance(exc, HTTPError) else exc.__cause__
+        response = http_error.response if isinstance(http_error, HTTPError) else None
+        if response is not None and response.status_code == 404:
+            raise OrganizeSourceChanged(f'Skill package {category}/{name} changed during organization.') from exc
+        raise
+
+
 def _load_source_skills(request: SkillOrganizeRequest, store: SkillRemoteStore) -> list[SourceSkill]:
     result: list[SourceSkill] = []
     for item in request.skills:
         category, name = parse_skill_key(item)
-        files = store.list_files(category, name)
+        files = _list_organize_source_files(store, category, name)
         content = files.get('SKILL.md')
         if not isinstance(content, str) or not content.strip():
+            if not store.fs.exists(store.package_dir(category, name)):
+                raise OrganizeSourceChanged(f'Skill package {category}/{name} no longer exists.')
             files_preview = ', '.join(sorted(files)[:12]) or '(no files)'
             raise ValueError(
                 f'Skill package {category}/{name} is missing SKILL.md at its package root '
@@ -486,9 +515,9 @@ def _apply_fs_draft(
         target_storage_category, target_name = parse_skill_key(item.target_key)
         source_dir = store.package_dir(source_category, source_name)
         if not store.fs.exists(source_dir):
-            raise FileNotFoundError(f'Skill package {item.source_key} does not exist.')
+            raise OrganizeSourceChanged(f'Skill package {item.source_key} no longer exists.')
         if item.source_key == item.target_key:
-            before = store.list_files(source_category, source_name)
+            before = _list_organize_source_files(store, source_category, source_name)
             if mode == 'light' and before.get('SKILL.md') != source_by_key[item.source_key].content:
                 raise ValueError('light organization source changed during planning; retry organization')
         else:
@@ -503,7 +532,7 @@ def _apply_fs_draft(
         if key not in source_by_key:
             raise ValueError(f'cannot delete unknown source skill {key!r}')
         if not store.fs.exists(store.package_dir(category, name)):
-            raise FileNotFoundError(f'Skill package {key} does not exist.')
+            raise OrganizeSourceChanged(f'Skill package {key} no longer exists.')
         deleted_keys.append(key)
 
     return {

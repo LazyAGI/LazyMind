@@ -579,7 +579,7 @@
 .document-chat-history__list {
   max-height: min(390px, 55dvh); overflow-y: auto;
   overscroll-behavior: contain; scrollbar-width: thin; padding: 2px;
-  button {
+  .document-chat-history__open {
     position: relative; display: grid; gap: 3px; width: 100%; padding: 10px 12px;
     border: 1px solid transparent; border-radius: 8px; background: transparent; color: inherit;
     font: inherit; text-align: start; cursor: pointer;
@@ -593,6 +593,7 @@
   .document-chat-history__excerpt { -webkit-line-clamp: 2; color: var(--reader-secondary); font-size: 13px; }
   time { font-size: 12px; color: var(--reader-secondary); font-variant-numeric: tabular-nums; }
 }
+.document-chat-history__row { display: flex; align-items: center; gap: 4px; }
 .document-chat-history__selected { position: absolute; inset-inline-end: 12px; top: 14px; color: var(--reader-accent); }
 @media (pointer: coarse) {
   .knowledge-container.is-document-reader .paper-chat-toolbar--assistant .ant-btn { min-height: 44px; min-width: 44px; }

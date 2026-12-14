@@ -43,6 +43,7 @@ import type { PdfIRDocument } from "../api/pdfIR";
 const languageOptions = [{ value: "zh", label: "简体中文" }, { value: "en", label: "English" }];
 
 const budgetStopCode = "paper_guide_budget_exhausted";
+const modelBalanceCode = "paper_guide_model_balance_exhausted";
 const qualityStopCode = "paper_guide_review_required";
 const regenerationCode = "paper_guide_regeneration_required";
 
@@ -127,7 +128,8 @@ export default function PaperReadingWorkspace(p: Props) {
   const [pendingGeneration, setPendingGeneration] = useState(false);
   const [error, setError] = useState<{ message: string; requestId?: string }>();
   const candidate = guide.status?.candidate_revision || guide.revision;
-  const mutationScope = `${storageKey}/${language}/${candidate?.id || ""}`;
+  const mutationView = `${storageKey}/${language}`;
+  const mutationScope = `${mutationView}/${candidate?.id || ""}`;
   const latestMutationScope = useRef(mutationScope);
   latestMutationScope.current = mutationScope;
   const mutationSequence = useRef(0);
@@ -148,12 +150,14 @@ export default function PaperReadingWorkspace(p: Props) {
     candidate?.run.error_code === qualityStopCode ||
     resumeRejection === qualityStopCode;
   useEffect(() => {
-    mutationSequence.current += 1;
     setRejectedResume(undefined);
     setError(undefined);
     setBusy(false);
     setPendingGeneration(false);
   }, [mutationScope]);
+  useEffect(() => {
+    mutationSequence.current += 1;
+  }, [mutationView]);
   const [evidence, setEvidence] = useState<PaperGuideEvidenceResponse>();
   const [evidenceLoading, setEvidenceLoading] = useState(false);
   const evidenceAbort = useRef<AbortController>();
@@ -174,6 +178,8 @@ export default function PaperReadingWorkspace(p: Props) {
   );
   const awaitingGuideStatus = !guide.status && !guide.error;
   const readErrorStatus = (guide.error as { response?: { status?: number } } | undefined)?.response?.status;
+  const readErrorCode = extractErrorCode(guide.error);
+  const invalidArticle = readErrorCode === "2004406" || readErrorCode === "paper_guide_invalid_evidence";
   const initialReadFailed = !guide.status && !!guide.error && readErrorStatus !== 403 && readErrorStatus !== 404;
   const restoringGuide = (awaitingGuideStatus || initialReadFailed) && savedMode === "article";
   const showGuide = p.eligible && (restoringGuide || (canEnter &&
@@ -229,9 +235,12 @@ export default function PaperReadingWorkspace(p: Props) {
     action: "generate" | "regenerate" | "cancel" | "resume",
   ) => {
     const sequence = ++mutationSequence.current;
+    let acceptedRevisionId: string | undefined;
     const isCurrent = () =>
-      latestMutationScope.current === mutationScope &&
-      mutationSequence.current === sequence;
+      mutationSequence.current === sequence &&
+      (latestMutationScope.current === mutationScope ||
+        // Polling may observe the accepted candidate before the POST response arrives.
+        (acceptedRevisionId && latestMutationScope.current === `${mutationView}/${acceptedRevisionId}`));
     const clickedAt = performance.now();
     setAcceptedStage("");
     setBusy(true);
@@ -246,10 +255,11 @@ export default function PaperReadingWorkspace(p: Props) {
           regenerate: action === "regenerate",
           ...(action === "regenerate" && model ? { model_ref: model } : {}),
         });
-        if (isCurrent() && accepted?.id) {
+        acceptedRevisionId = accepted?.id;
+        if (isCurrent() && acceptedRevisionId) {
           setAcceptedStage(accepted.run?.stage || "");
           if (action === "generate") {
-            firstRead.current = { key: storageKey, revision: accepted.id, started: clickedAt, outline: false };
+            firstRead.current = { key: storageKey, revision: acceptedRevisionId, started: clickedAt, outline: false };
           }
         }
       } else if (candidate) {
@@ -260,6 +270,9 @@ export default function PaperReadingWorkspace(p: Props) {
           setEvidence(undefined);
           evidenceAbort.current?.abort();
           selectLanguage(generationLanguage);
+        } else if (action === "regenerate" && acceptedRevisionId &&
+          !guide.revision?.sections.some(section => section.blocks.length > 0)) {
+          await guide.selectRevision(acceptedRevisionId);
         } else await guide.refresh();
       }
     } catch (e) {
@@ -396,6 +409,7 @@ export default function PaperReadingWorkspace(p: Props) {
   ];
   const reasonText = (value?: string) => {
     if (!value) return "";
+    if (value === modelBalanceCode) return i18n.t("errors.2004417");
     if(value === "paper_guide_source_precision_unavailable") return zh
       ? "无法从保留的解析文件核实来源物理页，暂不能生成新导读。原文及历史导读仍可阅读。"
       : "Source pages could not be verified from the retained parse archive. New guides are unavailable; the original paper and historical guides remain readable.";
@@ -595,7 +609,13 @@ export default function PaperReadingWorkspace(p: Props) {
             )}
 
   </div>;
-  const hasDetails = Boolean(generating || error || guide.error || guide.availableRevision || (stage && stage !== "completed") || (guide.revision && !guide.revision.source_current) || guide.revision?.status === "limited");
+  const readableRevision = guide.revision &&
+    (guide.revision.sections.length > 0 || guide.revision.plan?.layout === "flashpapers")
+    ? guide.revision : undefined;
+  const showReadFailureInArticle = !readableRevision && !generating && (initialReadFailed || invalidArticle);
+  const showBalanceFailureInArticle = !readableRevision && !generating && !showReadFailureInArticle &&
+    candidate?.run.error_code === modelBalanceCode;
+  const hasDetails = !showBalanceFailureInArticle && Boolean(generating || error || guide.error || guide.availableRevision || (stage && stage !== "completed") || (guide.revision && !guide.revision.source_current) || guide.revision?.status === "limited");
   return (
     <div
       ref={container}
@@ -677,9 +697,9 @@ export default function PaperReadingWorkspace(p: Props) {
             className="paper-guide-main"
             hidden={!dual && (sourceOpen || auxVisible)}
           >
-            {guide.revision && (guide.revision.sections.length > 0 || guide.revision.plan?.layout === "flashpapers") ? (
+            {readableRevision ? (
               <PaperGuideReader
-                revision={guide.revision}
+                revision={readableRevision}
                 title={p.title}
                 language={language}
                 compact={sourceOpen || auxVisible || width < 720}
@@ -688,12 +708,27 @@ export default function PaperReadingWorkspace(p: Props) {
                 onEvidence={openEvidence}
                 renderAsset={renderAsset}
               />
-            ) : initialReadFailed ? (
+            ) : showReadFailureInArticle ? (
               <div className="paper-guide-empty">
                 <p role="alert">{getLocalizedErrorMessage(guide.error)}</p>
                 {statusRequestId && <p>{zh ? "请求编号" : "Request ID"} <code>{statusRequestId}</code></p>}
-                <Button onClick={() => void guide.refresh()}>{zh ? "重新加载导读" : "Reload guide"}</Button>
+                <div className="paper-guide-status">
+                  {invalidArticle ? (
+                    <>
+                      <Button onClick={() => setReadingMode("source")}>{zh ? "返回原文" : "Return to original"}</Button>
+                      {guide.status?.can_generate && (
+                        <Button type="primary" disabled={busy} onClick={openRegeneration}>
+                          {zh ? "重新生成导读" : "Generate a new guide"}
+                        </Button>
+                      )}
+                    </>
+                  ) : (
+                    <Button onClick={() => void guide.refresh()}>{zh ? "重新加载导读" : "Reload guide"}</Button>
+                  )}
+                </div>
               </div>
+            ) : showBalanceFailureInArticle ? (
+              <div className="paper-guide-empty">{toolbarDetails}</div>
             ) : (generating && !submittingFirstGuide) || restoringGuide ? (<div className="paper-guide-preparing" aria-busy="true"><GuideSkeleton/></div>) : (
               <div className="paper-guide-empty">
                 <div className="guide-empty-symbol"><GuideSectionIcon role="glossary"/></div>

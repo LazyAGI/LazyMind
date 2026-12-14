@@ -45,6 +45,42 @@ test("simultaneous checks share one operation and expose the helper's accepted d
   assert.equal(state.policyURL, undefined);
 });
 
+test("dismisses the displayed version until a new version or a new app run", async () => {
+  let decision = available();
+  const { updater } = fixture({ helper: async command => command === "config"
+    ? { status: "enabled", config: { channel: "stable" } } : decision });
+  const offer = await updater.check();
+  assert.equal(offer.notice?.dismissed, false);
+  const states = [];
+  updater.subscribe(state => states.push(state));
+
+  const checking = updater.check();
+  assert.equal(updater.getState().phase, "checking");
+  updater.dismissNotice(offer.notice.id);
+  const sameOffer = await checking;
+  assert.equal(sameOffer.notice?.dismissed, true);
+  assert.equal(updater.getState().notice?.dismissed, true);
+  assert.equal(updater.getState().releaseId, offer.releaseId);
+  assert.equal(states.at(-1).notice?.dismissed, true);
+
+  decision = { ...decision, targetVersion: "2.1.0" };
+  const newTarget = await updater.check();
+  assert.equal(newTarget.nextVersion, offer.nextVersion);
+  assert.equal(newTarget.targetVersion, "2.1.0");
+  assert.equal(newTarget.notice?.dismissed, false);
+
+  decision = { ...decision, next: { ...decision.next, releaseId: "r3", version: "1.2.0" }, route: ["r3"] };
+  const newOffer = await updater.check();
+  assert.equal(newOffer.nextVersion, "1.2.0");
+  assert.equal(newOffer.notice?.dismissed, false);
+  assert.equal(updater.dismissNotice(offer.notice.id).notice?.dismissed, false);
+  updater.dispose();
+
+  const restarted = fixture().updater;
+  assert.equal((await restarted.check()).notice?.dismissed, false);
+  restarted.dispose();
+});
+
 test("unconfigured and failed checks are distinguishable from up to date", async () => {
   const disabled = fixture({ helper: async () => ({ status: "disabled", reason: "not_configured" }) });
   await disabled.updater.check();
@@ -225,7 +261,7 @@ test("a manual success refreshes focus freshness and a failed check only delays 
 const updateActions = [
   ["status", "updateStatus"], ["check", "updateCheck"], ["download", "updateDownload", true],
   ["cancel", "updateCancel"], ["reveal", "updateReveal"], ["resume", "updateResume"],
-  ["install", "updateInstall", true], ["later", "updateLater"],
+  ["install", "updateInstall", true], ["later", "updateLater"], ["dismiss-notice", "updateDismissNotice", true],
 ];
 
 test("update IPC verifies the actual main frame and origin before every privileged action", async () => {
@@ -255,6 +291,8 @@ test("update IPC verifies the actual main frame and origin before every privileg
   const event = { sender: contents, senderFrame: frame };
   await handlers.get("lazymind:update:check")(event);
   assert.equal(f.updater.getState().phase, "available");
+  const dismissed = await handlers.get("lazymind:update:dismiss-notice")(event, f.updater.getState().notice.id);
+  assert.equal(dismissed.notice.dismissed, true);
   assert.deepEqual(await handlers.get("lazymind:update:resume")(event, { url: "https://ignored.invalid/" }), { phase: "checking" });
   await handlers.get("lazymind:update:install")(event, "r2");
   await handlers.get("lazymind:update:later")(event);
@@ -266,8 +304,8 @@ test("preload exposes only fixed update commands and cleans event listeners", as
   const bridge = createDesktopBridge({ invoke: async (...args) => { calls.push(args); },
     on: (name, listener) => listeners.set(name, listener), removeListener: (name, listener) => { assert.equal(listeners.get(name), listener); listeners.delete(name); } });
   for (const [, method] of updateActions) await bridge[method]("r2");
-  assert.deepEqual(calls, updateActions.map(([name, , sendReleaseId]) =>
-    sendReleaseId ? [`lazymind:update:${name}`, "r2"] : [`lazymind:update:${name}`]));
+  assert.deepEqual(calls, updateActions.map(([name, , sendsArgument]) =>
+    sendsArgument ? [`lazymind:update:${name}`, "r2"] : [`lazymind:update:${name}`]));
   let received; const unsubscribe = bridge.onUpdateState((state) => { received = state; });
   listeners.get("lazymind:update:state")({ sender: "must not escape" }, { phase: "available" });
   assert.deepEqual(received, { phase: "available" }); unsubscribe(); assert.equal(listeners.size, 0);

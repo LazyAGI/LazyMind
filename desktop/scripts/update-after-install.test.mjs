@@ -41,13 +41,20 @@ test("successful bridge startup automatically discovers the next hop without ins
   assert.deepEqual(f.calls, ["config", "discover"]);
 });
 
-test("installed success remains visible when current, while periodic checks can find a later release", async t => {
+test("installed success can be dismissed without preventing periodic discovery of a later release", async t => {
   const f = fixture(t, { status: "up_to_date", reason: "no_newer_compatible_release" });
   await f.updater.start();
-  assert.equal(f.updater.getState().phase, "installed");
+  const installed = f.updater.getState();
+  assert.equal(installed.phase, "installed");
+  assert.equal(installed.notice?.dismissed, false);
   assert.equal(f.calls.filter(c => c === "discover").length, 1);
-  f.setDecision(next);
+  assert.equal(f.updater.dismissNotice(installed.notice.id).notice?.dismissed, true);
   await f.timers[0]();
+  assert.equal(f.updater.getState().phase, "installed");
+  assert.equal(f.updater.getState().notice?.dismissed, true);
+  f.setDecision(next);
+  await f.timers[1]();
   assert.equal(f.updater.getState().phase, "available");
-  assert.equal(f.calls.filter(c => c === "discover").length, 2);
+  assert.equal(f.updater.getState().notice?.dismissed, false);
+  assert.equal(f.calls.filter(c => c === "discover").length, 3);
 });

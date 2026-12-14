@@ -2715,6 +2715,8 @@ components:
                         properties: {}
                         type: object
                     type: array
+                thinking_activity:
+                    type: string
                 thinking_duration_s:
                     format: int64
                     type: integer
@@ -4551,6 +4553,10 @@ components:
                         properties: {}
                         type: object
                     type: array
+                synthetic_source:
+                    type: string
+                thinking_activity:
+                    type: string
                 thinking_time_s:
                     format: int64
                     type: integer
@@ -19072,6 +19078,8 @@ components:
                     items:
                         type: string
                     type: array
+                error:
+                    type: string
                 id:
                     type: string
                 source_keys:
@@ -36802,7 +36810,7 @@ paths:
                 - skills
     /api/core/skill_organize/approvals:
         get:
-            description: Returns pending and accepted plan items after the organize task has finished writing. Items from a running task are omitted.
+            description: Returns pending, stale and accepted plan items once the organize task finishes writing, including item-level approval errors.
             responses:
                 "200":
                     content:

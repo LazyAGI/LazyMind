@@ -706,3 +706,30 @@ it("ignores a late history response after the reader starts a new conversation",
   expect(changed).toHaveBeenCalledTimes(1);
   expect(changed).toHaveBeenCalledWith(undefined);
 });
+
+it("keeps the open chat unless the deleted conversation is current", async () => {
+  const ref = createRef<PdfTemporaryChatHandle>();
+  const remove = vi.fn().mockResolvedValue({});
+  vi.mocked(ChatServiceApi).mockReturnValue({
+    conversationServiceGetConversationHistory: () => Promise.resolve({data:{history:[]}}),
+    conversationServiceGetChatStatus: () => Promise.resolve({data:{}}),
+    conversationServiceDeleteConversation: remove,
+  } as unknown as ReturnType<typeof ChatServiceApi>);
+  const changed = vi.fn();
+  const props = { datasetId: "d", documentId: "delete-test", fileName: "paper.pdf", paperMode: true, paperSourceReady: true, onClose: vi.fn() };
+  render(<PdfTemporaryChat {...props} ref={ref} onConversationChange={changed} />);
+  await act(async () => {
+    await ref.current!.openConversation({ conversation_id: "current", display_name: "Current", summary: "", update_time: "" });
+  });
+  changed.mockClear();
+
+  await act(async () => { await ref.current!.deleteConversation("other"); });
+  expect(remove).toHaveBeenLastCalledWith({ conversation: "other" });
+  expect(changed).not.toHaveBeenCalled();
+
+  await act(async () => { await ref.current!.deleteConversation("current"); });
+  expect(remove).toHaveBeenLastCalledWith({ conversation: "current" });
+  expect(changed.mock.calls).toEqual([[undefined]]);
+  fireEvent.click(screen.getByRole("button", { name: "Ask document" }));
+  expect(JSON.parse(requests.options[0].payload).conversation_id).not.toBe("current");
+});

@@ -37,7 +37,7 @@ function fixture(t, binary) {
 
 function success(result, action) {
   assert.equal(result.status, 0, result.stderr || String(result.error));
-  assert.equal(result.stdout.trim(), `LAZYMIND_ASSISTANT_BRIDGE_OK:${action}`);
+  assert.equal(result.stdout.trim().split(/\r?\n/).at(-1), `LAZYMIND_ASSISTANT_BRIDGE_OK:${action}`);
 }
 
 test('Windows PowerShell preserves literal paths and normalizes native failures', { skip: !windows }, async t => {
@@ -114,7 +114,12 @@ test('Windows PowerShell preserves literal paths and normalizes native failures'
     success(f.run('start'), 'start');
     assert.notEqual(f.calls().at(-1).executable, upgradedExecutable);
   });
-  await t.test('stop with no executable is idempotent', t => success(fixture(t).run('stop'), 'stop'));
+  await t.test('stop without a launcher reports an unverified shutdown', t => {
+    const result = fixture(t).run('stop');
+    assert.notEqual(result.status, 0);
+    assert.match(result.stderr, /unable to verify shutdown/);
+    assert.doesNotMatch(result.stdout, /LAZYMIND_ASSISTANT_BRIDGE_OK:stop/);
+  });
   await t.test('Local startup does not bind to a Compose origin', t => {
     const f = fixture(t, binary);
     f.env.LAZYMIND_WSL_BRIDGE_DEPLOYMENT = 'local';
