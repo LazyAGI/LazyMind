@@ -126,13 +126,18 @@ def finalize(current, verification, platform, *, windows_trial_metadata=False, m
         source = source_record['release']
         if source['releaseId'] != sid:
             raise ValueError('Delta source differs from its verified release record')
-        if windows_trial_metadata or mac_metadata is not None:
-            if source_record['formatProfile'] != record['formatProfile']:
-                raise ValueError('Delta is outside a verified metadata pair')
-        else:
+        metadata_only = windows_trial_metadata or mac_metadata is not None
+        if not metadata_only or source_record['formatProfile'] != record['formatProfile']:
             report = json.loads((verification / 'evidence' / platform / (sid + '.json')).read_bytes())
             if report['passed'] is not True or report['sourceReleaseId'] != sid or report['targetReleaseId'] != rid:
                 raise ValueError('Delta is outside an admitted native pair')
+            if metadata_only:
+                proof = report.get('coreMigration', {})
+                if (report.get('sourceDataProfile') != source_record['formatProfile']
+                        or report.get('dataProfile') != record['formatProfile']
+                        or proof.get('sourcePackageSHA256') != source['package']['sha256']
+                        or proof.get('targetPackageSHA256') != release['package']['sha256']):
+                    raise ValueError('Delta is outside a verified Core migration pair')
         sources[sid] = source['package']['sha256']
     proof = None
     if release['platform'] == 'windows':

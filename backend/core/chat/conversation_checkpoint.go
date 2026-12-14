@@ -42,6 +42,13 @@ func registerForkableHistoryRun(ctx context.Context, db *gorm.DB, convID, histor
 		if err != gorm.ErrRecordNotFound {
 			return err
 		}
+		// A workflow question is consumed only if the continuation is registered
+		// in the same checkpoint. A failed registration leaves the card retryable.
+		if answer := target.WorkflowAsk; answer != nil {
+			if err := markLastAskPendingAnswered(ctx, tx, []orm.ChatHistory{answer.history}, answer.structured); err != nil {
+				return err
+			}
+		}
 		now := time.Now().UTC()
 		return tx.Create(&orm.ChatHistory{ID: historyID, ConversationID: convID, Seq: target.Seq, RawContent: query, Content: query, RunID: runID, RunStatus: "generating", Ext: ext, TimeMixin: orm.TimeMixin{CreateTime: now, UpdateTime: now}}).Error
 	})

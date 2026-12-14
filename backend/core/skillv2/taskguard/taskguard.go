@@ -352,6 +352,9 @@ func containsSkillID(ids []string, skillID string) bool {
 }
 
 func findRunningSkillMaintenanceTask(ctx context.Context, db *gorm.DB, userID string) (*RunningSkillTask, error) {
+	if err := ReconcileExpiredSkillOrganize(ctx, db, userID); err != nil {
+		return nil, err
+	}
 	if !db.Migrator().HasTable(&orm.SkillReviewStats{}) {
 		return findCoreSkillMaintenanceReservation(ctx, db, userID)
 	}

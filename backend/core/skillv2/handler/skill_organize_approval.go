@@ -2,6 +2,7 @@ package handler
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -9,6 +10,7 @@ import (
 	"strings"
 
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 
 	"lazymind/core/common"
 	"lazymind/core/common/orm"
@@ -21,6 +23,7 @@ const (
 	organizeApprovalPending  = "pending"
 	organizeApprovalAccepted = "accepted"
 	organizeApprovalRejected = "rejected"
+	organizeApprovalStale    = "stale"
 )
 
 type organizeApprovalItem struct {
@@ -42,16 +45,28 @@ type organizeSearchFields struct {
 	Keywords *[]string `json:"keywords"`
 }
 
+var errOrganizeApprovalStale = errors.New("技能版本已失效，请基于当前版本重新整理")
+
+type organizeSkillBaseline struct {
+	SkillID  string `json:"skill_id"`
+	Head     string `json:"head"`
+	Metadata string `json:"metadata,omitempty"`
+}
+
 type organizeItemBinding struct {
 	SourceSkillIDs []string          `json:"source_skill_ids"`
 	TargetSkillID  string            `json:"target_skill_id"`
 	DeleteSkillIDs []string          `json:"delete_skill_ids"`
 	Heads          map[string]string `json:"heads"`
+	Roots          map[string]string `json:"roots,omitempty"`
+	Metadata       map[string]string `json:"metadata,omitempty"`
 }
 
 type organizeItemDecision struct {
 	Status                 string          `json:"status"`
+	LastError              string          `json:"last_error,omitempty"`
 	AppliedRevisionID      string          `json:"applied_revision_id,omitempty"`
+	AppliedSearchMetadata  string          `json:"applied_search_metadata,omitempty"`
 	PreviousHeadRevisionID string          `json:"previous_head_revision_id,omitempty"`
 	PreviousField          string          `json:"previous_field,omitempty"`
 	PreviousTags           json.RawMessage `json:"previous_tags,omitempty"`
@@ -161,9 +176,26 @@ func loadOrganizeApprovalView(ctx context.Context, db *gorm.DB, userID string, t
 	if err != nil || len(items) == 0 {
 		return nil, err
 	}
-	bindings, decisions, err := ensureOrganizeBindings(ctx, db, userID, task, items)
+	bindings, decisions, err := readOrganizeApprovalState(task.ResultJSON)
 	if err != nil {
 		return map[string]any{"request_id": requestID, "items": []any{}, "error": err.Error()}, nil
+	}
+	baseline, err := readOrganizeBaseline(ctx, db, userID, task)
+	if err != nil {
+		return nil, err
+	}
+	var skillIDs []string
+	for _, skill := range baseline {
+		skillIDs = append(skillIDs, skill.SkillID)
+	}
+	for _, binding := range bindings {
+		for id := range binding.Heads {
+			skillIDs = append(skillIDs, id)
+		}
+	}
+	currentSkills, err := loadOrganizeSkills(db.WithContext(ctx), userID, skillIDs, false)
+	if err != nil {
+		return nil, err
 	}
 	listed := make([]map[string]any, 0, len(items))
 	for _, item := range items {
@@ -175,7 +207,16 @@ func loadOrganizeApprovalView(ctx context.Context, db *gorm.DB, userID string, t
 		if status == organizeApprovalRejected {
 			continue
 		}
-		binding := bindings[item.ID]
+		binding, bound := bindings[item.ID]
+		if status == organizeApprovalPending {
+			var bindErr error
+			if !bound || len(binding.Metadata) == 0 {
+				binding, bindErr = bindOrganizeItem(item, baseline)
+			}
+			if bindErr != nil || !organizeBaselineMatches(binding, currentSkills) {
+				status = organizeApprovalStale
+			}
+		}
 		row := map[string]any{
 			"id":                item.ID,
 			"type":              item.Type,
@@ -188,8 +229,11 @@ func loadOrganizeApprovalView(ctx context.Context, db *gorm.DB, userID string, t
 			"delete_keys":       item.DeleteKeys,
 			"depends_on":        item.DependsOn,
 		}
-		if status == organizeApprovalPending {
+		if status != organizeApprovalAccepted {
 			row["content"] = item.Content
+		}
+		if status != organizeApprovalStale && decision.LastError != "" {
+			row["error"] = decision.LastError
 		}
 		listed = append(listed, row)
 	}
@@ -235,6 +279,9 @@ func resolveOrganizeApprovals(ctx context.Context, db *gorm.DB, userID, requestI
 		if itemErr != nil {
 			row["status"] = "failed"
 			row["error"] = itemErr.Error()
+			if errors.Is(itemErr, errOrganizeApprovalStale) {
+				row["status"] = organizeApprovalStale
+			}
 		}
 		results = append(results, row)
 	}
@@ -243,6 +290,7 @@ func resolveOrganizeApprovals(ctx context.Context, db *gorm.DB, userID, requestI
 
 func resolveOneOrganizeItem(ctx context.Context, db *gorm.DB, userID string, task orm.ResourceUpdateTask, item organizeApprovalItem, action string) (string, error) {
 	var status string
+	var actionErr error
 	err := db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		if err := tx.Model(&orm.ResourceUpdateTask{}).Where("id = ? AND status = ?", task.ID, orm.ResourceUpdateTaskStatusDone).UpdateColumn("updated_at", gorm.Expr("updated_at")).Error; err != nil {
 			return err
@@ -254,69 +302,104 @@ func resolveOneOrganizeItem(ctx context.Context, db *gorm.DB, userID string, tas
 		if current.Status != orm.ResourceUpdateTaskStatusDone {
 			return &organizeApprovalConflict{message: "整理任务完成后才能审批"}
 		}
-		items := []organizeApprovalItem{item}
-		bindings, decisions, err := ensureOrganizeBindings(ctx, tx, userID, current, items)
+		bindings, decisions, err := readOrganizeApprovalState(current.ResultJSON)
 		if err != nil {
 			return err
 		}
-		// Re-read after ensure, which may have written bindings on another statement.
-		if err := tx.Where("id = ?", task.ID).Take(&current).Error; err != nil {
-			return err
-		}
-		_, decisions, err = readOrganizeApprovalState(current.ResultJSON)
-		if err != nil {
-			return err
-		}
-		bindings, _, err = readOrganizeApprovalState(current.ResultJSON)
-		if err != nil {
-			return err
-		}
-		binding, ok := bindings[item.ID]
-		if !ok {
-			return fmt.Errorf("缺少审批项 %s 的 Skill 绑定", item.ID)
-		}
+		binding, bound := bindings[item.ID]
 		decision := decisions[item.ID]
-		switch action {
-		case "accept":
-			if decision.Status != "" && decision.Status != organizeApprovalPending {
-				return &organizeApprovalConflict{message: "该审批项已处理"}
-			}
-			if err := requireAcceptedDependencies(item, decisions); err != nil {
-				return err
-			}
-			if err := requireUnchangedHeads(tx, userID, binding); err != nil {
-				return err
-			}
-			next, err := acceptOrganizeItem(ctx, tx, userID, item, binding)
-			if err != nil {
-				return err
-			}
-			status = organizeApprovalAccepted
-			return writeOrganizeDecision(tx, current, item.ID, next)
-		case "reject":
-			if decision.Status == organizeApprovalAccepted {
-				return &organizeApprovalConflict{message: "已接受的结果要用撤销，不能拒绝"}
-			}
-			if decision.Status == organizeApprovalRejected {
+		// Roll back a failed mutation before saving its per-item feedback.
+		actionErr = tx.Transaction(func(tx *gorm.DB) error {
+			switch action {
+			case "accept":
+				if decision.Status != "" && decision.Status != organizeApprovalPending {
+					return &organizeApprovalConflict{message: "该审批项已处理"}
+				}
+				if err := requireAcceptedDependencies(item, decisions); err != nil {
+					return err
+				}
+				// Legacy pending bindings may lack proof of the input metadata.
+				needsBinding := !bound || len(binding.Metadata) == 0
+				if needsBinding {
+					baseline, err := readOrganizeBaseline(ctx, tx, userID, current)
+					if err != nil {
+						return err
+					}
+					binding, err = bindOrganizeItem(item, baseline)
+					if err != nil {
+						return err
+					}
+				}
+				currentSkills, err := lockOrganizeSkills(tx, userID, binding)
+				if err != nil {
+					return err
+				}
+				if !organizeBaselineMatches(binding, currentSkills) {
+					return errOrganizeApprovalStale
+				}
+				var drafts int64
+				if err := tx.Model(&orm.SkillV2DraftEntry{}).Where("skill_id IN ?", bindingSkillIDs(binding)).Count(&drafts).Error; err != nil {
+					return err
+				}
+				if drafts > 0 {
+					return &organizeApprovalConflict{message: "技能有未提交的草稿，请先处理草稿"}
+				}
+				next, err := acceptOrganizeItem(ctx, tx, userID, item, binding)
+				if err != nil {
+					return err
+				}
+				status = organizeApprovalAccepted
+				if needsBinding {
+					bindings[item.ID] = binding
+					if err := writeOrganizeBindings(tx, current, bindings); err != nil {
+						return err
+					}
+				}
+				return writeOrganizeDecision(tx, current, item.ID, next)
+			case "reject":
+				if decision.Status == organizeApprovalAccepted {
+					return &organizeApprovalConflict{message: "已接受的结果要用撤销，不能拒绝"}
+				}
+				if decision.Status == organizeApprovalRejected {
+					status = organizeApprovalRejected
+					return nil
+				}
 				status = organizeApprovalRejected
-				return nil
+				return writeOrganizeDecision(tx, current, item.ID, organizeItemDecision{Status: organizeApprovalRejected})
+			case "revoke":
+				if decision.Status != organizeApprovalAccepted {
+					return &organizeApprovalConflict{message: "只能撤销已接受的整理结果"}
+				}
+				if !bound {
+					return errOrganizeApprovalStale
+				}
+				if _, err := lockOrganizeSkills(tx, userID, binding); err != nil {
+					return err
+				}
+				if err := revokeOrganizeItem(ctx, tx, userID, item, binding, decision); err != nil {
+					return err
+				}
+				status = organizeApprovalPending
+				return clearOrganizeDecision(tx, current, item.ID)
+			default:
+				return fmt.Errorf("unsupported organize approval action %q", action)
 			}
-			status = organizeApprovalRejected
-			return writeOrganizeDecision(tx, current, item.ID, organizeItemDecision{Status: organizeApprovalRejected})
-		case "revoke":
-			if decision.Status != organizeApprovalAccepted {
-				return &organizeApprovalConflict{message: "只能撤销已接受的整理结果"}
-			}
-			if err := revokeOrganizeItem(ctx, tx, userID, binding, decision); err != nil {
-				return err
-			}
-			status = organizeApprovalPending
-			return clearOrganizeDecision(tx, current, item.ID)
-		default:
-			return fmt.Errorf("unsupported organize approval action %q", action)
+		})
+		if actionErr == nil || errors.Is(actionErr, errOrganizeApprovalStale) {
+			return nil
 		}
+		acceptFailed := action == "accept" && (decision.Status == "" || decision.Status == organizeApprovalPending)
+		revokeFailed := action == "revoke" && decision.Status == organizeApprovalAccepted
+		if acceptFailed || revokeFailed {
+			decision.LastError = actionErr.Error()
+			return writeOrganizeDecision(tx, current, item.ID, decision)
+		}
+		return nil
 	})
-	return status, err
+	if err != nil {
+		return "", err
+	}
+	return status, actionErr
 }
 
 func acceptOrganizeItem(ctx context.Context, tx *gorm.DB, userID string, item organizeApprovalItem, binding organizeItemBinding) (organizeItemDecision, error) {
@@ -372,6 +455,11 @@ func acceptOrganizeItem(ctx context.Context, tx *gorm.DB, userID string, item or
 	if err := patchOrganizeMetadata(ctx, tx, userID, targetID, item.SearchMetadata); err != nil {
 		return organizeItemDecision{}, err
 	}
+	var applied orm.SkillV2Skill
+	if err := tx.Select("field", "tags", "aliases", "keywords").Where("id = ? AND owner_user_id = ?", targetID, userID).Take(&applied).Error; err != nil {
+		return organizeItemDecision{}, err
+	}
+	decision.AppliedSearchMetadata = organizeSearchFingerprint(applied)
 	for _, skillID := range binding.DeleteSkillIDs {
 		if skillID == targetID {
 			continue
@@ -383,13 +471,14 @@ func acceptOrganizeItem(ctx context.Context, tx *gorm.DB, userID string, item or
 	return decision, nil
 }
 
-func revokeOrganizeItem(ctx context.Context, tx *gorm.DB, userID string, binding organizeItemBinding, decision organizeItemDecision) error {
+func revokeOrganizeItem(ctx context.Context, tx *gorm.DB, userID string, item organizeApprovalItem, binding organizeItemBinding, decision organizeItemDecision) error {
 	if decision.AppliedRevisionID != "" {
 		var skill orm.SkillV2Skill
 		if err := tx.Where("id = ? AND owner_user_id = ? AND deleted_at IS NULL", binding.TargetSkillID, userID).Take(&skill).Error; err != nil {
 			return &organizeApprovalConflict{message: "后续已有修改，不能撤销这次整理"}
 		}
-		if stringPointer(skill.HeadRevisionID) != decision.AppliedRevisionID {
+		if stringPointer(skill.HeadRevisionID) != decision.AppliedRevisionID ||
+			organizeSearchFingerprint(skill) != appliedOrganizeSearchMetadata(item, decision) {
 			return &organizeApprovalConflict{message: "后续已有修改，不能撤销这次整理"}
 		}
 		if _, err := newRevisionService(tx).Rollback(ctx, skillrevision.RollbackRequest{
@@ -427,18 +516,41 @@ func revokeOrganizeItem(ctx context.Context, tx *gorm.DB, userID string, binding
 	return nil
 }
 
+func appliedOrganizeSearchMetadata(item organizeApprovalItem, decision organizeItemDecision) string {
+	if decision.AppliedSearchMetadata != "" {
+		return decision.AppliedSearchMetadata
+	}
+	// Older approvals saved only the pre-apply values. Committing SKILL.md
+	// leaves these four fields intact, so replay just the proposal's search
+	// patch in memory with the same normalization used during accept.
+	expected := map[string]any{
+		"field":    decision.PreviousField,
+		"tags":     []byte(decision.PreviousTags),
+		"aliases":  []byte(decision.PreviousAliases),
+		"keywords": []byte(decision.PreviousKeywords),
+	}
+	if item.SearchMetadata != nil {
+		skillservice.ApplySearchMetadataPatch(expected, organizeSearchMetadataPatch(item.SearchMetadata))
+	}
+	return organizeSearchFingerprint(orm.SkillV2Skill{
+		Field: expected["field"].(string), Tags: expected["tags"].([]byte),
+		Aliases: expected["aliases"].([]byte), Keywords: expected["keywords"].([]byte),
+	})
+}
+
+func organizeSearchMetadataPatch(metadata *organizeSearchFields) skillservice.PatchSkillRequest {
+	return skillservice.PatchSkillRequest{
+		Field: metadata.Field, Tags: metadata.Tags, Aliases: metadata.Aliases, Keywords: metadata.Keywords,
+	}
+}
+
 func patchOrganizeMetadata(ctx context.Context, tx *gorm.DB, userID, skillID string, metadata *organizeSearchFields) error {
 	if metadata == nil || (metadata.Field == nil && metadata.Tags == nil && metadata.Aliases == nil && metadata.Keywords == nil) {
 		return nil
 	}
-	_, err := newSkillService(tx).PatchSkill(ctx, skillservice.PatchSkillRequest{
-		SkillID:  skillID,
-		UserID:   userID,
-		Field:    metadata.Field,
-		Tags:     metadata.Tags,
-		Aliases:  metadata.Aliases,
-		Keywords: metadata.Keywords,
-	})
+	request := organizeSearchMetadataPatch(metadata)
+	request.SkillID, request.UserID = skillID, userID
+	_, err := newSkillService(tx).PatchSkill(ctx, request)
 	return err
 }
 
@@ -451,164 +563,194 @@ func requireAcceptedDependencies(item organizeApprovalItem, decisions map[string
 	return nil
 }
 
-func requireUnchangedHeads(tx *gorm.DB, userID string, binding organizeItemBinding) error {
-	for skillID, head := range binding.Heads {
-		var skill orm.SkillV2Skill
-		if err := tx.Where("id = ? AND owner_user_id = ? AND deleted_at IS NULL", skillID, userID).Take(&skill).Error; err != nil {
-			return &organizeApprovalConflict{message: "Skill 在整理完成后已变化"}
+func organizeBaselineMatches(binding organizeItemBinding, current map[string]orm.SkillV2Skill) bool {
+	if len(binding.Heads) == 0 {
+		return false
+	}
+	for id, head := range binding.Heads {
+		skill, found := current[id]
+		if !found || skill.DeletedAt != nil || stringPointer(skill.HeadRevisionID) != head {
+			return false
 		}
-		if stringPointer(skill.HeadRevisionID) != head {
-			return &organizeApprovalConflict{message: "Skill 在整理完成后已有修改，请重新整理"}
+		if root, ok := binding.Roots[id]; ok && root != skill.RelativeRoot {
+			return false
+		}
+		if expected := binding.Metadata[id]; expected == "" || expected != organizeSearchFingerprint(skill) {
+			return false
 		}
 	}
-	return nil
+	return true
 }
 
-func ensureOrganizeBindings(ctx context.Context, db *gorm.DB, userID string, task orm.ResourceUpdateTask, items []organizeApprovalItem) (map[string]organizeItemBinding, map[string]organizeItemDecision, error) {
-	bindings, decisions, err := readOrganizeApprovalState(task.ResultJSON)
-	if err != nil {
-		return nil, nil, err
+func bindingSkillIDs(binding organizeItemBinding) []string {
+	ids := make([]string, 0, len(binding.Heads))
+	for id := range binding.Heads {
+		ids = append(ids, id)
 	}
-	missing := false
-	for _, item := range items {
-		if _, ok := bindings[item.ID]; !ok {
-			missing = true
-			break
-		}
-	}
-	if !missing {
-		return bindings, decisions, nil
-	}
-	allItems := items
-	if summary, ok, err := completedOrganizeSummary(ctx, db, userID, organizeRequestID(task, userID)); err != nil {
-		return nil, nil, err
-	} else if ok {
-		if parsed, err := parseOrganizeApprovalItems(summary); err != nil {
-			return nil, nil, err
-		} else if len(parsed) > 0 {
-			allItems = parsed
-		}
-	}
-	fresh, err := bindOrganizeItems(ctx, db, userID, task, allItems)
-	if err != nil {
-		return nil, nil, err
-	}
-	for id, binding := range fresh {
-		if _, ok := bindings[id]; !ok {
-			bindings[id] = binding
-		}
-	}
-	if err := writeOrganizeBindings(db, task, bindings); err != nil {
-		return nil, nil, err
-	}
-	return bindings, decisions, nil
+	return ids
 }
 
-func bindOrganizeItems(ctx context.Context, db *gorm.DB, userID string, task orm.ResourceUpdateTask, items []organizeApprovalItem) (map[string]organizeItemBinding, error) {
-	roots := make([]string, 0)
-	for _, item := range items {
-		roots = append(roots, item.SourceKeys...)
-		roots = append(roots, item.DeleteKeys...)
-		if item.TargetSourceKey != "" {
-			roots = append(roots, item.TargetSourceKey)
+func lockOrganizeSkills(tx *gorm.DB, userID string, binding organizeItemBinding) (map[string]orm.SkillV2Skill, error) {
+	ids := bindingSkillIDs(binding)
+	// Commit and rollback claim the draft before updating the skill.
+	var drafts []orm.SkillV2Draft
+	if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).
+		Where("skill_id IN ?", ids).Order("skill_id").Find(&drafts).Error; err != nil {
+		return nil, err
+	}
+	return loadOrganizeSkills(tx, userID, ids, true)
+}
+
+func loadOrganizeSkills(db *gorm.DB, userID string, ids []string, lock bool) (map[string]orm.SkillV2Skill, error) {
+	rows := make(map[string]orm.SkillV2Skill, len(ids))
+	if len(ids) == 0 {
+		return rows, nil
+	}
+	if lock {
+		db = db.Clauses(clause.Locking{Strength: "UPDATE"})
+	}
+	var skills []orm.SkillV2Skill
+	if err := db.Where("owner_user_id = ? AND id IN ?", userID, ids).Order("id").Find(&skills).Error; err != nil {
+		return nil, err
+	}
+	for _, skill := range skills {
+		rows[skill.ID] = skill
+	}
+	return rows, nil
+}
+
+func organizeBaselineForSkill(skill orm.SkillV2Skill) organizeSkillBaseline {
+	return organizeSkillBaseline{SkillID: skill.ID, Head: stringPointer(skill.HeadRevisionID), Metadata: organizeSearchFingerprint(skill)}
+}
+
+func organizeSearchFingerprint(skill orm.SkillV2Skill) string {
+	// PostgreSQL and SQLite can return different JSON whitespace for the same list.
+	canonicalList := func(raw []byte) string {
+		var values []string
+		if len(raw) == 0 {
+			return ""
+		}
+		if err := json.Unmarshal(raw, &values); err != nil {
+			return string(raw)
+		}
+		if len(values) == 0 {
+			return ""
+		}
+		encoded, _ := json.Marshal(values)
+		return string(encoded)
+	}
+	metadata, _ := json.Marshal([4]string{skill.Field, canonicalList(skill.Tags), canonicalList(skill.Aliases), canonicalList(skill.Keywords)})
+	return fmt.Sprintf("%x", sha256.Sum256(metadata))
+}
+
+func readOrganizeBaseline(ctx context.Context, db *gorm.DB, userID string, task orm.ResourceUpdateTask) (map[string]organizeSkillBaseline, error) {
+	var result struct {
+		Baseline map[string]organizeSkillBaseline `json:"approval_baseline"`
+	}
+	if len(task.ResultJSON) > 0 {
+		if err := json.Unmarshal(task.ResultJSON, &result); err != nil {
+			return nil, err
 		}
 	}
-	byRoot, err := skillsByRelativeRoot(ctx, db, userID, roots)
+	baseline := result.Baseline
+	if baseline == nil {
+		var request struct {
+			Paths    []string `json:"skills"`
+			SkillIDs []string `json:"skill_ids"`
+		}
+		if len(task.RequestJSON) > 0 {
+			if err := json.Unmarshal(task.RequestJSON, &request); err != nil {
+				return nil, err
+			}
+		}
+		baseline = make(map[string]organizeSkillBaseline)
+		if len(request.Paths) == len(request.SkillIDs) {
+			for i, id := range request.SkillIDs {
+				root := strings.TrimPrefix(request.Paths[i], skillOrganizeBaseDir+"/")
+				baseline[root] = organizeSkillBaseline{SkillID: id}
+			}
+		}
+	}
+	var incomplete []string
+	for _, input := range baseline {
+		if input.Metadata == "" {
+			incomplete = append(incomplete, input.SkillID)
+		}
+	}
+	if len(incomplete) == 0 {
+		return baseline, nil
+	}
+
+	// Legacy runs can recover missing values only from rows unchanged since
+	// the task started. A saved head still has to match.
+	current, err := loadOrganizeSkills(db.WithContext(ctx), userID, incomplete, false)
 	if err != nil {
 		return nil, err
 	}
-	allowed := organizeSavedSkillIDs(task)
-	bindings := map[string]organizeItemBinding{}
-	for _, item := range items {
-		sourceIDs := make([]string, 0, len(item.SourceKeys))
-		heads := map[string]string{}
-		for _, key := range item.SourceKeys {
-			skill, ok := byRoot[key]
-			if !ok {
-				return nil, fmt.Errorf("找不到整理范围内的 Skill %s", key)
-			}
-			if len(allowed) > 0 && !allowed[skill.ID] {
-				return nil, fmt.Errorf("Skill %s 不在本次整理范围", key)
-			}
-			sourceIDs = append(sourceIDs, skill.ID)
-			heads[skill.ID] = stringPointer(skill.HeadRevisionID)
-		}
-		targetKey := item.TargetSourceKey
-		if item.Type != "merge" && len(item.SourceKeys) > 0 {
-			targetKey = item.SourceKeys[0]
-		}
-		targetID := ""
-		if targetKey != "" {
-			skill, ok := byRoot[targetKey]
-			if !ok {
-				return nil, fmt.Errorf("找不到整理目标 Skill %s", targetKey)
-			}
-			targetID = skill.ID
-			heads[skill.ID] = stringPointer(skill.HeadRevisionID)
-		}
-		deleteIDs := make([]string, 0, len(item.DeleteKeys))
-		if item.Type == "delete_duplicate" {
-			deleteIDs = append(deleteIDs, sourceIDs...)
-		} else {
-			for _, key := range item.DeleteKeys {
-				skill, ok := byRoot[key]
-				if !ok {
-					return nil, fmt.Errorf("找不到要移除的 Skill %s", key)
-				}
-				deleteIDs = append(deleteIDs, skill.ID)
-				heads[skill.ID] = stringPointer(skill.HeadRevisionID)
-			}
-		}
-		bindings[item.ID] = organizeItemBinding{
-			SourceSkillIDs: sourceIDs,
-			TargetSkillID:  targetID,
-			DeleteSkillIDs: deleteIDs,
-			Heads:          heads,
-		}
-	}
-	return bindings, nil
-}
-
-func skillsByRelativeRoot(ctx context.Context, db *gorm.DB, userID string, roots []string) (map[string]orm.SkillV2Skill, error) {
-	unique := make([]string, 0, len(roots))
-	seen := map[string]bool{}
-	for _, root := range roots {
-		root = strings.TrimSpace(root)
-		if root == "" || seen[root] {
+	for root, input := range baseline {
+		if input.Metadata != "" {
 			continue
 		}
-		seen[root] = true
-		unique = append(unique, root)
+		skill, found := current[input.SkillID]
+		if !found || skill.RelativeRoot != root || skill.DeletedAt != nil ||
+			task.CreatedAt.IsZero() || skill.UpdatedAt.After(task.CreatedAt) ||
+			(result.Baseline != nil && stringPointer(skill.HeadRevisionID) != input.Head) {
+			delete(baseline, root)
+			continue
+		}
+		baseline[root] = organizeBaselineForSkill(skill)
 	}
-	out := map[string]orm.SkillV2Skill{}
-	if len(unique) == 0 {
-		return out, nil
-	}
-	var rows []orm.SkillV2Skill
-	if err := db.WithContext(ctx).Where("owner_user_id = ? AND deleted_at IS NULL AND relative_root IN ?", userID, unique).Find(&rows).Error; err != nil {
-		return nil, err
-	}
-	for _, row := range rows {
-		out[row.RelativeRoot] = row
-	}
-	return out, nil
+	return baseline, nil
 }
 
-func organizeSavedSkillIDs(task orm.ResourceUpdateTask) map[string]bool {
-	var payload struct {
-		SkillIDs []string `json:"skill_ids"`
+func bindOrganizeItem(item organizeApprovalItem, baseline map[string]organizeSkillBaseline) (organizeItemBinding, error) {
+	binding := organizeItemBinding{
+		SourceSkillIDs: make([]string, 0, len(item.SourceKeys)),
+		DeleteSkillIDs: make([]string, 0, len(item.DeleteKeys)),
+		Heads:          map[string]string{},
+		Roots:          map[string]string{},
+		Metadata:       map[string]string{},
 	}
-	_ = json.Unmarshal(task.RequestJSON, &payload)
-	if len(payload.SkillIDs) == 0 {
-		return nil
+	bind := func(root string) (string, error) {
+		skill, found := baseline[root]
+		if !found || skill.SkillID == "" {
+			return "", errOrganizeApprovalStale
+		}
+		binding.Heads[skill.SkillID] = skill.Head
+		binding.Roots[skill.SkillID] = root
+		binding.Metadata[skill.SkillID] = skill.Metadata
+		return skill.SkillID, nil
 	}
-	out := make(map[string]bool, len(payload.SkillIDs))
-	for _, id := range payload.SkillIDs {
-		if id = strings.TrimSpace(id); id != "" {
-			out[id] = true
+	for _, key := range item.SourceKeys {
+		id, err := bind(key)
+		if err != nil {
+			return organizeItemBinding{}, err
+		}
+		binding.SourceSkillIDs = append(binding.SourceSkillIDs, id)
+	}
+	target := item.TargetSourceKey
+	if item.Type != "merge" && len(item.SourceKeys) > 0 {
+		target = item.SourceKeys[0]
+	}
+	if target != "" {
+		id, err := bind(target)
+		if err != nil {
+			return organizeItemBinding{}, err
+		}
+		binding.TargetSkillID = id
+	}
+	if item.Type == "delete_duplicate" {
+		binding.DeleteSkillIDs = append(binding.DeleteSkillIDs, binding.SourceSkillIDs...)
+	} else {
+		for _, key := range item.DeleteKeys {
+			id, err := bind(key)
+			if err != nil {
+				return organizeItemBinding{}, err
+			}
+			binding.DeleteSkillIDs = append(binding.DeleteSkillIDs, id)
 		}
 	}
-	return out
+	return binding, nil
 }
 
 func organizeTaskByRequest(ctx context.Context, db *gorm.DB, userID, requestID string) (orm.ResourceUpdateTask, error) {

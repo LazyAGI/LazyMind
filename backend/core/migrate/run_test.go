@@ -10,6 +10,46 @@ import (
 	_ "github.com/glebarez/go-sqlite"
 )
 
+func TestRunUpFromAToCRetainsTheOldRowAndAppliesBothNewColumns(t *testing.T) {
+	migrationsDir := t.TempDir()
+	writeMigrationPair(t, migrationsDir, "20260423120000_create_word",
+		"CREATE TABLE words (id INTEGER PRIMARY KEY, body TEXT NOT NULL);", "DROP TABLE words;")
+	dbPath := filepath.Join(t.TempDir(), "core.db")
+	t.Setenv("ACL_DB_DRIVER", "sqlite")
+	t.Setenv("ACL_DB_DSN", dbPath)
+	t.Setenv("MIGRATIONS_DIR", migrationsDir)
+	if err := RunUp(); err != nil {
+		t.Fatal(err)
+	}
+	db, err := sql.Open("sqlite", dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if _, err := db.Exec("INSERT INTO words (id, body) VALUES (1, 'created in A')"); err != nil {
+		t.Fatal(err)
+	}
+
+	// Version C ships both migrations even though version B was never installed.
+	writeMigrationPair(t, migrationsDir, "20260424120000_add_a",
+		"ALTER TABLE words ADD COLUMN a INTEGER NOT NULL DEFAULT 1;", "ALTER TABLE words DROP COLUMN a;")
+	writeMigrationPair(t, migrationsDir, "20260425120000_add_b",
+		"ALTER TABLE words ADD COLUMN b INTEGER NOT NULL DEFAULT 2;", "ALTER TABLE words DROP COLUMN b;")
+	for range 2 {
+		if err := RunUp(); err != nil {
+			t.Fatal(err)
+		}
+		var text string
+		var a, b int
+		if err := db.QueryRow("SELECT body, a, b FROM words WHERE id = 1").Scan(&text, &a, &b); err != nil {
+			t.Fatal(err)
+		}
+		if text != "created in A" || a != 1 || b != 2 {
+			t.Fatalf("unexpected migrated row: %q, a=%d, b=%d", text, a, b)
+		}
+	}
+}
+
 func TestRunUpAppliesMissingLowerVersionMigrationAfterManualHistoryBackfill(t *testing.T) {
 	migrationsDir := filepath.Join(t.TempDir(), "migrations")
 	if err := os.MkdirAll(migrationsDir, 0o755); err != nil {

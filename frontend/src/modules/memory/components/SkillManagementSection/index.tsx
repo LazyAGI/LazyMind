@@ -14,6 +14,8 @@ import {
   cancelSkillOrganizeTask,
   deleteSkillMarketItem,
   getRunningSkillOrganizeTask,
+  getLatestSkillOrganizeTask,
+  getSkillOrganizeTask,
   getSkillMarketItem,
   installSkillFromMarket,
   listBuiltinSkills,
@@ -21,6 +23,7 @@ import {
   organizeSkills,
   type SkillOrganizeDepth,
   type SkillOrganizeTaskStatus,
+  type SkillOrganizeTaskRecord,
   isSkillOrganizeTerminalStatus,
   waitForSkillOrganize,
 } from "../../skillApi";
@@ -69,9 +72,10 @@ export default function SkillManagementSection() {
   const listContentRef = useRef<HTMLDivElement>(null);
   const marketRequestIdRef = useRef(0);
   const organizePollingControllerRef = useRef<AbortController | null>(null);
+  const organizeSubmitLockedRef = useRef(false);
   const organizeRequestIdRef = useRef("");
   const organizeCancellingRef = useRef(false);
-  const cancelledSkillRefreshRef = useRef<AbortController | null>(null);
+  const organizeSkillRefreshRef = useRef<AbortController | null>(null);
   const organizeGenerationRef = useRef(0);
   const navigate = useNavigate();
   const [newWorkflowOpen, setNewWorkflowOpen] = useState(false);
@@ -198,18 +202,17 @@ export default function SkillManagementSection() {
   const refreshSkillAssetsRef = useRef(refreshSkillAssets);
   const skillListPageRef = useRef(skillListPage);
 
-  const refreshCancelledSkillAssets = useCallback(() => {
-    cancelledSkillRefreshRef.current?.abort();
+  const refreshAfterSkillOrganize = useCallback((preserveChangeProposals: boolean) => {
+    organizeSkillRefreshRef.current?.abort();
     const controller = new AbortController();
-    cancelledSkillRefreshRef.current = controller;
-    // Release task controls independently of refreshing the cleaned-up drafts.
+    organizeSkillRefreshRef.current = controller;
     void refreshSkillAssetsRef.current({
       page: skillListPageRef.current,
-      preserveChangeProposals: true,
+      preserveChangeProposals,
       background: true,
       signal: controller.signal,
     }).catch((error: unknown) => {
-      if (!controller.signal.aborted) console.error("Refresh cancelled skill drafts failed:", error);
+      if (!controller.signal.aborted) console.error("Refresh skills after organization failed:", error);
     });
   }, []);
 
@@ -233,7 +236,7 @@ export default function SkillManagementSection() {
   useEffect(
     () => () => {
       organizePollingControllerRef.current?.abort();
-      cancelledSkillRefreshRef.current?.abort();
+      organizeSkillRefreshRef.current?.abort();
       organizeGenerationRef.current += 1;
     },
     [],
@@ -362,7 +365,9 @@ export default function SkillManagementSection() {
     ? t("admin.memorySkillOrganizeTaskRunning")
     : manualSkillReviewButtonBusy
       ? t("admin.memorySkillOrganizeDisabledReviewRunning")
-      : undefined;
+      : !skillLoading && skillListTotal <= 0
+        ? t("admin.memorySkillOrganizeNoEligibleSkills")
+        : undefined;
 
   const tableScroll = { x: 656 };
 
@@ -509,6 +514,29 @@ export default function SkillManagementSection() {
     }
   };
 
+  const organizeTranslateRef = useRef(t);
+  useEffect(() => {
+    organizeTranslateRef.current = t;
+  }, [t]);
+
+  const applySkillOrganizeOutcome = useCallback((task: SkillOrganizeTaskRecord) => {
+    if (task.status === "failed") {
+      setOrganizeError(skillOrganizeErrorText(task.errorCode, task.error, organizeTranslateRef.current));
+      setOrganizeErrorCode(task.errorCode);
+      setOrganizeDraftConflict(task.errorCode === "skill_organize_draft_conflict");
+      setOrganizeStatus("error");
+    } else if (task.status === "cancelled") {
+      setOrganizeStatus("cancelled");
+      if (task.pendingReview) setOrganizePendingReviewWarning(true);
+      refreshAfterSkillOrganize(true);
+    } else if (task.status === "skipped") {
+      setOrganizeStatus(task.errorCode === "skill_organize_no_changes" ? "no_changes" : "skipped");
+    } else {
+      setOrganizeStatus("success");
+      setOrganizeApprovalToken((token) => token + 1);
+    }
+  }, [refreshAfterSkillOrganize]);
+
   const followSkillOrganize = useCallback(
     async (
       requestId: string,
@@ -518,7 +546,7 @@ export default function SkillManagementSection() {
       const isCurrent = () => !pollingController.signal.aborted && organizePollingControllerRef.current === pollingController;
       if (!isCurrent()) return;
       organizeGenerationRef.current += 1;
-      cancelledSkillRefreshRef.current?.abort();
+      organizeSkillRefreshRef.current?.abort();
       organizeRequestIdRef.current = requestId;
       setOrganizeSubmitting(true);
       setOrganizeStatus("running");
@@ -551,29 +579,16 @@ export default function SkillManagementSection() {
           },
         );
         if (!isCurrent()) return;
-        if (task.status === "failed") {
-          setOrganizeError(skillOrganizeErrorText(task.errorCode, task.error, t));
-          setOrganizeErrorCode(task.errorCode);
-          setOrganizeDraftConflict(task.errorCode === "skill_organize_draft_conflict");
-          setOrganizeStatus("error");
-          return;
+        applySkillOrganizeOutcome(task);
+        if (task.status === "completed" || task.status === "done") {
+          refreshAfterSkillOrganize(false);
         }
-        if (task.status === "cancelled" || task.status === "skipped") {
-          setOrganizeStatus("skipped");
-          if (task.pendingReview) setOrganizePendingReviewWarning(true);
-          if (task.status === "cancelled") refreshCancelledSkillAssets();
-          return;
-        }
-        await refreshSkillAssetsRef.current({ page: skillListPageRef.current });
-        if (!isCurrent()) return;
-        setOrganizeStatus("success");
-        setOrganizeApprovalToken((token) => token + 1);
       } catch (error) {
         if (!isCurrent()) {
           return;
         }
         console.error("Skill organize task failed:", error);
-        setOrganizeError(describeSkillOrganizeError(error, t));
+        setOrganizeError(describeSkillOrganizeError(error, organizeTranslateRef.current));
         setOrganizeErrorCode(skillOrganizeErrorDetails(error).code);
         setOrganizeStatus("error");
       } finally {
@@ -587,7 +602,7 @@ export default function SkillManagementSection() {
         }
       }
     },
-    [refreshCancelledSkillAssets],
+    [applySkillOrganizeOutcome, refreshAfterSkillOrganize],
   );
 
   useEffect(() => {
@@ -596,13 +611,19 @@ export default function SkillManagementSection() {
 
     void (async () => {
       try {
-        const task = await getRunningSkillOrganizeTask(
-          pollingController.signal,
-        );
+        const { signal } = pollingController;
+        const running = await getRunningSkillOrganizeTask(signal);
+        if (signal.aborted || organizePollingControllerRef.current !== pollingController) return;
+        const task = running ?? await getLatestSkillOrganizeTask(signal);
         if (!task || pollingController.signal.aborted || organizePollingControllerRef.current !== pollingController) {
           if (organizePollingControllerRef.current === pollingController) {
             organizePollingControllerRef.current = null;
           }
+          return;
+        }
+        if (isSkillOrganizeTerminalStatus(task.status)) {
+          organizePollingControllerRef.current = null;
+          applySkillOrganizeOutcome(task);
           return;
         }
         await followSkillOrganize(task.requestId, pollingController, {
@@ -621,7 +642,7 @@ export default function SkillManagementSection() {
     })();
 
     return () => pollingController.abort();
-  }, [followSkillOrganize]);
+  }, [applySkillOrganizeOutcome, followSkillOrganize]);
 
   const cancelRunningSkillOrganize = async () => {
     const requestId = organizeRequestIdRef.current;
@@ -634,7 +655,7 @@ export default function SkillManagementSection() {
       pollingController.abort();
       organizePollingControllerRef.current = null;
       organizeRequestIdRef.current = "";
-      setOrganizeStatus("skipped");
+      setOrganizeStatus("cancelled");
       setOrganizeError("");
       setOrganizeErrorCode("");
       if (result?.pendingReview) setOrganizePendingReviewWarning(true);
@@ -642,7 +663,7 @@ export default function SkillManagementSection() {
       setOrganizeRunStatus("");
       setOrganizeElapsedMs(0);
       organizeStartedAtRef.current = null;
-      refreshCancelledSkillAssets();
+      refreshAfterSkillOrganize(true);
     } catch (error) {
       if (organizePollingControllerRef.current !== pollingController) return;
       setOrganizeError(describeSkillOrganizeError(error, t));
@@ -662,12 +683,11 @@ export default function SkillManagementSection() {
       message.warning(t("admin.memorySkillOrganizeMinimumWarning"));
       return;
     }
-    if (organizeSubmitting) {
-      return;
-    }
+    if (organizeSubmitting || organizeSubmitLockedRef.current) return;
+    organizeSubmitLockedRef.current = true;
 
     organizePollingControllerRef.current?.abort();
-    cancelledSkillRefreshRef.current?.abort();
+    organizeSkillRefreshRef.current?.abort();
     const pollingController = new AbortController();
     organizePollingControllerRef.current = pollingController;
     setOrganizeSubmitting(true);
@@ -684,7 +704,9 @@ export default function SkillManagementSection() {
       const result = await organizeSkills(
         skills.map((skill) => `skills/${skill.category}/${skill.name}`),
         mode,
-      );
+      ).finally(() => {
+        organizeSubmitLockedRef.current = false;
+      });
       if (!result.requestId || !result.taskId) {
         throw new Error("Skill organize task was not accepted");
       }
@@ -696,11 +718,35 @@ export default function SkillManagementSection() {
       if (pollingController.signal.aborted || organizePollingControllerRef.current !== pollingController) {
         return;
       }
-      if (organizePollingControllerRef.current === pollingController) {
-        organizePollingControllerRef.current = null;
-      }
-      console.error("Skill organize task failed:", error);
       const detail = skillOrganizeErrorDetails(error);
+      if (detail.code === "skill_maintenance_task_running" &&
+          (!detail.blockingTaskType || detail.blockingTaskType === "skill_organize")) {
+        try {
+          const { signal } = pollingController;
+          const otherTask = detail.blockingOrganizeRequestId
+            ? await getSkillOrganizeTask(detail.blockingOrganizeRequestId, signal)
+            : await getRunningSkillOrganizeTask(signal);
+          if (signal.aborted || organizePollingControllerRef.current !== pollingController) return;
+          if (otherTask && isSkillOrganizeTerminalStatus(otherTask.status)) {
+            organizePollingControllerRef.current = null;
+            setOrganizeSubmitting(false);
+            applySkillOrganizeOutcome(otherTask);
+            return;
+          }
+          if (otherTask) {
+            await followSkillOrganize(otherTask.requestId, pollingController, {
+              status: otherTask.status,
+              startedAt: Date.parse(otherTask.task?.startedAt || otherTask.task?.createdAt || "") || Date.now(),
+            });
+            return;
+          }
+        } catch (lookupError) {
+          if (pollingController.signal.aborted || organizePollingControllerRef.current !== pollingController) return;
+          console.error("Load competing skill organize task failed:", lookupError);
+        }
+      }
+      organizePollingControllerRef.current = null;
+      console.error("Skill organize task failed:", error);
       setOrganizeBlockingSkills(detail.blockingSkills);
       setOrganizeDraftConflict(detail.code === "skill_organize_draft_conflict");
       setOrganizeError(describeSkillOrganizeError(error, t));

@@ -920,6 +920,12 @@ type chatPersistTarget struct {
 	Seq              int
 	Existing         *orm.ChatHistory
 	IsRegeneration   bool
+	WorkflowAsk      *workflowAskAnswer
+}
+
+type workflowAskAnswer struct {
+	history    orm.ChatHistory
+	structured map[string]any
 }
 
 func parseChatAction(raw map[string]any) string {
@@ -2379,6 +2385,10 @@ func handleStreamChat(
 		}
 	}
 	if err := beginChatTiming(chatCtx, db, convID, historyID, primaryRunID); err != nil {
+		if target.WorkflowAsk != nil {
+			common.ReplyErr(w, "failed to update history", http.StatusInternalServerError)
+			return
+		}
 		writeSSEChunk(w, flusher, &ChatChunkResponse{ConversationID: convID, HistoryID: historyID, RuntimeEvent: failedRunEvent(primaryRunID, "history_run_claim_failed", false)})
 		return
 	}
@@ -2391,6 +2401,15 @@ func handleStreamChat(
 	if !dualReply && requestUsesRunDecision(reqBody) {
 		historyExt = mergeConversationConfigSnapshot(historyExt, reqBody)
 		if err := registerForkableHistoryRun(chatCtx, db, convID, historyID, primaryRunID, query, target, historyExt); err != nil {
+			if target.WorkflowAsk != nil {
+				var appErr *common.AppError
+				if errors.As(err, &appErr) {
+					common.ReplyAppErr(w, appErr)
+				} else {
+					common.ReplyErr(w, "failed to update history", http.StatusInternalServerError)
+				}
+				return
+			}
 			writeSSEChunk(w, flusher, &ChatChunkResponse{ConversationID: convID, Seq: int32(target.Seq), HistoryID: historyID, RuntimeEvent: failedRunEvent(primaryRunID, "history_run_claim_failed", false)})
 			return
 		}
@@ -5064,17 +5083,17 @@ func formatVocabularyReviewReport(report vocabulary.ReviewSessionReport) string 
 
 // markLastAskPendingAnswered marks the submitted card in the request's owned
 // conversation histories, even when newer mail receipts have been appended.
-func markLastAskPendingAnswered(ctx context.Context, db *gorm.DB, histories []orm.ChatHistory, structured any) {
+func markLastAskPendingAnswered(ctx context.Context, db *gorm.DB, histories []orm.ChatHistory, structured any) *common.AppError {
 	if db == nil {
-		return
+		return common.ResolveAppError("failed to update history", http.StatusInternalServerError)
 	}
 	payload, ok := structured.(map[string]any)
 	if !ok {
-		return
+		return common.ResolveAppError("invalid request", http.StatusBadRequest)
 	}
 	matched := submittedAskHistoryIndex(histories, payload)
 	if matched < 0 || histories[matched].ConversationID == "" {
-		return
+		return common.ResolveAppError("answer does not match an unanswered question card", http.StatusConflict)
 	}
 	h := histories[matched]
 	// An answer autosave for the same card can commit after the histories were
@@ -5083,7 +5102,7 @@ func markLastAskPendingAnswered(ctx context.Context, db *gorm.DB, histories []or
 	for attempt := 0; attempt < 3; attempt++ {
 		var ext map[string]any
 		if err := json.Unmarshal(h.Ext, &ext); err != nil {
-			return
+			return common.ResolveAppError("failed to update history", http.StatusInternalServerError)
 		}
 		ext["ask_answered"] = true
 		if answers := submittedAskAnswers(structured); answers != nil {
@@ -5091,7 +5110,7 @@ func markLastAskPendingAnswered(ctx context.Context, db *gorm.DB, histories []or
 		}
 		updated, err := json.Marshal(ext)
 		if err != nil {
-			return
+			return common.ResolveAppError("failed to update history", http.StatusInternalServerError)
 		}
 		// The caller loaded these histories only after validating conversation ownership.
 		// Match both that scope and its snapshot so a stale submission cannot overwrite a newer card.
@@ -5099,20 +5118,24 @@ func markLastAskPendingAnswered(ctx context.Context, db *gorm.DB, histories []or
 			Where("id = ? AND conversation_id = ?", h.ID, h.ConversationID).
 			Where("CAST(ext AS TEXT) = ?", string(h.Ext)).
 			Update("ext", updated)
-		if result.Error != nil || result.RowsAffected > 0 {
-			return
+		if result.Error != nil {
+			return common.ResolveAppError("failed to update history", http.StatusInternalServerError)
+		}
+		if result.RowsAffected > 0 {
+			return nil
 		}
 		var current orm.ChatHistory
 		if err := db.WithContext(ctx).
 			Where("id = ? AND conversation_id = ?", h.ID, h.ConversationID).
 			First(&current).Error; err != nil {
-			return
+			return common.ResolveAppError("failed to update history", http.StatusInternalServerError)
 		}
 		if submittedAskHistoryIndex([]orm.ChatHistory{current}, payload) != 0 {
-			return
+			return common.ResolveAppError("answer does not match an unanswered question card", http.StatusConflict)
 		}
 		h = current
 	}
+	return common.ResolveAppError("answer does not match an unanswered question card", http.StatusConflict)
 }
 
 // SaveAskAnswers persists partial ask answers into the history ext so the

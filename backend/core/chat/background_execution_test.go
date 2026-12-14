@@ -159,7 +159,7 @@ func TestBackgroundExecutionExternalReplayAdmission(t *testing.T) {
 				return response
 			}
 			if origin == "background" {
-				if err := app.reportHost(t.Context(), "user-1", ChatExecutorCodex, "host", true, true, ""); err != nil {
+				if err := reportTestExternalChatHost(t.Context(), app, "user-1", ChatExecutorCodex, "host", true, true, "", 0); err != nil {
 					t.Fatal(err)
 				}
 				done := make(chan *httptest.ResponseRecorder, 1)
