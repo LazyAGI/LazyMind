@@ -1,6 +1,7 @@
 import { Fragment } from "react";
 import type { PdfIRBlock } from "@/modules/knowledge/api/pdfIR";
 import { paperVisualLabel, usePaperReaderLabels } from "./paperReaderLabels";
+import "./PdfFigureLayer.css";
 
 interface FigureLayerProps {
   blocks: PdfIRBlock[];
