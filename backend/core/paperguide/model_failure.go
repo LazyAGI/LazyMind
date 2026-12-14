@@ -56,6 +56,8 @@ func classifyModelCall(parentErr, callContextErr, callErr error) (string, error)
 			return classified.Class, ErrEvidence
 		case "context":
 			return "context", ErrContext
+		case "balance_exhausted":
+			return classified.Class, ErrModelBalance
 		case "rate_limited", "refusal":
 			return classified.Class, ErrModelRequest
 		}

@@ -149,10 +149,10 @@ func readUpdateStateBytes(path string) ([]byte, error) {
 }
 
 func measureDesktopUpdateState(ctx context.Context, cfg RuntimeConfig, paths RuntimePaths) (desktopupdate.LocalState, error) {
-	return measureDesktopUpdateStateForRelease(ctx, cfg, paths, "")
+	return measureDesktopUpdateStateForRelease(ctx, cfg, paths, "", true)
 }
 
-func measureDesktopUpdateStateForRelease(ctx context.Context, cfg RuntimeConfig, paths RuntimePaths, verifiedRelease string) (desktopupdate.LocalState, error) {
+func measureDesktopUpdateStateForRelease(ctx context.Context, cfg RuntimeConfig, paths RuntimePaths, verifiedRelease string, includeComponents bool) (desktopupdate.LocalState, error) {
 	empty := desktopupdate.LocalState{}
 	if err := ctx.Err(); err != nil {
 		return empty, err
@@ -198,9 +198,12 @@ func measureDesktopUpdateStateForRelease(ctx context.Context, cfg RuntimeConfig,
 	if err := dbCtx.Err(); err != nil {
 		return empty, err
 	}
-	components, err := measureInstalledComponents(ctx, paths, persisted.Config.Algorithm.RAGDisabled, verifiedRelease)
-	if err != nil {
-		return empty, err
+	components := map[string]string{}
+	if includeComponents || storage.Version == 1 {
+		components, err = measureInstalledComponents(ctx, paths, persisted.Config.Algorithm.RAGDisabled, verifiedRelease)
+		if err != nil {
+			return empty, err
+		}
 	}
 	if storage.Version == 2 {
 		profile, err := stableUpdateFormat(shapes)

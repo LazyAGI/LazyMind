@@ -33,7 +33,7 @@ function mockBridgeRequests() {
   vi.spyOn(globalThis, "fetch").mockImplementation((input, init) => {
     if (String(input).endsWith("/health")) {
       return Promise.resolve(new Response(JSON.stringify({
-        service: "lazymind-assistant-bridge", version: "v13", scope: "compose", platform: browserClientPlatform(),
+        service: "lazymind-assistant-bridge", version: "v14", scope: "compose", platform: browserClientPlatform(),
         origin: window.location.origin, home: "/test/bridge", pid: 600, instance_id: "instance", build_id: "build",
         desktop_owned_home: false, ready: true,
       })));

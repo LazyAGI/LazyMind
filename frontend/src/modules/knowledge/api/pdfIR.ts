@@ -6,6 +6,7 @@ export interface PdfIRTarget { dataset: string; document: string; canWrite?: boo
 export interface PdfIRTableCell { text: string; row_span: number; col_span: number; header?: boolean }
 export interface PdfIRTable {
   rows: Array<{cells: PdfIRTableCell[]}>;
+  header_review?: number[];
   captions: string[];
   footnotes: string[];
   number?: string;
@@ -13,7 +14,7 @@ export interface PdfIRTable {
   warnings?: string[];
 }
 export interface PdfIRImage {captions:string[];footnotes:string[];number?:string;related_blocks:Array<{block_id:string;relation:"caption"|"mention"}>;warnings?:string[]}
-export interface PdfIRBlock { id: string; type: string; page: number; bbox?: [number, number, number, number]; latex?: string; text?: string; table?: PdfIRTable; image?: PdfIRImage }
+export interface PdfIRBlock { id: string; type: string; page: number; bbox?: [number, number, number, number]; latex?: string; formula_study?: { latex?: string; bbox?: PdfIRBlock['bbox']; combined_into?: string; incomplete?: boolean }; text?: string; table?: PdfIRTable; image?: PdfIRImage }
 export interface PdfIRDocument {
   version: 1; projection_version?: number; source_sha256: string;
   parser: { name: string; model: string };

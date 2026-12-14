@@ -29,6 +29,7 @@ import (
 )
 
 const failedBridgeFixture = "fixture-failing-assistant-bridge"
+const bridgeWorkingDirFixture = "LAZYMIND_COEXISTENCE_TEST_WORKING_DIR"
 
 // Exercise the real CLI and detached HTTP service with a temporary user home.
 func TestMain(m *testing.M) {
@@ -41,9 +42,21 @@ func TestMain(m *testing.M) {
 		os.Exit(0)
 	}
 	if os.Getenv("LAZYMIND_COEXISTENCE_TEST_HELPER") == "1" && len(os.Args) > 1 {
-		if name == failedBridgeFixture && len(os.Args) > 2 && os.Args[1] == "assistant" && os.Args[2] == "serve" {
-			fmt.Fprintln(os.Stderr, "fixture refused to start the new Assistant Bridge build")
-			os.Exit(1)
+		if len(os.Args) > 2 && os.Args[1] == "assistant" && os.Args[2] == "serve" {
+			if name == failedBridgeFixture {
+				fmt.Fprintln(os.Stderr, "fixture refused to start the new Assistant Bridge build")
+				os.Exit(1)
+			}
+			if path := os.Getenv(bridgeWorkingDirFixture); path != "" {
+				dir, err := os.Getwd()
+				if err == nil {
+					err = os.WriteFile(path, []byte(dir), 0600)
+				}
+				if err != nil {
+					fmt.Fprintln(os.Stderr, err)
+					os.Exit(1)
+				}
+			}
 		}
 		if os.Args[1] == "desktop-owner" {
 			if err := waitAsDesktopOwner(); err != nil {
@@ -73,6 +86,7 @@ func developerBridgeTestEnvironment(t *testing.T, profile string) {
 	t.Setenv("LAZYMIND_HOME", t.TempDir())
 	t.Setenv("LAZYMIND_RUNTIME_PROFILE", profile)
 	t.Setenv("LAZYMIND_COEXISTENCE_TEST_HELPER", "1")
+	t.Setenv(bridgeWorkingDirFixture, "")
 	t.Setenv(connectorconfig.EnvironmentKey, "")
 	t.Setenv("LAZYMIND_ASSISTANT_BRIDGE_URL", "")
 	t.Setenv("LAZYMIND_ASSISTANT_ORIGIN", "")
@@ -269,6 +283,98 @@ func TestAssistantStartLeavesOtherServiceRunning(t *testing.T) {
 	}
 }
 
+func TestLocalBridgeRestartsOnNewPortAfterCrash(t *testing.T) {
+	developerBridgeTestEnvironment(t, connectorconfig.LocalBridgeProfile)
+	workingDir := filepath.Join(t.TempDir(), "working-dir")
+	t.Setenv(bridgeWorkingDirFixture, workingDir)
+	core := httptest.NewServer(http.NotFoundHandler())
+	t.Cleanup(core.Close)
+	client := assistantbridge.ClientOptions{ID: "local-restart", ServerURL: core.URL}
+	cleanUpBridgeClient(t, client)
+	home := bridgeTestHome(t, core.URL)
+	oldAddress := unusedBridgeTestAddress(t)
+	original := startTestBridge(t, oldAddress, client)
+	assertDeveloperBridgeHealth(t, original, "http://"+oldAddress, home, "local", core.URL)
+	login := bridgeTestLogin(core.URL, "restart-account")
+	bridgeBrowserRequest(t, http.MethodPost, "http://"+oldAddress+"/v1/session", core.URL, login, http.StatusOK)
+	process, err := os.FindProcess(int(original["pid"].(float64)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer process.Release()
+	if err := process.Kill(); err != nil {
+		t.Fatal(err)
+	}
+
+	// The old port has a listener with legacy Local health, but its process
+	// identity does not match the environment's recorded instance.
+	deadline := time.Now().Add(10 * time.Second)
+	listener, err := net.Listen("tcp", oldAddress)
+	for err != nil && time.Now().Before(deadline) {
+		time.Sleep(25 * time.Millisecond)
+		listener, err = net.Listen("tcp", oldAddress)
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	var legacyMutations atomic.Int32
+	legacy := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet {
+			legacyMutations.Add(1)
+			http.NotFound(w, r)
+			return
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"service": "lazymind-assistant-bridge", "version": "v13", "scope": "local", "platform": runtime.GOOS,
+			"isolated": true, "home": home, "pid": os.Getpid(), "desktop_owned_home": false,
+		})
+	}))
+	_ = legacy.Listener.Close()
+	legacy.Listener = listener
+	legacy.Start()
+	t.Cleanup(legacy.Close)
+
+	newAddress := unusedBridgeTestAddress(t)
+	restarted := startTestBridge(t, newAddress, client)
+	assertDeveloperBridgeHealth(t, restarted, "http://"+newAddress, home, "local", core.URL)
+	if restarted["instance_id"] == original["instance_id"] || restarted["build_id"] != original["build_id"] {
+		t.Fatalf("expected a fresh instance of the same build: %+v", restarted)
+	}
+	dir, err := os.ReadFile(workingDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	actualDir, actualErr := os.Stat(string(dir))
+	expectedDir, expectedErr := os.Stat(home)
+	if actualErr != nil || expectedErr != nil || !os.SameFile(actualDir, expectedDir) {
+		t.Fatalf("Assistant Bridge started in %q, want %q: %v, %v", dir, home, actualErr, expectedErr)
+	}
+	assertBridgeLogin(t, home, login.AccessToken)
+	if _, err := assistantbridge.StartWithClient(t.Context(), oldAddress, client); err == nil {
+		t.Fatal("an occupied legacy port replaced the running Assistant Bridge")
+	}
+	current, err := assistantbridge.DeveloperHealthForClient(t.Context(), "", client)
+	if err != nil || current["instance_id"] != restarted["instance_id"] {
+		t.Fatalf("the legacy listener displaced the published Assistant Bridge: %+v, %v", current, err)
+	}
+
+	var output bytes.Buffer
+	if err := runAssistant(t.Context(), []string{"stop", "--client-id", client.ID, "--server-url", client.ServerURL}, &output, io.Discard); err != nil {
+		t.Fatal(err)
+	}
+	var stopped map[string]any
+	if err := json.Unmarshal(output.Bytes(), &stopped); err != nil || stopped["released"] != true ||
+		stopped["running"] != false || stopped["remaining_clients"] != float64(0) {
+		t.Fatalf("unexpected stop result: %s, %v", output.Bytes(), err)
+	}
+	if _, err := assistantbridge.Health(t.Context(), newAddress); err == nil {
+		t.Fatal("restarted Assistant Bridge survived final release")
+	}
+	if health, err := assistantbridge.Health(t.Context(), oldAddress); err != nil || health["version"] != "v13" || legacyMutations.Load() != 0 {
+		t.Fatalf("legacy listener was managed: %+v, %v, lifecycle requests %d", health, err, legacyMutations.Load())
+	}
+}
+
 func copyBridgeTestBinary(t *testing.T, name string) string {
 	t.Helper()
 	self, err := os.Executable()
@@ -346,8 +452,9 @@ func TestDeveloperBridgeReusesAndRestoresItsHome(t *testing.T) {
 	if err != nil || active["instance_id"] != original["instance_id"] {
 		t.Fatalf("a rejected upgrade changed the active Assistant Bridge: %+v, %v", active, err)
 	}
-	if err := assistantbridge.ReleaseClient(t.Context(), second); err != nil {
-		t.Fatal(err)
+	released, err := assistantbridge.ReleaseClientStatus(t.Context(), second)
+	if err != nil || !released.Released || !released.Running || released.RemainingClients == nil || *released.RemainingClients != 1 {
+		t.Fatalf("release should leave the other owner running: %+v, %v", released, err)
 	}
 	updated, diagnostic, err := runTestBridgeStart(t, updatedBinary, address, first)
 	if err != nil {

@@ -9,6 +9,7 @@ const glyphs = {
   boundary: "M8 4H5a1 1 0 0 0-1 1v14a1 1 0 0 0 1 1h3M16 4h3a1 1 0 0 1 1 1v14a1 1 0 0 1-1 1h-3M12 7v6M12 17h.01",
   glossary: "M12 5C9 3 5 3 3 4v15c3-1 6-1 9 1 3-2 6-2 9-1V4c-2-1-6-1-9 1Zm0 0v15M6 8h3M6 12h3M15 8h3M15 12h3",
   process: "M4 5h6v6H4ZM14 13h6v6h-6ZM10 8h5a2 2 0 0 1 2 2v3M14 10l3 3 3-3M7 15v4h4",
+  interaction: "m8 8 12 4.5-5.5 2-2 5.5L8 8ZM8 3v2M3 8h2M4 4l1.5 1.5M12 4l-1.5 1.5M4 12l1.5-1.5",
   parameters: "M5 3v6m0 4v8M12 3v12m0 4v2M19 3v3m0 4v11M3 9h4v4H3ZM10 15h4v4h-4ZM17 6h4v4h-4Z",
   geometry: "M4 19 9 5l11 5-5 9H4Zm0 0 9-7 7-2M13 12l2 7M9 5l4 7",
   attention: "M5 4a2 2 0 1 0 0 4 2 2 0 0 0 0-4ZM5 16a2 2 0 1 0 0 4 2 2 0 0 0 0-4ZM19 4a2 2 0 1 0 0 4 2 2 0 0 0 0-4ZM19 16a2 2 0 1 0 0 4 2 2 0 0 0 0-4ZM7 6h10M7 18h10M7 7l10 10M7 17 17 7",
@@ -26,7 +27,7 @@ const glyphs = {
 } as const;
 type IconKind = keyof typeof glyphs;
 export interface SectionIconContext { role: string; title?: string; description?: string; optional?: boolean }
-const fixed: Record<string, IconKind> = { overview: "summary", "why-it-matters": "bottleneck", "big-idea": "idea", results: "results", limitations: "boundary", glossary: "glossary" };
+const fixed: Record<string, IconKind> = { overview: "summary", "why-it-matters": "bottleneck", "big-idea": "idea", playground: "interaction", results: "results", limitations: "boundary", glossary: "glossary" };
 // Specific concepts first: "noise prediction loss" teaches optimization rather
 // than noise itself; "selective scan and GPU memory" teaches parallel scan.
 const topics: [IconKind, RegExp][] = [

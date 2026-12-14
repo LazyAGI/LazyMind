@@ -28,7 +28,7 @@ type environmentMarker struct {
 const (
 	LocalBridgeProfile   = "local-bridge"
 	ComposeBridgeProfile = "compose-bridge"
-	DeveloperProtocol    = "v13"
+	DeveloperProtocol    = "v14" // v13 identifies Local children managed by the old shared service.
 	DesktopProtocol      = "v12"
 	BridgeProduct        = "lazymind-assistant-bridge"
 )
@@ -42,7 +42,7 @@ type DesktopBridgeEndpoint struct {
 
 type BridgeEndpoint struct {
 	URL        string   `json:"url"`
-	Broker     string   `json:"broker,omitempty"` // Read only while retiring pre-v13 developer services.
+	Broker     string   `json:"broker,omitempty"` // Read only while retiring legacy developer services.
 	PID        int      `json:"pid,omitempty"`
 	Scope      string   `json:"scope,omitempty"`
 	Origin     string   `json:"origin,omitempty"`

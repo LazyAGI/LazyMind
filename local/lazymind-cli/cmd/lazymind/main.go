@@ -504,10 +504,11 @@ func runAssistant(ctx context.Context, args []string, stdout, stderr io.Writer) 
 		}
 		return printJSON(stdout, status)
 	case "stop":
-		if err := assistantbridge.ReleaseClient(ctx, client); err != nil {
+		status, err := assistantbridge.ReleaseClientStatus(ctx, client)
+		if err != nil {
 			return err
 		}
-		return printJSON(stdout, map[string]any{"ok": true, "released": true})
+		return printJSON(stdout, status)
 	default:
 		return fmt.Errorf("unsupported Assistant Bridge action %q", action)
 	}

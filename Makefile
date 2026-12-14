@@ -627,12 +627,20 @@ endif
 
 assistant-bridge-stop:
 ifeq ($(LAZYMIND_ASSISTANT_DEPLOYMENT),local)
-	@if [ -x "$(LOCAL_RUNTIME_MANAGER_BIN)" ]; then $(_LOCAL_ASSISTANT_COMMAND) stop; fi
+	@if [ -x "$(LOCAL_RUNTIME_MANAGER_BIN)" ]; then \
+		$(_LOCAL_ASSISTANT_COMMAND) stop; \
+	else \
+		echo "No Local Runtime manager found. Unable to verify Assistant Bridge shutdown." >&2; \
+		exit 1; \
+	fi
 else ifeq ($(HOST_IS_WSL),1)
 	@sh local/scripts/assistant-bridge-wsl.sh stop
 else
 	@if [ -x "$(LAZYMIND_CLI_BIN)" ]; then \
-		$(_COMPOSE_ASSISTANT_ENV) "$(LAZYMIND_CLI_BIN)" assistant stop $(_COMPOSE_ASSISTANT_CLIENT_ARGS) >/dev/null; \
+		$(_COMPOSE_ASSISTANT_ENV) "$(LAZYMIND_CLI_BIN)" assistant stop $(_COMPOSE_ASSISTANT_CLIENT_ARGS); \
+	else \
+		echo "No Assistant Bridge launcher found. Unable to verify shutdown." >&2; \
+		exit 1; \
 	fi
 endif
 
@@ -747,7 +755,8 @@ local-down:
 	@if [ -x "$(LOCAL_RUNTIME_MANAGER_BIN)" ]; then \
 		LAZYMIND_LOCAL_ASSISTANT_BRIDGE=stop LAZYMIND_ASSISTANT_WSL="$(HOST_IS_WSL)" "$(LOCAL_RUNTIME_MANAGER_BIN)" down; \
 	else \
-		echo "ℹ️  No Local Runtime manager found; skipping"; \
+		echo "No Local Runtime manager found. Unable to verify Local Runtime or Assistant Bridge shutdown." >&2; \
+		exit 1; \
 	fi
 
 local-clean:

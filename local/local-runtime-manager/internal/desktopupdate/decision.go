@@ -156,13 +156,7 @@ func decide(p Policy, c Config, state LocalState) Decision {
 			}
 			// Future hops are predictions, not installation authorizations. Their
 			// actual component/data state is measured again after the next restart.
-			if len(node.route) == 0 {
-				if p.SchemaVersion == 2 {
-					if reason := matchSourceComponents(e.ComponentTransitions, state, c); reason != "" {
-						componentBlocked = true
-						continue
-					}
-				}
+			if len(node.route) == 0 && p.SchemaVersion == 1 {
 				match := true
 				for name, identity := range e.RequiredComponents {
 					if state.Components[name] != identity {
@@ -194,9 +188,6 @@ func decide(p Policy, c Config, state LocalState) Decision {
 		}
 	}
 	if componentBlocked {
-		if p.SchemaVersion == 2 {
-			return result("blocked", "component_update_incompatible")
-		}
 		return result("blocked", "component_mismatch")
 	}
 	if unknownMigration {

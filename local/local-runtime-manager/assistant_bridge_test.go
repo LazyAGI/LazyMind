@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"errors"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -55,5 +56,63 @@ func TestExistingLocalRuntimeAssistantBridgeUsesPersistedOrigin(t *testing.T) {
 			!containsEnv(call.Env, "LAZYMIND_ASSISTANT_ORIGIN=http://localhost:28090") {
 			t.Fatalf("Assistant Bridge %v did not use the persisted environment: %v", call.Args, call.Env)
 		}
+	}
+}
+
+func TestLocalAssistantBridgeStopReturnsLauncherFeedback(t *testing.T) {
+	t.Setenv(assistantBridgeWSLEnv, "false")
+	cfg, paths, state := newRunningRuntimeFixture(t)
+	cfg.FrontendPort = 8090
+	state.Config.FrontendPort = 28090
+	if err := writeRuntimeState(paths.StateFile, state); err != nil {
+		t.Fatal(err)
+	}
+	const reply = `{"ok":true,"released":false,"running":true,"remaining_clients":1}` + "\n"
+	runner := &fakeRunner{
+		t: t,
+		handlers: []func(Command) (CommandResult, error){
+			func(Command) (CommandResult, error) { return CommandResult{Stdout: reply}, nil },
+		},
+	}
+	manager := NewRuntimeManager(runner, "local-runtime-manager")
+	var output strings.Builder
+	manager.SetOutput(&output, &output)
+
+	if err := manager.LocalAssistantBridge(t.Context(), "stop", cfg, paths); err == nil ||
+		!strings.Contains(err.Error(), "unable to verify Assistant Bridge shutdown") || len(runner.calls) != 0 {
+		t.Fatalf("missing launcher produced %v and %v", err, runner.calls)
+	}
+	binary := executablePath(paths.BinDir, "lazymind")
+	if err := os.WriteFile(binary, nil, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := manager.LocalAssistantBridge(t.Context(), "stop", cfg, paths); err != nil {
+		t.Fatal(err)
+	}
+	if len(runner.calls) != 1 {
+		t.Fatalf("Assistant Bridge commands = %v", runner.calls)
+	}
+	assertCommand(t, runner.calls[0], binary, "assistant", "stop", "--client-id",
+		"local:"+paths.RepoRoot+":28090", "--server-url", "http://localhost:28090")
+	if output.String() != reply {
+		t.Fatalf("Assistant Bridge output = %q, want %q", output.String(), reply)
+	}
+}
+
+func TestRuntimeManagerDownCompletesWhenAssistantBridgeStopCannotBeVerified(t *testing.T) {
+	t.Setenv(localAssistantBridgeEnv, "stop")
+	t.Setenv(assistantBridgeWSLEnv, "false")
+	cfg, paths, _ := newRunningRuntimeFixture(t)
+	manager := NewRuntimeManager(&fakeRunner{t: t}, "local-runtime-manager")
+	manager.probeAPI = func(int, time.Duration) bool { return false }
+	manager.processScanner = func(RuntimePaths) ([]LocalProcessRecord, error) { return nil, nil }
+
+	if err := manager.Down(t.Context(), cfg, paths); err == nil ||
+		!strings.Contains(err.Error(), "unable to verify Assistant Bridge shutdown") {
+		t.Fatalf("local-down did not report the missing Assistant Bridge launcher: %v", err)
+	}
+	state, err := readRuntimeState(paths.StateFile)
+	if err != nil || state.OverallStatus != "stopped" || state.Diagnostic != nil {
+		t.Fatalf("Local Runtime state = %+v, err = %v", state, err)
 	}
 }

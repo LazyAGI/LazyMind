@@ -24,7 +24,9 @@ export function useArtifactPreviewController(conversationId: string) {
       message.info(t('chat.preview.workflowUnavailable'));
       return;
     }
-    if (current.current?.target.key === next.key) {
+    const previous = current.current?.target;
+    // A regenerated answer can keep its history ID and replace its inline content.
+    if (previous?.key === next.key && previous.content === next.content) {
       // Reopening from the file list must still restore that list on close.
       if (actions) {
         restore.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;

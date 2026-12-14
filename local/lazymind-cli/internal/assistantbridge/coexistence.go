@@ -271,7 +271,7 @@ func StartWithClient(ctx context.Context, address string, options ClientOptions)
 		return nil, err
 	}
 	defer build.Close()
-	if _, err := migrateLegacy(ctx, client, false); err != nil {
+	if _, err := migrateLegacy(ctx, client, false, address); err != nil {
 		return nil, err
 	}
 	unlock, err := lockBridge(ctx, client.Home)
@@ -373,6 +373,7 @@ func launchBridge(ctx context.Context, client ClientOptions, executable string, 
 	}
 	defer file.Close()
 	command := exec.Command(executable, "assistant", "serve", "--listen", launch.Addresses[0])
+	command.Dir = client.Home
 	command.Env = append(bridgeEnvironment(client.Home, launch.Origin), bridgeLaunchEnv+"="+string(payload))
 	command.SysProcAttr = detachedProcessAttributes()
 	command.Stdout, command.Stderr = file, file
@@ -435,50 +436,81 @@ func cancelBridgeLaunch(done <-chan error, kill func(), reason error) error {
 	}
 }
 
+type ClientRelease struct {
+	OK               bool `json:"ok"`
+	Released         bool `json:"released"`
+	Running          bool `json:"running"`
+	RemainingClients *int `json:"remaining_clients,omitempty"`
+}
+
 func ReleaseClient(ctx context.Context, options ClientOptions) error {
+	_, err := ReleaseClientStatus(ctx, options)
+	return err
+}
+
+func ReleaseClientStatus(ctx context.Context, options ClientOptions) (ClientRelease, error) {
 	client, err := currentClient(options)
 	if err != nil {
-		return err
+		return ClientRelease{}, err
 	}
-	if handled, err := migrateLegacy(ctx, client, true); err != nil || handled {
-		return err
+	legacy, err := migrateLegacy(ctx, client, true)
+	if err != nil {
+		return ClientRelease{}, err
+	}
+	if legacy != nil {
+		return *legacy, nil
 	}
 	unlock, err := lockBridge(ctx, client.Home)
 	if err != nil {
-		return err
+		return ClientRelease{}, err
 	}
 	defer unlock()
 
+	inactive := ClientRelease{OK: true}
 	endpoint, err := connectorconfig.ReadBridgeEndpoint(client.Home)
 	if errors.Is(err, os.ErrNotExist) {
-		return nil
+		return inactive, nil
 	}
 	if err != nil {
-		return err
+		return ClientRelease{}, err
 	}
 	if endpoint.Broker != "" {
-		return errors.New("Assistant Bridge endpoint has not been migrated")
-	}
-	owner := slices.Index(endpoint.Owners, client.ID)
-	if owner < 0 {
-		return nil
+		return ClientRelease{}, errors.New("Assistant Bridge endpoint has not been migrated")
 	}
 	if endpoint.InstanceID == "" || endpoint.PID <= 0 || endpoint.Scope != developerScope() || endpoint.Origin != client.ServerURL {
-		return errors.New("Assistant Bridge registration belongs to a different deployment")
+		return ClientRelease{}, errors.New("Assistant Bridge registration belongs to a different deployment")
 	}
-	if !ownerExited(endpoint.PID) {
-		if _, err := verifiedBridge(ctx, client, endpoint); err != nil {
-			return fmt.Errorf("running Assistant Bridge was preserved: %w", err)
+	owner := slices.Index(endpoint.Owners, client.ID)
+	if ownerExited(endpoint.PID) {
+		if owner >= 0 {
+			if err := connectorconfig.RemoveBridgeEndpoint(client.Home); err != nil {
+				return ClientRelease{}, err
+			}
 		}
-		if len(endpoint.Owners) > 1 {
-			endpoint.Owners = slices.Delete(endpoint.Owners, owner, owner+1)
-			return connectorconfig.WriteBridgeEndpoint(client.Home, endpoint)
+		return inactive, nil
+	}
+	if _, err := verifiedBridge(ctx, client, endpoint); err != nil {
+		return ClientRelease{}, fmt.Errorf("running Assistant Bridge was preserved: %w", err)
+	}
+	if owner < 0 {
+		return ClientRelease{OK: true, Running: true}, nil
+	}
+
+	remaining := len(endpoint.Owners) - 1
+	if remaining > 0 {
+		endpoint.Owners = slices.Delete(endpoint.Owners, owner, owner+1)
+		if err := connectorconfig.WriteBridgeEndpoint(client.Home, endpoint); err != nil {
+			return ClientRelease{}, err
 		}
+	} else {
 		if err := stopBridge(ctx, endpointAddress(endpoint), client.Home, endpoint); err != nil {
-			return err
+			return ClientRelease{}, err
+		}
+		if err := connectorconfig.RemoveBridgeEndpoint(client.Home); err != nil {
+			return ClientRelease{}, err
 		}
 	}
-	return connectorconfig.RemoveBridgeEndpoint(client.Home)
+	return ClientRelease{OK: true, Released: true, Running: remaining > 0, RemainingClients: &remaining}, nil
 }
 
 func stopBridge(ctx context.Context, address, home string, endpoint connectorconfig.BridgeEndpoint) error {

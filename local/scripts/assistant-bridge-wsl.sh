@@ -55,8 +55,10 @@ receipt="LAZYMIND_ASSISTANT_BRIDGE_OK:$action"
 newline='
 '
 case "$action:$reply" in
-    "start:$receipt"|"stop:$receipt") ;;
-    status:*"$newline$receipt"|connect:*"$newline$receipt")
+    "start:$receipt")
+        rm -f "$repo_root/local/build/bin/lazymind"
+        ;;
+    stop:?*"$newline$receipt"|status:?*"$newline$receipt"|connect:?*"$newline$receipt")
         printf '%s\n' "${reply%"$newline$receipt"}"
         ;;
     *)
@@ -64,7 +66,3 @@ case "$action:$reply" in
         exit 1
         ;;
 esac
-
-if [ "$action" = start ]; then
-    rm -f "$repo_root/local/build/bin/lazymind"
-fi

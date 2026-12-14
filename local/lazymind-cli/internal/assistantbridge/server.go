@@ -271,11 +271,11 @@ func (s *Server) prepareDeveloperBridge(ctx context.Context, payload string) (br
 	if err := ensureDeveloperHome(home); err != nil {
 		return launch, nil, err
 	}
-	// The runtime lock prevents duplicate starts if the starting CLI exits
-	// before its detached service publishes an endpoint.
+	// The process lock prevents duplicate starts before endpoint publication,
+	// including when a previous Local Assistant Bridge is still starting.
 	lockCtx, cancel := context.WithTimeout(ctx, time.Second)
 	defer cancel()
-	unlock, err := localfile.LockContext(lockCtx, filepath.Join(home, "bridge-run.lock"))
+	unlock, err := localfile.LockContext(lockCtx, filepath.Join(home, "bridge-serve.lock"))
 	if err != nil {
 		return launch, nil, fmt.Errorf("cannot establish exclusive Assistant Bridge ownership: %w", err)
 	}

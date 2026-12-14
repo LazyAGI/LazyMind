@@ -1,6 +1,6 @@
 import { resolveRuntimeMode } from "./mode";
 
-const DEVELOPER_BRIDGE_PROTOCOL = "v13";
+const DEVELOPER_BRIDGE_PROTOCOL = "v14";
 const BRIDGE_BASES = Array.from({ length: 10 }, (_, index) => `http://127.0.0.1:${19091 + index}/v1`);
 const CLIENT_PLATFORM_HEADER = "X-LazyMind-Client-Platform";
 export const ASSISTANT_BRIDGE_PLATFORM_MISMATCH = "platform_mismatch";

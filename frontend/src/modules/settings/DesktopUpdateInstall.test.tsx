@@ -5,12 +5,12 @@ import type { DesktopUpdateState } from "@/runtime/desktopUpdates";
 vi.mock("react-i18next", () => ({ useTranslation: () => ({ t: (key: string, options?: {count?:number}) => options?.count === undefined ? key : `${key}:${options.count}` }) }));
 import DesktopUpdateSettings, { DesktopUpdateNotice } from "./DesktopUpdateSettings";
 let listener: (state: DesktopUpdateState) => void;
-const install=vi.fn(), later=vi.fn(), download=vi.fn(), reveal=vi.fn();
+const install=vi.fn(), later=vi.fn(), download=vi.fn(), reveal=vi.fn(), dismissNotice=vi.fn();
 const base: DesktopUpdateState={revision:1,phase:"available",currentVersion:"1.0.0",nextVersion:"1.1.0",releaseId:"fixture-r2",canInstall:true};
 let current: DesktopUpdateState;
 beforeEach(()=>{
   vi.clearAllMocks();current={...base};
-  Object.assign(window,{lazymindDesktop:{updateStatus:async()=>current,updateInstall:install,updateLater:later,updateDownload:download,updateReveal:reveal,onUpdateState:(fn:typeof listener)=>{listener=fn;return()=>{};}}});
+  Object.assign(window,{lazymindDesktop:{updateStatus:async()=>current,updateInstall:install,updateLater:later,updateDownload:download,updateReveal:reveal,updateDismissNotice:dismissNotice,onUpdateState:(fn:typeof listener)=>{listener=fn;return()=>{};}}});
   install.mockResolvedValue({...base,revision:2,phase:"downloading",updating:true});
   later.mockResolvedValue({...base,revision:9,phase:"downloaded",updating:false,packageAvailable:true});
 });
@@ -54,6 +54,21 @@ it("a confirmed new version is the only successful completion notice",async()=>{
   current={...base,phase:"installing",updating:true};render(<MemoryRouter><DesktopUpdateNotice/></MemoryRouter>);
   expect(await screen.findByText("desktopUpdates.installing")).toBeInTheDocument();expect(screen.queryByRole("button",{name:"desktopUpdates.later"})).not.toBeInTheDocument();
   act(()=>listener({...base,revision:4,phase:"installed",currentVersion:"1.1.0"}));expect(screen.getByText("desktopUpdates.installed")).toBeInTheDocument();
+});
+it.each(["available", "installed"] as const)("closes the %s banner and shows a new version when discovered", async phase => {
+  const notice = { id: `${phase}:1.1.0`, dismissed: false };
+  current = { ...base, phase, currentVersion: phase === "installed" ? "1.1.0" : base.currentVersion, notice };
+  dismissNotice.mockResolvedValue({ ...current, revision: 2, notice: { ...notice, dismissed: true } });
+  render(<MemoryRouter><DesktopUpdateNotice /></MemoryRouter>);
+
+  fireEvent.click(await screen.findByRole("button", { name: "common.close" }));
+  await waitFor(() => expect(screen.queryByRole("status")).not.toBeInTheDocument());
+  expect(dismissNotice).toHaveBeenCalledWith(notice.id);
+  expect(install).not.toHaveBeenCalled();
+  expect(later).not.toHaveBeenCalled();
+
+  act(() => listener({ ...current, revision: 3, phase: "available", nextVersion: "1.2.0", notice: { id: "available:1.2.0", dismissed: false } }));
+  expect(screen.getByRole("link", { name: "desktopUpdates.details" })).toBeInTheDocument();
 });
 it("component incompatibility explains the block and permits checking without offering installation",async()=>{
   current={revision:3,phase:"blocked",currentVersion:"1.0.0",canInstall:true,reason:"component_update_incompatible",pendingUpdate:false,pendingDownload:false};

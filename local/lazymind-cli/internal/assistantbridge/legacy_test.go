@@ -51,17 +51,50 @@ func TestLegacyReleaseOnlyTouchesItsOwnRegistration(t *testing.T) {
 					json.NewDecoder(r.Body).Decode(&released) != nil || released != client {
 					t.Error("unexpected legacy control request")
 				}
-				writeJSON(w, 200, map[string]bool{"running": true})
+				writeJSON(w, 200, map[string]any{"running": true, "remaining_clients": 1})
 			}))
 			defer server.Close()
 			if err := connectorconfig.WriteBridgeEndpoint(home, connectorconfig.BridgeEndpoint{URL: server.URL, Broker: server.URL}); err != nil {
 				t.Fatal(err)
 			}
+			if tc.stopping {
+				unknown := ClientOptions{ID: "unknown", Home: home}
+				status, err := migrateLegacy(t.Context(), unknown, true)
+				if tc.scope == "local" && (err != nil || status == nil || !status.Running || status.Released) || tc.scope != "local" && err == nil {
+					t.Fatalf("unexpected unknown-owner result %v, %v", status, err)
+				}
+			}
 			handled, err := migrateLegacy(t.Context(), client, tc.stopping)
-			if calls.Load() != tc.wantCalls || (err == nil && handled) != (tc.wantCalls == 1) || tc.wantCalls == 0 && err == nil {
-				t.Fatalf("calls %d, handled %t, err %v", calls.Load(), handled, err)
+			if calls.Load() != tc.wantCalls || (err == nil) != (tc.wantCalls == 1) {
+				t.Fatalf("calls %d, handled %v, err %v", calls.Load(), handled, err)
+			}
+			if err == nil && (handled == nil || !handled.Released || !handled.Running || handled.RemainingClients == nil || *handled.RemainingClients != 1) {
+				t.Fatalf("lost the previous service's release result: %+v", handled)
 			}
 		})
+	}
+}
+
+func TestUnpublishedLegacyListenerIsPreserved(t *testing.T) {
+	root := t.TempDir()
+	t.Setenv("LAZYMIND_RUNTIME_PROFILE", "local-bridge")
+	if err := os.MkdirAll(filepath.Join(root, "bridge", "bin"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	var writes atomic.Int32
+	old := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet || r.Header.Get(managementHeader) != "" {
+			writes.Add(1)
+		}
+		writeJSON(w, 200, map[string]any{"service": bridgeProduct, "scope": "local", "isolated": false,
+			"platform": runtime.GOOS, "version": "v12", "home": root})
+	}))
+	defer old.Close()
+	for _, stop := range []bool{false, true} {
+		result, err := migrateLegacy(t.Context(), ClientOptions{ID: "fixture", Home: root}, stop, old.Listener.Addr().String())
+		if err == nil || result != nil || writes.Load() != 0 {
+			t.Fatalf("stop=%t, result=%v, err=%v, control requests=%d", stop, result, err, writes.Load())
+		}
 	}
 }
 

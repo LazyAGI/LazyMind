@@ -1,13 +1,18 @@
 package systemdeps
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
+	"strings"
+	"unicode/utf16"
 )
 
 const selectedComponentContentMarker = ".selected-content-sha256"
@@ -29,7 +34,7 @@ func selectedComponentContentMatches(dir string, entry PythonComponent) bool {
 	return err == nil && string(raw[65:]) == digest+"\n"
 }
 
-func selectedComponentContentMissing(root string, entry PythonComponent) bool {
+func realSelectedComponentDir(root string, entry PythonComponent) bool {
 	dir := root
 	for _, part := range []string{"deps", "python-components", entry.ID, entry.Revision, "site-packages"} {
 		dir = filepath.Join(dir, part)
@@ -38,34 +43,86 @@ func selectedComponentContentMissing(root string, entry PythonComponent) bool {
 			return false
 		}
 	}
-	_, err := os.Lstat(filepath.Join(filepath.Dir(dir), selectedComponentContentMarker))
-	return os.IsNotExist(err)
+	return true
 }
 
-// Only payload files participate. Python can create bytecode caches after the
-// verified ZIP is extracted. Reading a damaged overlay must never import it.
-func selectedComponentContentDigest(dir string, budget int64) (string, error) {
-	invalid := errors.New("component_file_invalid")
-	info, err := os.Lstat(dir)
-	if err != nil || info.Mode().Type() != os.ModeDir {
-		return "", invalid
+// A legacy overlay can prove the revision in the signed target catalog using
+// the same manifest and file hashes as the packager.
+func selectedComponentRevisionMatches(dir string, entry PythonComponent) bool {
+	raw, err := componentFileBytes(filepath.Join(dir, "bundle-manifest.json"), 1024*1024)
+	var manifest struct {
+		SchemaVersion int
+		SigningMode   string
 	}
-	root, err := os.OpenRoot(dir)
+	if err != nil || json.Unmarshal(raw, &manifest) != nil || manifest.SchemaVersion != 1 {
+		return false
+	}
+	files := map[string]string{}
+	err = walkSelectedComponentFiles(dir, entry.UnpackedBytes, func(name string, hash []byte) {
+		files[strings.TrimPrefix(name, "site-packages/")] = hex.EncodeToString(hash)
+	})
+	if err != nil {
+		return false
+	}
+	identity := map[string]any{"schemaVersion": 1, "id": entry.ID, "platform": entry.Platform, "arch": entry.Arch,
+		"pythonAbi": entry.PythonABI, "baseFingerprint": entry.BaseFingerprint, "packages": entry.Packages}
+	if manifest.SigningMode != "" {
+		identity["signingMode"] = manifest.SigningMode
+	}
+	var encoded bytes.Buffer
+	encoder := json.NewEncoder(&encoded)
+	encoder.SetEscapeHTML(false)
+	if err := encoder.Encode(map[string]any{"manifest": identity, "files": files}); err != nil {
+		return false
+	}
+	// Match the JSON encoder's ASCII escapes in build-python-components.py.
+	var canonical strings.Builder
+	for _, r := range encoded.String() {
+		switch {
+		case r < 0x7f:
+			canonical.WriteRune(r)
+		case r <= 0xffff:
+			fmt.Fprintf(&canonical, "\\u%04x", r)
+		default:
+			hi, lo := utf16.EncodeRune(r)
+			fmt.Fprintf(&canonical, "\\u%04x\\u%04x", hi, lo)
+		}
+	}
+	digest := sha256.Sum256([]byte(canonical.String()))
+	return hex.EncodeToString(digest[:]) == entry.Revision
+}
+
+// Hash the complete payload. Python can read cached bytecode even with -B.
+func selectedComponentContentDigest(dir string, budget int64) (string, error) {
+	digest := sha256.New()
+	err := walkSelectedComponentFiles(dir, budget, func(name string, hash []byte) {
+		_, _ = io.WriteString(digest, name+"\x00")
+		_, _ = digest.Write(hash)
+	})
 	if err != nil {
 		return "", err
 	}
+	return hex.EncodeToString(digest.Sum(nil)), nil
+}
+
+func walkSelectedComponentFiles(dir string, budget int64, visit func(string, []byte)) error {
+	invalid := errors.New("component_file_invalid")
+	info, err := os.Lstat(dir)
+	if err != nil || info.Mode().Type() != os.ModeDir {
+		return invalid
+	}
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		return err
+	}
 	defer root.Close()
-	digest := sha256.New()
-	err = fs.WalkDir(root.FS(), "site-packages", func(name string, entry fs.DirEntry, err error) error {
+	return fs.WalkDir(root.FS(), "site-packages", func(name string, entry fs.DirEntry, err error) error {
 		if err != nil {
 			return err
 		}
 		if entry.IsDir() {
 			if entry.Type() != os.ModeDir {
 				return invalid
-			}
-			if entry.Name() == "__pycache__" {
-				return fs.SkipDir
 			}
 			return nil
 		}
@@ -88,12 +145,7 @@ func selectedComponentContentDigest(dir string, budget int64) (string, error) {
 			return invalid
 		}
 		budget -= size
-		_, _ = io.WriteString(digest, name+"\x00")
-		_, _ = digest.Write(fileHash.Sum(nil))
+		visit(name, fileHash.Sum(nil))
 		return nil
 	})
-	if err != nil {
-		return "", err
-	}
-	return hex.EncodeToString(digest.Sum(nil)), nil
 }

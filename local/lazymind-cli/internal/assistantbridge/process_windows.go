@@ -85,6 +85,10 @@ func startBridgeOutsideJob(command *exec.Cmd) (<-chan error, func(), error) {
 	if !ok {
 		return nil, nil, errors.New("Assistant Bridge requires a log file")
 	}
+	directory, err := filepath.Abs(command.Dir)
+	if err != nil {
+		return nil, nil, fmt.Errorf("resolve Assistant Bridge working directory: %w", err)
+	}
 	logPath := log.Name()
 	// The failed Go launch left an open writer. Release it before PowerShell
 	// opens the same path using a sharing mode that disallows other writers.
@@ -99,7 +103,7 @@ func startBridgeOutsideJob(command *exec.Cmd) (<-chan error, func(), error) {
 	defer os.Remove(config.Name())
 	err = json.NewEncoder(config).Encode(map[string]any{
 		"executable": command.Path, "arguments": command.Args[1:],
-		"environment": command.Env,
+		"environment": command.Env, "directory": directory,
 	})
 	closeErr := config.Close()
 	if err != nil {
@@ -183,6 +187,9 @@ try {
         throw [IO.FileNotFoundException]::new('Assistant Bridge executable unavailable')
     }
     $arguments = @($config.arguments)
+    $stage = 'set working directory'
+    Set-Location -LiteralPath $config.directory
+    [Environment]::CurrentDirectory = (Get-Location).ProviderPath
     Remove-Item -LiteralPath $configPath
     $stage = 'run executable'
     $ErrorActionPreference = 'Continue'

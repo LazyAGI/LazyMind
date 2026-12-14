@@ -49,7 +49,7 @@ import {
 } from "@/modules/chat/utils/message";
 import { mergeChatStreamDelta } from "@/modules/chat/utils/streamDelta";
 import { appendAcceptedSteering, applySteeringTimeline, assignKnowledgeConfirmations, assignSteeringIntent } from "@/modules/chat/utils/steeringTimeline";
-import { splitModelOutputContent, splitThinkingContent } from "@/modules/chat/utils/thinking";
+import { splitModelOutputContent, splitThinkingContent, thinkingActivityDelta } from "@/modules/chat/utils/thinking";
 import {
   buildCitedMessageText,
   MAX_CITE_MESSAGE_COUNT,
@@ -91,6 +91,11 @@ import {
 
 type UserEditApi = ReturnType<typeof useUserMessageEdit>;
 type RuntimeWaitingOperation = "chat" | "workflow";
+type WorkflowAskReceipt = {
+  historyId: string;
+  check: (retry?: boolean) => Promise<boolean | undefined>;
+  restoreUnanswered: () => void;
+};
 
 const MEDIA_CAPABILITY_PENDING_STORAGE_PREFIX = "chat-capability-pending:";
 
@@ -159,6 +164,7 @@ export function useChatConversation({
   const messageListRef = useRef<any[]>([]);
   const pendingStops = useRef(new Set<string>());
   const mailConfirmationReplays = useRef(new MailConfirmationReplayStore());
+  const workflowAskReceipts = useRef(new Map<string, WorkflowAskReceipt>());
   const saveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const conversationMessagesCache = useRef<Map<string, any[]>>(new Map());
   const ffmpegErrorBufferRef = useRef("");
@@ -618,6 +624,7 @@ export function useChatConversation({
 
   async function reconcileStreamRecovery(
     conversationId: string,
+    latestTurn = false,
   ): Promise<"terminal" | "generating" | "stopped" | "unavailable"> {
     const [statusResult, historyResult] = await Promise.allSettled([
       ChatServiceApi().conversationServiceGetChatStatus({ conversationId }),
@@ -640,7 +647,7 @@ export function useChatConversation({
         (item) => item?.role === RoleTypes.ASSISTANT,
       )?.history_id;
       const latestHistory =
-        history.find((record) => record.id === activeHistoryId) ??
+        (latestTurn ? undefined : history.find((record) => record.id === activeHistoryId)) ??
         history.reduce<(typeof history)[number] | undefined>(
           (latest, record) =>
             !latest || Number(record.seq || 0) > Number(latest.seq || 0)
@@ -648,11 +655,13 @@ export function useChatConversation({
               : latest,
           undefined,
         );
-      const historyHasTerminal = hasTerminalChatRun(latestHistory);
+      // History may still end with the previous reply while the new turn starts.
+      const previousTurnOnly = latestTurn && isGenerating !== false && latestHistory?.id === activeHistoryId;
+      const historyHasTerminal = !previousTurnOnly && hasTerminalChatRun(latestHistory);
       const apiList = buildChatMessageListFromHistory(
         history as Parameters<typeof buildChatMessageListFromHistory>[0],
         {
-          isGenerating: isGenerating === true && !historyHasTerminal,
+          isGenerating: isGenerating === true && !historyHasTerminal && !previousTurnOnly,
         },
       );
       applyReconciledHistory(conversationId, apiList);
@@ -764,7 +773,7 @@ export function useChatConversation({
     }
     const nextAttempt = entry.attempt + 1;
     if (nextAttempt > STREAM_RECOVERY_MAX_ATTEMPTS) {
-      void handleStreamRecoveryFailure(conversationId, 0);
+      void handleStreamRecoveryFailure(conversationId, 0, entry.latestTurn);
       return;
     }
     entry.status = "resuming";
@@ -776,9 +785,9 @@ export function useChatConversation({
       }
       currentEntry.timer = null;
       currentEntry.attempt = nextAttempt;
-      void openResumeSSE(conversationId, true).then((opened) => {
+      void openResumeSSE(conversationId, { recovery: true, latestTurn: currentEntry.latestTurn }).then((opened) => {
         if (!opened && streamRecoveryRegistryRef.current.get(conversationId) === currentEntry) {
-          void handleStreamRecoveryFailure(conversationId, 0);
+          void handleStreamRecoveryFailure(conversationId, 0, currentEntry.latestTurn);
         }
       });
     }, recoveryDelayForAttempt(nextAttempt));
@@ -787,16 +796,18 @@ export function useChatConversation({
   async function handleStreamRecoveryFailure(
     conversationId: string,
     status: number,
+    latestTurn = false,
   ) {
-    if (conversationHasAuthoritativeTerminal(conversationId)) {
+    if (!latestTurn && conversationHasAuthoritativeTerminal(conversationId)) {
       clearStreamRecovery(conversationId);
       stopStreamAfterReconciliation(conversationId);
       return;
     }
 
     const entry = streamRecoveryRegistryRef.current.ensure(conversationId);
+    entry.latestTurn = latestTurn;
     if (!isTemporaryStreamFailure(status)) {
-      const result = await reconcileStreamRecovery(conversationId);
+      const result = await reconcileStreamRecovery(conversationId, latestTurn);
       if (result !== "terminal") {
         markStreamRecoveryFailed(conversationId);
       }
@@ -809,7 +820,7 @@ export function useChatConversation({
       return;
     }
 
-    const result = await reconcileStreamRecovery(conversationId);
+    const result = await reconcileStreamRecovery(conversationId, latestTurn);
     if (result === "terminal") {
       return;
     }
@@ -820,7 +831,7 @@ export function useChatConversation({
     markStreamRecoveryFailed(conversationId);
   }
 
-  function onError(e: any, isResume = false) {
+  function onError(e: any, isResume = false, latestTurn = false) {
     if (e.type !== "error") {
       return;
     }
@@ -858,7 +869,7 @@ export function useChatConversation({
         (e as any).data,
         (e as any).status,
       );
-      if (mappedError && !(isResume && mappedError.terminal.reason === "runtime_failure")) {
+      if (mappedError && !latestTurn && !(isResume && mappedError.terminal.reason === "runtime_failure")) {
         // A pre-creation rejection can include an error code but has no saved turn.
         if (mappedError.historyId) confirmPendingClientConversation(errorConversationId);
         if (!conversationHasAuthoritativeTerminal(errorConversationId)) {
@@ -875,6 +886,7 @@ export function useChatConversation({
       void handleStreamRecoveryFailure(
         errorConversationId,
         Number((e as any).status || 0),
+        latestTurn,
       );
     }
   }
@@ -938,7 +950,7 @@ export function useChatConversation({
     }, 5000));
   }
 
-  function onMessage(e: any) {
+  function onMessage(e: any, latestTurn = false) {
     const result = UIUtils.jsonParser(e.data)?.result;
     if (!result) {
       return;
@@ -1159,7 +1171,7 @@ export function useChatConversation({
       const clearsRetry =
         runtimeEventType === "model_call_finished" ||
         runtimeEventType === "run_finished";
-      if (result.history_id) {
+      if (result.history_id && !latestTurn) {
         const lastUserIndex = newList.findLastIndex(
           (item) => item?.role === RoleTypes.USER,
         );
@@ -1214,9 +1226,11 @@ export function useChatConversation({
         assistantMessage?.finish_reason ===
           ChatConversationsResponseFinishReasonEnum.FinishReasonStop;
 
+      const hasDifferentHistory = latestTurn && result.history_id && assistantMessage?.history_id && !matchesHistory;
       if (
         !assistantMessage ||
         assistantMessage.role !== RoleTypes.ASSISTANT ||
+        hasDifferentHistory ||
         (isLastAssistantCompleted && !matchesHistory)
       ) {
         assistantMessage = {
@@ -1247,6 +1261,11 @@ export function useChatConversation({
         ? splitModelOutputContent(mergedRawDelta, rawReasoningContent)
         : splitThinkingContent(mergedRawDelta, assistantMessage.reasoning_content || "");
 
+      const thinkingActivity = fencedReplacement
+        ? result.thinking_activity
+        : (assistantMessage.thinking_activity || "") +
+          (result.delta_mode === "replace" ? "" : thinkingActivityDelta(result.reasoning_content, result.delta));
+
       const questionChanged = result.ask_pending?.ask_id &&
         result.ask_pending.ask_id !== assistantMessage.ask_pending?.ask_id;
       assistantMessage = {
@@ -1276,6 +1295,7 @@ export function useChatConversation({
         run_status: finalRunTerminal?.status || assistantMessage.run_status,
         id: result.messageId,
         raw_delta: mergedRawDelta,
+        thinking_activity: thinkingActivity || undefined,
         ...(modelOutput ? { raw_reasoning_content: rawReasoningContent } : {}),
         delta: stripAskUserReceipt(
           splitResult.content,
@@ -1334,6 +1354,7 @@ export function useChatConversation({
     action: ChatConversationsRequestActionEnum,
     extras?: Record<string, unknown>,
     onSubmissionError?: (event?: CustomEvent) => Promise<void>,
+    onSubmissionResponse?: (finished: boolean) => void,
   ) => {
     if (isModelSelectionSaving?.() || isWorkspacePermissionSaving?.()) {
       return false;
@@ -1371,6 +1392,8 @@ export function useChatConversation({
     let receivedMessage = false;
     const callbacks: Record<string, (e: CustomEvent) => void> = {
       message: (e) => {
+        const finished = streamManager.isStreamFinished(conversationId);
+        if (!receivedMessage || finished) onSubmissionResponse?.(finished);
         receivedMessage = true;
         onMessage(e);
       },
@@ -1430,43 +1453,20 @@ export function useChatConversation({
     return true;
   };
 
-  async function syncGeneratingHistory(conversationId: string) {
+  async function syncResumedHistory(conversationId: string, automaticTurn = false) {
     try {
-      const statusRes = await ChatServiceApi().conversationServiceGetChatStatus(
-        {
-          conversationId,
-        },
-      );
-      if (!statusRes.data?.is_generating) {
-        return;
+      const api = ChatServiceApi();
+      if (!automaticTurn) {
+        const { data } = await api.conversationServiceGetChatStatus({ conversationId });
+        if (!data?.is_generating) return;
       }
-      const historyRes =
-        await ChatServiceApi().conversationServiceGetConversationHistory({
-          name: conversationId,
-        });
-      const apiList = buildChatMessageListFromHistory(historyRes.data.history, {
-        isGenerating: true,
-      });
-      if (apiList.length === 0) {
-        return;
-      }
-      const cached =
-        conversationMessagesCache.current.get(conversationId) ?? [];
-      const baseList =
-        currentConversationIdRef.current === conversationId
-          ? messageListRef.current
-          : cached;
-      const merged = mergeChatMessageLists(apiList, baseList);
-      conversationMessagesCache.current.set(conversationId, merged);
-      streamManager.saveMessageList(conversationId, merged);
-      if (currentConversationIdRef.current === conversationId) {
-        scroll.trackNewContent(messageListRef.current, merged);
-        messageListRef.current = merged;
-        setMessageList(merged);
-        scroll.scrollToEnd();
-      }
+      const { data } = await api.conversationServiceGetConversationHistory({ name: conversationId });
+      applyReconciledHistory(conversationId, buildChatMessageListFromHistory(data.history, {
+        // A conversation can be generating before the automatic turn is in history.
+        isGenerating: !automaticTurn || data.history?.[0]?.run_status === "generating",
+      }));
     } catch {
-      // ignore sync failures; resume SSE still proceeds
+      // History is best-effort when reconnecting to the stream.
     }
   }
 
@@ -1484,7 +1484,7 @@ export function useChatConversation({
 
   async function openResumeSSE(
     conversationId: string,
-    isRecoveryCycle = false,
+    { recovery = false, latestTurn = false } = {},
   ): Promise<boolean> {
     if (
       !onOpenResumeSSE ||
@@ -1502,8 +1502,8 @@ export function useChatConversation({
     if (pendingResumeRef.current !== controller) return false;
     if (!ready) {
       pendingResumeRef.current = null;
-      if (!isRecoveryCycle) {
-        void handleStreamRecoveryFailure(conversationId, 0);
+      if (!recovery) {
+        void handleStreamRecoveryFailure(conversationId, 0, latestTurn);
       }
       onRequestPendingChange?.(false);
       return false;
@@ -1520,10 +1520,37 @@ export function useChatConversation({
     setLoading(true);
     setIsStreaming(true);
 
+    let awaitingHistoryId = latestTurn;
+    let receivedMessage = false;
+    let resumedStream: typeof sseRef.current;
+    const workflowAskReceipt = workflowAskReceipts.current.get(conversationId);
     const callbacks: Record<string, (e: CustomEvent) => void> = {
-      message: (e) => onMessage(e),
-      error: (e) => onError(e, true),
-      timeout: (e) => onTimeout(e),
+      message: (e) => {
+        const finished = streamManager.isStreamFinished(conversationId);
+        const shouldCheckReceipt = !receivedMessage || finished;
+        receivedMessage = true;
+        const replayHistoryId = (workflowAskReceipt || awaitingHistoryId)
+          ? UIUtils.jsonParser((e as CustomEvent & { data: string }).data)?.result?.history_id : undefined;
+        if (workflowAskReceipt && replayHistoryId === workflowAskReceipt.historyId) {
+          // Core can replay the old question when it never received the new answer.
+          // Keep that history ID away from the optimistic submission.
+          if (shouldCheckReceipt) void workflowAskReceipt.check(true).then(confirmed => {
+            if (confirmed === false) workflowAskReceipt.restoreUnanswered();
+            else if (finished && streamManager.getStream(conversationId) === resumedStream) {
+              streamManager.removeStreamEntry(conversationId);
+              void handleStreamRecoveryFailure(conversationId, 0, latestTurn);
+            }
+          });
+          return;
+        }
+        if (shouldCheckReceipt) void workflowAskReceipt?.check(true);
+        onMessage(e, latestTurn);
+        if (awaitingHistoryId && replayHistoryId) {
+          awaitingHistoryId = false;
+        }
+      },
+      error: (e) => onError(e, true, awaitingHistoryId),
+      timeout: (e) => onError({ type: "error", data: (e as CustomEvent & { data: string }).data, status: 0 }, true, awaitingHistoryId),
     };
     const latestAssistant = messageListRef.current.findLast(
       (item) => item?.role === RoleTypes.ASSISTANT,
@@ -1533,8 +1560,8 @@ export function useChatConversation({
         conversationId,
         {},
         {
-          historyId: latestAssistant?.history_id,
-          afterSequence: Number(latestAssistant?.external_event_sequence || 0),
+          historyId: latestTurn ? undefined : latestAssistant?.history_id,
+          afterSequence: latestTurn ? 0 : Number(latestAssistant?.external_event_sequence || 0),
         },
       );
       const sse =
@@ -1543,6 +1570,7 @@ export function useChatConversation({
         sse?.close?.();
         return false;
       }
+      resumedStream = sse;
       sseRef.current = sse;
 
       streamManager.registerStream(conversationId, sse, callbacks, undefined, {
@@ -1559,77 +1587,14 @@ export function useChatConversation({
       if (pendingResumeRef.current !== controller) return false;
       console.error("Failed to open resume SSE:", error);
       rollbackFailedStreamOpen(conversationId, sseRef.current);
-      if (!isRecoveryCycle) {
-        void handleStreamRecoveryFailure(conversationId, 0);
+      if (!recovery) {
+        void handleStreamRecoveryFailure(conversationId, 0, latestTurn);
       }
       onRequestPendingChange?.(false);
       return false;
     } finally {
       if (pendingResumeRef.current === controller) pendingResumeRef.current = null;
     }
-  }
-
-  function ensureAutoAdvanceUserTurn(
-    conversationId: string,
-    driverMessage: string,
-  ) {
-    const text = (driverMessage || "").trim();
-    if (!text) return;
-
-    const cached = conversationMessagesCache.current.get(conversationId) ?? [];
-    const sourceList =
-      currentConversationIdRef.current === conversationId
-        ? messageListRef.current
-        : cached;
-    const lastUser = sourceList.findLast((msg) => msg?.role === RoleTypes.USER);
-    const alreadyHasUserTurn =
-      lastUser?.delta === text || lastUser?.display_delta === text;
-
-    if (alreadyHasUserTurn) {
-      conversationMessagesCache.current.set(conversationId, sourceList);
-      streamManager.saveMessageList(conversationId, sourceList);
-      return;
-    }
-
-    const create_time = new Date().toISOString();
-    const userMessage = {
-      delta: text,
-      display_delta: text,
-      role: RoleTypes.USER,
-      inputs: [{ input_type: "text", text }],
-      finish_reason: ChatConversationsResponseFinishReasonEnum.FinishReasonStop,
-      create_time,
-      model_mode: "value_engineering",
-      auto_advance: true,
-    };
-    const assistantMessage = {
-      role: RoleTypes.ASSISTANT,
-      delta: "",
-      reasoning_content: "",
-      finish_reason:
-        ChatConversationsResponseFinishReasonEnum.FinishReasonUnspecified,
-      answers: [],
-      sources: [],
-      model_mode: "value_engineering",
-    };
-    const nextList = [...sourceList, userMessage, assistantMessage];
-    conversationMessagesCache.current.set(conversationId, nextList);
-    streamManager.saveMessageList(conversationId, nextList);
-
-    if (currentConversationIdRef.current === conversationId) {
-      scroll.trackNewContent(messageListRef.current, nextList);
-      messageListRef.current = nextList;
-      setMessageList(nextList);
-      scroll.scrollToEnd();
-    }
-  }
-
-  function appendAutoAdvanceTurn(
-    conversationId: string,
-    driverMessage: string,
-  ) {
-    ensureAutoAdvanceUserTurn(conversationId, driverMessage);
-    void openResumeSSE(conversationId);
   }
 
   function appendWorkflowStepFeedback(
@@ -1705,30 +1670,17 @@ export function useChatConversation({
     let disposed = false;
     const handleAutoAdvance = (event: Event) => {
       const detail = (event as CustomEvent<ChatAutoAdvanceDetail>).detail;
-      if (!detail?.conversationId) return;
-      if (detail.phase === "append") {
-        ensureAutoAdvanceUserTurn(
-          detail.conversationId,
-          detail.driverMessage || "",
-        );
-        return;
-      }
-      if (detail.phase === "resume") {
-        if (detail.conversationId !== currentConversationIdRef.current) {
-          return;
-        }
-        // Conversation-level events (notably ask_pending) are emitted alongside
-        // the active chat stream. Reopening that same stream here disconnects it
-        // and replays the in-flight assistant turn, which renders the response
-        // twice. A resume is only needed when no chat stream is currently open
-        // (for example, a background auto-chat reaching a user boundary).
-        if (streamManager.hasActiveStream(detail.conversationId)) {
-          return;
-        }
-        void syncGeneratingHistory(detail.conversationId).finally(() => {
-          void openResumeSSE(detail.conversationId);
-        });
-      }
+      if (!detail?.conversationId || detail.conversationId !== currentConversationIdRef.current) return;
+      const { conversationId, automaticTurn } = detail;
+      // An ask_pending event can also arrive on the active chat stream.
+      if (!automaticTurn && streamManager.hasActiveStream(conversationId)) return;
+      const stream = streamManager.getStream(conversationId);
+      void syncResumedHistory(conversationId, automaticTurn).then(() => {
+        if (disposed) return;
+        if (streamManager.hasActiveStream(conversationId) &&
+            (!automaticTurn || streamManager.getStream(conversationId) !== stream)) return;
+        void openResumeSSE(conversationId, { latestTurn: automaticTurn });
+      });
     };
     window.addEventListener(CHAT_AUTO_ADVANCE_EVENT, handleAutoAdvance);
     const confirmationsLoading = new Map<string, Promise<void>>();
@@ -1965,6 +1917,98 @@ export function useChatConversation({
     }
     const previousMessages = messageListRef.current;
     const confirmationConversationId = currentConversationIdRef.current;
+    const { workflowAskHistoryId } = params;
+    const workflowAskId = workflowAskHistoryId && params.ask_answers_structured?.ask_id;
+    const updateWorkflowAskMessages = (update: (list: any[]) => any[]) => {
+      const visible = currentConversationIdRef.current === confirmationConversationId;
+      const list = visible ? messageListRef.current : conversationMessagesCache.current.get(confirmationConversationId);
+      if (!list) return false;
+      const next = update(list);
+      if (next === list) return false;
+      conversationMessagesCache.current.set(confirmationConversationId, next);
+      streamManager.saveMessageList(confirmationConversationId, next);
+      if (visible) {
+        messageListRef.current = next;
+        setMessageList(next);
+      }
+      return true;
+    };
+    const removeRejectedWorkflowAnswer = () => {
+      clearWorkflowAskReceipt();
+      const removed = updateWorkflowAskMessages(list => {
+        const reply = list[list.length - 1];
+        if (reply === userMessage) return list.slice(0, -1);
+        return list[list.length - 2] === userMessage && reply?.role === RoleTypes.ASSISTANT && !reply.history_id
+          ? list.slice(0, -2) : list;
+      });
+      if (removed) {
+        clearStreamRecovery(confirmationConversationId);
+        stopStreamAfterReconciliation(confirmationConversationId);
+        if (currentConversationIdRef.current === confirmationConversationId) onRequestPendingChange?.(false);
+      }
+      return removed;
+    };
+    const readWorkflowAskReceipt = async () => {
+      try {
+        const response = await ChatServiceApi().conversationServiceGetConversationHistory({
+          name: confirmationConversationId, anchorHistoryId: workflowAskHistoryId,
+        });
+        const card = buildChatMessageListFromHistory(response.data.history ?? []).find(item =>
+          item.role === RoleTypes.ASSISTANT && item.history_id === workflowAskHistoryId
+          && item.ask_pending?.ask_id === workflowAskId);
+        if (!card || !isCurrentWorkflowAskReceipt()) return undefined;
+        if (!card.ask_answered) return false;
+        updateWorkflowAskMessages(list => list.map(item =>
+          item.role === RoleTypes.ASSISTANT && item.history_id === workflowAskHistoryId
+          && item.ask_pending?.ask_id === workflowAskId
+            ? { ...item, ask_answered: true, ask_saved_answers: card.ask_saved_answers } : item));
+        clearWorkflowAskReceipt();
+        return true;
+      } catch {
+        return undefined;
+      }
+    };
+    let workflowReceipt: Promise<boolean | undefined> | undefined;
+    const isCurrentWorkflowAskReceipt = () =>
+      workflowAskReceipts.current.get(confirmationConversationId)?.check === checkWorkflowAskResponse;
+    const clearWorkflowAskReceipt = () => {
+      if (isCurrentWorkflowAskReceipt()) {
+        workflowAskReceipts.current.delete(confirmationConversationId);
+      }
+    };
+    const checkWorkflowAskResponse = (retry = false): Promise<boolean | undefined> => {
+      if (!isCurrentWorkflowAskReceipt()) return Promise.resolve(undefined);
+      if (workflowReceipt && retry) {
+        return workflowReceipt.then(confirmed => confirmed === true ? true : checkWorkflowAskResponse());
+      }
+      workflowReceipt ??= readWorkflowAskReceipt().finally(() => { workflowReceipt = undefined; });
+      return workflowReceipt;
+    };
+    const handleWorkflowAskError = async (event?: CustomEvent) => {
+      const { data, status, reason } = (event ?? {}) as { data?: string; status?: number; reason?: RealtimeRefusal };
+      const refusal = parseCoreChatStreamError(data, status);
+      if (refusal?.httpStatus === 503 && String(refusal.appCode) === "2004817") {
+        removeRejectedWorkflowAnswer();
+        message.warning(t("chat.askCardUpdatePaused"));
+        return;
+      }
+      if (reason) {
+        removeRejectedWorkflowAnswer();
+        message.error(reason === "offline" ? t("chat.askCardOffline") : t("chat.askCardSubmitRetry"));
+        return;
+      }
+      if (refusal && !refusal.historyId) {
+        const confirmed = await checkWorkflowAskResponse();
+        if (confirmed !== undefined) {
+          removeRejectedWorkflowAnswer();
+          if (!confirmed) message.error(getLocalizedErrorMessage({ response: { status, data: { code: refusal.appCode } } }));
+          return;
+        }
+      }
+      if (event?.type === "timeout") onTimeout(event);
+      else if (event) onError(event);
+      void checkWorkflowAskResponse();
+    };
     const isEnvConfirmation = !!params.ask_answers_structured && previousMessages.some(
       (item) => item.ask_pending?.user_env_delete &&
         item.ask_pending.ask_id === params.ask_answers_structured?.ask_id,
@@ -2065,6 +2109,15 @@ export function useChatConversation({
     scroll.scrollToEnd();
     // The runtime recognizes rewind commands by step ID. Keep the visible name in history.
     const rewindStepId = params.workflow_control?.kind === 'rewind' && params.workflow_control.step_id;
+    if (workflowAskId && workflowAskHistoryId) {
+      workflowAskReceipts.current.set(confirmationConversationId, {
+        historyId: workflowAskHistoryId,
+        check: checkWorkflowAskResponse,
+        restoreUnanswered: () => {
+          if (isCurrentWorkflowAskReceipt() && removeRejectedWorkflowAnswer()) message.error(t("chat.askCardSubmitRetry"));
+        },
+      });
+    }
     const opened = await openSSE(
       rewindStepId ? inputs.map(input => input.input_type === 'text'
         ? { ...input, text: `${t('chat.workflowRollbackPrefix')}${rewindStepId}` }
@@ -2109,10 +2162,16 @@ export function useChatConversation({
           ? { mail_mailbox_confirm_draft_id: params.mail_mailbox_confirm_draft_id }
           : {}),
       },
-      isEnvConfirmation ? restoreEnvConfirmation : params.onMailSubmissionRefused ? handleMailSubmissionError : undefined,
+      workflowAskId ? handleWorkflowAskError
+        : isEnvConfirmation ? restoreEnvConfirmation : params.onMailSubmissionRefused ? handleMailSubmissionError : undefined,
+      workflowAskId ? checkWorkflowAskResponse : undefined,
     );
     if (!opened) {
-      if (isEnvConfirmation) await restoreEnvConfirmation();
+      if (workflowAskId) {
+        removeRejectedWorkflowAnswer();
+        message.error(t("chat.askCardSubmitRetry"));
+      }
+      else if (isEnvConfirmation) await restoreEnvConfirmation();
       return false;
     }
 
@@ -2173,7 +2232,7 @@ export function useChatConversation({
           ) {
             return existingPageOrder > itemPageOrder;
           }
-          if (item.role === RoleTypes.USER) return existing.role !== RoleTypes.USER;
+          if (item.role === RoleTypes.USER || item.role === RoleTypes.SYSTEM) return existing.role === RoleTypes.ASSISTANT;
           return item.archived_failure && existing.role === RoleTypes.ASSISTANT && !existing.archived_failure;
         });
         merged.splice(position < 0 ? merged.length : position, 0, item);
@@ -2371,24 +2430,24 @@ export function useChatConversation({
     ) {
       return false;
     }
-    const userMessage = messageListRef.current.findLast(
-      (item: any) => item.role === RoleTypes.USER,
+    const turnInput = messageListRef.current.findLast(
+      (item) => item.role === RoleTypes.USER || item.role === RoleTypes.SYSTEM,
     );
-    const regenerationInputs = getRegenerationInputs(userMessage);
-    if (regenerationInputs.length < 1) {
+    const previousAssistant = messageListRef.current.at(-1);
+    const regenerationInputs = getRegenerationInputs(turnInput);
+    if (regenerationInputs.length < 1 || (previousAssistant?.seq ?? 0) > (turnInput?.seq ?? 0)) {
       message.error(t("chat.regenerateInputMissing"));
       return false;
     }
 
     let mailReplay;
-    if (userMessage?.mail_confirmation || userMessage?.mail_confirmation_replay_key) {
-      const previousAssistant = messageListRef.current[messageListRef.current.length - 1];
-      const metadata = mailConfirmationMetadata(userMessage.mail_confirmation);
+    if (turnInput?.mail_confirmation || turnInput?.mail_confirmation_replay_key) {
+      const metadata = mailConfirmationMetadata(turnInput.mail_confirmation);
       if (metadata && ["failed", "interrupted"].includes(previousAssistant?.run_status)) {
         mailReplay = mailConfirmationReplays.current.get(
-          userMessage.mail_confirmation_replay_key,
+          turnInput.mail_confirmation_replay_key,
           currentConversationIdRef.current,
-          mailConfirmationTurnSignature(userMessage),
+          mailConfirmationTurnSignature(turnInput),
           metadata,
         );
       }
@@ -2424,11 +2483,10 @@ export function useChatConversation({
       answer_preference: undefined,
     };
     const newList = [...messageListRef.current];
-    const previousAssistant = newList[newList.length - 1];
     // A rejected request may never have created a history row. Regenerating
     // without a persisted turn would replace the previous successful answer.
     const hasPersistedTurn = Boolean(
-      userMessage?.history_id ||
+      turnInput?.history_id ||
       (previousAssistant?.history_id && !previousAssistant.archived_failure),
     );
     const preservesFailedAttempt =
@@ -2469,9 +2527,9 @@ export function useChatConversation({
           : ChatConversationsRequestActionEnum.ChatActionNext,
         !hasPersistedTurn ? {
           ...mailReplay,
-          ...(userMessage.mentions?.length ? { mentions: userMessage.mentions } : {}),
-          ...(userMessage.cite_history_ids?.length
-            ? { cite_history_ids: userMessage.cite_history_ids }
+          ...(turnInput.mentions?.length ? { mentions: turnInput.mentions } : {}),
+          ...(turnInput.cite_history_ids?.length
+            ? { cite_history_ids: turnInput.cite_history_ids }
             : {}),
         } : mailReplay,
       );
@@ -2560,12 +2618,14 @@ export function useChatConversation({
       return;
     }
 
+    const latestTurn = streamRecoveryRegistryRef.current.get(conversationId)?.latestTurn;
     streamRecoveryRegistryRef.current.clear(conversationId);
     const entry = streamRecoveryRegistryRef.current.ensure(conversationId);
     entry.status = "resuming";
+    entry.latestTurn = latestTurn;
     updateVisibleRecovery(conversationId, entry, 1);
 
-    const result = await reconcileStreamRecovery(conversationId);
+    const result = await reconcileStreamRecovery(conversationId, latestTurn);
     if (result === "terminal") {
       return;
     }
@@ -2621,8 +2681,6 @@ export function useChatConversation({
     updateAssistantMessage,
     openSSE,
     openResumeSSE,
-    appendAutoAdvanceTurn,
-    ensureAutoAdvanceUserTurn,
     disconnectConversationStream,
     scroll,
   };

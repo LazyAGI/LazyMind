@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path/filepath"
 	"runtime"
 	"slices"
 	"strings"
@@ -14,6 +15,7 @@ import (
 	"time"
 
 	"lazymind/agentconnector/internal/connectorconfig"
+	"lazymind/agentconnector/internal/localfile"
 )
 
 func TestListenerAbsentRecognizesClosedLoopbackPort(t *testing.T) {
@@ -181,14 +183,91 @@ func TestAssistantBridgeReleaseKeepsOtherOwners(t *testing.T) {
 	}))
 	defer listener.Close()
 	recordDirectTestEndpoint(t, client, listener.URL, []string{options.ID, "checkout-b"})
-	for range 2 {
-		if err := ReleaseClient(t.Context(), options); err != nil {
-			t.Fatal(err)
-		}
+	first, err := ReleaseClientStatus(t.Context(), options)
+	if err != nil || !first.OK || !first.Released || !first.Running || first.RemainingClients == nil || *first.RemainingClients != 1 {
+		t.Fatalf("first release = %+v, err = %v", first, err)
+	}
+	repeated, err := ReleaseClientStatus(t.Context(), options)
+	if err != nil || !repeated.OK || repeated.Released || !repeated.Running || repeated.RemainingClients != nil {
+		t.Fatalf("repeated release = %+v, err = %v", repeated, err)
 	}
 	endpoint, err := connectorconfig.ReadBridgeEndpoint(client.Home)
 	if err != nil || !slices.Equal(endpoint.Owners, []string{"checkout-b"}) || mutations.Load() != 0 {
 		t.Fatalf("remaining owners=%v mutations=%d err=%v", endpoint.Owners, mutations.Load(), err)
+	}
+}
+
+func TestAssistantBridgeReleaseStatusWithoutEndpoint(t *testing.T) {
+	t.Setenv("LAZYMIND_HOME", t.TempDir())
+	t.Setenv("LAZYMIND_RUNTIME_PROFILE", "")
+	status, err := ReleaseClientStatus(t.Context(), ClientOptions{ID: "checkout"})
+	if err != nil || status != (ClientRelease{OK: true}) {
+		t.Fatalf("release without endpoint = %+v, err = %v", status, err)
+	}
+}
+
+func TestAssistantBridgeReleaseStatusWhenPersistenceFails(t *testing.T) {
+	t.Setenv("LAZYMIND_HOME", t.TempDir())
+	t.Setenv("LAZYMIND_RUNTIME_PROFILE", "")
+	options := ClientOptions{ID: "checkout-a", ServerURL: "http://localhost:8090"}
+	client, err := currentClient(options)
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(client.Home, "bridge-endpoint.json")
+	backup := path + ".backup"
+	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet || r.URL.Path != "/v1/health" {
+			t.Errorf("unexpected request %s %s", r.Method, r.URL.Path)
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		if err := os.Rename(path, backup); err != nil {
+			t.Error(err)
+			w.WriteHeader(http.StatusInternalServerError)
+			return
+		}
+		if err := os.Mkdir(path, 0700); err != nil {
+			t.Error(err)
+			w.WriteHeader(http.StatusInternalServerError)
+			return
+		}
+		writeJSON(w, http.StatusOK, directTestHealth(client))
+	}))
+	defer listener.Close()
+	owners := []string{options.ID, "checkout-b"}
+	recordDirectTestEndpoint(t, client, listener.URL, owners)
+	status, err := ReleaseClientStatus(t.Context(), options)
+	if err == nil || status != (ClientRelease{}) || !strings.Contains(err.Error(), "publish Bridge endpoint") {
+		t.Fatalf("failed release = %+v, err = %v", status, err)
+	}
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(backup, path); err != nil {
+		t.Fatal(err)
+	}
+	endpoint, err := connectorconfig.ReadBridgeEndpoint(client.Home)
+	if err != nil || !slices.Equal(endpoint.Owners, owners) {
+		t.Fatalf("failed release changed owners: %v, err = %v", endpoint.Owners, err)
+	}
+}
+
+func TestAssistantBridgeSharesLocalProcessLock(t *testing.T) {
+	home := t.TempDir()
+	s := newTestServer(t, home)
+	unlock, err := localfile.LockContext(t.Context(), filepath.Join(home, "bridge-serve.lock"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer unlock()
+	err = s.Serve(t.Context(), func(context.Context, bool) {
+		t.Error("contending process provisioned the Workflow Connector")
+	}, func(context.Context) {
+		t.Error("contending process ran the agent hosts")
+	})
+	if err == nil || !strings.Contains(err.Error(), "exclusive Assistant Bridge ownership") {
+		t.Fatalf("process lock did not block startup: %v", err)
 	}
 }
 

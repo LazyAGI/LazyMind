@@ -26,9 +26,6 @@ func (m *RuntimeManager) LocalAssistantBridge(ctx context.Context, action string
 		return errors.New("assistant-bridge requires the local runtime profile")
 	}
 	state, err := readRuntimeState(paths.StateFile)
-	if errors.Is(err, os.ErrNotExist) && action == "stop" {
-		return nil
-	}
 	if err != nil {
 		return fmt.Errorf("read Local runtime state for Assistant Bridge: %w", err)
 	}
@@ -62,12 +59,17 @@ func (m *RuntimeManager) runLocalAssistantBridge(ctx context.Context, action str
 		command.Args = []string{"internal", "agent", "codex", "connect"}
 	} else {
 		if action == "stop" {
-			if _, err := os.Stat(command.Name); errors.Is(err, os.ErrNotExist) {
-				return nil
+			if _, err := os.Stat(command.Name); err != nil {
+				return fmt.Errorf("unable to verify Assistant Bridge shutdown: %w", err)
 			}
 		}
 		clientID := "local:" + paths.RepoRoot + ":" + strconv.Itoa(port)
 		command.Args = []string{"assistant", action, "--client-id", clientID, "--server-url", origin}
+	}
+	if action == "stop" {
+		stopCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
+		defer cancel()
+		ctx = stopCtx
 	}
 	result, err := m.runner.Run(ctx, command)
 	if result.Stderr != "" {
@@ -79,7 +81,7 @@ func (m *RuntimeManager) runLocalAssistantBridge(ctx context.Context, action str
 		}
 		return fmt.Errorf("Assistant Bridge %s: %w", action, err)
 	}
-	if action == "status" || action == "connect" {
+	if action != "start" {
 		_, _ = io.WriteString(m.out, result.Stdout)
 	}
 	return nil
@@ -102,9 +104,7 @@ func (m *RuntimeManager) stopOptionalLocalAssistantBridge(ctx context.Context, c
 		state.Config.FrontendPort > 65535 || activeRuntimeOwnershipError(state, cfg) != nil {
 		return
 	}
-	stopCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 15*time.Second)
-	defer cancel()
-	if err := m.runLocalAssistantBridge(stopCtx, "stop", state.Config.FrontendPort, paths); err != nil {
+	if err := m.runLocalAssistantBridge(context.WithoutCancel(ctx), "stop", state.Config.FrontendPort, paths); err != nil {
 		_, _ = fmt.Fprintf(m.errOut, "Could not stop the optional developer Assistant Bridge: %v\n", err)
 	}
 }

@@ -803,3 +803,15 @@
 .md-file-download { flex-shrink: 0; border: 0; padding: 0 3px; background: transparent; color: var(--color-accent-fg); font-size: 12px; cursor: pointer; }
 .md-file-actions button:focus-visible { outline: 2px solid #2f6bff; outline-offset: 2px; border-radius: 3px; }
 .md-file-download:disabled { opacity: .5; cursor: default; }
+
+.rag-markdown .katex-display {
+  max-width: 100%;
+  overflow-x: auto;
+  overflow-y: hidden;
+  padding-block: 0.25em;
+}
+
+.rag-markdown .katex-display > .katex {
+  width: max-content;
+  min-width: 100%;
+}

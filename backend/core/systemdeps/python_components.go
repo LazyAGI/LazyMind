@@ -298,14 +298,19 @@ for name in json.loads(sys.argv[2]):
 	checkCtx, cancel := context.WithTimeout(ctx, rule.timeout)
 	defer cancel()
 	command := exec.CommandContext(checkCtx, python, "-I", "-B", "-c", code, filepath.Join(dir, "site-packages"), string(modules), os.Getenv("LAZYMIND_ALGORITHM_SOURCE"), strconv.FormatBool(rule.fromOverlay))
+	configureComponentCommand(command)
 	if output, err := command.CombinedOutput(); err != nil {
 		return fmt.Errorf("dependency import verification failed: %w (%s)", err, strings.TrimSpace(string(output)))
 	}
 	return nil
 }
 
-func installPythonComponent(ctx context.Context, root string, entry PythonComponent, address string) (installErr error) {
-	if pythonComponentInstalled(root, entry) {
+func installPythonComponent(ctx context.Context, root string, entry PythonComponent, address string) error {
+	return installPythonComponentWithContentCheck(ctx, root, entry, address, false)
+}
+
+func installPythonComponentWithContentCheck(ctx context.Context, root string, entry PythonComponent, address string, verifyContent bool) (installErr error) {
+	if pythonComponentInstalled(root, entry) && (!verifyContent || reusableSelectedComponent(root, entry, true)) {
 		appLog.Logger.Info().Str("component", entry.ID).Str("revision", entry.Revision).Msg("python_component.install.reused")
 		return nil
 	}
@@ -353,6 +358,11 @@ func installPythonComponent(ctx context.Context, root string, entry PythonCompon
 	}
 	if err := verifyPythonComponent(ctx, payload, entry); err != nil {
 		return err
+	}
+	if verifyContent {
+		if err := writeSelectedComponentContent(payload, entry); err != nil {
+			return err
+		}
 	}
 	if err := os.WriteFile(filepath.Join(payload, ".ready"), []byte(entry.SHA256+"\n"), 0o644); err != nil {
 		return err
@@ -460,6 +470,7 @@ func InstallPythonComponent(w http.ResponseWriter, r *http.Request) {
 		releaseComponentLock(probe)
 		resources := os.Getenv("LAZYMIND_RUNTIME_RESOURCES_ROOT")
 		command := exec.CommandContext(r.Context(), os.Getenv("LAZYMIND_COMPONENT_MAINTENANCE_MANAGER"), "install-component", "--profile", "desktop", "--runtime-root", root, "--resources-root", resources, "--repo-root", filepath.Join(resources, "app"), "--owner-token", os.Getenv("LAZYMIND_RUNTIME_OWNER_TOKEN"))
+		configureComponentCommand(command)
 		var output boundedComponentResponse
 		command.Stdout = &output
 		command.Stderr = io.Discard

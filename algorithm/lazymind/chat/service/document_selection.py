@@ -109,6 +109,9 @@ def resolve_document_selection_context(
     selected_text = _text(context.get('selected_text')) or _text(cited_text)
     paragraph_text = _text(context.get('paragraph_text'))
     user_id = str(user_id or '').strip()
+    if context.get('selection_kind') == 'figure' and paragraph_text:
+        # The figure label need not appear verbatim in the indexed paragraphs.
+        return paragraph_text
     if not user_id:
         # A visible selection is safe to use, but expanding it via the index
         # requires the authenticated conversation owner for Core authorization.

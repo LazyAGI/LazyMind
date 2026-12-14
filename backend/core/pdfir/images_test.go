@@ -27,3 +27,26 @@ func TestImageProjectionDoesNotAssignMultipleFigureNumbers(t *testing.T) {
 		t.Fatal("ambiguous figure labels were assigned")
 	}
 }
+
+func TestChartProjectionRetainsSourceTypeAndOwnedCaption(t *testing.T) {
+	const content = `[
+		{"type":"chart","page_idx":0,"bbox":[100,100,450,350],"chart_caption":["(a)"]},
+		{"type":"chart","page_idx":0,"bbox":[500,100,900,350],"chart_caption":["(b)","Figure 1 | Measurements"],"chart_footnote":["Higher is better."]},
+		{"type":"image","page_idx":1,"bbox":[100,100,900,500],"image_caption":["Figure 2 | Architecture"]}
+	]`
+	d, err := AdaptZIP(tableArchive(t, content, ""), "s", "vlm")
+	if err != nil {
+		t.Fatal(err)
+	}
+	a, b, image := d.Blocks[0], d.Blocks[1], d.Blocks[2]
+	if a.Type != "chart" || a.Image == nil || len(a.Image.Captions) != 0 || len(a.Image.Warnings) != 1 {
+		t.Fatalf("panel marker must not certify a caption: %+v", a)
+	}
+	if b.Type != "chart" || b.ID != Digest("s:" + Revision + ":vlm:1")[:24] || b.Image == nil ||
+		b.Image.Number != "1" || b.Image.Captions[0] != "Figure 1 | Measurements" || b.Image.Footnotes[0] != "Higher is better." {
+		t.Fatalf("lost the chart's identity or caption: %+v", b)
+	}
+	if image.Image == nil || image.Image.Number != "2" {
+		t.Fatalf("image projection regressed: %+v", image)
+	}
+}

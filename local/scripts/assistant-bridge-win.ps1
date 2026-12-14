@@ -61,18 +61,14 @@ if ($Action -ne 'start') {
     } else {
         $null
     }
-    switch ($Action) {
-        'stop' {
-            if ($binary) { Invoke-Bridge $binary (@('assistant', 'stop') + $clientArguments) | Out-Null }
-        }
-        'status' {
-            if (-not $binary) { throw 'Native Windows Assistant Bridge launcher was not found.' }
-            Invoke-Bridge $binary (@('assistant', 'status') + $clientArguments)
-        }
-        'connect' {
-            if (-not $binary) { throw 'Native Windows Assistant Bridge launcher was not found.' }
-            Invoke-Bridge $binary @('internal', 'agent', 'codex', 'connect')
-        }
+    if (-not $binary) {
+        if ($Action -eq 'stop') { throw 'No Assistant Bridge launcher found. Unable to verify shutdown.' }
+        throw 'Native Windows Assistant Bridge launcher was not found.'
+    }
+    if ($Action -eq 'connect') {
+        Invoke-Bridge $binary @('internal', 'agent', 'codex', 'connect')
+    } else {
+        Invoke-Bridge $binary (@('assistant', $Action) + $clientArguments)
     }
     Write-Output "LAZYMIND_ASSISTANT_BRIDGE_OK:$Action"
     return

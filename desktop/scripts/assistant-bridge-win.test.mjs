@@ -38,7 +38,7 @@ function fixture(t, binary) {
 
 function success(result, action) {
   assert.equal(result.status, 0, result.stderr || String(result.error));
-  assert.equal(result.stdout.trim(), `LAZYMIND_ASSISTANT_BRIDGE_OK:${action}`);
+  assert.equal(result.stdout.trim().split(/\r?\n/).at(-1), `LAZYMIND_ASSISTANT_BRIDGE_OK:${action}`);
 }
 
 test('Windows PowerShell preserves literal paths and normalizes native failures', { skip: !windows }, async t => {
@@ -117,7 +117,12 @@ test('Windows PowerShell preserves literal paths and normalizes native failures'
     success(f.run('start'), 'start');
     assert.notEqual(f.calls().at(-1).executable, upgradedExecutable);
   });
-  await t.test('stop with no executable is idempotent', t => success(fixture(t).run('stop'), 'stop'));
+  await t.test('stop without a launcher reports an unverified shutdown', t => {
+    const result = fixture(t).run('stop');
+    assert.notEqual(result.status, 0);
+    assert.match(result.stderr, /unable to verify shutdown/i);
+    assert.doesNotMatch(result.stdout, /LAZYMIND_ASSISTANT_BRIDGE_OK:stop/);
+  });
   await t.test('Local start, status, connect and stop use the runtime frontend origin', t => {
     const f = fixture(t, binary);
     f.env.LAZYMIND_WSL_BRIDGE_DEPLOYMENT = 'local';
@@ -130,7 +135,9 @@ test('Windows PowerShell preserves literal paths and normalizes native failures'
     const connect = f.run('connect');
     assert.equal(connect.status, 0, connect.stderr);
     assert.match(connect.stdout, /LAZYMIND_ASSISTANT_BRIDGE_OK:connect/);
-    success(f.run('stop'), 'stop');
+    const stopped = f.run('stop');
+    success(stopped, 'stop');
+    assert.equal(stopped.stdout.trim().split(/\r?\n/)[0], 'native command completed');
     assert.deepEqual(f.calls().map(call => call.args), [
       ['assistant', 'start', ...clientArguments],
       ['assistant', 'status', ...clientArguments],

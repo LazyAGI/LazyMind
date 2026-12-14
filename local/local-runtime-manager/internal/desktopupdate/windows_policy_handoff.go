@@ -71,7 +71,7 @@ func runWindowsPolicyHandoff(ctx context.Context, root string, c Config, tx stri
 		return err
 	}
 	if err := processes.install(ctx, record.PackagePath, []string{"--updated", "/S", "--simple-install", "/currentuser"}); err != nil {
-		if ErrorCode(err) == windowsUnownedContent {
+		if WindowsDeltaSourceReleased(err) || ErrorCode(err) == windowsUnownedContent {
 			return err
 		}
 		return failure("native_install_failed", err)

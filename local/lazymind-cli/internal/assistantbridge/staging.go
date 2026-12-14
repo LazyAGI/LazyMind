@@ -107,7 +107,7 @@ func verifiedExecutable(path, build string) (string, error) {
 }
 
 // Called under the home start lock after a successful publication. Only a
-// successful direct launch can tag a build. Pre-v13 directories may still be
+// successful direct launch can tag a build. Legacy directories may still be
 // shared with other homes, so an untagged build is never a cleanup candidate.
 func pruneStagedBuilds(home, current, previous string) {
 	const tag = ".direct-build"

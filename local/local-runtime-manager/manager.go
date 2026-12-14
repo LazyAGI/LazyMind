@@ -479,6 +479,9 @@ func (m *RuntimeManager) Up(ctx context.Context, cfg RuntimeConfig, paths Runtim
 		return err
 	}
 	failureContext.Phase = runtimeDiagnosticPhaseConfiguration
+	if err := prepareScopedWindowsCredentials(paths); err != nil {
+		return err
+	}
 	if err := prepareDesktopPythonComponents(ctx, cfg, paths); err != nil {
 		return err
 	}
@@ -531,14 +534,16 @@ func (m *RuntimeManager) Up(ctx context.Context, cfg RuntimeConfig, paths Runtim
 	}
 	m.startupEvent("phase.completed", "python-payload", pythonPreparationStartedAt, nil)
 	m.progressf("bundled Python runtime check completed in %s", m.now().Sub(pythonPreparationStartedAt).Round(time.Millisecond))
-	freshCfg, paths, err = NewRuntimeConfigWithOptions(RuntimeConfigOptions{
-		Profile:         cfg.Profile,
-		MaintenanceMode: cfg.MaintenanceMode,
-		OwnerToken:      cfg.OwnerToken,
-		RepoRoot:        paths.RepoRoot,
-		RuntimeRoot:     cfg.RuntimeRoot,
-		ResourcesRoot:   cfg.ResourcesRoot,
-	})
+	startupOptions := RuntimeConfigOptions{
+		Profile:                cfg.Profile,
+		MaintenanceMode:        cfg.MaintenanceMode,
+		OwnerToken:             cfg.OwnerToken,
+		RepoRoot:               paths.RepoRoot,
+		RuntimeRoot:            cfg.RuntimeRoot,
+		ResourcesRoot:          cfg.ResourcesRoot,
+		installedLocalDataRoot: paths.installedLocalDataRoot,
+	}
+	freshCfg, paths, err = NewRuntimeConfigWithOptions(startupOptions)
 	if err != nil {
 		return err
 	}
@@ -584,14 +589,7 @@ func (m *RuntimeManager) Up(ctx context.Context, cfg RuntimeConfig, paths Runtim
 	}
 	releaseActionPins(ctx)
 	for attempt := 1; attempt <= maxAutomaticPortStartupAttempts; attempt++ {
-		attemptCfg, attemptPaths, configErr := NewRuntimeConfigWithOptions(RuntimeConfigOptions{
-			Profile:         cfg.Profile,
-			MaintenanceMode: cfg.MaintenanceMode,
-			OwnerToken:      cfg.OwnerToken,
-			RepoRoot:        paths.RepoRoot,
-			RuntimeRoot:     cfg.RuntimeRoot,
-			ResourcesRoot:   cfg.ResourcesRoot,
-		})
+		attemptCfg, attemptPaths, configErr := NewRuntimeConfigWithOptions(startupOptions)
 		if configErr != nil {
 			return configErr
 		}
@@ -1143,6 +1141,13 @@ func channelGatewayHealthAlive(port int, timeout time.Duration) bool {
 }
 
 func (m *RuntimeManager) Down(ctx context.Context, cfg RuntimeConfig, paths RuntimePaths) (resultErr error) {
+	var bridgeErr error
+	defer func() {
+		if bridgeErr != nil {
+			resultErr = errors.Join(resultErr, bridgeErr)
+		}
+	}()
+
 	shutdownStartedAt := m.now()
 	var state RuntimeState
 	stateLoaded := false
@@ -1167,6 +1172,9 @@ func (m *RuntimeManager) Down(ctx context.Context, cfg RuntimeConfig, paths Runt
 	if err := validateRequestedRuntimeOwner(cfg); err != nil {
 		return err
 	}
+	if cfg.Profile == "local" && os.Getenv(localAssistantBridgeEnv) == "stop" {
+		bridgeErr = m.LocalAssistantBridge(context.WithoutCancel(ctx), "stop", cfg, paths)
+	}
 	if err := paths.EnsureAllDirs(); err != nil {
 		return err
 	}
@@ -1188,7 +1196,6 @@ func (m *RuntimeManager) Down(ctx context.Context, cfg RuntimeConfig, paths Runt
 		return nil
 	}
 	cfg = applyStateConfig(cfg, state)
-	defer m.stopOptionalLocalAssistantBridge(ctx, cfg, paths, state)
 	if err := m.rememberRuntimeProcesses(cfg, paths); err != nil {
 		return err
 	}

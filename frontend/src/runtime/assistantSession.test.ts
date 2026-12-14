@@ -19,7 +19,7 @@ it('does not infer permission to delete a connector login from an empty browser 
 it('sends the failed credential snapshot with a browser cleanup request', async () => {
   const request = vi.spyOn(globalThis, 'fetch')
     .mockResolvedValueOnce(new Response(JSON.stringify({
-      service: 'lazymind-assistant-bridge', version: 'v13', scope: 'compose', platform: browserClientPlatform(),
+      service: 'lazymind-assistant-bridge', version: 'v14', scope: 'compose', platform: browserClientPlatform(),
       origin: window.location.origin, home: '/test/bridge', pid: 600, instance_id: 'instance', build_id: 'build',
       desktop_owned_home: false, ready: true,
     })))

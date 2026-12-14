@@ -44,6 +44,10 @@ func moveUninstallRecord(from, to string) error {
 	return os.Rename(from, to)
 }
 
+func pinWindowsUninstallAuthority(string) (func(*os.File) error, func(), error) {
+	return nil, func() {}, nil
+}
+
 func downloadSpaceAvailable(dir string) (uint64, error) {
 	var stat syscall.Statfs_t
 	if err := syscall.Statfs(dir, &stat); err != nil {

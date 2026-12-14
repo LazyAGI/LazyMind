@@ -39,6 +39,10 @@ if(process.env.CASE_MODE === 'native-failure') process.exit(1);
 if(process.env.CASE_MODE === 'truncated-failure') {console.error('Windows launcher failed');process.exit(0);}
 if(process.env.CASE_MODE === 'wrong-receipt') {console.log('LAZYMIND_ASSISTANT_BRIDGE_OK:other');process.exit(0);}
 const action = process.env.LAZYMIND_WSL_BRIDGE_ACTION;
+if(action === 'stop' && process.env.CASE_MODE !== 'missing-stop-result') {
+  console.log(JSON.stringify({ok:true,released:true,running:true,remaining_clients:1}));
+}
+if(action === 'stop' && process.env.CASE_MODE === 'missing-stop-result') console.log('');
 if(action === 'status' || action === 'connect') process.stdout.write('{"fixture":true}\\r\\n');
 process.stdout.write('LAZYMIND_ASSISTANT_BRIDGE_OK:'+action+'\\r\\n');
 `);
@@ -76,6 +80,9 @@ for (const shell of ['/bin/sh', '/bin/bash']) {
         assert.deepEqual(paths, [['-w', path.join(f.root,'local/scripts/assistant-bridge-win.ps1')], ['-w',path.join(f.root,'local/build/bin/lazymind.exe')]]);
         assert.equal(existsSync(path.join(f.root,'local/build/bin/lazymind')), action !== 'start');
         assert.equal(result.stdout.includes('已启动'), action === 'start');
+        if (action === 'stop') {
+          assert.deepEqual(JSON.parse(result.stdout), { ok: true, released: true, running: true, remaining_clients: 1 });
+        }
       });
     }
   }
@@ -116,6 +123,16 @@ test('Codex install uses the Windows launcher and the same Compose frontend port
   assert.equal(called.action, 'connect');
   assert.equal(called.port, '18097');
   assert.equal(called.deployment, 'compose');
+});
+
+
+test('stop rejects a Windows receipt without a stop result', { skip: !posix }, t => {
+  const f = fixture(t);
+  f.env.CASE_MODE = 'missing-stop-result';
+  const result = runMake(f, 'stop');
+  assert.notEqual(result.status, 0);
+  assert.match(result.stderr, /did not acknowledge completion/);
+  assert.equal(result.stdout, '');
 });
 
 for (const mode of ['native-failure', 'truncated-failure', 'wrong-receipt', 'conversion-failure', 'empty-conversion']) {

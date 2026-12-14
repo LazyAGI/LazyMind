@@ -7,7 +7,7 @@ const base = (port: number) => "http://127.0.0.1:" + port + "/v1";
 function health(overrides: Record<string, unknown> = {}) {
   return {
     service: "lazymind-assistant-bridge",
-    version: "v13",
+    version: "v14",
     platform: "linux",
     scope: "compose",
     origin,
@@ -200,4 +200,26 @@ it("does not replay a mutation after a lost response", async () => {
 
   await expect(assistantBridgeFetch("/agents/codex/connect", { method: "POST" }, 1000)).rejects.toThrow("connection lost");
   expect(businessRequests(fetch)).toHaveLength(1);
+});
+
+it.each([false, true])("uses v14 and rejects legacy Local children (configured: %s)", async (configured) => {
+  vi.stubEnv("VITE_LAZYMIND_MODE", "local");
+  const legacyPort = configured ? 19315 : 19091;
+  const readyPort = configured ? legacyPort : 19092;
+  const listeners = {
+    [legacyPort]: health({ scope: "local", version: "v13", isolated: true, origin: configured ? undefined : origin }),
+  };
+  const fetch = mockBridgeRequests(listeners);
+  const { assistantBridgeFetch } = await import("./assistantSession");
+  const mutation = () => assistantBridgeFetch("/session", { method: "POST", body: "private" }, 1000);
+  if (configured) {
+    vi.stubEnv("VITE_LAZYMIND_ASSISTANT_BRIDGE_URL", "http://127.0.0.1:19315");
+    await expect(mutation()).rejects.toMatchObject({ code: "bridge_unavailable" });
+    expect(businessRequests(fetch)).toHaveLength(0);
+  }
+  listeners[readyPort] = health({ scope: "local" });
+  await mutation();
+  expect(businessRequests(fetch)).toEqual([
+    [base(readyPort) + "/session", expect.objectContaining({ method: "POST" })],
+  ]);
 });

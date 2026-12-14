@@ -6,7 +6,31 @@ import (
 	"path/filepath"
 )
 
-func withWindowsUninstallPurge(ctx context.Context, root, installationRoot, runtimeRoot string, bootID func(context.Context) (string, error), purge func() error) error {
+func withWindowsUninstallPurge(ctx context.Context, root, installationRoot, runtimeRoot string, bootID func(context.Context) (string, error), requireOwnedRecord bool, purge func() error) error {
+	return withWindowsUninstallState(ctx, root, installationRoot, runtimeRoot, bootID, requireOwnedRecord, func(record *NativeRecord) error {
+		if record == nil {
+			return purge()
+		}
+		active := NativeRecordPath(root)
+		archive := filepath.Join(filepath.Dir(active), "uninstalled-"+record.TransactionID+".json")
+		if _, err := os.Lstat(archive); !os.IsNotExist(err) {
+			if err == nil {
+				err = os.ErrExist
+			}
+			return failure("update_record_write", err)
+		}
+		// Keep the active record as a startup fence until removal succeeds.
+		if err := purge(); err != nil {
+			return err
+		}
+		if err := moveUninstallRecord(active, archive); err != nil {
+			return failure("update_record_write", err)
+		}
+		return nil
+	})
+}
+
+func withWindowsUninstallState(ctx context.Context, root, installationRoot, runtimeRoot string, bootID func(context.Context) (string, error), requireOwnedRecord bool, action func(*NativeRecord) error) error {
 	if !filepath.IsAbs(root) || !filepath.IsAbs(installationRoot) || !filepath.IsAbs(runtimeRoot) {
 		return failure("path_invalid", nil)
 	}
@@ -21,6 +45,15 @@ func withWindowsUninstallPurge(ctx context.Context, root, installationRoot, runt
 			return failure("path_invalid", err)
 		}
 	}
+	var checkLockedState func(*os.File) error
+	if requireOwnedRecord {
+		check, release, err := pinWindowsUninstallAuthority(root)
+		if err != nil {
+			return err
+		}
+		defer release()
+		checkLockedState = check
+	}
 	if err := checkUninstallStateFile(filepath.Join(stateDir, "state.lock")); err != nil {
 		return err
 	}
@@ -29,6 +62,11 @@ func withWindowsUninstallPurge(ctx context.Context, root, installationRoot, runt
 		return err
 	}
 	defer releaseLock(lock)
+	if checkLockedState != nil {
+		if err := checkLockedState(lock); err != nil {
+			return err
+		}
+	}
 	if err := checkUninstallStateFile(active); err != nil {
 		return err
 	}
@@ -43,11 +81,14 @@ func withWindowsUninstallPurge(ctx context.Context, root, installationRoot, runt
 		return err
 	}
 	if record == nil {
-		return purge()
+		return action(nil)
 	}
 	if record.Platform != "windows" || pathKey(filepath.Clean(record.InstallationRoot)) != pathKey(filepath.Clean(installationRoot)) ||
 		pathKey(filepath.Clean(record.Scope.Installation)) != pathKey(filepath.Clean(installationRoot)) ||
 		pathKey(filepath.Clean(record.RuntimeRoot)) != pathKey(filepath.Clean(runtimeRoot)) {
+		if requireOwnedRecord {
+			return failure("update_transaction_conflict", nil)
+		}
 		shared, err := ScopesIntersect(record.Scope, UpdateScope{DataRoots: []string{runtimeRoot}})
 		if err != nil {
 			return err
@@ -55,7 +96,7 @@ func withWindowsUninstallPurge(ctx context.Context, root, installationRoot, runt
 		if shared {
 			return failure("update_transaction_conflict", nil)
 		}
-		return purge()
+		return action(nil)
 	}
 	for _, actor := range []*ProcessIdentity{record.SourceActor, record.HandoffActor, record.TargetActor} {
 		if actor != nil {
@@ -68,7 +109,10 @@ func withWindowsUninstallPurge(ctx context.Context, root, installationRoot, runt
 	// A dead updater cannot prove that its detached installer stopped. A
 	// pending transaction has never launched it. A verified Windows install
 	// has completed or been recovered. For other phases require a later boot.
-	if record.Phase != "pending" && !record.WindowsInstallVerified {
+	prepared := record.Mode == "windows-policy" && (record.Phase == "installing" || record.Phase == "repair") &&
+		record.RepairTarget == nil && record.TargetActor == nil &&
+		len(record.Activation) == 0 && isWindowsDeltaHandoff(record.PackagePath) && windowsDeltaPrepared(ctx, root, record)
+	if record.Phase != "pending" && !record.WindowsInstallVerified && !prepared {
 		if bootID == nil {
 			return failure("handoff_state_unknown", nil)
 		}
@@ -83,22 +127,7 @@ func withWindowsUninstallPurge(ctx context.Context, root, installationRoot, runt
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	archive := filepath.Join(stateDir, "uninstalled-"+record.TransactionID+".json")
-	if _, err := os.Lstat(archive); !os.IsNotExist(err) {
-		if err == nil {
-			err = os.ErrExist
-		}
-		return failure("update_record_write", err)
-	}
-	// Keep the active record as a persistent startup fence if the process
-	// exits or is terminated while the data directory is being purged.
-	if err := purge(); err != nil {
-		return err
-	}
-	if err := moveUninstallRecord(active, archive); err != nil {
-		return failure("update_record_write", err)
-	}
-	return nil
+	return action(record)
 }
 
 func checkUninstallStateFile(path string) error {
