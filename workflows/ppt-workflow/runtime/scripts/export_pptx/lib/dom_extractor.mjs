@@ -6,6 +6,7 @@
 
 import path from 'node:path';
 import { externalOfflineMode, hiddenChromiumLaunchOptions, installHiddenProcessHooks, loadOfflineSlide } from './browser_setup.mjs';
+import { prepareStaticContent } from './static_content.mjs';
 
 // ---------------------------------------------------------------------------
 // 浏览器端执行的 DOM 提取脚本
@@ -17,6 +18,16 @@ import { externalOfflineMode, hiddenChromiumLaunchOptions, installHiddenProcessH
  * 不可引用外部模块或闭包变量。
  */
 const BROWSER_EXTRACT_FN = () => {
+  function zoomScale(element) {
+    let scale = 1;
+    for (let node = element; node; node = node.parentElement) scale *= parseFloat(getComputedStyle(node).zoom) || 1;
+    return scale;
+  }
+
+  function scaledLength(value, element) {
+    const scale = zoomScale(element);
+    return scale === 1 ? value : value.replace(/(-?[\d.]+)px\b/g, (_, length) => `${Number(length) * scale}px`);
+  }
   // CSS 属性列表（kebab-case），用于 getPropertyValue
   const CSS_PROPS = [
     'color', 'font-size', 'font-weight', 'font-family', 'font-style',
@@ -56,7 +67,8 @@ const BROWSER_EXTRACT_FN = () => {
     for (const prop of CSS_PROPS) {
       const val = cs.getPropertyValue(prop);
       if (val) {
-        styles[kebabToCamel(prop)] = val;
+        styles[kebabToCamel(prop)] = /^(font-size|line-height|letter-spacing|padding|border|box-shadow|text-shadow|text-stroke|-webkit-text-stroke)/.test(prop)
+          ? scaledLength(val, el) : val;
       }
     }
     if (el.__pptExportFontFamily) styles.fontFamily = el.__pptExportFontFamily;
@@ -241,7 +253,7 @@ const BROWSER_EXTRACT_FN = () => {
             text,
             bold: cs.getPropertyValue('font-weight') >= 600 || cs.getPropertyValue('font-weight') === 'bold',
             italic: cs.getPropertyValue('font-style') === 'italic',
-            fontSize: cs.getPropertyValue('font-size'),
+            fontSize: scaledLength(cs.getPropertyValue('font-size'), parent),
             color: cs.getPropertyValue('color'),
             fontFamily: node.parentElement?.__pptExportFontFamily || cs.getPropertyValue('font-family'),
             // I-vi: 用 text-decoration-line（非继承）代替 text-decoration（继承），
@@ -292,7 +304,7 @@ underline: cs.getPropertyValue('text-decoration-line').includes('underline'),
           text,
           bold: cs.getPropertyValue('font-weight') >= 600 || cs.getPropertyValue('font-weight') === 'bold',
           italic: cs.getPropertyValue('font-style') === 'italic',
-          fontSize: cs.getPropertyValue('font-size'),
+          fontSize: scaledLength(cs.getPropertyValue('font-size'), node),
           // R5: 装饰子元素的文字在父 textbox 中用透明色占位（不实际渲染），
           // 真正的文字由它独立的 IR child shape+textbox 显示。
           color: isDecorated ? 'rgba(0, 0, 0, 0)' : cs.getPropertyValue('color'),
@@ -864,8 +876,14 @@ export async function extractPage(page, htmlPath) {
     return result;
   });
 
+  let staticContent;
+  try { staticContent = await prepareStaticContent(page); }
+  catch (error) { error.exportCompleteness = true; throw error; }
   await resolveRenderedFonts(page);
   const ir = await page.evaluate(BROWSER_EXTRACT_FN);
+  if (staticContent.changed) {
+    ir.staticContent = staticContent;
+  }
 
   // Reuse the computed-style SVG clone, whose attributes are safely escaped by
   // DOM serialization. This also preserves fonts and colors outside page CSS.
@@ -971,7 +989,7 @@ export async function extractPages(htmlPaths) {
       } catch (err) {
         // A fallback screenshot would preserve the wrong font metrics while
         // PPTX embeds another face. Required font failures must stop export.
-        if (err.fontPortability) throw err;
+        if (err.fontPortability || err.exportCompleteness) throw err;
         process.stderr.write(`[dom_extractor] Failed to extract ${htmlPath}: ${err.message}\n`);
         let fallbackImageDataUri = null;
         try {
