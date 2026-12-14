@@ -24,10 +24,10 @@
     "path": "workflows/image-workflow",
     "updated_at": "2026-11-20T15:39:03+08:00"
   },
-  "98bc3db155ed874297d6d86c486d4eaba0cb478af53a65bab55da50aa935bdc3": {
-    "commit": "818d572e7e16e058f036ea46454d2cd266d1072c",
+  "95d8dc838d0ea665da623f84769b53dc5a8e0be98adca1864e2592a07d2c71ee": {
+    "commit": "d2a1df6efbb924fc4ee8898c943f3bc98b527141",
     "path": "workflows/ppt-workflow",
-    "updated_at": "2026-12-08T14:45:52+08:00"
+    "updated_at": "2026-12-14T14:37:08+08:00"
   },
   "9fef501182e5e93f2e1729d22a332cd1351d4e3cdbfc972c1f9c9ea948f153e5": {
     "commit": "8eccbe8aaa448a0f6fa06fcab954bdbb09aba8af",
