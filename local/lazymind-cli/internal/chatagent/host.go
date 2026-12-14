@@ -22,7 +22,10 @@ import (
 )
 
 const (
-	heartbeatInterval        = 2 * time.Second
+	heartbeatInterval = 2 * time.Second
+	// Leave room for Core's 10s long poll within its 15s host TTL.
+	idleProbeWait            = 2 * time.Second
+	availabilityMaxAge       = time.Minute
 	claimRequestTimeout      = 15 * time.Second
 	heartbeatRequestTimeout  = 5 * time.Second
 	eventRequestTimeout      = 5 * time.Second
@@ -70,13 +73,20 @@ type Runner interface {
 	Run(context.Context, Run, func(Event) error) error
 }
 
+type Availability struct {
+	Ready    bool
+	Reason   string
+	TimedOut bool
+}
+
 type availabilityReporter interface {
-	Availability() (bool, string)
+	Availability(context.Context) Availability
 }
 
 type ExecutionPolicy interface {
 	Enabled(provider string) (bool, error)
 	Changes() <-chan struct{}
+	ProbeRevision(provider string) uint64
 }
 
 type NativeSession struct {
@@ -125,6 +135,11 @@ type Host struct {
 	installed         bool
 	ready             bool
 	unavailableReason string
+	lastReady         time.Time
+	missedProbe       bool
+	probeRevision     uint64
+	probe             <-chan Availability
+	cancelProbe       context.CancelFunc
 	policy            ExecutionPolicy
 	catalogMu         sync.Mutex
 }
@@ -139,7 +154,7 @@ func NewHost(api coreClient, runner Runner, policy ExecutionPolicy, provider str
 	}
 	return &Host{
 		api: api, runner: runner, policy: policy, provider: provider, id: id,
-		installed: true, ready: true,
+		installed: true,
 	}, nil
 }
 
@@ -168,6 +183,7 @@ func NewUnavailableHost(api coreClient, policy ExecutionPolicy, provider string,
 }
 
 func (h *Host) Run(ctx context.Context) error {
+	defer h.stopProbe()
 	catalogCtx, cancelCatalog := context.WithCancel(ctx)
 	catalogDone := make(chan struct{})
 	go func() {
@@ -179,8 +195,14 @@ func (h *Host) Run(ctx context.Context) error {
 		<-catalogDone
 	}()
 	for ctx.Err() == nil {
-		policyChanges := h.policy.Changes()
-		h.refreshAvailability()
+		policyChanges := h.refreshAvailability(ctx)
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-policyChanges:
+			continue
+		default:
+		}
 		var response struct {
 			Run *Run `json:"run"`
 		}
@@ -206,13 +228,21 @@ func (h *Host) Run(ctx context.Context) error {
 		if h.runner == nil {
 			continue
 		}
+		h.invalidateStaleProbe()
+		// A probe can finish while Core is holding the claim. Honor a
+		// definitive failure before starting work on cached readiness.
+		select {
+		case result := <-h.probe:
+			h.applyProbe(result)
+		default:
+			h.stopProbe()
+		}
 		if response.Run.Action != "finalize" {
-			enabled, policyErr := h.policy.Enabled(h.provider)
-			if policyErr != nil || !enabled {
-				message := executionDisabledReason
-				if policyErr != nil {
-					message = "Read LazyMind execution policy: " + policyErr.Error()
-				}
+			message := h.executionPolicyIssue()
+			if message == "" && !h.ready {
+				message = h.unavailableReason
+			}
+			if message != "" {
 				_ = h.sendTerminalEvent(ctx, *response.Run, Event{Type: "failed", Error: message})
 				continue
 			}
@@ -230,20 +260,79 @@ func (h *Host) availabilityReport() map[string]any {
 	}
 }
 
-func (h *Host) refreshAvailability() {
-	if h.runner == nil {
-		h.ready = false
+func (h *Host) stopProbe() {
+	if h.probe != nil {
+		// The buffered result can be discarded without blocking a run's
+		// first heartbeat on an external command shutting down.
+		h.cancelProbe()
+		h.probe = nil
+	}
+}
+
+func (h *Host) applyProbe(result Availability) {
+	h.stopProbe()
+	if result.TimedOut && h.ready && !h.missedProbe && time.Since(h.lastReady) < availabilityMaxAge {
+		h.missedProbe = true
 		return
 	}
-	if issue := h.executionPolicyIssue(); issue != "" {
-		h.ready = false
-		h.unavailableReason = issue
-		return
+	h.ready, h.unavailableReason = result.Ready, result.Reason
+	if h.ready {
+		h.lastReady, h.missedProbe = time.Now(), false
 	}
-	h.ready = true
-	h.unavailableReason = ""
-	if status, ok := h.runner.(availabilityReporter); ok {
-		h.ready, h.unavailableReason = status.Availability()
+}
+
+func (h *Host) invalidateStaleProbe() {
+	if revision := h.policy.ProbeRevision(h.provider); revision != h.probeRevision {
+		h.stopProbe()
+		h.probeRevision = revision
+		h.ready, h.unavailableReason = false, "Checking Agent CLI status"
+	}
+}
+
+func (h *Host) refreshAvailability(ctx context.Context) <-chan struct{} {
+	// Rechecks can wake all providers repeatedly. Keep a single wait budget
+	// between claims, even when login or binding changes require a new probe.
+	wait := time.After(idleProbeWait)
+	for {
+		changes := h.policy.Changes()
+		if h.runner == nil {
+			h.ready = false
+			return changes
+		}
+		h.invalidateStaleProbe()
+		if issue := h.executionPolicyIssue(); issue != "" {
+			h.stopProbe()
+			h.ready, h.unavailableReason = false, issue
+			return changes
+		}
+		status, ok := h.runner.(availabilityReporter)
+		if !ok {
+			h.ready, h.unavailableReason = true, ""
+			return changes
+		}
+		// Only the host loop publishes results. One slow probe can span
+		// multiple claims without running duplicate commands.
+		if h.probe == nil {
+			probeCtx, cancel := context.WithCancel(ctx)
+			result := make(chan Availability, 1)
+			h.probe, h.cancelProbe = result, cancel
+			go func() { result <- status.Availability(probeCtx) }()
+		}
+		select {
+		case <-ctx.Done():
+		case <-changes:
+			continue
+		case result := <-h.probe:
+			h.applyProbe(result)
+		case <-wait:
+			if h.ready && time.Since(h.lastReady) >= availabilityMaxAge {
+				h.ready, h.unavailableReason = false, "Agent CLI status check timed out"
+			}
+			if !h.ready && h.unavailableReason == "" {
+				h.unavailableReason = "Checking Agent CLI status"
+			}
+		}
+		return changes
 	}
 }
 

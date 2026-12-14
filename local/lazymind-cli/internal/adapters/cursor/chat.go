@@ -71,8 +71,8 @@ func Login(ctx context.Context, binary string) error {
 	return err
 }
 
-func (r *ChatRunner) Availability() (bool, string) {
-	return availability(r.binary)
+func (r *ChatRunner) Availability(ctx context.Context) chatagent.Availability {
+	return availability(ctx, r.binary)
 }
 
 func Probe(binary string) (bool, bool, string) {
@@ -80,15 +80,16 @@ func Probe(binary string) (bool, bool, string) {
 	if err != nil {
 		return false, false, err.Error()
 	}
-	ready, reason := availability(resolved)
-	return true, ready, reason
+	status := availability(context.Background(), resolved)
+	return true, status.Ready, status.Reason
 }
 
-func availability(binary string) (bool, string) {
+func availability(parent context.Context, binary string) chatagent.Availability {
+	failure := chatagent.Availability{Reason: "Cursor Agent CLI status check failed; retry or run `cursor-agent status`"}
 	for attempt := 0; attempt < statusAttempts; attempt++ {
-		ctx, cancel := context.WithTimeout(context.Background(), statusTimeout)
+		ctx, cancel := context.WithTimeout(parent, statusTimeout)
 		status, err := agentexec.Run(ctx, binary, "status")
-		timedOut := ctx.Err() != nil
+		failure.TimedOut = errors.Is(err, context.DeadlineExceeded)
 		cancel()
 		detail := strings.ToLower(strings.TrimSpace(status))
 		if err != nil {
@@ -96,17 +97,21 @@ func availability(binary string) (bool, string) {
 		}
 		if strings.Contains(detail, "not logged in") || strings.Contains(detail, "not authenticated") ||
 			strings.Contains(detail, "login required") || strings.Contains(detail, "authentication required") {
-			return false, "Cursor Agent CLI is not signed in; run `cursor-agent login`"
+			return chatagent.Availability{Reason: "Cursor Agent CLI is not signed in; run `cursor-agent login`"}
 		}
 		if err == nil {
-			return true, ""
+			return chatagent.Availability{Ready: true}
 		}
-		if timedOut || attempt+1 == statusAttempts {
+		if failure.TimedOut || attempt+1 == statusAttempts {
 			break
 		}
-		time.Sleep(statusRetryDelay)
+		select {
+		case <-parent.Done():
+			return failure
+		case <-time.After(statusRetryDelay):
+		}
 	}
-	return false, "Cursor Agent CLI status check failed; retry or run `cursor-agent status`"
+	return failure
 }
 
 func (r *ChatRunner) Run(ctx context.Context, run chatagent.Run, emit func(chatagent.Event) error) error {

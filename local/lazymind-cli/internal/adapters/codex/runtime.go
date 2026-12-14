@@ -21,6 +21,7 @@ type RuntimeStatus struct {
 	Path      string
 	Source    string
 	Reason    string
+	timedOut  bool
 }
 
 type runtimeCandidate struct{ path, source string }
@@ -143,7 +144,11 @@ func (a *Adapter) prepareRuntime(ctx context.Context) error {
 }
 
 func Inspect(binary string) RuntimeStatus {
-	ctx, cancel := context.WithTimeout(context.Background(), commandTimeout)
+	return inspect(context.Background(), binary)
+}
+
+func inspect(ctx context.Context, binary string) RuntimeStatus {
+	ctx, cancel := context.WithTimeout(ctx, commandTimeout)
 	defer cancel()
 	candidate, err := resolveRuntime(ctx, binary)
 	result := RuntimeStatus{Path: candidate.path, Source: candidate.source}
@@ -153,10 +158,11 @@ func Inspect(binary string) RuntimeStatus {
 	}
 	if err != nil {
 		result.Reason = err.Error()
+		result.timedOut = errors.Is(err, context.DeadlineExceeded)
 		return result
 	}
 	result.Installed = true
-	result.Ready, result.Reason = authenticationStatus(ctx, candidate.path)
+	result.checkAuthentication(ctx, candidate.path)
 	return result
 }
 
@@ -168,20 +174,25 @@ func Probe(binary string) (bool, bool, string) {
 func availability(binary string) (bool, string) {
 	ctx, cancel := context.WithTimeout(context.Background(), commandTimeout)
 	defer cancel()
-	return authenticationStatus(ctx, binary)
+	var status RuntimeStatus
+	status.checkAuthentication(ctx, binary)
+	return status.Ready, status.Reason
 }
 
-func authenticationStatus(ctx context.Context, binary string) (bool, string) {
+func (status *RuntimeStatus) checkAuthentication(ctx context.Context, binary string) {
 	_, err := agentexec.Run(ctx, binary, "login", "status")
 	if err == nil {
-		return true, ""
+		status.Ready = true
+		return
 	}
 	var exit *exec.ExitError
 	if errors.As(err, &exit) && exit.ExitCode() == 1 {
 		switch strings.ToLower(strings.TrimSpace(err.Error())) {
 		case "not logged in", "not logged in.", "not signed in", "not signed in.":
-			return false, "Codex CLI is not signed in; run `codex login`"
+			status.Reason = "Codex CLI is not signed in; run `codex login`"
+			return
 		}
 	}
-	return false, fmt.Sprintf("Codex CLI login check failed (%s): %v", binary, err)
+	status.timedOut = errors.Is(err, context.DeadlineExceeded)
+	status.Reason = fmt.Sprintf("Codex CLI login check failed (%s): %v", binary, err)
 }

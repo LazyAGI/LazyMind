@@ -396,6 +396,10 @@ func TestExecutableBindingChangesCancelAndClearOnlyRelatedLogin(t *testing.T) {
 			changes := server.policy.Changes()
 			server.startAgentLogin("cursor", func(context.Context) error { return nil })
 			waitLoginRecheck(t, changes)
+			cursorRevision := server.policy.ProbeRevision("cursor")
+			if cursorRevision == 0 {
+				t.Fatal("login completion did not invalidate the previous Cursor probe")
+			}
 			cancelled := make(chan struct{})
 			release := make(chan struct{})
 			defer close(release)
@@ -411,6 +415,9 @@ func TestExecutableBindingChangesCancelAndClearOnlyRelatedLogin(t *testing.T) {
 			server.routes().ServeHTTP(response, request)
 			if response.Code != http.StatusOK {
 				t.Fatalf("binding status=%d body=%s", response.Code, response.Body.String())
+			}
+			if server.policy.ProbeRevision("codex") == 0 || server.policy.ProbeRevision("cursor") != cursorRevision {
+				t.Fatal("binding change must invalidate only the Codex probe")
 			}
 			select {
 			case <-cancelled:
