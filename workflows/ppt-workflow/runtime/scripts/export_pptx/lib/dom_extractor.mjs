@@ -877,7 +877,9 @@ export async function extractPage(page, htmlPath) {
   });
 
   let staticContent;
-  try { staticContent = await prepareStaticContent(page); }
+  try { staticContent = await prepareStaticContent(page, {
+    minimumTableFontPt: Number(process.env.LAZYMIND_PPT_MIN_TABLE_FONT_PT || 14),
+  }); }
   catch (error) { error.exportCompleteness = true; throw error; }
   await resolveRenderedFonts(page);
   const ir = await page.evaluate(BROWSER_EXTRACT_FN);
@@ -989,7 +991,10 @@ export async function extractPages(htmlPaths) {
       } catch (err) {
         // A fallback screenshot would preserve the wrong font metrics while
         // PPTX embeds another face. Required font failures must stop export.
-        if (err.fontPortability || err.exportCompleteness) throw err;
+        if (err.fontPortability || err.exportCompleteness) {
+          err.message = `Page ${results.length + 1}: ${err.message}`;
+          throw err;
+        }
         process.stderr.write(`[dom_extractor] Failed to extract ${htmlPath}: ${err.message}\n`);
         let fallbackImageDataUri = null;
         try {

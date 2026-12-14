@@ -111,7 +111,8 @@ const server = createServer(async (req, res) => {
         payload.success = false;
       }
       const ok = payload.status === 'ok' || payload.success === true;
-      res.writeHead(ok ? 200 : 500, { 'Content-Type': 'application/json' });
+      const unreadable = String(payload.error || '').includes('PPTX_READABILITY:');
+      res.writeHead(ok ? 200 : unreadable ? 422 : 500, { 'Content-Type': 'application/json' });
       res.end(JSON.stringify(payload));
     } catch (e) {
       res.writeHead(500, { 'Content-Type': 'application/json' });

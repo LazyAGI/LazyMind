@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { chromium } from 'playwright';
-import { extractPage } from '../lib/dom_extractor.mjs';
+import { extractPage, extractPages } from '../lib/dom_extractor.mjs';
 import { buildPptx } from '../lib/pptx_builder.mjs';
 import { prepareStaticContent } from '../lib/static_content.mjs';
 
@@ -24,7 +24,7 @@ test('static export preserves all tab panels and scrolled rows without changing 
       <nav role="tablist"><button role="tab" aria-controls="first">Overview</button>
       <button role="tab" aria-controls="second">Cases</button></nav>
       <section id="first" role="tabpanel">VISIBLE-OVERVIEW</section>
-      <section id="second" role="tabpanel" hidden><div class="scroll"><table>${rows}</table></div></section>
+      <section id="second" role="tabpanel" hidden><div class="scroll"><table><thead><tr><th>Record</th><th>Value</th></tr></thead><tbody>${rows}</tbody></table></div></section>
       <aside hidden>PRIVATE-NOTES-MUST-STAY-HIDDEN</aside></main></div>`;
     await writeFile(file, source);
     const page = await browser.newPage();
@@ -39,7 +39,7 @@ test('static export preserves all tab panels and scrolled rows without changing 
     assert.doesNotMatch(text, /PRIVATE-NOTES-MUST-STAY-HIDDEN/);
     assert.equal(ir.canvasWidth, 1600);
     assert.equal(ir.canvasHeight, 900);
-    const lastCell = await page.locator('#second tr:last-child td:first-child').evaluate(element => {
+    const lastCell = await page.locator('#second tbody tr:last-child td:first-child').last().evaluate(element => {
       const cell = element.getBoundingClientRect();
       const panel = element.closest('[role="tabpanel"]').getBoundingClientRect();
       return { bottom: cell.bottom, panelBottom: panel.bottom };
@@ -51,7 +51,7 @@ test('static export preserves all tab panels and scrolled rows without changing 
     [ir.ct, ...(ir.rest || [])].forEach(visit);
     const cell = nodes.find(node => node.text === 'RECORD-30');
     assert.ok(cell, 'last scrolled row remains editable');
-    assert.ok(parseFloat(cell.styles.fontSize) < 24, 'fonts scale with measured geometry');
+    assert.ok(parseFloat(cell.styles.fontSize) * 720 / ir.canvasWidth >= 13.95, 'export text stays at least 14pt');
     const output = path.join(directory, 'result.pptx');
     const result = await buildPptx([{ path: file, ir }], directory, output, { embedFonts: false });
     assert.equal(result.failCount, 0);
@@ -80,6 +80,37 @@ test('ordinary static slides retain the exact DOM and geometry', async () => {
     const before = await page.content();
     assert.deepEqual(await prepareStaticContent(page), { changed: false, panels: 0, scrolls: 0 });
     assert.equal(await page.content(), before);
+  } finally { await browser.close(); }
+});
+
+test('impossible table density fails explicitly without dropping rows or raster fallback', async () => {
+  const directory = await mkdtemp(path.join(os.tmpdir(), 'ppt-unreadable-'));
+  try {
+    const file = path.join(directory, 'dense.html');
+    const rows = Array.from({ length: 100 }, (_, i) => `<tr><td>Row ${i}</td></tr>`).join('');
+    const source = '<style>.wrapper{width:1600px;height:900px}.scroll{height:80px;overflow:auto}</style>'
+      + `<div class="wrapper"><div id="ct"><div class="scroll"><table><thead><tr><th>ID</th></tr></thead><tbody>${rows}</tbody></table></div></div></div>`;
+    await writeFile(file, source);
+    await assert.rejects(extractPages([file]), error => error.exportCompleteness && /PPTX_READABILITY:/.test(error.message));
+    assert.equal(await readFile(file, 'utf8'), source);
+  } finally { await rm(directory, { recursive: true, force: true }); }
+});
+
+test('font floor checks nested text and supports an explicit threshold', async () => {
+  const browser = await chromium.launch({ headless: true });
+  try {
+    const page = await browser.newPage();
+    await page.setContent('<div class="wrapper" style="width:1600px;height:900px">'
+      + '<table style="font-size:40px"><tr><td><span style="font-size:20px">Small text</span></td></tr></table></div>');
+    const source = await page.content();
+    const adapted = await prepareStaticContent(page);
+    assert.equal(adapted.tables, 1);
+    const font = await page.locator('td span').evaluate(node => parseFloat(getComputedStyle(node).fontSize));
+    assert.ok(font * 720 / 1600 >= 13.95);
+    await page.setContent(source);
+    assert.deepEqual(await prepareStaticContent(page, { minimumTableFontPt: 9 }), { changed: false, panels: 0, scrolls: 0 });
+    assert.equal(await page.content(), source);
+    await assert.rejects(prepareStaticContent(page, { minimumTableFontPt: NaN }), /positive number/);
   } finally { await browser.close(); }
 });
 
