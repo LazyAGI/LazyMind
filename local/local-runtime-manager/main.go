@@ -284,6 +284,7 @@ func (c *CLI) runInternal(ctx context.Context, manager *RuntimeManager, args []s
 		if err != nil {
 			return err
 		}
+		opts.internalServiceStop = sub == "algorithm-down"
 		cfg, paths, err := NewRuntimeConfigWithOptions(opts)
 		if err != nil {
 			return err
@@ -314,6 +315,7 @@ func (c *CLI) runInternal(ctx context.Context, manager *RuntimeManager, args []s
 		_, err = checkedCredentialIdentityPath(paths)
 		return err
 	}
+	opts.internalServiceStop = strings.HasSuffix(sub, "-down")
 	cfg, paths, err := NewRuntimeConfigWithOptions(opts)
 	if err != nil {
 		return err

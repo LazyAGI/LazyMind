@@ -284,6 +284,7 @@ type RuntimeConfigOptions struct {
 	ResourcesRoot        string
 
 	installedLocalDataRoot string
+	internalServiceStop    bool
 }
 
 type RuntimePathLayout struct {
@@ -1247,7 +1248,7 @@ func newRuntimeConfigWithOptions(opts RuntimeConfigOptions, skipPortChecks bool)
 		},
 		PortResolutions: ports.resolutions,
 	}
-	if err := inheritBootstrapRuntime(&cfg, &p); err != nil {
+	if err := inheritBootstrapRuntime(&cfg, &p, opts.internalServiceStop); err != nil {
 		return RuntimeConfig{}, RuntimePaths{}, err
 	}
 	if desktopupdate.UnsignedTestBuild {

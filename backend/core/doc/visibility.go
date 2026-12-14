@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"os"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -46,6 +47,46 @@ func InitializeDocumentVisibility(ctx context.Context, db, lazyDB *gorm.DB) erro
 	return nil
 }
 
+// Desktop starts Core and the optional document server concurrently. Only
+// the latter owns schema creation. Never infer an empty history from an
+// incomplete schema or a failed query.
+func (s *DocumentVisibilityService) ownershipSchemaReady(ctx context.Context) (bool, error) {
+	profile := os.Getenv("LAZYMIND_RUNTIME_PROFILE")
+	if os.Getenv("LAZYMIND_RUNTIME_MODE") != "local" || (profile != "" && profile != "desktop") ||
+		s.lazyDB.Dialector.Name() != "sqlite" || readonlyorm.LazyLLMSchema() != "" {
+		return true, nil
+	}
+	enabled := os.Getenv("LAZYMIND_RAG_ENABLED")
+	if enabled != "0" && enabled != "1" {
+		return true, nil
+	}
+	wait, cancel := context.WithTimeout(ctx, 60*time.Second)
+	defer cancel()
+	for {
+		var objects, required int
+		err := s.lazyDB.WithContext(wait).Raw(`SELECT COUNT(*),
+			COUNT(CASE WHEN type = 'table' AND name IN ('lazyllm_kb_documents', 'lazyllm_documents') THEN 1 END)
+			FROM sqlite_master WHERE name NOT GLOB 'sqlite_*'`).Row().Scan(&objects, &required)
+		if err != nil {
+			return false, err
+		}
+		if required == 2 {
+			return true, nil
+		}
+		if enabled == "0" {
+			if objects == 0 {
+				return false, nil
+			}
+			return false, errors.New("incomplete LazyLLM document ownership schema")
+		}
+		select {
+		case <-wait.Done():
+			return false, fmt.Errorf("waiting for LazyLLM document ownership schema: %w", wait.Err())
+		case <-time.After(250 * time.Millisecond):
+		}
+	}
+}
+
 // Backfill maps only existing readonly KB associations with a unique Core dataset.
 // Tombstones and existing IDs always win; missing associations are never inferred.
 func (s *DocumentVisibilityService) Backfill(ctx context.Context) error {
@@ -68,13 +109,30 @@ func (s *DocumentVisibilityService) Backfill(ctx context.Context) error {
 		}
 		byKB[kb] = dataset
 	}
+	var schemaChecked, deferred bool
 	for kb, dataset := range byKB {
 		if dataset.DeletedAt != nil {
 			continue
 		}
 		var checkpoint orm.DocumentOwnershipBackfill
 		err := s.db.WithContext(ctx).Where("dataset_id = ?", dataset.ID).Take(&checkpoint).Error
-		if errors.Is(err, gorm.ErrRecordNotFound) {
+		missing := errors.Is(err, gorm.ErrRecordNotFound)
+		if !missing && err != nil {
+			return err
+		}
+		if !schemaChecked && (missing || checkpoint.CompletedAt == nil) {
+			ready, err := s.ownershipSchemaReady(ctx)
+			if err != nil {
+				return err
+			}
+			schemaChecked, deferred = true, !ready
+		}
+		if deferred && missing {
+			// Do not write a zero boundary. The first RAG startup must still
+			// be able to import historical associations.
+			continue
+		}
+		if missing {
 			var maxID int64
 			if err := s.lazyDB.WithContext(ctx).Model(&readonlyorm.LazyLLMKBDocRow{}).Where("kb_id = ?", kb).Select("COALESCE(MAX(id),0)").Scan(&maxID).Error; err != nil {
 				return err
@@ -86,14 +144,15 @@ func (s *DocumentVisibilityService) Backfill(ctx context.Context) error {
 			if err := s.db.WithContext(ctx).Where("dataset_id = ?", dataset.ID).Take(&checkpoint).Error; err != nil {
 				return err
 			}
-		} else if err != nil {
-			return err
 		}
 		if checkpoint.KbID != kb || checkpoint.TenantID != resourceTenant(dataset.TenantID) {
 			return errors.New("dataset changed during ownership backfill")
 		}
 		if checkpoint.CompletedAt != nil {
 			continue
+		}
+		if deferred {
+			return errors.New("missing LazyLLM database during ownership backfill")
 		}
 		offset := 0
 		for {
@@ -204,7 +263,7 @@ func (s *DocumentVisibilityService) Backfill(ctx context.Context) error {
 			return err
 		}
 	}
-	s.ready.Store(true)
+	s.ready.Store(!deferred)
 	return nil
 }
 func (s *DocumentVisibilityService) Filter(ctx context.Context, caller DatasetCatalogCaller, refs []DocumentVisibilityRef) ([]DocumentVisibilityRef, error) {

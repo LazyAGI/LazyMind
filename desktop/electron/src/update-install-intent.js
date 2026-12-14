@@ -70,6 +70,11 @@ function createCLIInstallIntentStore(filename, { invokeSync, invoke }) {
   return {
     cancellation: legacy.cancellation,
     read() { return readBackend() || legacy.read(); },
+    async cancelFailedStop(transactionId) {
+      const raw = await invoke("cancel-failed-stop", transactionId);
+      const result = typeof raw === "string" ? JSON.parse(raw) : raw;
+      if (result?.status !== "cancelled") throw new Error("update_record_write");
+    },
     write(record) {
       if (record.version !== 2 && !record.transactionId) return legacy.write(record);
       if (!record.transactionId || !["installing", "repair"].includes(record.phase)) return;

@@ -865,9 +865,9 @@ func digestOwner(owner string) string {
 	return hex.EncodeToString(sum[:])
 }
 
-// A still owns failure reporting after it stops its runtime. In an unverified
-// transaction the installed identity helper cannot be executed to authorize it.
-func markWindowsSourceRepair(ctx context.Context, opts RuntimeConfigOptions, tx string) (bool, error) {
+// The source still owns a failed stop. Windows cannot execute the installed
+// identity helper until the installation is verified, so bind the live parent.
+func handleSourceFailure(ctx context.Context, opts RuntimeConfigOptions, tx string, cancelFailedStop bool) (bool, error) {
 	root, err := resolveRuntimeRecoveryRoot()
 	if err != nil {
 		return true, err
@@ -876,20 +876,27 @@ func markWindowsSourceRepair(ctx context.Context, opts RuntimeConfigOptions, tx 
 	if err != nil {
 		return true, err
 	}
-	if record == nil || record.Mode != "windows-policy" || (record.Phase != "installing" && record.Phase != "repair") {
+	if cancelFailedStop {
+		if !record.AwaitingHandoff() {
+			return true, updateStateFailure("update_transaction_conflict")
+		}
+	} else if record == nil || record.Mode != "windows-policy" || (record.Phase != "installing" && record.Phase != "repair") {
 		return false, nil
 	}
 	resources := firstNonEmpty(opts.ResourcesRoot, os.Getenv(runtimeResourcesRootEnvVar))
 	runtimeRoot := firstNonEmpty(opts.RuntimeRoot, os.Getenv(runtimeRootEnvVar))
 	owner := strings.TrimSpace(firstNonEmpty(opts.OwnerToken, os.Getenv(runtimeOwnerTokenEnvVar)))
 	if tx != record.TransactionID || !sameRuntimePath(resources, record.InstallationRoot) ||
-		(runtimeRoot != "" && !sameRuntimePath(runtimeRoot, record.RuntimeRoot)) ||
+		((cancelFailedStop || runtimeRoot != "") && !sameRuntimePath(runtimeRoot, record.RuntimeRoot)) ||
 		owner == "" || digestOwner(owner) != record.SourceOwnerDigest || record.SourceActor == nil {
 		return true, updateStateFailure("update_transaction_conflict")
 	}
 	actor, err := desktopupdate.IdentifyProcess(os.Getppid())
 	if err != nil || actor != *record.SourceActor {
 		return true, updateStateFailure("update_transaction_conflict")
+	}
+	if cancelFailedStop {
+		return true, desktopupdate.CancelFailedStop(ctx, root, record)
 	}
 	return true, desktopupdate.MarkWindowsPolicyHandoffSourceRejected(ctx, root, tx, actor, "update_incomplete")
 }
@@ -945,10 +952,13 @@ func (c *CLI) updateBootstrapCommand(ctx context.Context, manager *RuntimeManage
 		defer release()
 	}
 	opts := options()
-	if *action == "repair" && opts.Profile == "desktop" {
-		if handled, err := markWindowsSourceRepair(ctx, opts, *tx); handled {
+	if (*action == "repair" || *action == "cancel-failed-stop") && opts.Profile == "desktop" {
+		if handled, err := handleSourceFailure(ctx, opts, *tx, *action == "cancel-failed-stop"); handled {
 			if err != nil {
 				return blocked(err)
+			}
+			if *action == "cancel-failed-stop" {
+				return emit(map[string]string{"status": "cancelled"})
 			}
 			return emit(map[string]string{"status": "repair"})
 		}
@@ -2070,7 +2080,7 @@ func resolveRuntimeStorage(cfg *RuntimeConfig, paths *RuntimePaths, storage *Upd
 
 // Managed process restarts inherit their verified startup config. Once the
 // single intent is committed, clear the inherited fence instead of resealing.
-func inheritBootstrapRuntime(cfg *RuntimeConfig, paths *RuntimePaths) error {
+func inheritBootstrapRuntime(cfg *RuntimeConfig, paths *RuntimePaths, serviceStop bool) error {
 	tx := os.Getenv("LAZYMIND_UPDATE_BOOTSTRAP_TRANSACTION")
 	if tx == "" {
 		return nil
@@ -2088,13 +2098,27 @@ func inheritBootstrapRuntime(cfg *RuntimeConfig, paths *RuntimePaths) error {
 	if err != nil {
 		return err
 	}
-	if record == nil {
+	// Process Compose retains the previous bootstrap environment for the
+	// supervisor's lifetime. Only its shutdown commands may use that committed
+	// layout while the same installation is stopping for a subsequent update.
+	if record == nil || (serviceStop && record.TransactionID != tx && record.AwaitingHandoff()) {
 		state, err := readRuntimeState(paths.StateFile)
 		if err != nil || state.Config.NativeCommittedTx != tx || state.OwnerToken != owner {
 			return updateStateFailure("update_record_read")
 		}
+		if record != nil {
+			committed, err := committedRuntimeStorage(*cfg, *paths, state)
+			if err != nil || !reflect.DeepEqual(committed, &storage) || state.Config.UpdateBootstrap != nil ||
+				state.Config.NativeCommittedReleaseID != record.SourceReleaseID || record.SourceOwnerDigest != digestOwner(owner) ||
+				!sameRuntimePath(paths.ResourcesRoot, record.InstallationRoot) || !sameRuntimePath(paths.RuntimeRoot, record.RuntimeRoot) {
+				return updateStateFailure("update_bootstrap_invalid")
+			}
+		}
 		if err := restoreRuntimeStorage(cfg, paths, &storage); err != nil {
 			return err
+		}
+		if record != nil && compareNativeStorage(*cfg, record) != nil {
+			return updateStateFailure("update_storage_mismatch")
 		}
 		cfg.clearInheritedBootstrap = true
 		return nil
