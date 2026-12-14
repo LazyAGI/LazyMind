@@ -330,7 +330,8 @@ describe("ChatInput model switch save lock", () => {
     uploadCompletion.deferred = true;
     onTestFinished(() => { uploadCompletion.deferred = false; uploadCompletion.finish = undefined; });
     const ref = createRef<ChatInputImperativeProps>();
-    const props = { ref, onSend: vi.fn(), value: 'draft', onChange: vi.fn(), isChatContent: true,
+    const onSend = vi.fn().mockResolvedValue(true);
+    const props = { ref, onSend, value: 'draft', onChange: vi.fn(), isChatContent: true,
       showConversationConfig: false, showHistoryButton: false, showPromptSuggestions: false };
     const view = render(<ChatInput {...props} sessionId={sessionA} />);
     await act(async () => ref.current?.uploadFiles([new File(['first'], 'first.png', { type: 'image/png' })]));
@@ -340,7 +341,14 @@ describe("ChatInput model switch save lock", () => {
     const finish = uploadCompletion.finish!;
     view.rerender(<ChatInput {...props} sessionId={sessionB} />);
     view.rerender(<ChatInput {...props} sessionId={sessionA} />);
-    fireEvent.click(screen.getByRole('button', { name: action === 'remove' ? 'first.png' : 'chat.send' }));
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: action === 'remove' ? 'first.png' : 'chat.send' }));
+    });
+    if (action === 'send') {
+      expect(onSend).toHaveBeenCalledWith(expect.objectContaining({
+        referencedFiles: [{ input_type: 'image', uri: '/uploads/first.png', filename: 'first.png' }],
+      }));
+    }
     await waitFor(() => expect(useChatInputStore.getState().inputFiles[sessionA] ?? []).toEqual([]));
     await act(async () => finish());
     await screen.findByRole('button', { name: 'late.png' });

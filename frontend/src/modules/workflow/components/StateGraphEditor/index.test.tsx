@@ -62,9 +62,11 @@ vi.mock('./YamlEditor', () => ({
 }));
 
 vi.mock('./UiEditorPanel', () => ({
-  default: ({ workflowModel, readonly }: ComponentProps<typeof UiEditorPanel>) => (
+  default: ({ workflowModel, readonly, onWorkflowModelChange }: ComponentProps<typeof UiEditorPanel>) => (
     <div role="region" aria-label="UI editor" data-readonly={readonly}>
       {workflowModel.name}
+      <input aria-label="Workflow title" value={workflowModel.name} readOnly={readonly}
+        onChange={event => onWorkflowModelChange({ ...workflowModel, name: event.target.value })} />
     </div>
   ),
 }));
@@ -179,6 +181,93 @@ describe('StateGraphEditor workspace navigation', () => {
     render(<StateGraphEditor initialStateYaml={saved.stateYaml} initialWorkflowYaml={saved.workflowYaml} />);
     expect(screen.getByRole('textbox', { name: 'Step name' })).toHaveValue('整理辅助文档');
     expect(screen.getByRole('button', { name: '3 · 整理辅助文档' })).toBeInTheDocument();
+  });
+
+  it.each(['ctrlKey', 'metaKey'] as const)('restores original tab titles and translations when undoing step renames with %s', async modifier => {
+    const onSave = vi.fn().mockResolvedValue(undefined);
+    const source = workflowYaml.replace('id: result', 'id: result\n      step_id: write') + `
+i18n:
+  zh-CN:
+    name: 报告工作流
+    steps:
+      write: {label: 撰写报告}
+      gather: {label: 收集资料}
+    tabs:
+      result: {label: 报告结果, skip_reason: 保留说明}
+      write: {label: 发布后的报告页}
+  en-US:
+    steps:
+      write: {label: Write a report}
+    tabs:
+      result: {label: Report results}
+      write: {label: Published report}
+`;
+    const original = parseWorkflowYaml(source)!;
+    const view = render(<StateGraphEditor {...initialProps} initialWorkflowYaml={source} onSave={onSave} />);
+    fireEvent.change(screen.getByRole('textbox', { name: 'Step name' }), { target: { value: '客户验收' } });
+    expect(screen.getByRole('complementary', { name: 'Artifacts' })).toHaveTextContent('客户验收');
+    await flushEditorWork();
+    const firstRename = parseWorkflowYaml(onSave.mock.lastCall![0].workflowYaml)!;
+    expect(firstRename.ui?.tabs[0].label).toBe('客户验收');
+    expect(firstRename.i18n).not.toEqual(original.i18n);
+
+    fireEvent.change(screen.getByRole('textbox', { name: 'Step name' }), { target: { value: '二次验收' } });
+    fireEvent.keyDown(window, { key: 'z', [modifier]: true });
+    expect(screen.getByRole('textbox', { name: 'Step name' })).toHaveValue('客户验收');
+    await flushEditorWork();
+    expect(parseWorkflowYaml(onSave.mock.lastCall![0].workflowYaml)).toEqual(firstRename);
+
+    fireEvent.keyDown(window, { key: 'z', [modifier]: true });
+    expect(screen.getByRole('textbox', { name: 'Step name' })).toHaveValue('Write report');
+    expect(screen.getByRole('complementary', { name: 'Artifacts' })).toHaveTextContent('Result page');
+    await flushEditorWork();
+    const restored = onSave.mock.lastCall![0];
+    expect(parseYaml(restored.stateYaml)?.nodes.find(node => node.id === 'write')?.label).toBe('Write report');
+    expect(parseWorkflowYaml(restored.workflowYaml)).toEqual(original);
+    view.unmount();
+    const reopened = render(<StateGraphEditor initialStateYaml={restored.stateYaml} initialWorkflowYaml={restored.workflowYaml} onSave={onSave} />);
+    expect(screen.getByRole('textbox', { name: 'Step name' })).toHaveValue('Write report');
+    expect(screen.getByRole('complementary', { name: 'Artifacts' })).toHaveTextContent('Result page');
+
+    fireEvent.change(screen.getByRole('textbox', { name: 'Step name' }), { target: { value: '客户验收' } });
+    await flushEditorWork();
+    const saved = onSave.mock.lastCall![0];
+    reopened.unmount();
+    render(<StateGraphEditor initialStateYaml={saved.stateYaml} initialWorkflowYaml={saved.workflowYaml} />);
+    expect(screen.getByRole('textbox', { name: 'Step name' })).toHaveValue('客户验收');
+    expect(screen.getByRole('complementary', { name: 'Artifacts' })).toHaveTextContent('客户验收');
+    expect(screen.getByRole('button', { name: '2 · 客户验收' })).toBeInTheDocument();
+  });
+
+  it.each(['preview', 'code'] as const)('undoes an intervening workflow edit before the step rename in %s mode', async mode => {
+    const onSave = vi.fn().mockResolvedValue(undefined);
+    render(<StateGraphEditor {...initialProps} onSave={onSave} />);
+    fireEvent.change(screen.getByRole('textbox', { name: 'Step name' }), { target: { value: '客户验收' } });
+    await flushEditorWork();
+
+    if (mode === 'preview') {
+      fireEvent.click(button('sgeTabUi'));
+      fireEvent.change(screen.getByRole('textbox', { name: 'Workflow title' }), { target: { value: 'Edited workflow title' } });
+    } else {
+      fireEvent.click(button('sgeViewCode'));
+      fireEvent.click(screen.getByText('workflow.yaml'));
+      const editor = screen.getByRole('textbox', { name: 'Code editor' }) as HTMLTextAreaElement;
+      fireEvent.change(editor, { target: { value: editor.value.replace('name: Report workflow', 'name: Edited workflow title') } });
+    }
+    await flushEditorWork();
+    expect(parseWorkflowYaml(onSave.mock.lastCall![0].workflowYaml)?.name).toBe('Edited workflow title');
+
+    fireEvent.keyDown(window, { key: 'z', ctrlKey: true });
+    await flushEditorWork();
+    expect(parseWorkflowYaml(onSave.mock.lastCall![0].workflowYaml)).toMatchObject({
+      name: 'Report workflow', ui: { tabs: [{ label: '客户验收' }] },
+    });
+    expect(parseYaml(onSave.mock.lastCall![0].stateYaml)?.nodes.find(node => node.id === 'write')?.label).toBe('客户验收');
+
+    fireEvent.keyDown(window, { key: 'z', ctrlKey: true });
+    await flushEditorWork();
+    expect(parseWorkflowYaml(onSave.mock.lastCall![0].workflowYaml)).toEqual(parseWorkflowYaml(workflowYaml));
+    expect(parseYaml(onSave.mock.lastCall![0].stateYaml)?.nodes.find(node => node.id === 'write')?.label).toBe('Write report');
   });
 
   it('locates existing steps without changing or saving the workflow', async () => {

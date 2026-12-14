@@ -263,31 +263,42 @@ console.log(JSON.stringify({ build: connectorBuild, client_build: browser.connec
 	}
 
 	v2 := connectortest.WriteDSHPackage(t, self, "0.2.0+0000000000000002")
-	reconnectV1 := func(stage string) {
+	requireV1Ready := func(stage string, status agentintegration.Status) {
 		t.Helper()
-		status := call("connect")
 		requireInstalls(stage, v1)
-		checkSelection(stage, v1)
 		if status.Connection.RuntimeState != "connected" || !status.Connection.ControlReady || status.Connection.PresentationStatus != "available" {
 			t.Fatalf("%s lost v1 readiness: %+v", stage, status.Connection)
 		}
 		requirePairing(stage)
 	}
-	reconnectV1("ordinary reconnect with v2 supplied")
+	requireV1Ready("status with v2 supplied", call("status"))
+	requireV1Ready("ordinary reconnect with v2 supplied", call("connect"))
+	checkSelection("ordinary reconnect with v2 supplied", v1)
 
 	// Older CLIs retained the native archive without recording a home selection.
 	if err := os.Remove(workflowconnector.RecordPath(home, workflowconnector.DSHHost)); err != nil {
 		t.Fatal(err)
 	}
-	reconnectV1("legacy reconnect with v2 supplied")
+	requireV1Ready("status without a selected release record", call("status"))
+	requireV1Ready("legacy reconnect with v2 supplied", call("connect"))
+	checkSelection("legacy reconnect with v2 supplied", v1)
 
 	if err := workflowconnector.Provision(t.Context(), home, self, true); err != nil {
 		t.Fatalf("explicit deployment did not accept v2: %v", err)
 	}
 	checkSelection("explicit deployment", v2)
-	requireInstalls("explicit deployment", v1)
+	status := call("status")
+	if status.Connection.RuntimeState != "connection_required" || status.Connection.ControlReady || !strings.Contains(status.Message, v2.Version) {
+		t.Fatalf("selected v2 still needs to be installed: %+v, %q", status.Connection, status.Message)
+	}
+	requireInstalls("status after explicit deployment", v1)
+	requirePairing("status after explicit deployment")
 
-	if after := confirm(call("connect"), v2.Version); after != pair {
+	status = call("connect")
+	if live, err := workflowhost.ReadLastRuntimeStatus(home, pair); err != nil || live.Build != v1.Version {
+		t.Fatalf("expected the v1 heartbeat to remain after installing v2: %+v, %v", live.DSHLoad, err)
+	}
+	if after := confirm(status, v2.Version); after != pair {
 		t.Fatalf("reconnect after deployment changed pairing: %s", pair.ConnectorID)
 	}
 	requireInstalls("reconnect after explicit deployment", v1, v2)

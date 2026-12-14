@@ -9,7 +9,7 @@ import ChatInput, {
 } from "@/modules/chat/components/ChatInput";
 import ChatLayout from "../chatLayout";
 import { ChatConfig } from "@/modules/chat/components/ChatConfigs";
-import { Button, Tooltip, message } from "antd";
+import { Button, Space, Tooltip, message } from "antd";
 import {
   CHAT_HOME_PATH,
   CHAT_ENTRY_DEFAULTS_CHANGED_EVENT,
@@ -56,6 +56,7 @@ import {
   type ShowcaseEntryType,
 } from "@/modules/showcase/classification";
 import { useFeaturedCapabilityBinding } from "@/modules/showcase/useFeaturedCapabilityBinding";
+import { showBuiltinSkillInstallDetails } from "@/modules/memory/skillInstallFeedback";
 import { getKnowledgeMarketItem } from "@/modules/knowledge/api/knowledgeMarket";
 import { openCloudTokenPlan } from "@/runtime/desktopBridge";
 
@@ -242,6 +243,7 @@ const NewChatPage = () => {
     mentions: showcaseBoundMentions,
     retry: retryShowcaseCapability,
     status: showcaseCapabilityStatus,
+    installError: showcaseInstallError,
   } = useFeaturedCapabilityBinding(showcaseCase);
   const applyShowcaseEntryMode = useCallback((entryType: ShowcaseEntryType) => {
     const nextRunInBackground = entryType === "work";
@@ -378,9 +380,16 @@ const NewChatPage = () => {
     ? undefined
     : chatDisabledDescription;
   const inputDisabledAction = showcaseCapabilityFailed ? (
-    <Button size="small" onClick={retryShowcaseCapability}>
-      {t("showcase.retryCapabilityPrepare")}
-    </Button>
+    <Space size="small" wrap>
+      <Button size="small" onClick={retryShowcaseCapability}>
+        {t("showcase.retryCapabilityPrepare")}
+      </Button>
+      {showcaseInstallError != null ? (
+        <Button size="small" onClick={() => showBuiltinSkillInstallDetails(showcaseInstallError)}>
+          {t("admin.memoryBuiltinSkillDownloadDetails")}
+        </Button>
+      ) : null}
+    </Space>
   ) : entryDefaultsUnavailable || isShowcaseCapabilityPreparing || hideSharedNoticeForRuntime
     ? undefined
     : chatDisabledAction;

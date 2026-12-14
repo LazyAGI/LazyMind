@@ -1,7 +1,6 @@
 """Edit one selected HTML preview without re-entering the rendering workflow."""
 import base64
 import hashlib
-from html import escape, unescape
 import re
 from pathlib import Path
 from typing import Any, Dict
@@ -10,36 +9,13 @@ from bs4 import BeautifulSoup, Tag
 from lazyllm.tools import fc_register
 from lazyllm.tools.agent import ToolExecutionError
 
+from lazymind.chat.engine.tools.file_resources.ppt_html_operations import edit_visible_ppt_text, visible_ppt_text
+
 from .context import require_context
 from .tools import _materialize_local_path, _read_ppt_image, _workflow_client
 
 _RECEIPT = 'ppt_html_color_receipt'
 _OPENING_TAG = re.compile(r"""<[\w:-]+(?:[^"'<>]|"[^"]*"|'[^']*')*>""")
-_HIDDEN = {'head', 'script', 'style', 'template', 'noscript'}
-
-
-def _text(node: Tag) -> str:
-    return ' '.join(node.get_text().split())
-
-
-def _text_nodes(soup):
-    for node in (soup.body or soup).find_all(True):
-        if not any(tag.name in _HIDDEN or tag.has_attr('hidden')
-                   or tag.get('aria-hidden') == 'true'
-                   or tag.get('id') == 'speaker-notes' or tag.get('data-el') == 'speaker-notes'
-                   or 'speaker-notes' in tag.get('class', [])
-                   for tag in (node, *node.parents)) and _text(node):
-            yield node
-
-
-def _find_text(soup, target: str) -> Tag:
-    target = ' '.join(target.split())
-    matches = [node for node in _text_nodes(soup) if _text(node) == target]
-    ancestors = {id(parent) for node in matches for parent in node.parents}
-    matches = [node for node in matches if id(node) not in ancestors]
-    if len(matches) != 1:
-        raise ToolExecutionError('The text must identify exactly one visible element on this page')
-    return matches[0]
 
 
 def _opening_tag(markup: str, node: Tag):
@@ -57,28 +33,21 @@ def _replace_tag(markup: str, soup, node: Tag, attrs: dict) -> str:
     return markup[:opening.start()] + tag + markup[opening.end():]
 
 
+def _edit_text(markup: str, target: str, **changes) -> str:
+    try:
+        return edit_visible_ppt_text(markup, target, **changes)
+    except ValueError as exc:
+        raise ToolExecutionError(str(exc)) from exc
+
+
 def _recolor(markup: str, target: str, color: str) -> str:
     if not re.fullmatch(r'#[0-9a-fA-F]{6}', color):
         raise ToolExecutionError('Provide a six-digit hex color')
-    soup = BeautifulSoup(markup, 'html.parser')
-    node = _find_text(soup, target)
-    attrs = dict(node.attrs)
-    existing = attrs.get('style', '').strip().rstrip(';')
-    declaration = f'color: {color.upper()} !important;'
-    if existing.split(';')[-1].strip() == declaration.rstrip(';'):
-        return markup
-    attrs['style'] = f'{existing}; {declaration}' if existing else declaration
-    return _replace_tag(markup, soup, node, attrs)
+    return _edit_text(markup, target, color=color.upper())
 
 
 def _replace_text(markup: str, target: str, replacement: str) -> str:
-    soup = BeautifulSoup(markup, 'html.parser')
-    node = _find_text(soup, target)
-    opening = _opening_tag(markup, node)
-    match = re.match(r'([^<]*)</', markup[opening.end():])
-    if match is None or ' '.join(unescape(match[1]).split()) != _text(node):
-        raise ToolExecutionError('Select an exact text element without embedded objects')
-    return markup[:opening.end()] + escape(replacement) + markup[opening.end() + len(match[1]):]
+    return _edit_text(markup, target, replacement=replacement)
 
 
 def _replace_image(markup: str, filename: str, image_index: int | None) -> str:
@@ -105,11 +74,6 @@ def _new_page(markup: str, title: str, body: str, text_color: str = '') -> str:
     if (not heading or not paragraph or heading is paragraph
             or heading in paragraph.parents or paragraph in heading.parents):
         raise ToolExecutionError('The reference slide needs separate title and body elements')
-    # Copy the reference layout and its stylesheet, retaining only title and body content.
-    keep = {id(node) for target in (heading, paragraph) for node in (target, *target.parents)}
-    for node in list(soup.body.find_all(True)):
-        if node.parent is not None and id(node) not in keep:
-            node.extract()
     heading.string, paragraph.string = title, body
     # Slide-specific inline colors should not become the default for a new page.
     if text_color and not re.fullmatch(r'#[0-9a-fA-F]{6}', text_color):
@@ -124,8 +88,8 @@ def _new_page(markup: str, title: str, body: str, text_color: str = '') -> str:
             node.attrs.pop('style', None)
     if soup.title:
         soup.title.string = title
-    for script in soup.find_all('script'):
-        script.decompose()
+    for node in soup.select('script, #speaker-notes, .speaker-notes, [data-el="speaker-notes"]'):
+        node.decompose()
     return str(soup)
 
 
@@ -170,7 +134,7 @@ def inspect_current_ppt_html(page: int) -> Dict[str, Any]:
     """Read candidate visible texts for one existing HTML preview page (one-based)."""
     _, _, row, markup = _read_page(page)
     soup = BeautifulSoup(markup, 'html.parser')
-    texts = dict.fromkeys(_text(node) for node in _text_nodes(soup))
+    texts = visible_ppt_text(markup)
     images = (soup.body or soup).find_all('img')
     return {
         'page': page,

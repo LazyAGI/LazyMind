@@ -78,6 +78,7 @@ type ChatChunkResponse struct {
 	Sources                  []any                        `json:"sources,omitempty"`
 	PromptQuestions          []string                     `json:"prompt_questions,omitempty"`
 	ReasoningContent         string                       `json:"reasoning_content,omitempty"`
+	ThinkingActivity         string                       `json:"thinking_activity,omitempty"`
 	ThinkingDurationS        int64                        `json:"thinking_duration_s,omitempty"`
 	ToolCallTurns            *int                         `json:"tool_call_turns,omitempty"`
 	ExternalEventSequence    int64                        `json:"external_event_sequence,omitempty"`

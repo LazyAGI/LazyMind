@@ -1,13 +1,10 @@
-import {copySavedCitation} from '@/modules/knowledge/paper/copyCitation';
-import ExternalLink from '@/components/ExternalLink';
 import {useEffect,useId,useRef,useState,type ReactNode} from 'react';
 import {useTranslation} from 'react-i18next';
 import {addLibraryNote,updateLibraryNote,readSavedPaperLibrary,deleteLibraryNote,mergeLibraryChanges,type PersistedPaperLibrary} from '@/modules/knowledge/paper/store';
 import type {NoteColor,PdfNoteSource} from '@/modules/knowledge/paper/libraryModel';
-import {requireCitationFields,safePaperUrl,type PaperMetadata} from '@/modules/knowledge/paper/model';
 import {PDF_NOTE_COLORS} from '@/components/ui/pdfNoteHighlights';
 import './PaperReaderDetails.scss';
-export interface PaperReaderDetailsProps {documentVocabulary?:ReactNode;datasetId:string;documentId:string;fileName:string;canWrite:boolean;draftRequest?:{documentId:string;requestId:number;text:string;sourceQuote?:string};initialTab?:'info'|'notes'|'vocabulary';onTabChange?:(tab:'notes'|'vocabulary')=>void;refreshToken?:number;selectedNoteId?:string;onNavigatePage?:(page:number)=>void;onNavigateNote?:(source:PdfNoteSource)=>void;onNoteDeleted?:(id:string)=>void}
+export interface PaperReaderDetailsProps {documentVocabulary?:ReactNode;datasetId:string;documentId:string;canWrite:boolean;draftRequest?:{documentId:string;requestId:number;text:string;sourceQuote?:string};initialTab?:'notes'|'vocabulary';onTabChange?:(tab:'notes'|'vocabulary')=>void;refreshToken?:number;selectedNoteId?:string;onNavigatePage?:(page:number)=>void;onNavigateNote?:(source:PdfNoteSource)=>void;onNoteDeleted?:(id:string)=>void}
 function readableNote(content:string){
  const lines=content.replace(/\r\n?/g,'\n').split('\n');let quoteLines=0;
  while(lines[quoteLines]?.startsWith('> '))quoteLines++;
@@ -16,26 +13,16 @@ function readableNote(content:string){
  return {body:lines.slice(quoteLines).join('\n').trim(),prefix:lines.slice(0,quoteLines).join('\n'),page:Number(page[1]||page[2])};
 }
 const noteColorEnglish:Record<NoteColor,string>={red:'Red',orange:'Orange',yellow:'Yellow',green:'Green',blue:'Blue',indigo:'Indigo',purple:'Purple',rainbow:'Rainbow'};
-function bibEscape(value:string){return value.replace(/[\\{}&%$#_~^]/g,char=>char==='\\'?'\\textbackslash{}':char==='~'?'\\textasciitilde{}':char==='^'?'\\textasciicircum{}':`\\${char}`).replace(/[\r\n]+/g,' ');}
-function bibliography(metadata:PaperMetadata){
- const fields:Record<string,string>={title:metadata.title};
- if(metadata.authors.length)fields.author=metadata.authors.join(' and ');
- if(metadata.year>0)fields.year=String(metadata.year);
- if(metadata.venue)fields.journal=metadata.venue;
- if(metadata.identifiers.doi)fields.doi=metadata.identifiers.doi;
- if(metadata.identifiers.arxiv)fields.eprint=metadata.identifiers.arxiv;
- return `@article{paper,\n${Object.entries(fields).map(([key,value])=>`  ${key} = {${bibEscape(value)}}`).join(',\n')}\n}`;
-}
-export default function PaperReaderDetails({datasetId,documentId,fileName,canWrite,draftRequest,initialTab='info',refreshToken,selectedNoteId,onNavigatePage,onNavigateNote,onNoteDeleted,documentVocabulary,onTabChange}:PaperReaderDetailsProps){
+export default function PaperReaderDetails({datasetId,documentId,canWrite,draftRequest,initialTab='notes',refreshToken,selectedNoteId,onNavigatePage,onNavigateNote,onNoteDeleted,documentVocabulary,onTabChange}:PaperReaderDetailsProps){
  const {i18n}=useTranslation();const zh=i18n.language.startsWith('zh');const label=(en:string,cn:string)=>zh?cn:en;
  const [notesTab,setNotesTab]=useState<'notes'|'vocabulary'>(initialTab==='vocabulary'?'vocabulary':'notes');
- const tab=initialTab==='info'?'info':documentVocabulary?notesTab:'notes';
+ const tab=documentVocabulary?notesTab:'notes';
  const tabId=useId();
  const selectTab=(next:'notes'|'vocabulary')=>{setNotesTab(next);onTabChange?.(next);};
- useEffect(()=>{if(initialTab!=='info')setNotesTab(initialTab);},[initialTab]);
+ useEffect(()=>{setNotesTab(initialTab);},[initialTab]);
  useEffect(()=>{if(selectedNoteId)setNotesTab('notes');},[selectedNoteId]);
  const [result,setResult]=useState<{key:string;library?:PersistedPaperLibrary;error?:string}>();
- const [revision,setRevision]=useState(0);const [draft,setDraft]=useState('');const [saving,setSaving]=useState(false);const [saveError,setSaveError]=useState('');const [copyStatus,setCopyStatus]=useState('');const [deletingId,setDeletingId]=useState('');const [deleteError,setDeleteError]=useState<{id:string;message:string}>();
+ const [revision,setRevision]=useState(0);const [draft,setDraft]=useState('');const [saving,setSaving]=useState(false);const [saveError,setSaveError]=useState('');const [deletingId,setDeletingId]=useState('');const [deleteError,setDeleteError]=useState<{id:string;message:string}>();
  const [editing,setEditing]=useState<{id:string;body:string;prefix?:string}>();const [editSaving,setEditSaving]=useState(false);const [editError,setEditError]=useState('');
  const draftDocument=useRef<string>();const noteSources=useRef<string[]>([]);const editorRef=useRef<HTMLDetailsElement>(null);
  const generation=useRef(0);const noteId=useRef('');const key=`${datasetId}/${documentId}`;const currentKey=useRef(key);currentKey.current=key;const mounted=useRef(false);
@@ -43,7 +30,7 @@ export default function PaperReaderDetails({datasetId,documentId,fileName,canWri
  useEffect(()=>{
   const controller=new AbortController();generation.current+=1;
   if(draftDocument.current!==key){draftDocument.current=key;setDraft('');setEditing(undefined);setEditError('');setEditSaving(false);noteId.current='';noteSources.current=[];if(editorRef.current)editorRef.current.open=false;}
-  setSaveError('');setSaving(false);setEditSaving(false);setCopyStatus('');
+  setSaveError('');setSaving(false);setEditSaving(false);
    readSavedPaperLibrary(datasetId,controller.signal)
    .then(library=>{if(!controller.signal.aborted&&currentKey.current===key)setResult({key,library});})
    .catch(error=>{if(!controller.signal.aborted&&currentKey.current===key)setResult({key,error:error instanceof Error?error.message:label('Could not load paper details.','无法加载论文资料。')});});
@@ -61,48 +48,14 @@ export default function PaperReaderDetails({datasetId,documentId,fileName,canWri
   noteId.current='';
  },[draftRequest,key,documentId,saving]);
  const library=result?.key===key?result.library:undefined;
- useEffect(() => {
-  if (tab !== 'info') return;
-  const refresh = () => {
-   if (document.visibilityState === 'visible') setRevision(value => value + 1);
-  };
-  window.addEventListener('focus', refresh);
-  const timer = library?.active ? window.setTimeout(refresh, 12000) : undefined;
-  return () => {
-   window.removeEventListener('focus', refresh);
-   window.clearTimeout(timer);
-  };
- }, [tab, library]);
  const currentAttachmentIds=new Set(library?.data.attachments.filter(item=>item.contentRef===documentId).map(item=>item.id));
  const paperIds=new Set(library?.data.attachments.filter(item=>item.contentRef===documentId).map(item=>item.paperId));
  const paper=paperIds.size===1?library?.data.papers.find(item=>paperIds.has(item.id)):undefined;
- const metadata=paper?.metadata;const notes=paper?library!.data.notes.filter(note=>note.paperId===paper.id&&paper.noteIds.includes(note.id)).sort((left,right)=>String(right.createdAt||'').localeCompare(String(left.createdAt||''))):[];
+ const notes=paper?library!.data.notes.filter(note=>note.paperId===paper.id&&paper.noteIds.includes(note.id)).sort((left,right)=>String(right.createdAt||'').localeCompare(String(left.createdAt||''))):[];
  const annotations=paper?library!.data.annotations?.filter(item=>item.paperId===paper.id&&(!item.attachmentId||library!.data.attachments.some(a=>a.id===item.attachmentId&&a.contentRef===documentId)))||[]:[];
  const writable=canWrite&&library?.canWrite&&!!paper;
  const selectedNoteRef=useRef<HTMLLIElement>(null);
  useEffect(()=>{if(tab!=='notes'||!selectedNoteId||!selectedNoteRef.current)return;selectedNoteRef.current.focus({preventScroll:true});selectedNoteRef.current.scrollIntoView?.({block:'nearest'});},[selectedNoteId,notes.length,tab]);
- const copy = async (format: 'text' | 'bib') => {
-  const atGeneration = generation.current;
-  const isCurrent = () => mounted.current && currentKey.current === key && generation.current === atGeneration;
-  const failure = label('Could not copy. Please try again.', '复制失败，请重试。');
-  const text = readSavedPaperLibrary(datasetId).then(latest => {
-   if (!isCurrent()) throw new Error(failure);
-   setResult({ key, library: latest });
-   const owners = new Set(latest.data.attachments.filter(a => a.contentRef === documentId).map(a => a.paperId));
-   const saved = latest.data.papers.find(item => item.id === paper?.id && owners.has(item.id));
-   if (owners.size !== 1 || !saved) throw new Error(label('Paper association changed. Reopen this document.', '论文关联已变化，请重新打开文档。'));
-   requireCitationFields([saved], zh ? 'zh' : 'en');
-   const m = saved.metadata;
-   return format === 'bib' ? bibliography(m) : [m.authors.join(', '), `(${m.year})`, m.title, m.venue, m.identifiers.doi].filter(Boolean).join('. ');
-  });
-  try {
-   await copySavedCitation(text, failure);
-   if (isCurrent()) setCopyStatus(label('Copied','已复制'));
-  } catch (error) {
-   if (isCurrent()) setCopyStatus(error instanceof Error ? error.message : failure);
-  }
- };
- const pending = label('To be completed', '待补全');
  const save=async()=>{
   if(!writable||!draft.trim()||saving||editSaving||!paper||!library)return;
   const saveGeneration=generation.current;setSaving(true);setSaveError('');if(!noteId.current)noteId.current=crypto.randomUUID();
@@ -129,25 +82,16 @@ export default function PaperReaderDetails({datasetId,documentId,fileName,canWri
   finally{setDeletingId('');}
  };
  return <aside className="paper-reader-details" aria-label={label('Paper details','论文资料')}>
-  <header><h2>{tab==='info'?label('Paper information','论文信息'):documentVocabulary?label('Notes & vocabulary','笔记和生词'):label('Notes','笔记')}</h2></header>
-   {tab!=='info'&&documentVocabulary&&<div role="tablist" aria-label={label('Notes & vocabulary','笔记和生词')}>
+  <header><h2>{documentVocabulary?label('Notes & vocabulary','笔记和生词'):label('Notes','笔记')}</h2></header>
+   {documentVocabulary&&<div role="tablist" aria-label={label('Notes & vocabulary','笔记和生词')}>
     {(['notes','vocabulary'] as const).map(value=><button key={value} type="button" role="tab" id={`${tabId}-${value}-tab`} aria-controls={`${tabId}-${value}-panel`} aria-selected={tab===value} tabIndex={tab===value?0:-1} onClick={()=>selectTab(value)} onKeyDown={event=>{
      if(!['ArrowLeft','ArrowRight','Home','End'].includes(event.key))return;
      event.preventDefault();const next=event.key==='Home'?'notes':event.key==='End'?'vocabulary':value==='notes'?'vocabulary':'notes';selectTab(next);document.getElementById(`${tabId}-${next}-tab`)?.focus();
     }}>{value==='notes'?label('Notes','笔记'):label('Vocabulary','生词')}</button>)}
    </div>}
   <div className="paper-reader-details__content">
-   <div hidden={tab==='vocabulary'} role={tab!=='info'&&documentVocabulary?'tabpanel':undefined} id={`${tabId}-notes-panel`} aria-labelledby={tab!=='info'&&documentVocabulary?`${tabId}-notes-tab`:undefined}>
-   {result?.key===key&&result.error?<div role="alert"><p>{result.error}</p><button onClick={()=>{setResult(undefined);setRevision(value=>value+1);}}>{label('Retry','重试')}</button></div>:!library?<p role="status">{label('Loading paper details…','正在加载论文资料…')}</p>:tab==='info'?<>
-    <p className="paper-reader-details__eyebrow">{label('DOCUMENT INFORMATION','文档信息')}</p><h3>{metadata?.title||fileName}</h3>
-    {metadata&&<><dl><dt>{label('Authors','作者')}</dt><dd>{metadata.authors.join(', ') || pending}</dd>
-     <dt>{label('Year','年份')}</dt><dd>{metadata.year || pending}</dd>
-     <dt>{label('Publication','刊物')}</dt><dd>{metadata.venue || pending}</dd>{Object.entries(metadata.identifiers).filter(([,value])=>!!value).map(([name,value])=>{const url=safePaperUrl(name==='doi'?`https://doi.org/${value}`:name==='arxiv'?`https://arxiv.org/abs/${value}`:undefined);return <div key={name}><dt>{name.toUpperCase()}</dt><dd>{url?<ExternalLink href={url} target="_blank" rel="noopener noreferrer">{value}</ExternalLink>:value}</dd></div>;})}</dl>
-     <section><h4>{label('Abstract','摘要')}</h4><p>{metadata.abstract || pending}</p></section>
-     <div className="paper-reader-details__copy"><button onClick={()=>void copy('text')}>{label('Copy citation','复制引用')}</button><button onClick={()=>void copy('bib')}>{label('Copy BibTeX','复制 BibTeX')}</button></div><span role="status">{copyStatus}</span>
-    </>}
-    {!paper&&<p className="paper-reader-details__muted">{paperIds.size>1?label('Multiple paper records are linked to this document. Open the paper library to resolve the association.','此文档关联了多个论文条目，请在论文库中处理关联。'):label('This document is not linked to a paper in this library.','此文档尚未关联到论文库中的论文条目。')}</p>}
-   </>:<>
+   <div hidden={tab==='vocabulary'} role={documentVocabulary?'tabpanel':undefined} id={`${tabId}-notes-panel`} aria-labelledby={documentVocabulary?`${tabId}-notes-tab`:undefined}>
+   {result?.key===key&&result.error?<div role="alert"><p>{result.error}</p><button onClick={()=>{setResult(undefined);setRevision(value=>value+1);}}>{label('Retry','重试')}</button></div>:!library?<p role="status">{label('Loading paper details…','正在加载论文资料…')}</p>:<>
     {!paper?<p>{label('This document is not linked to a paper in this library.','此文档尚未关联到论文库中的论文条目。')}</p>:<>
      {!notes.length&&<p className="paper-reader-details__empty">{label('No notes yet. Select text to add one.','暂无笔记，划选正文即可添加。')}</p>}
      {!!notes.length&&<ol className="paper-reader-details__notes" aria-label={label('Saved notes','已保存的笔记')}>{notes.map(note=>{

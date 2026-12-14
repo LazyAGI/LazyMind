@@ -6,6 +6,7 @@ from pathlib import Path
 from unittest import mock
 
 from lazyllm.tools.agent import ToolExecutionError
+from lazymind.chat.engine.tools.file_resources import ppt_html_operations
 
 
 TOOLS_PATH = Path(__file__).resolve().parents[1] / 'tools.py'
@@ -21,7 +22,8 @@ def accept_suggested_styles(_system, prompt, **_kwargs):
 
 def test_clicked_font_edit_is_local_and_preserves_nested_text():
     html = '<main><div data-el="title"><span style="font-family:Old">标题</span><b>重点</b></div><p data-el="body">不修改</p></main>'
-    with mock.patch.object(TOOLS, 'available_font_families', return_value={'宋体', 'Arial'}), \
+    with mock.patch.object(ppt_html_operations, 'available_font_families', return_value={'宋体', 'Arial'}), \
+            mock.patch.object(TOOLS, 'available_font_families', return_value={'宋体', 'Arial'}), \
             mock.patch.object(TOOLS, '_agent_llm_call', return_value=
                               '{"op":"set_style","styles":{"font-family":"宋体"}}'):
         tree = TOOLS._HtmlTree(html)

@@ -22,8 +22,8 @@ def test_recolor_reads_last_published_copy_and_patches_one_stable_index(monkeypa
         for page, index in enumerate((6, 9, 2), 1)
     ]}
     client.read_artifact.return_value.result = {'artifact_id': 'page-9', 'list_index': 9,
-                                               'revision': 3, 'draft_version': 2,
-                                               'value': {'text': original}}
+                                                'revision': 3, 'draft_version': 2,
+                                                'value': {'text': original}}
     client.patch_ppt_page.return_value.result = {'revision': 4}
     inspected = ppt_html_edit.inspect_current_ppt_html(2)
     assert '测试结果' in inspected['visible_text']
@@ -38,7 +38,7 @@ def test_recolor_reads_last_published_copy_and_patches_one_stable_index(monkeypa
 
     result = ppt_html_edit.publish_ppt_html_color(2, '测试结果', '#007c78', token)
     client.patch_ppt_page.assert_called_once_with(
-        'session', 9, 3, original.replace('font-size: 24px', 'font-size: 24px; color: #007C78 !important;'),
+        'session', 9, 3, original.replace('font-size: 24px', 'font-size: 24px; color: #007C78 !important'),
         draft_version=2,
     )
     assert all(call.args == ('page-9',) for call in client.read_artifact.call_args_list)
@@ -47,10 +47,23 @@ def test_recolor_reads_last_published_copy_and_patches_one_stable_index(monkeypa
 
 
 def test_html_copy_and_color_keep_prior_changes():
-    markup = '<html><body><h1>Results</h1><p class="body">Long text</p></body></html>'
+    markup = ('<html><head><title>年度总结</title></head><body>'
+              '<div id="bg" style="background-image: url(brand-bg.png)"></div>'
+              '<img data-el="logo" src="brand-logo.png"><h1 data-el="title">年度<span>总结</span></h1>'
+              '<p class="body">Long text</p><footer>Company</footer>'
+              '<aside hidden data-el="speaker-notes">Old notes</aside></body></html>')
+    assert '年度总结' in ppt_html_edit.visible_ppt_text(markup)
     copied = ppt_html_edit._replace_text(markup, 'Long text', 'Short text')
-    edited = ppt_html_edit._recolor(copied, 'Results', '#007C78')
-    assert edited == ('<html><body><h1 style="color: #007C78 !important;">Results</h1>'
-                      '<p class="body">Short text</p></body></html>')
+    copied = ppt_html_edit._replace_text(copied, '年度总结', '季度回顾')
+    edited = ppt_html_edit._recolor(copied, '季度回顾', '#007C78')
+    assert '<title>季度回顾</title>' in edited
+    assert '<span style="color: #007C78 !important">回顾</span>' in edited
+    assert '<p class="body">Short text</p>' in edited
+
     new = ppt_html_edit._new_page(edited, 'Added', 'New body')
-    assert '<h1>Added</h1><p class="body">New body</p>' in new
+    assert '<h1 data-el="title">Added</h1>' in new
+    assert '<p class="body">New body</p>' in new
+    assert 'brand-bg.png' in new
+    assert 'brand-logo.png' in new
+    assert '<footer>Company</footer>' in new
+    assert 'Old notes' not in new

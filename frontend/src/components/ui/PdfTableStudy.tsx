@@ -3,19 +3,21 @@ import {useTranslation} from 'react-i18next';
 import type {PdfIRBlock} from '@/modules/knowledge/api/pdfIR';
 import type {FormulaEvidence} from '@/modules/knowledge/api/formulaExplanation';
 import {layoutTable,tableCellHeaders,tableToTSV,type PlacedTableCell} from './pdfTableGeometry';
+import type {PdfCitationPreviewDocument} from './pdfCitationPreview';
+import {readTableHeadersFromPDF} from './pdfTableHeaders';
 import {tableDataCandidates} from './pdfTableAssociations';
 import './PdfFormulaStudy.css';
 import './PdfTableStudy.css';
 import {FormulaMathText} from './FormulaMathText';
 interface Props {
- embedded?:boolean;compact?:boolean;sourceKey:string;blocks:PdfIRBlock[];allBlocks:PdfIRBlock[];selected?:PdfIRBlock;
+ embedded?:boolean;compact?:boolean;sourceKey:string;blocks:PdfIRBlock[];allBlocks:PdfIRBlock[];selected?:PdfIRBlock; pdf?:PdfCitationPreviewDocument;
  onSelect:(block:PdfIRBlock)=>void;onNavigate:(evidence:FormulaEvidence)=>void;onExplainVisual?:(block:PdfIRBlock)=>void;
  onReturn:()=>void;canReturn:boolean;onClose:()=>void;
 }
-export function PdfTableStudy({embedded=false,compact=false,sourceKey,blocks,allBlocks,selected,onSelect,onNavigate,onExplainVisual,onReturn,canReturn,onClose}:Props){
+export function PdfTableStudy({embedded=false,compact=false,sourceKey,blocks,allBlocks,selected,pdf,onSelect,onNavigate,onExplainVisual,onReturn,canReturn,onClose}:Props){
  const {t,i18n}=useTranslation(),panel=useRef<HTMLElement>(null),cellButtons=useRef(new Map<string,HTMLButtonElement>());
  const selectedSection=useRef<HTMLElement>(null);
- const scope=`${sourceKey}/${selected?.id || ''}`;
+ const sourceScope=`${sourceKey}/${selected?.id || ''}`;
  const hasSelected=!!selected;
  useEffect(()=>{
   if(!hasSelected||embedded)return;
@@ -26,13 +28,24 @@ export function PdfTableStudy({embedded=false,compact=false,sourceKey,blocks,all
    container.scrollTo?.({top:Math.max(0,top),behavior:'auto'});
   });
   return()=>window.cancelAnimationFrame(frame);
- },[scope,hasSelected,embedded]);
+ },[sourceScope,hasSelected,embedded]);
  const [copyStatus,setCopyStatus]=useState<{scope:string;text:string}>();
  const copy=async(value:string)=>{try{await navigator.clipboard.writeText(value);setCopyStatus({scope,text:chinese?'已复制':'Copied'});}catch{setCopyStatus({scope,text:chinese?'复制失败，请允许剪贴板访问后重试':'Could not copy. Allow clipboard access and retry.'});}};
  const [selection,setSelection]=useState<{scope:string;key:string}>();
  const [focus,setFocus]=useState<{scope:string;key:string}>();
  useEffect(()=>{if(!embedded)panel.current?.focus({preventScroll:true});},[embedded]);
- const rows=useMemo(()=>selected?.table?layoutTable(selected.table):[],[selected?.table]);
+ const [recovery,setRecovery]=useState<{scope:string; source:PdfIRBlock; document:PdfCitationPreviewDocument; table:NonNullable<PdfIRBlock['table']>}>();
+ const table=recovery&&recovery.scope===sourceScope&&recovery.source===selected&&recovery.document===pdf?recovery.table:selected?.table;
+ useEffect(()=>{
+  if(!selected?.table?.header_review?.length||!pdf)return;
+  let cancelled=false;
+  void readTableHeadersFromPDF(pdf,selected).then(value=>{
+   if(!cancelled&&value&&value!==selected.table)setRecovery({scope:sourceScope,source:selected,document:pdf,table:value});
+  }).catch(()=>{});
+  return()=>{cancelled=true;};
+ },[sourceScope,selected,pdf]);
+ const scope=table===selected?.table?sourceScope:`${sourceScope}/recovered`;
+ const rows=useMemo(()=>table?layoutTable(table):[],[table]);
  const cells=useMemo(()=>rows.flat(),[rows]);
  const active=selection?.scope===scope?cells.find(c=>c.key===selection.key):undefined;
  const focusedKey=focus?.scope===scope?focus.key:cells[0]?.key;
@@ -50,7 +63,7 @@ export function PdfTableStudy({embedded=false,compact=false,sourceKey,blocks,all
   });
  },[selected?.table,allBlocks]);
  const candidates=useMemo(()=>selected?tableDataCandidates(selected,allBlocks):[],[selected,allBlocks]);
- const label=(block:PdfIRBlock)=>block.table?.number?t('pdfTable.numbered',{number:block.table.number,defaultValue:'Table {{number}}'}):t('pdfTable.unnumbered',{defaultValue:'Unnumbered table'});
+ const label=(block:PdfIRBlock)=>block.table?.number?t('pdfTable.numbered',{number:block.table.number,defaultValue:'Table {{number}}'}):t('pdfTable.unnumbered',{defaultValue:'Table number unverified'});
  const navigate=(block:PdfIRBlock)=>onNavigate({id:block.id,text:block.text||block.table?.captions.join('\n')||'',page:block.page,bbox:block.bbox});
  const move=(event:React.KeyboardEvent,cell:PlacedTableCell)=>{
   let next:PlacedTableCell|undefined;
@@ -74,7 +87,8 @@ export function PdfTableStudy({embedded=false,compact=false,sourceKey,blocks,all
   {!selected?<div className="pdf-study-empty"><strong>{t('pdfTable.choose',{defaultValue:'Choose a table'})}</strong><p>{t('pdfTable.hint',{defaultValue:'Explore cells and the paper’s explicit references to this table.'})}</p></div>:<div className="pdf-study-body">
    <section ref={selectedSection}>{!embedded&&<div className="pdf-table-title"><h3>{label(selected)}</h3><div>{onExplainVisual&&<button onClick={()=>onExplainVisual(selected)}>{t('pdfTable.explain')}</button>}<button onClick={()=>navigate(selected)}>{t('pdfTable.locate',{defaultValue:'Locate original table'})}</button></div></div>}
     {!embedded&&(selected.table?.captions||[]).map((caption,index)=><p className="pdf-table-caption" key={index}><FormulaMathText text={caption}/></p>)}
-    <div className="pdf-table-copy-actions"><button type="button" onClick={()=>void copy(tableToTSV(selected.table!))} disabled={!selected.table}>{chinese?'复制表格':'Copy table'}</button><span role="status">{copyStatus?.scope===scope?copyStatus.text:''}</span></div>
+    {!!table?.header_review?.length&&<p role="note" className="pdf-table-unavailable">{t('pdfTable.headerUnverified')}</p>}
+    <div className="pdf-table-copy-actions"><button type="button" onClick={()=>{if(table)void copy(tableToTSV(table));}} disabled={!table}>{chinese?'复制表格':'Copy table'}</button><span role="status">{copyStatus?.scope===scope?copyStatus.text:''}</span></div>
     <p className="pdf-study-section-label">{t('pdfTable.selectHint',{defaultValue:'Select a cell to inspect it. Use arrow keys to move between cells, then Enter to select.'})}</p>
     {rows.some(row=>row.length)?<div key={scope} className="pdf-table-scroll" role="region" aria-label={t('pdfTable.data',{defaultValue:'Table data'})} tabIndex={0}><table aria-label={label(selected)}><tbody>{rows.map((row,rowIndex)=><tr key={rowIndex}>{row.map(placed=>{
      const Tag=placed.cell.header?'th':'td';
