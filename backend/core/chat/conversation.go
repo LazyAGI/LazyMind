@@ -1044,7 +1044,18 @@ func ChatConversations(w http.ResponseWriter, r *http.Request) {
 				reqBody["query"] = continuation
 				reqBody["user_query"] = continuation
 			}
-			markLastAskPendingAnswered(r.Context(), db, histories, structured)
+			clarification, _ := reqBody["workflow_clarification"].(map[string]any)
+			if clarification["workflow_ref"] != nil && !dualReply && requestUsesRunDecision(reqBody) {
+				answer := askAnswersStructuredFromRaw(raw)
+				matched := submittedAskHistoryIndex(histories, answer)
+				if matched < 0 {
+					common.ReplyErr(w, "answer does not match an unanswered question card", http.StatusConflict)
+					return
+				}
+				target.WorkflowAsk = &workflowAskAnswer{history: histories[matched], structured: answer}
+			} else {
+				markLastAskPendingAnswered(r.Context(), db, histories, structured)
+			}
 		}
 	}
 

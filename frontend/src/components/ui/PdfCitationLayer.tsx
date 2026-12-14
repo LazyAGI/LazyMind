@@ -145,8 +145,14 @@ export function PdfCitationLayer({ targets, getDocument, previewCache, onNavigat
     let resolveNativePage: ReturnType<typeof createNativeCitationPageResolver> | undefined;
     const resolveOccurrences = () => setOccurrences(pageLocalOccurrences(page, targets));
     resolveOccurrences();
+    const textLayerSelector = ".react-pdf__Page__textContent";
     const observer = new MutationObserver(mutations => {
-      if (mutations.some(mutation => !root.current?.contains(mutation.target))) resolveOccurrences();
+      if (mutations.some(({ target, addedNodes, removedNodes }) => {
+        const element = target instanceof Element ? target : target.parentElement;
+        if (element?.closest(textLayerSelector)) return true;
+        return [...addedNodes, ...removedNodes].some(node =>
+          node instanceof Element && (node.matches(textLayerSelector) || node.querySelector(textLayerSelector)));
+      })) resolveOccurrences();
     });
     observer.observe(page, { childList: true, subtree: true, characterData: true });
     const resizeObserver = typeof ResizeObserver === "undefined" ? undefined : new ResizeObserver(resolveOccurrences);
@@ -154,7 +160,7 @@ export function PdfCitationLayer({ targets, getDocument, previewCache, onNavigat
     const move = (event: PointerEvent) => {
       // Annotation anchors often sit above the PDF text layer. Hover may look
       // through them to a known citation, while click remains native below.
-      if (event.buttons || window.getSelection()?.toString() || (event.target as Element).closest("button,input,textarea,select")) { hovered = undefined; close(); return; }
+      if (event.buttons || window.getSelection()?.isCollapsed === false || (event.target as Element).closest("button,input,textarea,select")) { hovered = undefined; close(); return; }
       const nativeLink = event.target instanceof Element ? event.target.closest(".annotationLayer .linkAnnotation a[title]") : null;
       const nativeColor = nativeLink?.closest(".linkAnnotation") ? getComputedStyle(nativeLink.closest(".linkAnnotation")!).borderColor : "";
       const channels = nativeColor.match(/\d+(?:\.\d+)?/g)?.map(Number);
@@ -212,7 +218,10 @@ export function PdfCitationLayer({ targets, getDocument, previewCache, onNavigat
     const escape = (event: KeyboardEvent) => { if (event.key === "Escape") { hovered = undefined; dismiss(); } };
     const scroll = (event: Event) => { if (!(event.target instanceof Node) || !card.current?.contains(event.target)) { hovered = undefined; close(); } };
     const resize = () => { hovered = undefined; close(); resolveOccurrences(); };
-    const selection = () => { if (window.getSelection()?.toString() && !card.current?.contains(window.getSelection()?.anchorNode || null)) { hovered = undefined; close(); } };
+    const selection = () => {
+      const current = window.getSelection();
+      if (current && !current.isCollapsed && !card.current?.contains(current.anchorNode)) { hovered = undefined; close(); }
+    };
     page.addEventListener("pointermove", move);
     page.addEventListener("pointerdown", down);
     page.addEventListener("pointerleave", leave);

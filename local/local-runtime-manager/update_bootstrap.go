@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"os"
 	"os/exec"
+	"os/signal"
 	"path/filepath"
 	"reflect"
 	"regexp"
@@ -20,6 +21,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/mesotron7x/LazyMind/local/local-runtime-manager/internal/desktopupdate"
@@ -1644,6 +1646,13 @@ func (c *CLI) startSealedRuntime(ctx context.Context, cfg RuntimeConfig, paths R
 	} else if state, err := readRuntimeState(paths.StateFile); err == nil && state.OwnerToken == cfg.OwnerToken && state.OverallStatus == "ready" && state.Config.UpdateBootstrap != nil && state.Config.UpdateBootstrap.TransactionID == tx {
 		return nil
 	}
+	if runtime.GOOS == "darwin" {
+		// Electron times out this command with SIGTERM. The startup worker runs
+		// in a separate session and must be stopped before the coordinator exits.
+		var stop context.CancelFunc
+		ctx, stop = signal.NotifyContext(ctx, syscall.SIGTERM)
+		defer stop()
+	}
 	if err := os.MkdirAll(paths.LogsDir, 0700); err != nil {
 		return err
 	}
@@ -1672,11 +1681,19 @@ func (c *CLI) startSealedRuntime(ctx context.Context, cfg RuntimeConfig, paths R
 			if runtime.GOOS == "windows" && !runtimeMatchesBootstrap(state, paths, cfg.UpdateBootstrap) {
 				return updateStateFailure("runtime_owner_mismatch")
 			}
-			return nil
+			if runtime.GOOS != "darwin" || ctx.Err() == nil {
+				return nil
+			}
 		}
 		select {
 		case <-ctx.Done():
-			_ = command.Process.Kill()
+			killErr := command.Process.Kill()
+			if runtime.GOOS == "darwin" {
+				if killErr != nil && !errors.Is(killErr, os.ErrProcessDone) {
+					return errors.Join(ctx.Err(), killErr)
+				}
+				<-done
+			}
 			return ctx.Err()
 		case <-done:
 			if runtime.GOOS == "windows" && workerErr == nil {

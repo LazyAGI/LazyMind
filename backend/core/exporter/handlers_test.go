@@ -112,7 +112,7 @@ func TestFinalPPTXReviewResponsePreservesFallbackBytesAndStatus(t *testing.T) {
 			file := bytes.Repeat([]byte("PK\x00retained-final-pptx\xff"), 300)
 			requestBody := `{"content_base64":"native-bytes","filename":"native.pptx"}`
 			status := http.StatusUnprocessableEntity
-			if quality == "passed" {
+			if quality == "passed" || quality == "unavailable" {
 				status = http.StatusOK
 			}
 			upstreamStatus := status

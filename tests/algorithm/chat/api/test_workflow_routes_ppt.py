@@ -113,7 +113,7 @@ async def test_existing_pptx_export_retains_failed_fallback_without_false_succes
     raw = _deck_bytes()
     result = await workflow_routes.export_ppt_from_html(workflow_routes.PptExportRequest(
         content_base64=base64.b64encode(raw).decode(), filename='native.pptx'))
-    assert result.status_code == 422
+    assert result.status_code == (422 if outcome == 'overlap' else 200)
     assert result.headers['x-lazymind-pptx-quality'] == ('needs_revision' if outcome == 'overlap' else 'unavailable')
     assert Path(result.path).read_bytes() == raw
     assert result.headers['x-lazymind-pptx-sha256'] == hashlib.sha256(raw).hexdigest()

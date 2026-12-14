@@ -20,7 +20,7 @@ export function PdfTableLayer({blocks,onSelect}:{blocks:PdfIRBlock[];onSelect:(b
    const nx=(x-rect.left)/rect.width,ny=(y-rect.top)/rect.height;
    return tables.find(b=>nx>=b.bbox![0]&&nx<=b.bbox![2]&&ny>=b.bbox![1]&&ny<=b.bbox![3]);
   };
-  const blocked=(event:MouseEvent)=>event.button!==0||event.altKey||event.ctrlKey||event.metaKey||event.shiftKey||!!window.getSelection()?.toString()||(event.target instanceof Element&&!!event.target.closest('a,button,input,textarea,select,[role="button"],[contenteditable="true"]'));
+  const blocked=(event:MouseEvent)=>event.button!==0||event.altKey||event.ctrlKey||event.metaKey||event.shiftKey||window.getSelection()?.isCollapsed===false||(event.target instanceof Element&&!!event.target.closest('a,button,input,textarea,select,[role="button"],[contenteditable="true"]'));
   const clear=()=>setHovered(undefined);
   const leave=()=>{down=undefined;pending=undefined;clear();};
   const start=(event:PointerEvent)=>{
@@ -29,7 +29,7 @@ export function PdfTableLayer({blocks,onSelect}:{blocks:PdfIRBlock[];onSelect:(b
   };
   const move=(event:PointerEvent)=>{
    if(down&&Math.hypot(event.clientX-down.x,event.clientY-down.y)>5)down.dragged=true;
-   if(event.buttons||window.getSelection()?.toString()){clear();return;}
+   if(event.buttons||window.getSelection()?.isCollapsed===false){clear();return;}
    setHovered(hit(event.clientX,event.clientY)?.id);
   };
   const end=(event:PointerEvent)=>{
@@ -41,7 +41,7 @@ export function PdfTableLayer({blocks,onSelect}:{blocks:PdfIRBlock[];onSelect:(b
    const id=pending;pending=undefined;if(!id||blocked(event))return;
    const block=hit(event.clientX,event.clientY);if(block?.id===id)selectCurrent.current(block);
   };
-  const selection=()=>{if(window.getSelection()?.toString())leave();};
+  const selection=()=>{if(window.getSelection()?.isCollapsed===false)leave();};
   page.addEventListener('pointermove',move);page.addEventListener('pointerleave',leave);page.addEventListener('pointerdown',start);page.addEventListener('pointerup',end);page.addEventListener('pointercancel',leave);page.addEventListener('click',click);document.addEventListener('selectionchange',selection);
   return()=>{page.removeEventListener('pointermove',move);page.removeEventListener('pointerleave',leave);page.removeEventListener('pointerdown',start);page.removeEventListener('pointerup',end);page.removeEventListener('pointercancel',leave);page.removeEventListener('click',click);document.removeEventListener('selectionchange',selection);};
  },[tables]);

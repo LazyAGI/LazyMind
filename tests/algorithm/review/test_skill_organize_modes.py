@@ -414,3 +414,143 @@ def test_cancel_events_are_user_scoped():
     finally:
         service.disarm_skill_organize_cancel('org_shared', first, user_id='first')
         service.disarm_skill_organize_cancel('org_shared', second, user_id='second')
+
+
+@pytest.mark.parametrize(('model_output', 'want_status'), [
+    ({'plans': []}, 'skipped'),
+    ({}, 'failed'),
+    ({'plans': [dict(type='keep', source_keys=[SOURCE.key], reason='Already clear')]}, 'skipped'),
+])
+def test_organize_distinguishes_no_changes_from_incomplete_model_output(monkeypatch, model_output, want_status):
+    from lazymind.review.service import skill_organize as service
+
+    summaries = []
+    request = SkillOrganizeRequest(requestid='org_outcome', user_id='u', skills=[SOURCE.key])
+    store = _FakeStore({('internal', 'demo'): {'SKILL.md': CONTENT}})
+    monkeypatch.setattr(service, 'load_search_metadata', lambda _: {SOURCE.key: {}})
+    monkeypatch.setattr(
+        service, 'insert_skill_organize_result', lambda **kw: summaries.append(kw['organize_result']) or 1,
+    )
+
+    result = service._run_skill_organize(
+        request, lambda *_a, **_kw: model_output, taskid='org_outcome_run', remote_store=store,
+    )
+
+    assert summaries[-1]['status'] == want_status
+    assert result.success == (want_status == 'skipped')
+    if want_status == 'skipped':
+        assert summaries[-1]['error_code'] == 'skill_organize_no_changes'
+        assert summaries[-1]['fs_apply']['approval_items'] == []
+    else:
+        assert summaries[-1]['error_code'] == 'skill_organize_model_response'
+
+
+def test_organize_times_out_even_when_provider_ignores_its_timeout(monkeypatch):
+    from threading import Event
+    from concurrent.futures import ThreadPoolExecutor
+    from lazymind.review.service import skill_organize as service
+    from lazymind.review.traj_to_skill import json_call
+
+    release = Event()
+    summaries = []
+    request = SkillOrganizeRequest(requestid='org_unresponsive', user_id='u', skills=[SOURCE.key])
+    monkeypatch.setattr(json_call, 'DEFAULT_LLM_CALL_TIMEOUT_SECONDS', 0.02)
+    monkeypatch.setattr(service, 'inject_model_config', lambda *_: None)
+    monkeypatch.setattr(service, 'AutoModel', lambda **_: lambda *_a, **_kw: release.wait(5))
+    monkeypatch.setattr(service, 'load_search_metadata', lambda _: {SOURCE.key: {}})
+    monkeypatch.setattr(
+        service, 'insert_skill_organize_result', lambda **kw: summaries.append(kw['organize_result']) or 1,
+    )
+    store = _FakeStore({('internal', 'demo'): {'SKILL.md': CONTENT}})
+
+    with ThreadPoolExecutor(max_workers=1) as executor:
+        future = executor.submit(service.run_skill_organize, request, 'org_unresponsive_run', remote_store=store)
+        try:
+            result = future.result(timeout=1)
+            assert not result.success
+            assert summaries[-1]['error_code'] == 'skill_organize_model_timeout'
+        finally:
+            release.set()
+
+
+@pytest.mark.parametrize('stage', ['pending', 'organize_apply'])
+def test_remote_deleted_source_gets_a_persisted_source_changed_error(monkeypatch, stage):
+    import requests
+    from lazymind.common.integrations.remote_fs import RemoteFS
+    from lazymind.common.skill.remote_store import SkillRemoteStore
+    from lazymind.review.service import skill_organize as service
+
+    response = requests.Response()
+    response.status_code = 404
+    response._content = b'{"message":"path does not exist"}'
+    fs = RemoteFS(base_url='http://fixture.invalid')
+    monkeypatch.setattr(fs, '_raw_request', lambda *_a, **_kw: response)
+    summaries = []
+    monkeypatch.setattr(
+        service, 'insert_skill_organize_result', lambda **kw: summaries.append(kw['organize_result']) or 1,
+    )
+    request = SkillOrganizeRequest(requestid='org_deleted', user_id='u', skills=[SOURCE.key])
+
+    store = SkillRemoteStore(fs)
+    if stage == 'organize_apply':
+        monkeypatch.setattr(service, '_load_source_skills', lambda *_: [SOURCE])
+        monkeypatch.setattr(service, 'load_search_metadata', lambda _: {SOURCE.key: {}})
+        monkeypatch.setattr(fs, 'exists', lambda _: True)
+
+    def model(*_args, **_kwargs):
+        return {'plans': [dict(type='refactor', source_keys=[SOURCE.key], target_name=SOURCE.name,
+                               target_description='Refined description.', step_handling_policy='keep_steps',
+                               reason='Make the routing boundary clear.')]}
+
+    result = service._run_skill_organize(request, model, taskid='org_deleted_run', remote_store=store)
+
+    assert not result.success
+    assert summaries[-1]['error_code'] == 'skill_organize_source_changed'
+    assert summaries[-1]['failed_stage'] == stage
+
+
+def test_error_artifact_write_cannot_replace_the_model_failure(monkeypatch):
+    from lazymind.review.service import skill_organize as service
+
+    summaries = []
+    monkeypatch.setattr(service, 'load_search_metadata', lambda _: {SOURCE.key: {}})
+    monkeypatch.setattr(
+        service, 'insert_skill_organize_result', lambda **kw: summaries.append(kw['organize_result']) or 1,
+    )
+    request = SkillOrganizeRequest(requestid='org_no_artifact', user_id='u', skills=[SOURCE.key])
+    store = _FakeStore({('internal', 'demo'): {'SKILL.md': CONTENT}})
+
+    def unavailable(*_a, **_kw):
+        raise ConnectionError('provider offline')
+
+    def write_artifact(_base, _task, stage, _value):
+        if stage == service.STAGE_RESULT:
+            raise OSError('artifact disk full')
+
+    monkeypatch.setattr(service, 'write_stage_file', write_artifact)
+
+    result = service._run_skill_organize(request, unavailable, taskid='org_no_artifact_run', remote_store=store)
+    assert not result.success
+    assert summaries[-1]['error_code'] == 'skill_organize_model_transport'
+    assert summaries[-1]['failed_stage'] == 'organize_plan'
+
+
+def test_cancelled_executor_future_finishes_the_queued_run(monkeypatch):
+    import asyncio
+    from lazymind.review.service import skill_organize as service
+    from lazymind.review.api import skill_organize_routes as routes
+
+    request = SkillOrganizeRequest(requestid='org_shutdown', user_id='u', skills=[SOURCE.key])
+    summaries = []
+    monkeypatch.setattr(
+        service, 'insert_skill_organize_result', lambda **kw: summaries.append(kw['organize_result']) or 1,
+    )
+
+    async def finish_cancelled():
+        future = asyncio.get_running_loop().create_future()
+        future.cancel()
+        routes._log_skill_organize_result(request, 'org_shutdown_worker', future)
+
+    asyncio.run(finish_cancelled())
+    assert summaries[-1]['status'] == 'failed'
+    assert summaries[-1]['error_code'] == 'skill_organize_worker_unavailable'

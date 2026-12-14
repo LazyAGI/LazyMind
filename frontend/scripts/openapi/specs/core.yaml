@@ -19019,6 +19019,8 @@ components:
                     items:
                         type: string
                     type: array
+                error:
+                    type: string
                 id:
                     type: string
                 source_keys:
@@ -29018,6 +29020,11 @@ paths:
                   required: true
                   schema:
                     type: string
+                - description: Only retrieve the current user's saved explanation. Return 204 on a miss without running the model.
+                  in: query
+                  name: cached_only
+                  schema:
+                    type: boolean
                 - in: path
                   name: dataset
                   required: true
@@ -29041,6 +29048,8 @@ paths:
                             schema:
                                 $ref: '#/components/schemas/PDFVisualExplanationEnvelope'
                     description: Source-grounded reading result
+                "204":
+                    description: No saved explanation for this figure or table.
                 "400":
                     content:
                         application/json:
@@ -36749,7 +36758,7 @@ paths:
                 - skills
     /api/core/skill_organize/approvals:
         get:
-            description: Returns pending and accepted plan items after the organize task has finished writing. Items from a running task are omitted.
+            description: Returns pending, stale and accepted plan items once the organize task finishes writing, including item-level approval errors.
             responses:
                 "200":
                     content:

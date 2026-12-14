@@ -203,17 +203,23 @@ export function PresentationExportAction({
     if (exporting) return;
     setExporting(true);
     setExportError(null);
+    setFallback(null);
     const saveInHost = getWorkflowDownloadHost() !== null;
-    const receive = async (response: { data: Blob; headers?: Record<string, unknown> }, filename: string) => {
+    const receive = async (
+      response: { data: Blob; headers?: Record<string, unknown> },
+      filename: string,
+      requiresFallback = false,
+    ) => {
       const quality = response.headers?.['x-lazymind-pptx-quality'];
-      if (quality !== 'passed') {
+      if (requiresFallback || (quality !== 'passed' && quality !== 'unavailable')) {
         setFallback({ blob: response.data, filename });
         setExportError(t(quality === 'needs_revision' ? 'chat.workflowExportNeedsRevision' : 'chat.workflowExportReviewUnavailable'));
         return;
       }
-      setFallback(null);
       await downloadWorkflowFile({ blob: response.data, filename });
-      if (saveInHost) message.success(t('chat.workflowExportSaved'));
+      setFallback(null);
+      if (quality === 'unavailable') message.warning(t('chat.workflowExportDownloadedUnreviewed'));
+      else if (saveInHost) message.success(t('chat.workflowExportSaved'));
     };
     const requestPptx = async (body: Record<string, unknown>, filename: string, reviewOnly = false) => {
       try {
@@ -227,7 +233,7 @@ export function PresentationExportAction({
         const quality = response?.headers?.['x-lazymind-pptx-quality'];
         if (response?.status === 422 && response.data instanceof Blob &&
           (quality === 'needs_revision' || quality === 'unavailable')) {
-          await receive(response, filename);
+          await receive(response, filename, true);
         } else throw error;
       }
     };

@@ -116,12 +116,61 @@ func TestV2SignsInitialBaselineAndBlocksAnEdgeWithoutNativeEvidence(t *testing.T
 	}
 }
 
+func TestWindowsForwardReleaseMetadataRequiresMatchingCoreEvidence(t *testing.T) {
+	records, p, _ := publisherFixture(t)
+	sourceSHA, targetSHA := strings.Repeat("a", 64), strings.Repeat("b", 64)
+	class := update.ComponentSourceClass{Tag: sourceSHA, PythonABI: "cp311", BaseFingerprint: sourceSHA,
+		Packages: map[string]string{"milvus-lite": "3.0"}}
+	for id, digest := range map[string]string{"r1": sourceSHA, "r2": targetSHA} {
+		r := records[id]
+		r.Config.Mode, r.Config.Platform, r.Config.Arch, r.Config.UpdaterProtocol = "windows-policy", "windows", "amd64", 2
+		r.Config.PolicyURL, r.Config.AllowedOrigins = windowsTrialPolicyURL, []string{"https://modelscope.cn"}
+		r.Release.Platform, r.Release.Arch, r.Release.UpdaterProtocol, r.Release.MinUpdaterProtocol = "windows", "amd64", 2, 2
+		r.Release.Package.SHA256 = digest
+		r.FormatProfile = "format-v2-" + digest
+		r.ComponentDescriptor = &update.ComponentDescriptor{ID: "rag", Tag: class.Tag, PythonABI: class.PythonABI,
+			BaseFingerprint: class.BaseFingerprint, Packages: class.Packages}
+		records[id] = r
+	}
+	p.ReleaseMetadata = true
+	edge := &p.Edges[0]
+	edge.DataProfile = records["r2"].FormatProfile
+	edge.FormatEvidence = filepath.Join(t.TempDir(), "report.json")
+	edge.ComponentTransitions = map[string]update.ComponentTransition{"rag": {
+		SourceClasses: []update.ComponentSourceClass{class}, TargetComponentsSHA256: records["r2"].Release.Components.SHA256,
+	}}
+	evidence := map[string]any{"sourceReleaseId": "r1", "targetReleaseId": "r2", "sourceDataProfile": records["r1"].FormatProfile,
+		"dataProfile": edge.DataProfile, "targetComponentsSHA256": records["r2"].Release.Components.SHA256,
+		"fixtureSHA256": sourceSHA, "sourceClasses": []update.ComponentSourceClass{class}, "passed": true, "readOnly": true}
+	for _, candidate := range []string{"", sourceSHA, targetSHA} {
+		if candidate != "" {
+			evidence["coreMigration"] = map[string]string{"sourcePackageSHA256": sourceSHA, "targetPackageSHA256": candidate}
+		}
+		raw, err := json.Marshal(evidence)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(edge.FormatEvidence, raw, 0600); err != nil {
+			t.Fatal(err)
+		}
+		policy, _, err := assemble(p, records)
+		if candidate != targetSHA {
+			if err == nil || !strings.Contains(err.Error(), "Windows Core migration evidence") {
+				t.Fatalf("expected the Windows Core migration gate to reject the proof, got %v", err)
+			}
+		} else if err != nil || len(policy.Edges) != 1 || policy.Edges[0].MigrationProfile != update.ForwardMigrationProfile {
+			t.Fatalf("expected verified Windows forward edge, got %+v, %v", policy.Edges, err)
+		}
+	}
+}
+
 func TestSignWindowsTrialEdgeFromReleaseMetadata(t *testing.T) {
 	const trialURL = "https://modelscope.cn/datasets/sunjh2222/lazymind-updates/resolve/master/updates/windows-test/trial-1/in-place/branch/policy.json"
 	for _, tc := range []struct {
 		name, url, wantError string
 	}{
 		{name: "verified history"},
+		{name: "verified Core migration history"},
 		{name: "historical source can only bridge", wantError: "no direct route"},
 		{name: "missing history", wantError: "requires the signed publication history"},
 		{name: "invalid history signature", wantError: "policy_signature"},
@@ -131,6 +180,7 @@ func TestSignWindowsTrialEdgeFromReleaseMetadata(t *testing.T) {
 		{name: "ordinary plan", wantError: "format evidence"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			forward := tc.name == "verified Core migration history"
 			records, p, key := publisherFixture(t)
 			url := trialURL
 			if tc.url != "" {
@@ -236,6 +286,28 @@ func TestSignWindowsTrialEdgeFromReleaseMetadata(t *testing.T) {
 				}
 				return data
 			}
+			if forward {
+				p.ReleaseMetadata = true
+				target.FormatProfile = "format-v2-" + strings.Repeat("e", 64)
+				target.Release.Package.SHA256 = strings.Repeat("e", 64)
+				for i := range p.Edges {
+					edge := &p.Edges[i]
+					src := source
+					if edge.Source == older.ID {
+						src = olderRecord
+					}
+					proof := map[string]string{"sourcePackageSHA256": src.Release.Package.SHA256,
+						"targetPackageSHA256": target.Release.Package.SHA256}
+					edge.DataProfile = target.FormatProfile
+					edge.FormatEvidence = write("evidence/"+edge.Source+".json", encode(map[string]any{
+						"sourceReleaseId": src.Release.ID, "targetReleaseId": target.Release.ID,
+						"sourceDataProfile": src.FormatProfile, "dataProfile": target.FormatProfile,
+						"targetComponentsSHA256": target.Release.Components.SHA256, "fixtureSHA256": hash,
+						"sourceClasses": []update.ComponentSourceClass{class}, "passed": true, "readOnly": true,
+						"coreMigration": proof,
+					}))
+				}
+			}
 			if tc.name == "invalid history signature" {
 				var envelope map[string]string
 				if err := json.Unmarshal(history, &envelope); err != nil {
@@ -283,6 +355,14 @@ func TestSignWindowsTrialEdgeFromReleaseMetadata(t *testing.T) {
 				!reflect.DeepEqual(policy.Edges[0], priorEdge) || policy.Edges[1].SourceID != "r1" || policy.Edges[1].TargetID != "r2" ||
 				policy.Edges[2].SourceID != "r0" || policy.Edges[2].TargetID != "r2" {
 				t.Fatalf("signed policy did not preserve history and add the new edge: %+v, %v", policy, err)
+			}
+			if forward {
+				for _, edge := range policy.Edges[1:] {
+					if edge.MigrationProfile != update.ForwardMigrationProfile ||
+						len(edge.SourceDataProfiles) != 1 || edge.SourceDataProfiles[0] != profile || edge.TargetDataProfile != target.FormatProfile {
+						t.Fatalf("expected a direct Core migration edge, got %+v", edge)
+					}
+				}
 			}
 		})
 	}

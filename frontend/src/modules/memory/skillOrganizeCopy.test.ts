@@ -10,6 +10,7 @@ const t = (key: string) => key;
 describe("skillOrganizeCopy", () => {
   it("maps status and mode to copy keys", () => {
     expect(skillOrganizeStatusLabel("failed", t)).toBe("admin.memorySkillOrganizeStatusFailed");
+    expect(skillOrganizeStatusLabel("skipped", t, "skill_organize_no_changes")).toBe("admin.memorySkillOrganizeNoChanges");
     expect(skillOrganizeStatusLabel("completed", t)).toBe("admin.memorySkillOrganizeStatusCompleted");
     expect(skillOrganizeModeLabel("light", t)).toBe("admin.memorySkillOrganizeLight");
     expect(skillOrganizeModeLabel("deep", t)).toBe("admin.memorySkillOrganizeDeep");
@@ -30,6 +31,7 @@ describe("skillOrganizeCopy", () => {
   it.each([
     ["skill_organize_model_unavailable", "ModelUnavailable"],
     ["skill_organize_model_timeout", "ModelTimeout"],
+    ["skill_organize_source_changed", "SourceChanged"],
     ["skill_organize_invalid_plan", "InvalidPlan"],
     ["skill_organize_model_transport", "ModelUnavailable"],
     ["skill_organize_model_response", "ModelResponse"],

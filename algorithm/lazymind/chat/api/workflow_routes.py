@@ -610,7 +610,7 @@ async def _final_pptx_response(source: Path, filename: str):
         'X-LazyMind-Pptx-Review-Cost': json.dumps(review['cost'], separators=(',', ':')),
     }
     return FileResponse(
-        path=str(temp_path), status_code=200 if review['quality_status'] == 'passed' else 422,
+        path=str(temp_path), status_code=422 if review['quality_status'] == 'needs_revision' else 200,
         headers=headers, filename=filename,
         media_type='application/vnd.openxmlformats-officedocument.presentationml.presentation',
         background=BackgroundTask(temp_path.unlink, missing_ok=True),

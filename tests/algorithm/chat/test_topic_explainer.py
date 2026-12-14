@@ -1043,8 +1043,10 @@ def test_native_sonnet_request_encodes_figure_as_anthropic_image_block(provider,
                                 visual_tool_input=lambda current, view: with_source_images(current, workspace, view))
         runner({'input': messages})
     sent, = provider.requests
-    assert sent['messages'][-2]['content'][0]['type'] == 'tool_result'
-    image = sent['messages'][-1]['content'][-1]
+    figure_message = sent['messages'][-1]
+    assert figure_message['role'] == 'user'
+    caption, image = figure_message['content']
+    assert caption['type'] == 'text' and image_id in caption['text']
     assert image == {'type': 'image', 'source': {'type': 'base64', 'media_type': 'image/png',
                                                  'data': base64.b64encode(figure.read_bytes()).decode('ascii')}}
     assert 'image_url' not in json.dumps(sent)

@@ -623,6 +623,44 @@ it('keeps the React-PDF text layer mounted when opening the selection toolbar', 
  }
 });
 
+it('commits a single highlight path and dismisses it with the native selection when clicking the selected text', async () => {
+ const view=render(<RenderPdf fileData="selection-highlight.pdf" onNoteSelection={vi.fn()}/>);
+ const text=(await screen.findAllByTestId('pdf-text-layer'))[0];
+ const page=text.closest('[data-pdf-page-index]')!;
+ const rect=new DOMRect(60,160,120,24);
+ vi.spyOn(page,'getBoundingClientRect').mockReturnValue(new DOMRect(0,0,600,800));
+ const range=window.document.createRange();
+ range.selectNodeContents(text);
+ const getRects=vi.fn(()=>[rect,new DOMRect(60,188,90,24)]);
+ Object.defineProperty(range,'getBoundingClientRect',{value:()=>rect});
+ Object.defineProperty(range,'getClientRects',{value:getRects});
+ const selection=window.getSelection()!;
+ selection.removeAllRanges();
+ selection.addRange(range);
+ try {
+  fireEvent.mouseUp(text,{button:0});
+  const highlight=page.querySelector('svg[data-pdf-selection-highlight]');
+  expect(highlight?.querySelectorAll('path')).toHaveLength(1);
+  expect(view.container.querySelectorAll('[data-pdf-selection-highlight]')).toHaveLength(1);
+  expect(page).toHaveAttribute('data-pdf-selection-committed');
+  expect(getRects).toHaveBeenCalledTimes(1);
+  expect(selection.toString()).toBe('Selectable PDF sentence');
+
+  const input=screen.getByRole('textbox',{name:'向 AI 提问或记笔记'});
+  fireEvent.pointerDown(input,{button:0});
+  input.focus();
+  expect(highlight).toBeInTheDocument();
+
+  fireEvent.pointerDown(text,{button:0});
+  expect(selection.isCollapsed).toBe(true);
+  expect(highlight).not.toBeInTheDocument();
+  expect(page).not.toHaveAttribute('data-pdf-selection-committed');
+  expect(screen.queryByRole('dialog',{name:'选中文本操作'})).not.toBeInTheDocument();
+ } finally {
+  selection.removeAllRanges();
+ }
+});
+
 it('opens highlights through page hit testing without covering text or links',async()=>{
  const open=vi.fn();
  const view=render(<RenderPdf fileData="note-hit-testing.pdf" pdfSelectableText savedNoteHighlights={[{id:'note',page:1,color:'yellow',rects:[[.1,.2,.4,.24]]}]} onNoteHighlightClick={open}/>);

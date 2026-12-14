@@ -148,7 +148,7 @@ func exportHTMLPresentation(w http.ResponseWriter, r *http.Request) {
 	mime := resp.Header.Get("Content-Type")
 	isPPTX := mime == "" || mime == "application/octet-stream" ||
 		strings.HasPrefix(mime, "application/vnd.openxmlformats-officedocument.presentationml.presentation")
-	if status == http.StatusOK && isPPTX && quality != "passed" {
+	if status == http.StatusOK && isPPTX && quality != "passed" && quality != "unavailable" {
 		// Older Chat deployments returned files without a quality outcome. Keep
 		// their bytes available, but do not silently turn unknown into accepted.
 		status = http.StatusUnprocessableEntity

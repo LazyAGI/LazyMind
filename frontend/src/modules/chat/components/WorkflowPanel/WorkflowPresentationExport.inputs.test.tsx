@@ -117,6 +117,29 @@ it.each(['needs_revision', 'unavailable'])('retains a %s fallback without downlo
   expect(URL.createObjectURL).toHaveBeenCalledWith(fallback);
 });
 
+it('downloads a structurally valid PPTX on the first attempt when visual review is unavailable', async () => {
+  const file = new Blob(['unreviewed']);
+  mocks.post.mockResolvedValue({ data: file, headers: { 'x-lazymind-pptx-quality': 'unavailable' } });
+  mount([revision('pages', 1, html('Original'))], 'editable-pptx', [1]);
+  await exportAs();
+  expect(await screen.findByText('chat.workflowExportDownloadedUnreviewed')).toBeVisible();
+  expect(URL.createObjectURL).toHaveBeenCalledWith(file);
+  expect(HTMLAnchorElement.prototype.click).toHaveBeenCalledTimes(1);
+  expect(screen.queryByText('chat.workflowExportDownloadFallback')).toBeNull();
+});
+
+it('clears a prior fallback when a new export fails before obtaining a file', async () => {
+  mocks.post.mockRejectedValueOnce({ response: { status: 422, data: new Blob(['stale']),
+    headers: { 'x-lazymind-pptx-quality': 'needs_revision' } } });
+  mocks.post.mockRejectedValueOnce(new Error('export disconnected'));
+  mount([revision('pages', 1, html('Original'))], 'editable-pptx', [1]);
+  await exportAs();
+  await screen.findByText('chat.workflowExportDownloadFallback');
+  await exportAs();
+  await screen.findByText('export disconnected');
+  expect(screen.queryByText('chat.workflowExportDownloadFallback')).toBeNull();
+});
+
 it('does not treat an older server response with no quality result as acceptance', async () => {
   mocks.post.mockResolvedValue({ data: new Blob(['unverified']) });
   mount([revision('pages', 1, html('Original'))], 'editable-pptx', [1]);

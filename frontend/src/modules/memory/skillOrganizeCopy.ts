@@ -14,7 +14,11 @@ const skillOrganizeStatusKeys: Record<string, string> = {
 export function skillOrganizeStatusLabel(
   status: string,
   t: (key: string) => string,
+  errorCode = "",
 ): string {
+  if (status === "skipped" && errorCode === "skill_organize_no_changes") {
+    return t("admin.memorySkillOrganizeNoChanges");
+  }
   const key = skillOrganizeStatusKeys[status];
   return t(key || "admin.memorySkillOrganizeStatusRunning");
 }
@@ -41,7 +45,11 @@ export function skillOrganizeErrorText(
     skill_organize_model_unavailable: "admin.memorySkillOrganizeModelUnavailable",
     skill_organize_model_transport: "admin.memorySkillOrganizeModelUnavailable",
     skill_organize_model_response: "admin.memorySkillOrganizeModelResponse",
+    skill_organize_call_failed: "admin.memorySkillOrganizeServiceUnavailable",
+    skill_organize_worker_unavailable: "admin.memorySkillOrganizeServiceUnavailable",
+    skill_organize_worker_timeout: "admin.memorySkillOrganizeWorkerTimeout",
     skill_organize_model_timeout: "admin.memorySkillOrganizeModelTimeout",
+    skill_organize_source_changed: "admin.memorySkillOrganizeSourceChanged",
     skill_organize_invalid_package: "admin.memorySkillOrganizeInvalidPackage",
     skill_organize_invalid_plan: "admin.memorySkillOrganizeInvalidPlan",
   };
@@ -49,10 +57,12 @@ export function skillOrganizeErrorText(
   if (errorCode === "skill_organize_draft_conflict") {
     return t("admin.memorySkillOrganizeDraftConflict");
   }
+  if (errorCode === "skill_organize_no_internal_skills") {
+    return t("admin.memorySkillOrganizeNoInternalSkills");
+  }
   if (
     errorCode === "skill_organize_insufficient_skills" ||
-    errorCode === "skill_organize_insufficient_internal_skills" ||
-    errorCode === "skill_organize_no_internal_skills"
+    errorCode === "skill_organize_insufficient_internal_skills"
   ) {
     return t("admin.memorySkillOrganizeMinimumWarning");
   }
@@ -73,7 +83,11 @@ export function skillOrganizeErrorDetails(error: unknown) {
   const response = (error as { response?: { data?: Record<string, unknown> } } | null)?.response?.data;
   const data = response?.data;
   const detail = data && typeof data === "object" ? data as Record<string, unknown> : response;
+  const task = detail?.blocking_task as { type?: unknown; request_id?: unknown } | undefined;
   return {
+    blockingOrganizeRequestId: task?.type === "skill_organize" && typeof task.request_id === "string"
+      ? task.request_id : "",
+    blockingTaskType: typeof task?.type === "string" ? task.type : "",
     code: typeof detail?.code === "string" ? detail.code : "",
     message: typeof response?.message === "string" ? response.message : "",
     blockingSkills: Array.isArray(detail?.blocking_skills)

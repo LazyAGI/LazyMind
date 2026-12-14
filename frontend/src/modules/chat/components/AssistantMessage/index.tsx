@@ -7,7 +7,7 @@ import { ReferenceSourcesButton } from "../SourceImports/ReferenceSources";
 export { ChatSourcePanel } from "../SourceImports/ReferenceSources";
 import { Button, Divider, Flex, message, Modal, Spin, Tooltip } from "antd";
 import { trim, debounce } from "lodash";
-import { useCallback, useContext, useEffect, useReducer, useRef, useState } from "react";
+import { useCallback, useContext, useEffect, useMemo, useReducer, useRef, useState } from "react";
 import type { KeyboardEvent, MouseEvent, ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 
@@ -39,13 +39,13 @@ import { ChatServiceApi, decideToolLimit } from "@/modules/chat/utils/request";
 import { copyMessage } from "@/modules/chat/utils/copyMessage";
 import { getTopicExplainerAnswer } from "@/modules/chat/utils/topicExplainerAnswer";
 import { useWorkflowStore } from "@/modules/chat/store/workflowPanel";
-import { askDraftStore } from "@/modules/chat/store/askAnswerDraft";
+import { accessDesktopWorkflowAskDraft, askDraftStore, type WorkflowAskDraftScope } from "@/modules/chat/store/askAnswerDraft";
 import { WorkflowPanel } from "@/modules/chat/components/WorkflowPanel";
 import MultiAnswerDisplay, { type PreferenceType } from "../MultiAnswerDisplay";
 import FeedbackModal from "../FeedbackModal";
 import { TopicExplainerPreviewContext } from "../MarkdownViewer/TopicExplainerPreviewContext";
 import { TOPIC_EXPLAINER_PROFILE } from "../../constants/agentProfile";
-import AskCard from "@/modules/chat/components/AskCard";
+import AskCard, { type AnswerState } from "@/modules/chat/components/AskCard";
 import EnvInputCard from "@/modules/chat/components/EnvInputCard";
 import MailDraftCard, { type MailDraftPreview } from "@/modules/chat/components/MailDraftCard";
 import MessagePartBoundary from "@/modules/chat/components/MessagePartBoundary";
@@ -311,6 +311,16 @@ const AssistantMessage = (props: any) => {
   const currentItemRef = useRef(item);
   currentItemRef.current = item;
   const askDraftKey = JSON.stringify([sessionId, item.history_id || item.id, item.ask_pending?.ask_id]);
+  const workflowAskHistoryId = item.ask_pending?.workflow?.workflow_ref && sessionId ? item.history_id : undefined;
+  const workflowAskId = item.ask_pending?.ask_id;
+  const draftUser = workflowAskHistoryId ? AgentAppsAuth.getUserInfo() : null;
+  const draftOwner = draftUser?.userId || draftUser?.username;
+  const workflowDraftScope = useMemo<WorkflowAskDraftScope | undefined>(() =>
+    draftOwner && workflowAskHistoryId && workflowAskId
+      ? [draftOwner, sessionId, workflowAskHistoryId, workflowAskId] : undefined,
+  [draftOwner, sessionId, workflowAskHistoryId, workflowAskId]);
+  const [restoredDraft, setRestoredDraft] = useState<{ scope: WorkflowAskDraftScope; answers: Record<number, AnswerState> }>();
+  const restoredAnswers = restoredDraft?.scope === workflowDraftScope ? restoredDraft?.answers : undefined;
   const currentAskDraftKeyRef = useRef(askDraftKey);
   currentAskDraftKeyRef.current = askDraftKey;
   useEffect(() => {
@@ -345,6 +355,19 @@ const AssistantMessage = (props: any) => {
         .catch(() => {});
     }, 600),
   );
+  useEffect(() => {
+    if (!workflowDraftScope) return;
+    if (item.ask_answered) {
+      persistAskAnswersRef.current.cancel();
+      void accessDesktopWorkflowAskDraft(workflowDraftScope, null).catch(() => {});
+      return;
+    }
+    let current = true;
+    void accessDesktopWorkflowAskDraft(workflowDraftScope).then(answers => {
+      if (current && answers) setRestoredDraft({ scope: workflowDraftScope, answers });
+    }).catch(() => {});
+    return () => { current = false; };
+  }, [workflowDraftScope, item.ask_answered]);
   useEffect(() => {
     // A reload may restore an edit whose debounce never reached the server.
     if (sessionId && item.history_id && item.ask_pending?.ask_id && !item.ask_answered) {
@@ -1315,13 +1338,15 @@ const AssistantMessage = (props: any) => {
           vlmReady={vlmReady}
           disabled={isReadOnly}
           answered={!!item.ask_answered}
-          savedAnswers={(!item.ask_answered && askDraftStore.getAnswers(askDraftKey)) || item.ask_saved_answers}
+          confirmedByHistory={Boolean(workflowAskHistoryId)}
+          savedAnswers={(!item.ask_answered && (askDraftStore.getAnswers(askDraftKey) ?? restoredAnswers)) || item.ask_saved_answers}
           onAnswerChange={(idx, ans) => {
             const currentAnswers = {
-              ...(askDraftStore.getAnswers(askDraftKey) ?? item.ask_saved_answers),
+              ...(askDraftStore.getAnswers(askDraftKey) ?? restoredAnswers ?? item.ask_saved_answers),
               [idx]: ans,
             };
             askDraftStore.setAnswers(askDraftKey, currentAnswers);
+            if (workflowDraftScope) void accessDesktopWorkflowAskDraft(workflowDraftScope, currentAnswers).catch(() => {});
             // Debounced write to backend so answers survive page reload.
             if (sessionId && item.history_id) {
               persistAskAnswersRef.current(
@@ -1333,11 +1358,24 @@ const AssistantMessage = (props: any) => {
             }
           }}
           onSubmit={async (payload) => {
+            if (workflowDraftScope) {
+              const answers = Object.fromEntries(payload.structured.questions.flatMap((question, idx) =>
+                question.answer ? [[idx, question.answer]] : []));
+              try {
+                await accessDesktopWorkflowAskDraft(workflowDraftScope, answers);
+              } catch {
+                message.error(t("chat.askCardDraftSaveFailed"));
+                return false;
+              }
+              if (currentAskDraftKeyRef.current !== askDraftKey) return false;
+            }
             const started = await props.sendMessage?.(payload.text, undefined, {
               ask_answers_structured: payload.structured,
+              ...(workflowAskHistoryId ? { workflowAskHistoryId } : {}),
               ...(payload.files?.length ? { files: payload.files } : {}),
             });
             if (!started) return false;
+            if (workflowAskHistoryId) return true;
             // Deletion confirmations are consumed by Core; history remains authoritative.
             if (askPending.user_env_delete) return true;
             askDraftStore.clearAnswers(askDraftKey);

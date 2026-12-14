@@ -165,6 +165,158 @@ function createPreparedStream(clientConversationId: string) {
 }
 
 describe("useChatConversation regeneration recovery", () => {
+  it("restores the original workflow card when the desktop update blocks its answer", async () => {
+    const { stream, listeners } = createMockStream();
+    const { result } = renderConversation({ onOpenSSE: vi.fn(() => stream) });
+    const ask = { role: RoleTypes.ASSISTANT, history_id: "ppt-question", ask_pending: { ask_id: "ppt-ask" } };
+    act(() => result.current.replaceMessageList("ppt-conversation", [ask]));
+    await act(async () => {
+      await result.current.sendMessage({
+        text: "生成 AI 底图",
+        ask_answers_structured: { ask_id: "ppt-ask", questions: [] },
+        workflowAskHistoryId: "ppt-question",
+      });
+    });
+    expect(result.current.messageList).toHaveLength(3);
+    await act(async () => {
+      listeners.get("error")?.({ type: "error", status: 503, data: JSON.stringify({
+        code: 2004817, message: "An app update is about to start.",
+      }) });
+    });
+    expect(result.current.messageList).toEqual([ask]);
+    expect(result.current.isStreaming).toBe(false);
+    expect(message.warning).toHaveBeenCalledWith("chat.askCardUpdatePaused");
+    expect(getHistoryMock).not.toHaveBeenCalled();
+  });
+
+  it("marks a workflow question answered only from that card's persisted receipt", async () => {
+    const { stream, listeners } = createMockStream();
+    const { result } = renderConversation({ onOpenSSE: vi.fn(() => stream) });
+    const question = { ask_id: "ppt-ask", questions: [{ text: "底图？", type: "boolean" }] };
+    const storedAnswers = { 0: { type: "boolean", value: "__ask_user_yes__" } };
+    act(() => result.current.replaceMessageList("ppt-conversation", [
+      { role: RoleTypes.ASSISTANT, history_id: "ppt-question", ask_pending: question },
+    ]));
+    await act(async () => {
+      await result.current.sendMessage({
+        text: "生成 AI 底图",
+        ask_answers_structured: { ask_id: question.ask_id, questions: [] },
+        workflowAskHistoryId: "ppt-question",
+      });
+    });
+    expect(result.current.messageList[0].ask_answered).toBeUndefined();
+    expect(getHistoryMock).not.toHaveBeenCalled();
+    getHistoryMock.mockResolvedValueOnce({ data: { history: [
+      { id: "other-question", seq: 2, ask_pending: question, ask_answered: true },
+      { id: "ppt-question", seq: 1, query: "制作 PPT", ask_pending: question, ask_answered: true, ask_saved_answers: storedAnswers },
+    ] } });
+    await act(async () => {
+      listeners.get("message")?.({ data: JSON.stringify({ result: {
+        conversation_id: "ppt-conversation", history_id: "generation", delta: "开始制作",
+      } }) });
+    });
+    expect(getHistoryMock).toHaveBeenCalledWith({ name: "ppt-conversation", anchorHistoryId: "ppt-question" });
+    expect(result.current.messageList[0]).toMatchObject({ ask_answered: true, ask_saved_answers: storedAnswers });
+    expect(result.current.messageList.at(-1)?.delta).toBe("开始制作");
+  });
+
+  it.each(["offline", "unanswered", "duplicate"])("keeps the original workflow card after a refused submission (%s)", async scenario => {
+    const { stream, listeners } = createMockStream();
+    const { result } = renderConversation({ onOpenSSE: vi.fn(() => stream) });
+    const question = { ask_id: "ppt-ask" };
+    const ask = { role: RoleTypes.ASSISTANT, history_id: "ppt-question", ask_pending: question };
+    act(() => result.current.replaceMessageList("ppt-conversation", [ask]));
+    await act(async () => {
+      await result.current.sendMessage({
+        text: "生成 AI 底图", workflowAskHistoryId: "ppt-question",
+        ask_answers_structured: { ask_id: question.ask_id, questions: [] },
+      });
+    });
+    if (scenario !== "offline") getHistoryMock.mockResolvedValueOnce({ data: { history: [
+      { id: "ppt-question", seq: 1, query: "制作 PPT", ask_pending: question, ask_answered: scenario === "duplicate" },
+    ] } });
+    await act(async () => {
+      listeners.get("error")?.(scenario === "offline"
+        ? { type: "error", status: 0, reason: "offline" }
+        : { type: "error", status: 409, data: JSON.stringify({ code: 2003156, message: "Question unavailable" }) });
+    });
+    expect(result.current.messageList).toHaveLength(1);
+    expect(result.current.messageList[0].ask_answered === true).toBe(scenario === "duplicate");
+    expect(result.current.isStreaming).toBe(false);
+    if (scenario === "offline") {
+      expect(getHistoryMock).not.toHaveBeenCalled();
+      expect(message.error).toHaveBeenCalledWith("chat.askCardOffline");
+    } else if (scenario === "unanswered") {
+      expect(message.error).toHaveBeenCalled();
+    }
+  });
+
+  it("checks the workflow receipt again on resumed output after an interrupted history read", async () => {
+    const initial = createMockStream();
+    const resumed = createMockStream();
+    const { result } = renderConversation({
+      onOpenSSE: vi.fn(() => initial.stream), onOpenResumeSSE: vi.fn(() => resumed.stream),
+    });
+    const question = { ask_id: "ppt-ask" };
+    act(() => result.current.replaceMessageList("ppt-conversation", [
+      { role: RoleTypes.ASSISTANT, history_id: "ppt-question", ask_pending: question },
+    ]));
+    await act(async () => {
+      await result.current.sendMessage({
+        text: "生成 AI 底图", workflowAskHistoryId: "ppt-question",
+        ask_answers_structured: { ask_id: question.ask_id, questions: [] },
+      });
+    });
+    getHistoryMock.mockRejectedValueOnce(new Error("connection lost"));
+    const frame = { data: JSON.stringify({ result: {
+      conversation_id: "ppt-conversation", history_id: "generation", delta: "制作中",
+    } }) };
+    await act(async () => { initial.listeners.get("message")?.(frame); });
+    expect(result.current.messageList[0].ask_answered).toBeUndefined();
+    await act(async () => { initial.listeners.get("error")?.({ type: "error", status: 0 }); });
+    await act(async () => { expect(await result.current.openResumeSSE("ppt-conversation")).toBe(true); });
+    getHistoryMock.mockResolvedValueOnce({ data: { history: [
+      { id: "ppt-question", seq: 1, query: "制作 PPT", ask_pending: question, ask_answered: true },
+    ] } });
+    await act(async () => { resumed.listeners.get("message")?.(frame); });
+    expect(result.current.messageList[0].ask_answered).toBe(true);
+  });
+
+  it("reopens an unanswered workflow card when recovery replays it after a lost submission", async () => {
+    const initial = createMockStream();
+    const resumed = createMockStream();
+    const { result } = renderConversation({
+      onOpenSSE: vi.fn(() => initial.stream), onOpenResumeSSE: vi.fn(() => resumed.stream),
+    });
+    const question = { ask_id: "ppt-ask" };
+    const answers = { 0: { type: "single", value: "启用｜为每页生成独立 AI 底图", otherText: "" } };
+    const card = { role: RoleTypes.ASSISTANT, history_id: "ppt-question", ask_pending: question, ask_saved_answers: answers };
+    const request = {
+      text: answers[0].value, workflowAskHistoryId: card.history_id,
+      ask_answers_structured: { ask_id: question.ask_id, questions: [] },
+    };
+    act(() => result.current.replaceMessageList("ppt-conversation", [card]));
+    await act(async () => { expect(await result.current.sendMessage(request)).toBe(true); });
+    getHistoryMock.mockRejectedValueOnce(new Error("connection lost"));
+    await act(async () => { initial.listeners.get("error")?.({ type: "error", status: 0 }); });
+    await act(async () => { expect(await result.current.openResumeSSE("ppt-conversation")).toBe(true); });
+
+    let answerHistory!: (result: object) => void;
+    getHistoryMock.mockReturnValueOnce(new Promise(resolve => { answerHistory = resolve; }));
+    act(() => { resumed.listeners.get("message")?.({ data: JSON.stringify({ result: {
+      conversation_id: "ppt-conversation", history_id: card.history_id, seq: 1, delta: "请选择底图",
+      ask_pending: question, ask_answered: false,
+    } }) }); });
+    expect(result.current.messageList.find(item => item.role === RoleTypes.USER)?.history_id).toBeUndefined();
+    await act(async () => { answerHistory({ data: { history: [
+      { id: card.history_id, seq: 1, query: "制作 PPT", ask_pending: question, ask_answered: false, ask_saved_answers: answers },
+    ] } }); });
+    expect(result.current.messageList).toEqual([card]);
+    expect(result.current.isStreaming).toBe(false);
+    expect(message.error).toHaveBeenCalledWith("chat.askCardSubmitRetry");
+    await act(async () => { expect(await result.current.sendMessage(request)).toBe(true); });
+  });
+
   it('keeps the request-scoped paper selection when opening the chat stream', async () => {
     const { stream } = createMockStream();
     const onOpenSSE = vi.fn(() => stream);
