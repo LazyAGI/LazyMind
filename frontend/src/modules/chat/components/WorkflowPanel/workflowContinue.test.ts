@@ -124,9 +124,36 @@ describe('continuing edited inputs', () => {
     const session = checkpoint(false);
     session.projection!.display = { status: 'waiting', reason: 'inputs_changed', approval_step_id: '' };
     session.projection!.nodes!.collect.validity = 'stale';
+    session.steps!.push({ ...session.steps![0], id: 'old-collect', step_id: 'collect', validity: 'stale' });
     expect(resolveWorkflowContinueAction(session, 'waiting')).toEqual({ kind: 'regenerate', stepId: 'collect' });
     session.projection!.ready = [];
     expect(resolveWorkflowContinueAction(session, 'waiting')).toBeUndefined();
+  });
+
+  it.each(['effective', 'stale'])('continues to an unexecuted next step even when its projection is %s', validity => {
+    const session = checkpoint(false);
+    session.workflow_id = 'ppt-workflow';
+    session.projection!.display = { status: 'waiting', reason: 'inputs_changed', approval_step_id: '' };
+    session.projection!.nodes!.collect.validity = validity;
+    session.steps!.push({ ...session.steps![0], id: 'other-stale', step_id: 'other', validity: 'stale' });
+    expect(resolveWorkflowContinueAction(session, 'waiting')).toEqual({ kind: 'continue', stepId: 'collect' });
+  });
+
+  it('does not call an invalidated failed attempt a completed result', () => {
+    const session = checkpoint(false);
+    session.projection!.display = { status: 'waiting', reason: 'inputs_changed', approval_step_id: '' };
+    session.projection!.nodes!.collect.validity = 'stale';
+    session.steps!.push({ ...session.steps![0], id: 'failed-collect', step_id: 'collect', status: 'failed', validity: 'stale' });
+    expect(resolveWorkflowContinueAction(session, 'waiting')).toEqual({ kind: 'continue', stepId: 'collect' });
+  });
+
+  it('uses the ready target after input edits instead of an external delivery continuation', () => {
+    const session = checkpoint(false);
+    session.projection!.display = { status: 'waiting', reason: 'inputs_changed', approval_step_id: '' };
+    expect(resolveWorkflowContinueAction(session, 'waiting', undefined, 'analyze')).toEqual({ kind: 'continue', stepId: 'collect' });
+    session.projection!.nodes!.collect.validity = 'stale';
+    session.steps!.push({ ...session.steps![0], id: 'old-collect', step_id: 'collect', validity: 'stale' });
+    expect(resolveWorkflowContinueAction(session, 'waiting', undefined, 'analyze')).toEqual({ kind: 'regenerate', stepId: 'collect' });
   });
 
   it('does not offer regeneration over a running or failed effective branch', () => {

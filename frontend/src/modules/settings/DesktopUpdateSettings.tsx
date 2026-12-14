@@ -1,10 +1,10 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { RefObject } from "react";
 import { Alert, Button, Progress, Skeleton, Space } from "antd";
-import { DownloadOutlined, FolderOpenOutlined, ReloadOutlined } from "@ant-design/icons";
+import { CloseOutlined, DownloadOutlined, FolderOpenOutlined, ReloadOutlined } from "@ant-design/icons";
 import { Link } from "react-router-dom";
 import { useTranslation } from "react-i18next";
-import { desktopUpdateStatus, desktopUpdateCheck, desktopUpdateDownload, desktopUpdateCancel, desktopUpdateReveal, desktopUpdateResume, desktopUpdateInstall, desktopUpdateLater, onDesktopUpdateState, type DesktopUpdateState } from "@/runtime/desktopUpdates";
+import { desktopUpdateStatus, desktopUpdateCheck, desktopUpdateDismissNotice, desktopUpdateDownload, desktopUpdateCancel, desktopUpdateReveal, desktopUpdateResume, desktopUpdateInstall, desktopUpdateLater, onDesktopUpdateState, type DesktopUpdateState } from "@/runtime/desktopUpdates";
 import "./desktopUpdates.scss";
 
 function useDesktopUpdate() {
@@ -103,12 +103,16 @@ export default function DesktopUpdateSettings({ headingRef }: { headingRef?: Ref
 export function DesktopUpdateNotice() {
   const { t } = useTranslation();
   const { state, busy, actionError, perform } = useDesktopUpdate();
-  if (!state || (!state.pendingDownload && !state.pendingUpdate && !["available", "downloading", "cancelling", "downloaded", "error", "blocked", "preparing", "waiting", "countdown", "installing", "installed", "repair"].includes(state.phase))) return null;
+  if (!state || state.notice?.dismissed || (!state.pendingDownload && !state.pendingUpdate && !["available", "downloading", "cancelling", "downloaded", "error", "blocked", "preparing", "waiting", "countdown", "installing", "installed", "repair"].includes(state.phase))) return null;
+  const { notice } = state;
   const failed = state.phase === "error" || state.phase === "blocked" || state.phase === "repair";
   const failureText = actionError ? t("desktopUpdates.reasons.check_failed") : failed
     ? t(`desktopUpdates.reasons.${state.reason}`, { defaultValue: t("desktopUpdates.reasons.check_failed") }) : null;
+  const availableText = state.targetVersion && state.nextVersion && state.targetVersion !== state.nextVersion
+    ? t("desktopUpdates.availableVia", { version: state.nextVersion, targetVersion: state.targetVersion })
+    : t("desktopUpdates.available", { version: state.nextVersion });
   return <div className="desktop-update-notice" role="status" aria-live="polite">
-    <span>{failureText || (state.pendingUpdate ? t("desktopUpdates.interruptedUpdate") : ["preparing", "waiting", "countdown", "installing", "installed"].includes(state.phase) ? t(`desktopUpdates.${state.phase}`, { count: state.secondsRemaining, version: state.currentVersion }) : state.pendingDownload ? t("desktopUpdates.interrupted") : state.phase === "available" ? t("desktopUpdates.available", { version: state.nextVersion })
+    <span>{failureText || (state.pendingUpdate ? t("desktopUpdates.interruptedUpdate") : ["preparing", "waiting", "countdown", "installing", "installed"].includes(state.phase) ? t(`desktopUpdates.${state.phase}`, { count: state.secondsRemaining, version: state.currentVersion }) : state.pendingDownload ? t("desktopUpdates.interrupted") : state.phase === "available" ? availableText
       : state.phase === "downloaded" ? t("desktopUpdates.noticeDownloaded")
         : state.phase === "cancelling" ? t("desktopUpdates.cancelling") : t("desktopUpdates.downloading"))}</span>
     <Space size={12} wrap>
@@ -122,6 +126,8 @@ export function DesktopUpdateNotice() {
         onClick={() => void perform(() => state.canInstall ? desktopUpdateInstall(state.releaseId!) : desktopUpdateDownload(state.releaseId!))}>{t(state.canInstall ? "desktopUpdates.install" : "desktopUpdates.download")}</Button>}
       {!state.pendingDownload && !state.pendingUpdate && failed && state.phase !== "repair" && (!state.releaseId || state.phase === "blocked") && <Button size="small" loading={busy} onClick={() => void perform(desktopUpdateCheck)}>{t("desktopUpdates.check")}</Button>}
       <Link to="/settings?section=updates">{t("desktopUpdates.details")}</Link>
+      {notice && <Button size="small" type="text" icon={<CloseOutlined />} aria-label={t("common.close")} loading={busy}
+        onClick={() => void perform(() => desktopUpdateDismissNotice(notice.id))} />}
     </Space>
   </div>;
 }

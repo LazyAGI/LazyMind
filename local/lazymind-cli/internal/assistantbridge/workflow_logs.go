@@ -241,7 +241,7 @@ func filterWorkflowHostLogs(read workflowLogRead, entries []workflowHostLog) []w
 			continue
 		}
 		switch entry.Event {
-		case "export.truncated", "conversation.truncated":
+		case "export.truncated", "conversation.truncated", "conversation.untimed":
 			if entry.OmittedCount > 0 && (entry.Event == "export.truncated" || read.IncludeConversation) {
 				valid = append(valid, workflowHostLog{Time: entry.Time, Event: entry.Event, OmittedCount: entry.OmittedCount})
 			}

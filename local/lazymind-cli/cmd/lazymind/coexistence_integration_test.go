@@ -10,6 +10,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"os/exec"
 	"os/signal"
@@ -48,6 +49,13 @@ func TestMain(m *testing.M) {
 		os.Exit(0)
 	}
 	if os.Getenv("LAZYMIND_COEXISTENCE_TEST_HELPER") == "1" && len(os.Args) > 1 {
+		if os.Args[1] == "displaced-bridge-fixture" {
+			if err := runDisplacedBridgeFixture(os.Args[2], os.Args[3]); err != nil {
+				_, _ = fmt.Fprintln(os.Stderr, err)
+				os.Exit(1)
+			}
+			os.Exit(0)
+		}
 		if path := os.Getenv(isolatedBridgeTestLog); path != "" && os.Getenv("LAZYMIND_BRIDGE_ISOLATED") == "true" &&
 			len(os.Args) == 5 && os.Args[1] == "assistant" && os.Args[2] == "serve" && os.Args[3] == "--listen" {
 			log, err := os.OpenFile(path, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0600)
@@ -99,6 +107,341 @@ func TestAssistantStartLeavesOtherServiceRunning(t *testing.T) {
 	}
 	if mutations.Load() != 0 {
 		t.Fatalf("unexpected lifecycle requests: %d", mutations.Load())
+	}
+}
+
+func TestLocalStartupChecksLegacyBridgeOutsidePublishedEndpoint(t *testing.T) {
+	for _, mode := range []string{"owner", "alias", "browser", "other", "failed-release", "missing-recovery", "same-home-browser", "unverified", "unresponsive"} {
+		t.Run(mode, func(t *testing.T) {
+			root := t.TempDir()
+			t.Setenv("LAZYMIND_HOME", root)
+			t.Setenv("LAZYMIND_RUNTIME_PROFILE", connectorconfig.LocalBridgeProfile)
+			t.Setenv("LAZYMIND_COEXISTENCE_TEST_HELPER", "1")
+			t.Setenv(connectorconfig.EnvironmentKey, "")
+			client := assistantbridge.ClientOptions{ID: "local:test:8090", Home: root}
+			ctx, cancel := context.WithTimeout(t.Context(), 25*time.Second)
+			defer cancel()
+			listener, err := net.Listen("tcp", "127.0.0.1:0")
+			if err != nil {
+				t.Fatal(err)
+			}
+			address := listener.Addr().String()
+			_ = listener.Close()
+			current, err := assistantbridge.StartWithClient(ctx, address, client)
+			if err != nil {
+				t.Fatal(err)
+			}
+			other := assistantbridge.ClientOptions{ID: "manual:current"}
+			if _, err := assistantbridge.StartWithClient(ctx, address, other); err != nil {
+				t.Fatal(err)
+			}
+			if mode == "missing-recovery" {
+				released, err := assistantbridge.ReleaseClientStatus(ctx, client)
+				if err != nil || !released.Released || !released.Running {
+					t.Fatalf("published broker should release the Local client and keep its other client: %+v, %v", released, err)
+				}
+			}
+			t.Cleanup(func() {
+				ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+				defer cancel()
+				if err := assistantbridge.ReleaseClient(ctx, other); err != nil {
+					t.Error(err)
+				}
+				if err := assistantbridge.ReleaseClient(ctx, client); err != nil {
+					t.Error(err)
+				}
+			})
+			previous := filepath.Join(root, "bridge", "bin", strings.Repeat("b", 64), filepath.Base(os.Args[0]))
+			if err := os.MkdirAll(filepath.Dir(previous), 0700); err != nil {
+				t.Fatal(err)
+			}
+			image, err := os.ReadFile(os.Args[0])
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(previous, image, 0700); err != nil {
+				t.Fatal(err)
+			}
+			listener, err = net.Listen("tcp", "127.0.0.1:0")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if mode == "unresponsive" {
+				_ = listener.Close()
+				for port := 19091; port <= 19100; port++ {
+					listener, err = net.Listen("tcp", fmt.Sprintf("127.0.0.1:%d", port))
+					if err == nil {
+						break
+					}
+				}
+				if err != nil {
+					t.Skip("all standard Local Bridge ports are occupied")
+				}
+			}
+			oldAddress := listener.Addr().String()
+			_ = listener.Close()
+			_, _ = startDesktopService(t, exec.Command(previous, "displaced-bridge-fixture", oldAddress, mode))
+			if mode == "unresponsive" {
+				pollDesktopService(t, func() bool {
+					connection, err := net.DialTimeout("tcp", oldAddress, 150*time.Millisecond)
+					if err != nil {
+						return false
+					}
+					_ = connection.Close()
+					return true
+				})
+				if _, err := assistantbridge.StartWithClient(ctx, address, client); err == nil ||
+					!strings.Contains(err.Error(), oldAddress+" without a usable health response") {
+					t.Errorf("startup should report the unresponsive staged Bridge at %s: %v", oldAddress, err)
+				}
+				if _, err := assistantbridge.ReleaseClientStatus(ctx, client); err == nil ||
+					!strings.Contains(err.Error(), oldAddress+" without a usable health response") {
+					t.Fatalf("shutdown should report the unresponsive staged Bridge at %s: %v", oldAddress, err)
+				}
+				return
+			}
+			pollDesktopService(t, func() bool {
+				_, err := assistantbridge.Health(ctx, oldAddress)
+				return err == nil
+			})
+			requested := oldAddress
+			if mode == "alias" {
+				requested = strings.Replace(oldAddress, "127.0.0.1", "localhost", 1)
+			}
+			status, err := assistantbridge.StartWithClient(ctx, requested, client)
+			wantError := map[string]string{
+				"other": "still has clients", "failed-release": "simulated persistence failure",
+				"missing-recovery":  "could not verify a recoverable Local registration",
+				"same-home-browser": "could not verify the displaced instance's same-home browser registrations",
+				"unverified":        "ownership could not be verified",
+			}[mode]
+			if wantError != "" {
+				if err == nil || !strings.Contains(err.Error(), wantError) {
+					t.Fatalf("startup should report %q, got status=%v err=%v", wantError, status, err)
+				}
+			} else {
+				if err != nil || status["pid"] != current["pid"] {
+					t.Fatalf("startup should reuse the published Bridge, got status=%v err=%v", status, err)
+				}
+				if _, err := assistantbridge.Health(ctx, oldAddress); err == nil {
+					t.Fatal("displaced legacy Bridge still responds after startup")
+				}
+			}
+			actions, _ := os.ReadFile(filepath.Join(root, "legacy-actions"))
+			expected := map[string]string{
+				"owner":          "release local:test:8090\n",
+				"alias":          "release local:test:8090\n",
+				"browser":        "release local:test:8090\nrelease browser:origin:http://127.0.0.1:8090\n",
+				"other":          "release local:test:8090\nacquire local:test:8090\n",
+				"failed-release": "release local:test:8090\nacquire local:test:8090\n",
+			}[mode]
+			if string(actions) != expected {
+				t.Fatalf("legacy lifecycle calls = %q, want %q", actions, expected)
+			}
+			endpoint, err := connectorconfig.ReadBridgeEndpoint(root)
+			if err != nil || endpoint.Broker != "http://"+address {
+				t.Fatalf("published endpoint changed: %v, %v", endpoint, err)
+			}
+			data, err := os.ReadFile(filepath.Join(root, "bridge-clients.json"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			var registered map[string]assistantbridge.ClientOptions
+			if err := json.Unmarshal(data, &registered); err != nil || registered[other.ID].ID != other.ID {
+				t.Fatalf("published Bridge registrations were lost: %s, %v", data, err)
+			}
+			_, localRegistered := registered[client.ID]
+			if localRegistered != (mode != "missing-recovery") {
+				t.Fatalf("published Bridge Local registration changed: %s", data)
+			}
+		})
+	}
+}
+
+func runDisplacedBridgeFixture(address, mode string) error {
+	root := os.Getenv("LAZYMIND_HOME")
+	executable, err := os.Executable()
+	if err != nil {
+		return err
+	}
+	token, err := os.ReadFile(filepath.Join(root, "bridge-control.token"))
+	if err != nil {
+		return err
+	}
+	owner := assistantbridge.ClientOptions{ID: "local:test:8090", Home: root}
+	clients := map[string]assistantbridge.ClientOptions{owner.ID: owner}
+	if mode == "other" {
+		clients["manual:legacy"] = assistantbridge.ClientOptions{ID: "manual:legacy", Home: root}
+	}
+	if mode == "same-home-browser" {
+		const id = "browser:origin:http://127.0.0.1:8090"
+		clients[id] = assistantbridge.ClientOptions{ID: id, Home: root, ServerURL: "http://127.0.0.1:8090"}
+		data, _ := json.Marshal(clients)
+		if err := os.WriteFile(filepath.Join(root, "bridge-clients.json"), data, 0600); err != nil {
+			return err
+		}
+	}
+	if mode == "browser" {
+		const identity = "origin:http://127.0.0.1:8090"
+		home, err := connectorconfig.EnvironmentHome(root, identity)
+		if err != nil {
+			return err
+		}
+		id := "browser:" + identity
+		clients[id] = assistantbridge.ClientOptions{ID: id, Home: home, ServerURL: "http://127.0.0.1:8090"}
+	}
+	log, err := os.Create(filepath.Join(root, "legacy-actions"))
+	if err != nil {
+		return err
+	}
+	defer log.Close()
+	server := &http.Server{Addr: address}
+	server.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/v1/health" {
+			if mode == "unresponsive" {
+				<-r.Context().Done()
+				return
+			}
+			status := map[string]any{"service": "lazymind-assistant-bridge", "home": root, "scope": "local", "platform": runtime.GOOS, "version": "v12", "isolated": false}
+			if mode != "unverified" {
+				status["pid"], status["executable"] = os.Getpid(), executable
+			}
+			_ = json.NewEncoder(w).Encode(status)
+			return
+		}
+		action := strings.TrimPrefix(r.URL.Path, "/v1/clients/")
+		var client assistantbridge.ClientOptions
+		if r.Header.Get("X-LazyMind-Bridge-Control") != strings.TrimSpace(string(token)) ||
+			json.NewDecoder(r.Body).Decode(&client) != nil {
+			http.Error(w, "unexpected legacy lifecycle request", http.StatusForbidden)
+			return
+		}
+		_, _ = fmt.Fprintln(log, action, client.ID)
+		switch action {
+		case "release":
+			delete(clients, client.ID)
+			for id, registered := range clients {
+				if strings.HasPrefix(id, "browser:") && registered.Home == client.Home {
+					delete(clients, id)
+				}
+			}
+			if mode == "failed-release" || mode == "missing-recovery" {
+				http.Error(w, "simulated persistence failure", http.StatusBadRequest)
+				return
+			}
+		case "acquire":
+			clients[client.ID] = client
+		default:
+			http.Error(w, "unexpected legacy lifecycle action", http.StatusBadRequest)
+			return
+		}
+		data, _ := json.Marshal(clients)
+		if err := os.WriteFile(filepath.Join(root, "bridge-clients.json"), data, 0600); err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"running": len(clients) > 0, "remaining_clients": len(clients)})
+		if len(clients) == 0 {
+			w.(http.Flusher).Flush()
+			go server.Close()
+		}
+	})
+	if err := server.ListenAndServe(); !errors.Is(err, http.ErrServerClosed) {
+		return err
+	}
+	return nil
+}
+
+func TestLocalBridgeRecoversChildAfterBrokerCrashAndPortChange(t *testing.T) {
+	root := t.TempDir()
+	t.Setenv("LAZYMIND_HOME", root)
+	t.Setenv("LAZYMIND_RUNTIME_PROFILE", connectorconfig.LocalBridgeProfile)
+	t.Setenv("LAZYMIND_COEXISTENCE_TEST_HELPER", "1")
+	t.Setenv(connectorconfig.EnvironmentKey, "")
+	client := assistantbridge.ClientOptions{ID: "local:crash-fixture:8090", ServerURL: "http://127.0.0.1:8090"}
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	oldAddress := listener.Addr().String()
+	_ = listener.Close()
+	ctx, cancel := context.WithTimeout(t.Context(), 35*time.Second)
+	defer cancel()
+	first, err := assistantbridge.StartWithClient(ctx, oldAddress, client)
+	if err != nil {
+		t.Fatal(err)
+	}
+	childURL, err := url.Parse(first["bridge_url"].(string))
+	if err != nil {
+		t.Fatal(err)
+	}
+	child, err := assistantbridge.Health(ctx, childURL.Host)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, status := range []map[string]any{first, child} {
+		pid := int(status["pid"].(float64))
+		p, err := os.FindProcess(pid)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() {
+			// Only these fixture listeners, with their original PIDs, may be stopped.
+			for _, address := range []string{oldAddress, childURL.Host} {
+				if running, err := assistantbridge.Health(context.Background(), address); err == nil && running["pid"] == float64(pid) {
+					_ = p.Kill()
+				}
+			}
+			_ = p.Release()
+		})
+	}
+	broker, err := os.FindProcess(int(first["pid"].(float64)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := broker.Kill(); err != nil {
+		t.Fatal(err)
+	}
+	_ = broker.Release()
+	pollDesktopService(t, func() bool {
+		var err error
+		listener, err = net.Listen("tcp", oldAddress)
+		return err == nil
+	})
+	blocker := &http.Server{Handler: http.NotFoundHandler()}
+	go func(held net.Listener) { _ = blocker.Serve(held) }(listener)
+	defer blocker.Close()
+	listener, err = net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	newAddress := listener.Addr().String()
+	_ = listener.Close()
+	t.Cleanup(func() {
+		if running, err := assistantbridge.Health(context.Background(), newAddress); err == nil && running["home"] == root {
+			if p, err := os.FindProcess(int(running["pid"].(float64))); err == nil {
+				_ = p.Kill()
+				_ = p.Release()
+			}
+		}
+	})
+	restarted, err := assistantbridge.StartWithClient(ctx, newAddress, client)
+	if err != nil || restarted["pid"] == first["pid"] || restarted["bridge_url"] != first["bridge_url"] {
+		t.Fatalf("root should recover the original child on its replacement port: %v, %v", restarted, err)
+	}
+	health, err := assistantbridge.Health(ctx, childURL.Host)
+	if err != nil || health["pid"] != child["pid"] {
+		t.Fatalf("original child was not recovered: %v, %v", health, err)
+	}
+	endpoint, err := connectorconfig.ReadBridgeEndpoint(child["home"].(string))
+	if err != nil || endpoint.Broker != "http://"+newAddress {
+		t.Fatalf("recovered endpoint did not publish the new broker: %v, %v", endpoint, err)
+	}
+	if err := assistantbridge.ReleaseClient(ctx, client); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := assistantbridge.Health(ctx, childURL.Host); err == nil {
+		t.Fatal("recovered child remained running after releasing the last client")
 	}
 }
 
@@ -183,7 +526,7 @@ func testLocalStartupUpgrade(t *testing.T, tc localUpgradeCase) {
 		t.Fatal(err)
 	}
 	var browserReleased, oldStopped atomic.Bool
-	var browserRejoined, ownerRestored atomic.Bool
+	var browserRejoined, ownerRestored, browserRestored atomic.Bool
 	var legacy *httptest.Server
 	legacy = httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
@@ -200,12 +543,20 @@ func testLocalStartupUpgrade(t *testing.T, tc localUpgradeCase) {
 			http.Error(w, "unexpected lifecycle request", http.StatusForbidden)
 			return
 		}
-		if tc.browserRace && r.URL.Path == "/v1/clients/acquire" && released == client && browserRejoined.Load() {
+		if tc.browserRace && r.URL.Path == "/v1/clients/acquire" && browserRejoined.Load() {
+			switch released {
+			case client:
+				ownerRestored.Store(true)
+			case browser:
+				browserRestored.Store(true)
+			default:
+				http.Error(w, "unexpected rollback registration", http.StatusConflict)
+				return
+			}
 			if err := os.WriteFile(registry, registrations, 0600); err != nil {
 				http.Error(w, err.Error(), http.StatusInternalServerError)
 				return
 			}
-			ownerRestored.Store(true)
 			fmt.Fprint(w, `{}`)
 			return
 		}
@@ -333,7 +684,7 @@ func testLocalStartupUpgrade(t *testing.T, tc localUpgradeCase) {
 		return
 	}
 	if tc.browserRace {
-		if err == nil || !ownerRestored.Load() || oldStopped.Load() {
+		if err == nil || !ownerRestored.Load() || !browserRestored.Load() || oldStopped.Load() {
 			t.Fatalf("Local registration was not restored after a client rejoined: %v", err)
 		}
 		status, err = assistantbridge.StartWithClient(t.Context(), address, client)

@@ -23,6 +23,8 @@ import (
 	"github.com/mesotron7x/LazyMind/local/local-runtime-manager/internal/releaseversion"
 )
 
+const windowsTrialPolicyURL = "https://modelscope.cn/datasets/sunjh2222/lazymind-updates/resolve/master/updates/windows-test/trial-1/in-place/branch/policy.json"
+
 type record struct {
 	FormatProfile       string                      `json:"formatProfile,omitempty"`
 	ComponentDescriptor *update.ComponentDescriptor `json:"componentDescriptor,omitempty"`
@@ -39,7 +41,14 @@ type edgePlan struct {
 	DataProfile          string                                `json:"dataProfile"`
 	RequiredComponents   map[string]string                     `json:"requiredComponents"`
 }
+type coreMigrationEvidence struct {
+	SourcePackageSHA256      string `json:"sourcePackageSHA256"`
+	TargetPackageSHA256      string `json:"targetPackageSHA256"`
+	ProofSourcePackageSHA256 string `json:"proofSourcePackageSHA256,omitempty"`
+}
+
 type plan struct {
+	ReleaseMetadata                  bool                      `json:"releaseMetadata,omitempty"`
 	WindowsTrialMinimumSourceVersion string                    `json:"windowsTrialMinimumSourceVersion,omitempty"`
 	RepairFormatEvidence             map[string]string         `json:"repairFormatEvidence,omitempty"`
 	RepairAcceptances                []update.RepairAcceptance `json:"repairAcceptances,omitempty"`
@@ -132,8 +141,25 @@ func assemble(p plan, records map[string]record) (update.Policy, update.Config, 
 			if source.FormatProfile == "" || edge.DataProfile != target.FormatProfile || target.ComponentDescriptor == nil || len(edge.RequiredComponents) != 0 {
 				return policy, config, errors.New("explicit source and target format records are required")
 			}
-			if err := verifyFormatEvidence(edge.FormatEvidence, edge.Source, edge.Target, source.FormatProfile, target.FormatProfile, target.Release.Components.SHA256, edge.ComponentTransitions["rag"].SourceClasses); err != nil {
-				return policy, config, err
+			windowsTrial := config.Mode == "windows-policy" && config.PolicyURL == windowsTrialPolicyURL && p.WindowsTrialMinimumSourceVersion == "0.0.61"
+			if (p.ReleaseMetadata || windowsTrial) && edge.FormatEvidence == "" {
+				if err := verifyReleaseMetadata(source, target, edge); err != nil {
+					return policy, config, err
+				}
+			} else {
+				var core *coreMigrationEvidence
+				if (p.ReleaseMetadata || windowsTrial) && source.FormatProfile != target.FormatProfile {
+					core = &coreMigrationEvidence{SourcePackageSHA256: source.Release.Package.SHA256,
+						TargetPackageSHA256: target.Release.Package.SHA256}
+				}
+				err := verifyFormatEvidence(edge.FormatEvidence, edge.Source, edge.Target, source.FormatProfile, target.FormatProfile,
+					target.Release.Components.SHA256, edge.ComponentTransitions["rag"].SourceClasses, core)
+				if err != nil {
+					if target.Release.Platform == "windows" && errors.Is(err, errCoreMigrationEvidence) {
+						err = fmt.Errorf("Windows %w", err)
+					}
+					return policy, config, err
+				}
 			}
 			migration := "format-v2"
 			if source.FormatProfile != target.FormatProfile {
@@ -154,12 +180,30 @@ func assemble(p plan, records map[string]record) (update.Policy, update.Config, 
 				return policy, config, errors.New("repair requires verified same-format release records")
 			}
 			key := acceptance.SourceID + "/" + acceptance.FailedTargetID + "/" + acceptance.RepairID
-			if err := verifyFormatEvidence(p.RepairFormatEvidence[key], acceptance.SourceID, acceptance.RepairID, acceptance.SourceDataProfile, acceptance.TargetDataProfile, target.Release.Components.SHA256, acceptance.ComponentTransitions["rag"].SourceClasses); err != nil {
+			if err := verifyFormatEvidence(p.RepairFormatEvidence[key], acceptance.SourceID, acceptance.RepairID, acceptance.SourceDataProfile, acceptance.TargetDataProfile, target.Release.Components.SHA256, acceptance.ComponentTransitions["rag"].SourceClasses, nil); err != nil {
 				return policy, config, err
 			}
 		}
 	}
 	return policy, config, nil
+}
+
+func verifyReleaseMetadata(source, target record, edge edgePlan) error {
+	if source.Config.Mode != target.Config.Mode || source.Release.Platform != target.Release.Platform || source.FormatProfile != target.FormatProfile ||
+		(target.Release.Platform == "windows" && (target.Config.Mode != "windows-policy" || source.Release.InstalledManifest == nil || target.Release.InstalledManifest == nil)) {
+		return errors.New("release metadata requires source and target releases in the same data format")
+	}
+	transition := edge.ComponentTransitions["rag"]
+	if len(edge.ComponentTransitions) != 1 || transition.TargetComponentsSHA256 != target.Release.Components.SHA256 {
+		return errors.New("target component catalog differs from its release record")
+	}
+	component := source.ComponentDescriptor
+	if component == nil || component.ID != "rag" || !reflect.DeepEqual(transition.SourceClasses, []update.ComponentSourceClass{{
+		Tag: component.Tag, PythonABI: component.PythonABI, BaseFingerprint: component.BaseFingerprint, Packages: component.Packages,
+	}}) {
+		return errors.New("source component class differs from its release record")
+	}
+	return nil
 }
 
 func readPublication(name string, config update.Config, now time.Time, historical bool) (update.Policy, string, error) {
@@ -422,8 +466,8 @@ func run(args []string) error {
 			return errors.New("a selected release does not trust the publication signing key")
 		}
 	}
-	if p.WindowsTrialMinimumSourceVersion != "" && *previousPath == "" {
-		return errors.New("Windows trial latest-only verification requires the signed publication history")
+	if (p.WindowsTrialMinimumSourceVersion != "" || (p.ReleaseMetadata && len(p.Edges) != 0)) && *previousPath == "" {
+		return errors.New("metadata-based publication requires the signed publication history")
 	}
 	if *previousPath != "" {
 		previous, priorKeyID, err := readPublication(*previousPath, config, now, true)
@@ -433,10 +477,19 @@ func run(args []string) error {
 		if p.WindowsTrialMinimumSourceVersion != "" && *keyID != priorKeyID {
 			return errors.New("Windows trial signing key changed after latest-only verification. Run full verification for the new key.")
 		}
+		if p.ReleaseMetadata && *keyID != priorKeyID {
+			return errors.New("release metadata cannot prove that installed clients trust a new signing key")
+		}
 		// Match the URLs the signer serializes, including their actual encoded size.
 		for i := range policy.Releases {
 			r := &policy.Releases[i]
-			for _, artifact := range []*update.Artifact{&r.Package, &r.Feed, &r.Components} {
+			artifacts := []*update.Artifact{&r.Package, &r.Feed, &r.Components}
+			if r.InstalledManifest != nil {
+				manifest := *r.InstalledManifest
+				r.InstalledManifest = &manifest
+				artifacts = append(artifacts, r.InstalledManifest)
+			}
+			for _, artifact := range artifacts {
 				artifact.URL, err = update.ResolveURL(config, artifact.URL)
 				if err != nil {
 					return err
@@ -502,9 +555,11 @@ func main() {
 	}
 }
 
+var errCoreMigrationEvidence = errors.New("Core migration evidence does not match the selected upgrade packages")
+
 // The report is an offline release gate, not a remotely executable migration.
 // It must come from the native old-index/new-environment verification job.
-func verifyFormatEvidence(filename, source, target, sourceProfile, targetProfile, componentsSHA string, classes []update.ComponentSourceClass) error {
+func verifyFormatEvidence(filename, source, target, sourceProfile, targetProfile, componentsSHA string, classes []update.ComponentSourceClass, core *coreMigrationEvidence) error {
 	var evidence struct {
 		SourceClasses []update.ComponentSourceClass `json:"sourceClasses"`
 		Source        string                        `json:"sourceReleaseId"`
@@ -515,6 +570,7 @@ func verifyFormatEvidence(filename, source, target, sourceProfile, targetProfile
 		FixtureSHA    string                        `json:"fixtureSHA256"`
 		Passed        bool                          `json:"passed"`
 		ReadOnly      bool                          `json:"readOnly"`
+		CoreMigration *coreMigrationEvidence        `json:"coreMigration,omitempty"`
 	}
 	if filename == "" || readJSON(filename, &evidence) != nil || evidence.Source != source || evidence.Target != target || evidence.Profile != targetProfile || evidence.ComponentsSHA != componentsSHA || len(evidence.FixtureSHA) != 64 || !evidence.Passed || !evidence.ReadOnly || !reflect.DeepEqual(classes, evidence.SourceClasses) {
 		return errors.New("native same-index format evidence is required before signing")
@@ -526,6 +582,10 @@ func verifyFormatEvidence(filename, source, target, sourceProfile, targetProfile
 	}
 	if measuredSource != sourceProfile {
 		return errors.New("native source format evidence differs from the release record")
+	}
+	if core != nil && (evidence.CoreMigration == nil || evidence.CoreMigration.SourcePackageSHA256 != core.SourcePackageSHA256 ||
+		evidence.CoreMigration.TargetPackageSHA256 != core.TargetPackageSHA256) {
+		return errCoreMigrationEvidence
 	}
 	return nil
 }

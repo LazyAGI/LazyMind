@@ -5,11 +5,13 @@ package systemdeps
 import (
 	"context"
 	"errors"
-	"golang.org/x/sys/windows"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strconv"
+	"syscall"
+
+	"golang.org/x/sys/windows"
 )
 
 func tryComponentLock(file *os.File) (bool, error) {
@@ -37,12 +39,21 @@ func componentFreeSpace(dir string) (uint64, error) {
 	err = windows.GetDiskFreeSpaceEx(p, &available, &total, &free)
 	return available, err
 }
+func configureComponentCommand(cmd *exec.Cmd) {
+	cmd.SysProcAttr = &syscall.SysProcAttr{
+		CreationFlags: windows.CREATE_NO_WINDOW,
+		HideWindow:    true,
+	}
+}
+
 func configureComponentProbe(cmd *exec.Cmd) {
+	configureComponentCommand(cmd)
 	cmd.Cancel = func() error {
 		if cmd.Process == nil {
 			return os.ErrProcessDone
 		}
 		kill := exec.CommandContext(context.Background(), "taskkill", "/PID", strconv.Itoa(cmd.Process.Pid), "/T", "/F")
+		configureComponentCommand(kill)
 		if err := kill.Run(); err != nil {
 			return cmd.Process.Kill()
 		}

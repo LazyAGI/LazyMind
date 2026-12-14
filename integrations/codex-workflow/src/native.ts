@@ -6,7 +6,7 @@ export { selectCodexTarget } from './windows'
 export interface NativeTurn { id: string; status: string; startedAt?: number; items: any[] }
 export interface NativeThread { id: string; turns: NativeTurn[]; active: boolean; owner?: boolean; ready?: boolean; ownerScope?: 'host' | 'window' }
 type CodexHostLogEntry = Omit<HostLogEntry, 'event'> & {
-  event: HostLogEntry['event'] | 'conversation.user' | 'conversation.assistant' | 'export.truncated' | 'conversation.truncated'
+  event: HostLogEntry['event'] | 'conversation.user' | 'conversation.assistant' | 'export.truncated' | 'conversation.truncated' | 'conversation.untimed'
   turn_id?: string; item_id?: string; attempt_id?: string
   text?: string; error_detail?: string; error_stack?: string
   omitted_count?: number
@@ -173,6 +173,7 @@ export async function codexOperation(input: any, readEvidence = workflowTurnEvid
         && ['workflow.state', 'workflow.step.begin', 'workflow.step.claim', 'workflow.step.resume', 'workflow.step.complete'].includes(item.tool)
         && item.status === 'completed' && !item.error && item.result?.isError !== true && item.arguments?.session_id === input.run_id))
     const logs: CodexHostLogEntry[] = []
+    let untimedSteering = 0
     const resultsCutoff = input.results_cutoff_ms ?? input.cutoff_ms
     const logId = (value: unknown) => typeof value === 'string' && /^[a-zA-Z0-9_][a-zA-Z0-9_.:-]{0,127}$/.test(value)
       ? value : undefined
@@ -217,12 +218,14 @@ export async function codexOperation(input: any, readEvidence = workflowTurnEvid
         const timing = turn.itemTimings?.[item?.id]
         if (input.include_conversation === true && dialogueRun === input.run_id && (user || item?.type === 'agentMessage')) {
           const stamp = item.completedAtMs ?? timing?.completedAtMs ?? (user ? item.startedAtMs ?? timing?.startedAtMs
-            ?? (item.type === 'userMessage' ? startTime : input.started_ms) : finished)
+            ?? (item.type === 'userMessage' ? startTime : undefined) : finished)
           const parts = item.content ?? item.input
           const content = typeof item.text === 'string' ? item.text : Array.isArray(parts)
             ? parts.filter((part: any) => part?.type === 'text' && typeof part.text === 'string')
               .map((part: any) => part.text).join('\n') : ''
-          if (content && stamp && (user || stamp >= input.started_ms)) {
+          if (content && user && item.type !== 'userMessage' && !stamp) {
+            untimedSteering++
+          } else if (content && stamp && (user || stamp >= input.started_ms)) {
             const row = record('agent.turn', stamp, input.cutoff_ms)
             if (row) {
               const dialogue: CodexHostLogEntry = { ...row, event: user ? 'conversation.user' : 'conversation.assistant',
@@ -292,6 +295,8 @@ export async function codexOperation(input: any, readEvidence = workflowTurnEvid
       if (omitted[source]) limited.push({ time: new Date(input.cutoff_ms).toISOString(),
         event: source === 'execution' ? 'export.truncated' : 'conversation.truncated', omitted_count: omitted[source] })
     }
+    if (untimedSteering) limited.push({ time: new Date(input.cutoff_ms).toISOString(),
+      event: 'conversation.untimed', omitted_count: untimedSteering })
     return { id: state.id, turns: [], logs: limited }
   }
   if (input.kind === 'logs') {

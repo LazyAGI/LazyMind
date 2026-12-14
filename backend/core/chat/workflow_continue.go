@@ -37,6 +37,8 @@ func exactWorkflowContinueCommand(query string, session orm.WorkflowSession, vie
 	switch {
 	case view.Status == "waiting" && view.ApprovalStepID != "":
 		command.Kind, command.StepID = "approve", view.ApprovalStepID
+	case view.Status == "waiting" && view.Reason == "inputs_changed":
+		command.Kind = "continue"
 	case view.Status == "paused":
 		command.Kind = "resume"
 	default:

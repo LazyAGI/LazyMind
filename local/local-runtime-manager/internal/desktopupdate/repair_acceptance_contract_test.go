@@ -95,7 +95,11 @@ func TestRepairAcceptanceRejectsUnboundSourceFormatAndCurrentBundle(t *testing.T
 			if err != nil {
 				t.Fatalf("valid envelope with incompatible repair needs a bounded rejection: %v", err)
 			}
-			if decision.Status != "blocked" || decision.Reason != "repair_target_not_accepted" {
+			if scenario == "rag-lost" || scenario == "wrong-abi" {
+				if decision.Status != "accepted" || decision.Next == nil || decision.Next.ID != "r3" {
+					t.Fatalf("old component prevented signed repair: %+v", decision)
+				}
+			} else if decision.Status != "blocked" || decision.Reason != "repair_target_not_accepted" {
 				t.Fatalf("unaccepted repair authorized: %+v", decision)
 			}
 		})

@@ -10,6 +10,7 @@ export interface WorkflowLogSourceReport {
   available_record_count: number | null;
   truncated: boolean;
   host_omitted_record_count?: number;
+  untimed_steering_record_count?: number;
   truncated_field_counts?: Record<string, number>;
   reason?: string;
   stages?: { step: string; available: number; exported: number; failed: number }[];

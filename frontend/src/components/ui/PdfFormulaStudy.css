@@ -83,3 +83,5 @@
    Only semantic targets and their visible math may receive pointer events. */
 .pdf-interactive-equation .katex-html{pointer-events:none}
 .pdf-interactive-equation .pdf-interactive-symbol,.pdf-interactive-equation .pdf-interactive-symbol .mord,.pdf-interactive-equation .pdf-interactive-symbol .mop,.pdf-interactive-equation .pdf-interactive-symbol svg{pointer-events:auto}
+
+.pdf-study-original-formula{display:block;max-width:100%;height:auto;margin:0 auto}

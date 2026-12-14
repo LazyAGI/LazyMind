@@ -10,7 +10,7 @@ function WorkflowLogExportButton({ runId, includeConversation = false }: { runId
 }
 
 const mocks = vi.hoisted(() => ({
-  read: vi.fn(), host: vi.fn(), download: vi.fn(), warning: vi.fn(), error: vi.fn(),
+  read: vi.fn(), host: vi.fn(), download: vi.fn(), warning: vi.fn(), error: vi.fn(), success: vi.fn(), info: vi.fn(),
 }));
 
 vi.mock('@/modules/chat/utils/request', () => ({ WorkflowSessionApi: () => ({ getRunLogs: mocks.read }) }));
@@ -25,7 +25,7 @@ vi.mock('antd', () => ({
   Button: ({ onClick, children, loading }: { onClick: () => void; children: string; loading: boolean }) => (
     <button onClick={onClick} aria-busy={loading}>{children}</button>
   ),
-  message: { warning: mocks.warning, error: mocks.error },
+  message: { warning: mocks.warning, error: mocks.error, success: mocks.success, info: mocks.info },
 }));
 
 beforeEach(() => {
@@ -78,6 +78,7 @@ it.each([true, false])('settles the native save and only warns for a failure (ca
     await waitFor(() => expect(parentFrame.postMessage).toHaveBeenCalledTimes(2));
     await waitFor(() => expect(button.getAttribute('aria-busy')).toBe('false'));
     expect(mocks.error).toHaveBeenCalledTimes(cancelled ? 0 : 1);
+    expect(mocks.info).toHaveBeenCalledTimes(cancelled ? 1 : 0);
     expect(mocks.warning).not.toHaveBeenCalled();
   } finally {
     Object.defineProperty(window, 'parent', { configurable: true, value: parent });
@@ -118,6 +119,7 @@ it.each([true, false])('records source coverage in the ZIP (host available: %s)'
       : { file: 'external-agent.jsonl', status: 'unavailable', record_count: 0, available_record_count: null, truncated: false, reason: 'log_host_unavailable' },
   ] });
   expect(mocks.warning).toHaveBeenCalledTimes(available ? 0 : 1);
+  expect(mocks.success).toHaveBeenCalledTimes(available ? 1 : 0);
   expect(mocks.error).not.toHaveBeenCalled();
 });
 
@@ -169,6 +171,7 @@ it.each([false, true])('keeps conversation text out of operational logs (opt-in:
   } } });
   mocks.host.mockResolvedValue({ run_id: 'run', entries: [
     { time, event: 'tool.result', tool: 'search' }, { time, event: 'conversation.assistant', text: 'external text' },
+    { time, event: 'conversation.untimed', omitted_count: 1 },
   ] });
   render(<WorkflowLogExportButton runId="run" includeConversation={includeConversation} />);
   fireEvent.click(screen.getByRole('button'));
@@ -179,4 +182,14 @@ it.each([false, true])('keeps conversation text out of operational logs (opt-in:
   expect(await archive.file('external-agent.jsonl')?.async('string')).not.toContain('external text');
   expect(Boolean(archive.file('lazymind-conversation.jsonl'))).toBe(includeConversation);
   expect(Boolean(archive.file('external-conversation.jsonl'))).toBe(includeConversation);
+  expect(await archive.file('external-agent.jsonl')?.async('string')).not.toContain('conversation.untimed');
+  const { sources } = JSON.parse(await archive.file('manifest.json')!.async('string'));
+  const transcript = sources.find((source: { file: string }) => source.file === 'external-conversation.jsonl');
+  if (includeConversation) {
+    expect(transcript).toMatchObject({
+      status: 'partial', reason: 'steering_timestamp_unavailable', untimed_steering_record_count: 1,
+    });
+  } else {
+    expect(transcript).toBeUndefined();
+  }
 });

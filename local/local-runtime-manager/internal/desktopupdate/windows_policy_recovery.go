@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/mesotron7x/LazyMind/local/local-runtime-manager/internal/releaseversion"
@@ -46,12 +47,28 @@ func RecoverWindowsPolicyInstallationWithRefresh(ctx context.Context, root, inst
 // the launcher starts Electron. The caller supplies the embedded build config
 // and an independently observed OS boot session.
 func RecoverWindowsPolicyInstallation(ctx context.Context, root, installation, tx string, c Config, boot string, now time.Time) error {
+	return recoverWindowsPolicyInstallation(ctx, root, installation, tx, c, boot, now, false)
+}
+
+// RecoverPreparedWindowsDeltaInstallation gives a fully installed target a
+// chance to pass before the launcher tries the cached source worker. Only a
+// delta that has not started writing may take this route.
+func RecoverPreparedWindowsDeltaInstallation(ctx context.Context, root, installation, tx string, c Config, boot string, now time.Time) error {
+	return recoverWindowsPolicyInstallation(ctx, root, installation, tx, c, boot, now, true)
+}
+
+func recoverWindowsPolicyInstallation(ctx context.Context, root, installation, tx string, c Config, boot string, now time.Time, requirePrepared bool) error {
 	if err := ValidateConfig(c); err != nil {
 		return err
 	}
 	if c.Mode != "windows-policy" || !filepath.IsAbs(root) || !filepath.IsAbs(installation) {
 		return failure("configuration_invalid", nil)
 	}
+	releaseInstaller, err := lockWindowsInstallerForUpdate(ctx)
+	if err != nil {
+		return err
+	}
+	defer releaseInstaller()
 	lock, err := nativeStateLock(ctx, root)
 	if err != nil {
 		return err
@@ -63,6 +80,10 @@ func RecoverWindowsPolicyInstallation(ctx context.Context, root, installation, t
 	}
 	if err := checkWindowsRecoveryScope(r, installation, tx, c, root, boot); err != nil {
 		return err
+	}
+	if requirePrepared && (!strings.HasSuffix(r.PackagePath, ".delta.zip") || r.TargetReleaseID != c.ReleaseID ||
+		!windowsDeltaPrepared(ctx, root, r)) {
+		return failure("update_transaction_conflict", nil)
 	}
 	envelope, err := ReadAcceptedEnvelope(c, root)
 	if err != nil {
@@ -80,7 +101,14 @@ func RecoverWindowsPolicyInstallation(ctx context.Context, root, installation, t
 	if err != nil {
 		return err
 	}
-	if err := VerifyWindowsInstalledManifest(ctx, app, manifest, c, target); err != nil {
+	files, err := windowsManifestFiles(manifest, c, target)
+	if err != nil {
+		return err
+	}
+	if err := verifyWindowsInstalledFiles(ctx, app, files); err != nil {
+		return failure("installed_manifest_file", err)
+	}
+	if err := verifyWindowsRecoveryInventory(ctx, app, r, target, files); err != nil {
 		return err
 	}
 	catalog := filepath.Join(r.InstallationRoot, "config", "python-components.json")
@@ -163,11 +191,8 @@ func windowsRecoveredTarget(ctx context.Context, root string, envelope []byte, c
 		target, err := windowsInstallProofTarget(envelope, c, r, now)
 		return target, "", err
 	}
-	local := WindowsPolicyRecoverySource(r)
-	_, sourceHadRAG := local.Components["rag"]
 	request, err := json.Marshal(map[string]any{"sourceReleaseId": r.SourceReleaseID, "failedTargetReleaseId": r.TargetReleaseID,
-		"currentReleaseId": c.ReleaseID, "dataProfile": local.DataProfile, "sourceHadRAG": sourceHadRAG,
-		"components": local.Components, "componentMetadata": local.ComponentMetadata})
+		"currentReleaseId": c.ReleaseID, "dataProfile": r.SourceDataProfile})
 	if err != nil {
 		return nil, "", err
 	}
@@ -187,14 +212,9 @@ func windowsRecoveredTarget(ctx context.Context, root string, envelope []byte, c
 	return decision.Next, decision.PolicyDigest, nil
 }
 
-// WindowsPolicyRecoverySource reads selections from the interrupted update,
-// so refreshing a policy does not depend on starting the installed runtime.
+// Policy refresh uses the recorded business data format without starting the runtime.
 func WindowsPolicyRecoverySource(r *NativeRecord) LocalState {
-	source := LocalState{DataProfile: r.SourceDataProfile, ComponentMetadata: r.SourceComponents(), Components: map[string]string{}}
-	for id, component := range source.ComponentMetadata {
-		source.Components[id] = component.Revision
-	}
-	return source
+	return LocalState{DataProfile: r.SourceDataProfile, Components: map[string]string{}}
 }
 
 func readWindowsRecoveryCatalog(ctx context.Context, app string, artifact Artifact, r *NativeRecord) (map[string]ComponentDescriptor, error) {
@@ -220,7 +240,7 @@ func readWindowsRecoveryCatalog(ctx context.Context, app string, artifact Artifa
 	result := make(map[string]ComponentDescriptor)
 	source := r.SourceComponents()
 	for id, component := range catalog.Components {
-		if component.ID != id || !validUpdateComponent(component) || component.Platform != r.Platform || component.Arch != r.Arch ||
+		if component.ID != id || !ValidUpdateComponent(component) || component.Platform != r.Platform || component.Arch != r.Arch ||
 			component.SizeBytes <= 0 || component.UnpackedBytes <= 0 {
 			return nil, failure("component_update_incompatible", nil)
 		}

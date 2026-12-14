@@ -5,16 +5,17 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
-	"golang.org/x/sys/windows"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
 	"github.com/mesotron7x/LazyMind/local/local-runtime-manager/internal/desktopupdate"
+	"golang.org/x/sys/windows"
 )
 
 // The installed launcher needs its own trusted configuration because an
@@ -49,40 +50,55 @@ func checkWindowsDesktopStartup(launcher string) error {
 	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
 	defer cancel()
 	installation := filepath.Join(filepath.Dir(launcher), "resources", "runtime")
-	if (strings.HasSuffix(r.PackagePath, ".delta.zip") || strings.HasSuffix(r.PackagePath, ".guarded.exe")) && r.TargetActor == nil && len(r.Activation) == 0 && r.RepairTarget == nil && (config.ReleaseID == r.SourceReleaseID || config.ReleaseID == r.TargetReleaseID) {
-		worker, unpin, verifyErr := desktopupdate.WindowsDeltaRecoveryWorker(ctx, root, installation, config, r)
-		if verifyErr == nil {
-			defer unpin()
-			cmd := exec.Command(worker, "windows-delta-resume", r.TransactionID)
-			cmd.Dir = filepath.Dir(worker)
-			cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true, CreationFlags: windows.DETACHED_PROCESS | windows.CREATE_NEW_PROCESS_GROUP}
-			if err := cmd.Start(); err != nil {
-				return err
-			}
-			_ = cmd.Process.Release()
-			return errWindowsResumeStarted
+	readBoot := sync.OnceValues(func() (string, error) { return readLauncherWindowsBootID(ctx) })
+	verifyPrepared := func() error {
+		boot, err := readBoot()
+		if err != nil {
+			return err
 		}
-		// A manually installed complete target still has its established
-		// recovery route if the source cache disappeared or has expired.
-		if config.ReleaseID == r.SourceReleaseID {
-			return verifyErr
-		}
-		// A manually repaired install must already have the matching NSIS
-		// registration before complete-manifest recovery can admit it.
-		_, closeRegistration, regErr := desktopupdate.WindowsDeltaRegistration(filepath.Dir(launcher), config.Version, config.Version)
-		if regErr != nil {
-			return verifyErr
-		}
-		closeRegistration()
+		return desktopupdate.RecoverPreparedWindowsDeltaInstallation(ctx, root, installation, r.TransactionID, config, boot, time.Now())
 	}
-	boot, bootErr := readLauncherWindowsBootID(ctx)
-	if bootErr != nil {
-		return bootErr
+	verifyFull := func() error {
+		boot, err := readBoot()
+		if err != nil {
+			return err
+		}
+		return desktopupdate.RecoverWindowsPolicyInstallationWithRefresh(ctx, root, installation, r.TransactionID, config, boot, nil, time.Now)
 	}
-	if repairErr := desktopupdate.RecoverWindowsPolicyInstallationWithRefresh(ctx, root, installation, r.TransactionID, config, boot, nil, time.Now); repairErr != nil {
-		return repairErr
+	resume := func() (bool, error) {
+		worker, unpin, err := desktopupdate.WindowsDeltaRecoveryWorker(ctx, root, installation, config, r)
+		if err != nil {
+			return false, err
+		}
+		defer unpin()
+		cmd := exec.Command(worker, "windows-delta-resume", r.TransactionID)
+		cmd.Dir = filepath.Dir(worker)
+		cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true, CreationFlags: windows.DETACHED_PROCESS | windows.CREATE_NEW_PROCESS_GROUP}
+		if err := cmd.Start(); err != nil {
+			return true, err
+		}
+		_ = cmd.Process.Release()
+		return true, errWindowsResumeStarted
+	}
+	if err := recoverWindowsStartup(r, config.ReleaseID, verifyPrepared, resume, verifyFull); err != nil {
+		return err
 	}
 	return checkPendingDesktopUpdate(launcher)
+}
+
+func recoverWindowsStartup(r *desktopupdate.NativeRecord, release string, verifyPrepared func() error, resume func() (bool, error), verifyFull func() error) error {
+	plainDelta := strings.HasSuffix(r.PackagePath, ".delta.zip")
+	if (plainDelta || strings.HasSuffix(r.PackagePath, ".guarded.exe")) && r.TargetActor == nil &&
+		len(r.Activation) == 0 && r.RepairTarget == nil && (release == r.SourceReleaseID || release == r.TargetReleaseID) {
+		if plainDelta && release == r.TargetReleaseID && verifyPrepared() == nil {
+			return nil
+		}
+		attempted, err := resume()
+		if attempted || release == r.SourceReleaseID {
+			return err
+		}
+	}
+	return verifyFull()
 }
 
 func installerWarmup() bool {

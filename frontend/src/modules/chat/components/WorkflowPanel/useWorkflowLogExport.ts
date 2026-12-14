@@ -5,7 +5,7 @@ import JSZip from '@progress/jszip-esm';
 import { addWorkflowLogTimeline } from './workflowLogTimeline';
 import { AgentAppsAuth } from '@/components/auth';
 import { assistantBridgeJSON, AssistantBridgeRequestError } from '@/runtime/assistantSession';
-import { downloadWorkflowFile, readEmbeddedWorkflowHostLogs, WorkflowDownloadCancelled } from '@/modules/chat/utils/workflowDownload';
+import { downloadWorkflowFile, getWorkflowDownloadHost, readEmbeddedWorkflowHostLogs, WorkflowDownloadCancelled } from '@/modules/chat/utils/workflowDownload';
 import { WorkflowSessionApi, type LogRecord } from '@/modules/chat/utils/request';
 import { encodeWorkflowLogSource, maxWorkflowLogArchiveBytes, unavailableWorkflowLogSource, type WorkflowLogSourceReport } from './workflowLogManifest';
 
@@ -50,7 +50,7 @@ export function useWorkflowLogExport(runId: string) {
       for (const row of data.scheduling as (LogRecord & { attempt_id?: string; step_id?: string })[]) {
         if (row.attempt_id && row.step_id) attemptStages.set(row.attempt_id, row.step_id);
       }
-      function add(name: string, rows: LogRecord[], failure?: string, omitted = 0) {
+      function add(name: string, rows: LogRecord[], failure?: string, omitted = 0, untimedSteering = 0) {
         const { content, report } = encodeWorkflowLogSource(name, rows, row =>
           attemptStages.get((row as { attempt_id?: string }).attempt_id ?? ''));
         if (failure === 'no_bound_history') {
@@ -65,6 +65,13 @@ export function useWorkflowLogExport(runId: string) {
           report.reason = 'host_byte_limit';
           report.available_record_count = rows.length + omitted;
           report.host_omitted_record_count = omitted;
+        }
+        if (untimedSteering) {
+          report.status = content ? 'partial' : 'unavailable';
+          report.reason ??= 'steering_timestamp_unavailable';
+          report.available_record_count = null;
+          report.untimed_steering_record_count = untimedSteering;
+          missing.push(t('chat.workflowLogsUntimedSteering'));
         }
         sources.push(report);
         if (report.truncated) missing.push(t('chat.workflowLogsTruncated', { file: name }));
@@ -101,12 +108,12 @@ export function useWorkflowLogExport(runId: string) {
               return Number.isSafeInteger(count) && count > 0 ? count : 0;
             };
             const isDialogue = (row: LogRecord) => row.event === 'conversation.user' || row.event === 'conversation.assistant';
-            const operational = result.entries.filter(row => !isDialogue(row) && !row.event.endsWith('.truncated'));
+            const operational = result.entries.filter(row => !isDialogue(row) && !row.event.endsWith('.truncated') && row.event !== 'conversation.untimed');
             if (!add('external-agent.jsonl', operational, undefined, omitted('export.truncated'))) {
               missing.push(t('chat.workflowLogsHostEmpty', { host }));
             }
             if (includeConversation) add('external-conversation.jsonl', result.entries.filter(isDialogue),
-              data.host_provider === 'codex' ? undefined : 'conversation_unsupported', omitted('conversation.truncated'));
+              data.host_provider === 'codex' ? undefined : 'conversation_unsupported', omitted('conversation.truncated'), omitted('conversation.untimed'));
           } catch (error) {
             const code = error instanceof AssistantBridgeRequestError ? error.code : undefined;
             const reason = code === 'LOG_HOST_NOT_PAIRED' || code === 'LOG_HOST_TIMEOUT'
@@ -166,10 +173,15 @@ export function useWorkflowLogExport(runId: string) {
       const blob = await zip.generateAsync({ type: 'blob', compression: 'DEFLATE' });
       if (blob.size > maxWorkflowLogArchiveBytes) throw new Error('Workflow log archive exceeds its size limit');
       if (!current()) return;
+      const saveInHost = getWorkflowDownloadHost() !== null;
       await downloadWorkflowFile({ blob, filename: `workflow-logs-${runId}.zip` });
-      if (missing.length && current()) message.warning(t('chat.workflowLogsPartial', { reason: missing.join(' · ') }));
+      if (!current()) return;
+      if (missing.length) message.warning(t('chat.workflowLogsPartial', { reason: missing.join(' · ') }));
+      else message.success(t(saveInHost ? 'chat.workflowLogsSaved' : 'chat.workflowLogsDownloadStarted'));
     } catch (error) {
-      if (!(error instanceof WorkflowDownloadCancelled) && current()) message.error(t('chat.workflowLogsExportFailed'));
+      if (!current()) return;
+      if (error instanceof WorkflowDownloadCancelled) message.info(t('chat.workflowLogsSaveCanceled'));
+      else message.error(t('chat.workflowLogsExportFailed'));
     } finally {
       if (pending.current === request) pending.current = undefined;
       if (!request.signal.aborted) setBusy(false);

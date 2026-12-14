@@ -16,6 +16,7 @@ export function useFeaturedCapabilityBinding(
   const [attempt, setAttempt] = useState(0);
   const [status, setStatus] = useState<FeaturedCapabilityStatus>("idle");
   const [mentions, setMentions] = useState<ChatMention[]>([]);
+  const [installError, setInstallError] = useState<unknown>(null);
   const capabilityType = capability?.type;
   const capabilityTitle = capability?.title;
   const builtinSkillUID = capability?.builtin_skill_uid;
@@ -25,6 +26,7 @@ export function useFeaturedCapabilityBinding(
   useEffect(() => {
     let active = true;
     setMentions([]);
+    setInstallError(null);
 
     if (!capabilityType) {
       setStatus("idle");
@@ -75,6 +77,7 @@ export function useFeaturedCapabilityBinding(
       .catch((error) => {
         if (!active) return;
         console.error("Prepare featured Skill failed:", error);
+        setInstallError(error);
         setStatus("failed");
       });
 
@@ -82,5 +85,5 @@ export function useFeaturedCapabilityBinding(
   }, [attempt, builtinSkillUID, capabilityTitle, capabilityType, workflowRef, pageAction]);
 
   const retry = useCallback(() => setAttempt((current) => current + 1), []);
-  return { mentions, retry, status };
+  return { mentions, retry, status, installError };
 }

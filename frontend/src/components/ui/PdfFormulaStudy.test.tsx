@@ -1,4 +1,4 @@
-import {useFormulaExplanation} from '@/modules/knowledge/api/formulaExplanation';
+import {useFormulaExplanation,type FormulaExplanation} from '@/modules/knowledge/api/formulaExplanation';
 import {act, fireEvent, renderHook, render, screen, waitFor} from '@testing-library/react';
 import {beforeAll, beforeEach, describe, expect, it, vi} from 'vitest';
 import i18n from '@/i18n';
@@ -9,10 +9,20 @@ import {AgentAppsAuth,AUTH_USER_CHANGE_EVENT} from '@/components/auth';
 const mocks=vi.hoisted(()=>({post:vi.fn()}));
 vi.mock('@/components/request',()=>({axiosInstance:mocks,BASE_URL:''}));
 const block={id:'f',type:'formula',page:2,latex:'x^2'};
-const explanation={summary:'Summary',symbols:[{symbol:'x',meaning:'Input',evidence_ids:['e'],inferred:false}],steps:[],evidence:[{id:'e',text:'Exact source quote',page:1,bbox:[0,0,1,.1]}],warnings:[]};
+const explanation:FormulaExplanation={summary:'Summary',symbols:[{symbol:'x',meaning:'Input',evidence_ids:['e'],inferred:false}],steps:[],evidence:[{id:'e',text:'Exact source quote',page:1,bbox:[0,0,1,.1]}],warnings:[]};
 beforeAll(async()=>{await i18n.changeLanguage('en-US');});
 beforeEach(()=>window.dispatchEvent(new Event(AUTH_USER_CHANGE_EVENT)));
 describe('formula study panel',()=>{
+ it('shows the original source action and suppresses suggested repair when extraction is incomplete',()=>{
+  const selected={...block,formula_study:{incomplete:true}};
+  const onNavigate=vi.fn();
+  render(<PdfFormulaStudy target={{dataset:'d',document:'doc'}} sourceKey="incomplete" blocks={[selected]} selected={selected}
+   initialExplanation={{...explanation,display_latex:'x+1'}} compact onSelect={vi.fn()} onNavigate={onNavigate} onReturn={vi.fn()} canReturn={false} onClose={vi.fn()}/>);
+  expect(screen.getByText(/extracted formula may be incomplete/)).toBeInTheDocument();
+  expect(screen.queryByText('Model-suggested formula repair')).not.toBeInTheDocument();
+  fireEvent.click(screen.getByRole('button',{name:/Source.*3|Page 3/i}));
+  expect(onNavigate).toHaveBeenCalledWith(expect.objectContaining({id:'f',page:2}));
+ });
  it('reuses a generated formula when its popup is reopened',async()=>{
   mocks.post.mockReset().mockResolvedValue({data:{data:explanation}});
   const props={target:{dataset:'d',document:'doc'},sourceKey:'memory-remount-cache',blocks:[block],selected:block,autoExplain:true,onSelect:vi.fn(),onNavigate:vi.fn(),onReturn:vi.fn(),canReturn:false,onClose:vi.fn()};

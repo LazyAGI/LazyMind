@@ -150,3 +150,17 @@ it("keeps Local sessions off the replacement until its upgrade is committed", as
   await sync();
   expect(fetch.mock.calls.filter(([, init]) => init?.method === "POST")).toHaveLength(1);
 });
+
+it("accepts the distinct Local child version at an explicitly configured endpoint", async () => {
+  vi.stubEnv("VITE_LAZYMIND_MODE", "local");
+  vi.stubEnv("VITE_LAZYMIND_ASSISTANT_BRIDGE_URL", "http://127.0.0.1:19315");
+  vi.spyOn(navigator, "platform", "get").mockReturnValue("Linux");
+  const fetch = vi.spyOn(globalThis, "fetch").mockImplementation(async (input) =>
+    String(input).endsWith("/health")
+      ? Response.json({ service: "lazymind-assistant-bridge", version: "v13", platform: "linux", scope: "local",
+        isolated: true, desktop_owned_home: false })
+      : Response.json({}));
+  const { assistantBridgeFetch } = await import("./assistantSession");
+  await assistantBridgeFetch("/agents", undefined, 1000);
+  expect(fetch).toHaveBeenCalledWith("http://127.0.0.1:19315/v1/agents", expect.anything());
+});

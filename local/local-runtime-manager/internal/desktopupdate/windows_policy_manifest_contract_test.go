@@ -225,3 +225,13 @@ func assertWindowsPolicyManifestRejected(t *testing.T, f *policyFixture) {
 		t.Errorf("invalid policy changed trust state: entries=%v err=%v", entries, err)
 	}
 }
+
+func TestWindowsPolicyAdmitsAppWithDamagedOptionalComponents(t *testing.T) {
+	f := newWindowsPolicyManifestFixture(t)
+	f.state.Components["rag"] = "missing-receipt"
+	f.state.Components["cluster"] = "unreadable-payload"
+	d, err := f.check(t)
+	if err != nil || d.Status != "direct" || d.Next == nil || d.Next.ID != "r2" {
+		t.Fatalf("old optional components prevented Windows App update: %+v %v", d, err)
+	}
+}

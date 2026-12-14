@@ -84,11 +84,14 @@ describe('Codex renderer native API mapping',()=>{
     id: 'mixed', status: 'completed', startedAtMs: time, finishedAtMs: time + 500, items: [
      { id: 'other', type: 'userMessage', content: [{ type: 'text', text: 'unrelated prompt' }] },
      { id: 'other-failure', type: 'dynamicToolCall', tool: 'old_task', error: 'unrelated error', startedAtMs: time + 50, completedAtMs: time + 70 },
-     { id: 'steered', type: 'steeringUserMessage', input: [{ type: 'text', text: 'start workflow' }] },
+     { id: 'steered', type: 'steeringUserMessage', startedAtMs: time + 390, input: [{ type: 'text', text: 'start workflow' }] },
      { type: 'mcpToolCall', server: 'lazymind', tool: 'workflow.start', status: 'completed', result: { structuredContent: { session_id: 'run' } } },
      { id: 'run-failure', type: 'dynamicToolCall', tool: 'run_task', error: { message: 'run error', stack: 's'.repeat(8200) },
        startedAtMs: time + 410, completedAtMs: time + 450 },
      { id: 'answer', type: 'agentMessage', text: 'run answer' },
+     { id: 'late-untimed', type: 'steered', text: 'appended after cutoff without a host timestamp' },
+     { type: 'mcpToolCall', server: 'lazymind', tool: 'workflow.step.complete', status: 'completed',
+       arguments: { session_id: 'run' }, startedAtMs: time + 800, result: { structuredContent: { session_id: 'run' } } },
     ],
    }] }),
   })
@@ -99,6 +102,8 @@ describe('Codex renderer native API mapping',()=>{
   expect(optedIn.logs).toContainEqual(expect.objectContaining({ event: 'conversation.assistant', text: 'run answer' }))
   expect(optedIn.logs).toContainEqual(expect.objectContaining({ error_detail: 'run error', truncated_fields: ['error_stack'] }))
   expect(JSON.stringify(optedIn.logs)).not.toContain('unrelated')
+  expect(JSON.stringify(optedIn.logs)).not.toContain('appended after cutoff')
+  expect(optedIn.logs).toContainEqual(expect.objectContaining({ event: 'conversation.untimed', omitted_count: 1 }))
   const regular = await (0,eval)(nativeExpression(input))
   expect(regular.logs.some((row: { event: string }) => row.event.startsWith('conversation.'))).toBe(false)
   expect(JSON.stringify(regular.logs)).not.toContain('unrelated error')

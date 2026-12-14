@@ -43,4 +43,5 @@ func init() {
 	registerAdditionalErrorPattern("Skill %s 不在本次整理范围", "Skill is outside the organize scope", http.StatusBadRequest, 2003170)
 	registerAdditionalErrorPattern("找不到整理目标 Skill %s", "Skill organize target was not found", http.StatusNotFound, 2003171)
 	registerAdditionalErrorPattern("找不到要移除的 Skill %s", "Skill to remove was not found", http.StatusNotFound, 2003172)
+	registerAdditionalErrorAlias("技能版本已失效，请基于当前版本重新整理", "Skill organize approval version is stale", http.StatusConflict, 2003178)
 }

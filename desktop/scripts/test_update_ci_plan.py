@@ -202,6 +202,123 @@ class HistoricalReleasePlanTests(unittest.TestCase):
         self.assertEqual(plan['revoked'], [])
         self.assertEqual((self.root / 'sign/previous-envelope.json').read_bytes(), b'signed history')
 
+    def test_windows_trial_uses_verified_release_records_without_index_reports(self):
+        lane = 'updates/windows-test/trial-1/in-place/branch/'
+        source, target = self.seed_windows_policy(('0.5.84', '0.5.85'), lane)
+        self.policy['edges'] = []
+
+        def publish(output):
+            def verified_policy(_validator, _envelope, _config, *, source_only=False):
+                return source['release'] if source_only else self.policy
+
+            with patch.object(ci_plan, 'verified_policy', verified_policy):
+                ci_plan.prepare(self.root / 'current', self.root / 'history', None, Path('external-policy-verifier'),
+                                output, fetch=lambda _: io.BytesIO(b'signed history'))
+            return json.loads((output / 'plan.json').read_text(encoding='utf-8'))
+
+        output = self.root / 'metadata-plan'
+        plan = publish(output)
+        self.assertEqual(plan['releaseIds'], [target['release']['releaseId'], source['release']['releaseId']])
+        self.assertEqual(plan['policySequence'], self.policy['policySequence'] + 1)
+        self.assertEqual(plan['windowsTrialMinimumSourceVersion'], ci_plan.WINDOWS_TRIAL_MINIMUM_SOURCE_VERSION)
+        self.assertEqual((output / 'previous-envelope.json').read_bytes(), b'signed history')
+        self.assertEqual(len(plan['edges']), 1)
+        edge = plan['edges'][0]
+        self.assertEqual(edge['sourceReleaseId'], source['release']['releaseId'])
+        self.assertEqual(edge['targetReleaseId'], target['release']['releaseId'])
+        self.assertNotIn('formatEvidence', edge)
+        self.assertEqual(edge['componentTransitions']['rag']['sourceClasses'], [source['componentDescriptor']])
+        self.assertEqual(edge['componentTransitions']['rag']['targetComponentsSHA256'],
+                         target['release']['components']['sha256'])
+
+        path = self.root / 'history' / source['release']['releaseId'] / 'release.json'
+        tampered = json.loads(path.read_text(encoding='utf-8'))
+        tampered['release']['package']['sha256'] = 'f' * 64
+        write_json(path, tampered)
+        with self.assertRaisesRegex(ci_plan.PlanError, 'Source release record does not match published policy'):
+            publish(self.root / 'tampered')
+
+    def test_windows_branch_requires_migration_evidence_for_all_changed_formats(self):
+        lane = 'updates/windows-test/trial-1/in-place/branch/'
+        a, same, b, c = self.seed_windows_policy(('0.5.405', '0.5.406', '0.5.407', '0.5.408'), lane)
+        c['formatProfile'] = same['formatProfile'] = 'format-v2-' + 'b' * 64
+        for record, folder in ((same, 'history'), (c, 'current')):
+            write_json(self.root / folder / record['release']['releaseId'] / 'release.json', record)
+        packages = {'sourcePackageSHA256': b['release']['package']['sha256'],
+                    'targetPackageSHA256': c['release']['package']['sha256']}
+        report = dict(sourceDataProfile=b['formatProfile'], dataProfile=c['formatProfile'])
+        baseline = (b['release']['releaseId'], c['release']['releaseId'])
+        older = (a['release']['releaseId'], c['release']['releaseId'])
+        older_packages = {**packages, 'sourcePackageSHA256': a['release']['package']['sha256'],
+                          'proofSourcePackageSHA256': b['release']['package']['sha256']}
+        self.report(a, **report, coreMigration=older_packages)
+
+        for name, proof in [('index-only', {}), ('different-package', {
+                'coreMigration': {**packages, 'sourcePackageSHA256': '0' * 64}})]:
+            with self.subTest(name=name):
+                self.report(b, **report, **proof)
+                with self.assertRaisesRegex(ci_plan.PlanError, 'Core migration evidence'):
+                    self.prepare(output_name=name, release_metadata=True, core_forward=True)
+                self.assertFalse((self.root / name / 'plan.json').exists())
+
+        self.report(b, **report, coreMigration=packages)
+        older_report = self.root / 'evidence' / f'{older[0]}.json'
+        older_report.unlink()
+        with self.assertRaisesRegex(ci_plan.PlanError, 'Core migration evidence'):
+            self.prepare(output_name='missing-older-proof', release_metadata=True, core_forward=True)
+
+        self.report(a, **report, coreMigration=older_packages)
+        plan = self.prepare(release_metadata=True, core_forward=True)
+        self.assertTrue(plan['releaseMetadata'])
+        self.assertEqual(plan['windowsTrialMinimumSourceVersion'], ci_plan.WINDOWS_TRIAL_MINIMUM_SOURCE_VERSION)
+        edges = {(edge['sourceReleaseId'], edge['targetReleaseId']): edge for edge in plan['edges']}
+        self.assertIn('formatEvidence', edges[baseline])
+        self.assertIn('formatEvidence', edges[older])
+        self.assertNotIn('formatEvidence', edges[(same['release']['releaseId'], c['release']['releaseId'])])
+
+    def test_macos_metadata_accepts_a_verified_cross_format_baseline(self):
+        self.c['formatProfile'] = 'format-v2-' + 'b' * 64
+        write_json(self.root / 'current' / self.c['release']['releaseId'] / 'release.json', self.c)
+        proof = {'sourcePackageSHA256': self.b['release']['package']['sha256'],
+                 'targetPackageSHA256': self.c['release']['package']['sha256']}
+        report = dict(sourceDataProfile=self.b['formatProfile'], dataProfile=self.c['formatProfile'])
+        self.report(self.b, **report)
+        with self.assertRaisesRegex(ci_plan.PlanError, 'Core migration evidence'):
+            self.prepare(output_name='index-only-mac', release_metadata=True, core_forward=True)
+        self.report(self.b, **report, coreMigration=proof)
+        plan = self.prepare(release_metadata=True, core_forward=True)
+        self.assertEqual(len(plan['edges']), 1)
+        edge, = plan['edges']
+        self.assertEqual((edge['sourceReleaseId'], edge['targetReleaseId']),
+                         (self.b['release']['releaseId'], self.c['release']['releaseId']))
+        self.assertIn('formatEvidence', edge)
+        self.assertNotIn('windowsTrialMinimumSourceVersion', plan)
+
+    def test_windows_trial_same_key_publishes_direct_66_to_70(self):
+        versions = ('0.0.61', '0.0.62', '0.0.63', '0.0.65', '0.0.66', '0.0.67', '0.0.68', '0.0.69', '0.0.70')
+        records = self.seed_windows_policy(versions, 'updates/windows-test/trial-1/in-place/branch/')
+        target = self.c['release']
+        target_dir = self.root / 'current' / target['releaseId']
+        envelope = json.dumps({'keyId': 'windows-qa-1'}).encode()
+        (target_dir / 'installed-manifest.json').write_bytes(envelope)
+        target['installedManifest'].update(size=len(envelope), sha256=hashlib.sha256(envelope).hexdigest())
+        write_json(target_dir / 'release.json', self.c)
+        fetch_policy = lambda _: io.BytesIO(envelope)
+
+        # The first CI job has no historical build records. It must still
+        # schedule native checks for every eligible source in the signed policy.
+        pairs = self.prepare(verify_source_only=True, use_history=False, fetch=fetch_policy, output_name='verify')
+        self.assertEqual([pair['sourceRelease']['version'] for pair in pairs], list(versions[:-1]))
+        self.assertEqual([pair['sourceRelease']['version'] for pair in pairs if pair['baseline']], ['0.0.69'])
+
+        for source in records[:-1]:
+            reason = 'index_incompatible' if source['release']['version'] == '0.0.63' else None
+            self.report(source, incompatible=reason)
+        plan = self.prepare(fetch=fetch_policy)
+        versions_by_id = {record['release']['releaseId']: record['release']['version'] for record in records}
+        direct = {(versions_by_id[edge['sourceReleaseId']], versions_by_id[edge['targetReleaseId']]) for edge in plan['edges']}
+        self.assertEqual(direct, {(source, '0.0.70') for source in versions[:-1] if source != '0.0.63'})
+
     def test_another_windows_channel_keeps_pre_61_sources(self):
         self.seed_windows_policy(('0.0.57', '0.0.63', '0.0.64'))
         pairs = self.prepare(verify_source_only=True)

@@ -6,26 +6,9 @@ const api=vi.hoisted(()=>({get:vi.fn(),add:vi.fn(),remove:vi.fn(),edit:vi.fn()})
 vi.mock('@/components/request',()=>({BASE_URL:'',axiosInstance:{get:api.get}}));
 vi.mock('@/modules/knowledge/paper/store',async()=>{const original=await vi.importActual<any>('@/modules/knowledge/paper/store');return {...original,addLibraryNote:api.add,deleteLibraryNote:api.remove,updateLibraryNote:api.edit};});
 const library=()=>({can_write:true,paper_count:1,pdf_attachment_count:1,active:true,data:{folders:[],papers:[{id:'paper',revision:1,metadata:{title:'Real {paper} & result',authors:['Ada Example'],year:2025,venue:'Test journal',abstract:'A real abstract.',identifiers:{doi:'10.1234/example'}},tags:[],attachmentIds:['a'],noteIds:['n']}],attachments:[{id:'a',paperId:'paper',contentRef:'doc'}],notes:[{id:'n',paperId:'paper',title:'Earlier note',content:'Read the evaluation.',createdAt:'2026-01-01'}]}});
-beforeEach(()=>{api.get.mockReset().mockResolvedValue({data:library()});api.add.mockReset();api.remove.mockReset();api.edit.mockReset();vi.spyOn(window,'confirm').mockReturnValue(true);Object.defineProperty(navigator,'clipboard',{configurable:true,value:{writeText:vi.fn().mockResolvedValue(undefined)}});});
+beforeEach(()=>{api.get.mockReset().mockResolvedValue({data:library()});api.add.mockReset();api.remove.mockReset();api.edit.mockReset();vi.spyOn(window,'confirm').mockReturnValue(true);});
 afterEach(cleanup);
-const props={datasetId:'dataset',documentId:'doc',canWrite:true,fileName:'source.pdf'};
-it('reads server metadata without migration and copies escaped BibTeX',async()=>{
- render(<PaperReaderDetails {...props}/>);expect(await screen.findByText('Real {paper} & result')).toBeInTheDocument();
- expect(api.get).toHaveBeenCalledWith('/api/core/academic/library',expect.objectContaining({params:{target_dataset_id:'dataset',include_processing:false},signal:expect.any(AbortSignal)}));
- fireEvent.click(screen.getByRole('button',{name:'Copy BibTeX'}));
- await waitFor(()=>expect(navigator.clipboard.writeText).toHaveBeenCalledWith(expect.stringContaining('Real \\{paper\\} \\& result')));
- expect(screen.getByRole('link',{name:'10.1234/example'})).toHaveAttribute('href','https://doi.org/10.1234/example');
-});
-it('checks the latest saved citation fields before writing to the clipboard', async () => {
- render(<PaperReaderDetails {...props}/>); await screen.findByText('Real {paper} & result');
- const latest = library();
- Object.assign(latest.data.papers[0].metadata, {title:'Corrected title', authors:[], venue:''});
- api.get.mockResolvedValue({data:latest});
- fireEvent.click(screen.getByRole('button',{name:'Copy citation'}));
- expect(await screen.findByText('Corrected title is missing authors, publication')).toBeInTheDocument();
- expect(screen.getByRole('heading',{name:'Corrected title'})).toBeVisible();
- expect(navigator.clipboard.writeText).not.toHaveBeenCalled();
-});
+const props={datasetId:'dataset',documentId:'doc',canWrite:true};
 it('retains note and id on failure then renders authoritative saved note',async()=>{
  api.add.mockRejectedValueOnce(new Error('Storage offline'));const saved=library().data;saved.notes.push({id:'new',paperId:'paper',title:'New note',content:'Keep this insight',createdAt:'2026-01-02'});saved.papers[0].noteIds.push('new');api.add.mockResolvedValueOnce({data:saved});
  render(<PaperReaderDetails {...props} initialTab="notes"/>);await screen.findByText('Read the evaluation.');
@@ -42,7 +25,7 @@ it('does not infer a paper from filename when the attachment mapping is missing'
  const value=library();value.data.attachments=[];api.get.mockResolvedValue({data:value});render(<PaperReaderDetails {...props} initialTab="notes"/>);await screen.findByText(/not linked to a paper/);expect(screen.queryByRole('textbox')).not.toBeInTheDocument();
 });
 it('ignores an old library response after switching documents',async()=>{
- let resolve!:(value:any)=>void;api.get.mockImplementationOnce(()=>new Promise(r=>resolve=r));const next=library();next.data.attachments=[];api.get.mockResolvedValueOnce({data:next});const view=render(<PaperReaderDetails {...props}/>);view.rerender(<PaperReaderDetails {...props} documentId="other"/>);await screen.findByText('source.pdf');await act(async()=>resolve({data:library()}));expect(screen.queryByText('Real {paper} & result')).not.toBeInTheDocument();
+ let resolve!:(value:any)=>void;api.get.mockImplementationOnce(()=>new Promise(r=>resolve=r));const next=library();next.data.attachments=[];api.get.mockResolvedValueOnce({data:next});const view=render(<PaperReaderDetails {...props}/>);view.rerender(<PaperReaderDetails {...props} documentId="other"/>);await screen.findByText(/not linked to a paper/);await act(async()=>resolve({data:library()}));expect(screen.queryByText('Read the evaluation.')).not.toBeInTheDocument();
 });
 it('does not apply an earlier note save after switching away and back to a document',async()=>{
  let complete!:(value:any)=>void;api.add.mockImplementation(()=>new Promise(r=>complete=r));

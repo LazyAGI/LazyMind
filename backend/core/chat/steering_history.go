@@ -74,7 +74,7 @@ func steeringResumeChunk(chunks []*ChatChunkResponse, merged *ChatChunkResponse)
 		return nil
 	}
 	var items []steeringReplayItem
-	var text, reasoning string
+	var text, reasoning, activity string
 	var intent *IntentUpdatedEvent
 	seen := map[string]bool{}
 	for _, chunk := range chunks {
@@ -90,9 +90,12 @@ func steeringResumeChunk(chunks []*ChatChunkResponse, merged *ChatChunkResponse)
 			text += chunk.Delta
 		}
 		if chunk.DeltaMode == ChatDeltaModeReplace && chunk.ModelOutput != nil {
-			reasoning = chunk.ReasoningContent
+			reasoning, activity = chunk.ReasoningContent, chunk.ThinkingActivity
 		} else {
 			reasoning += chunk.ReasoningContent
+			if chunk.DeltaMode != ChatDeltaModeReplace {
+				activity += thinkingActivityDelta(chunk.ReasoningContent, chunk.Delta)
+			}
 		}
 		for _, item := range chunk.SteeringApplied {
 			if seen[item.ID] {
@@ -100,7 +103,7 @@ func steeringResumeChunk(chunks []*ChatChunkResponse, merged *ChatChunkResponse)
 			}
 			seen[item.ID] = true
 			items = append(items, steeringReplayItem{steeringApplied: item, AssistantSegment: text, ReasoningContent: reasoning, IntentUpdated: intent})
-			text, reasoning = "", ""
+			text, reasoning, activity = "", "", ""
 			intent = nil
 		}
 	}
@@ -109,7 +112,7 @@ func steeringResumeChunk(chunks []*ChatChunkResponse, merged *ChatChunkResponse)
 	}
 	copy := *merged
 	copy.SteeringReplay = items
-	copy.Delta, copy.ReasoningContent = text, reasoning
+	copy.Delta, copy.ReasoningContent, copy.ThinkingActivity = text, reasoning, activity
 	return &copy
 }
 

@@ -3,6 +3,8 @@ package systemdeps
 import (
 	"os"
 	"path/filepath"
+	"slices"
+	"strings"
 	"testing"
 )
 
@@ -67,5 +69,49 @@ func TestNativeRepairCannotMoveUnacceptedOrAliasedTarget(t *testing.T) {
 				t.Fatal("unsafe repair moved or downloaded a target")
 			}
 		})
+	}
+}
+
+func TestForwardRepairRetainsEarlierComponentRevisions(t *testing.T) {
+	f := newMaintenanceFixture(t, false)
+	tx := f.record["transactionId"].(string)
+	retired := strings.Repeat("9", 64)
+	initial := selectedComponentUpdate{ReleaseID: f.record["sourceReleaseId"].(string), TransactionID: strings.Repeat("2", 32),
+		CatalogSHA256: f.record["componentsSHA256"].(string), Wanted: []string{"rag"},
+		SourceRevisions: map[string]string{"rag": retired}}
+	if err := initial.save(f.runtimeRoot); err != nil {
+		t.Fatal(err)
+	}
+	catalog, err := os.ReadFile(f.record["componentsPath"].(string))
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.record["phase"] = "installing"
+	f.save(t)
+	writeMaintenanceFile(t, filepath.Join(f.targetBundle, "config", "python-components.json"), catalog)
+	f.run(t, "defer", "deferred", "", true)
+	previous, err := readSelectedComponentUpdate(f.runtimeRoot)
+	if err != nil || previous.TransactionID != tx || previous.ReleaseID != f.record["targetReleaseId"] ||
+		!slices.Contains(previous.RetiredRevisions["rag"], retired) {
+		t.Fatalf("interrupted target did not retain predecessor: %+v, %v", previous, err)
+	}
+
+	f.record["phase"] = "repair"
+	f.record["repairTarget"] = map[string]any{
+		"releaseId": "forward-repair", "targetComponent": f.target, "componentsPath": f.record["componentsPath"],
+		"componentsSHA256": f.record["componentsSHA256"], "componentsSize": f.record["componentsSize"],
+		"acceptanceDigest": strings.Repeat("e", 64),
+	}
+	f.save(t)
+	env := f.environment(true)
+	env.ReleaseID = "forward-repair"
+	raw, err := RunPythonComponentMaintenance(t.Context(), "defer", fixtureJSON(t, map[string]string{"transactionId": tx}), env)
+	if err != nil || !strings.Contains(string(raw), `"status":"deferred"`) {
+		t.Fatalf("forward repair did not defer components: %s %v", raw, err)
+	}
+	got, err := readSelectedComponentUpdate(f.runtimeRoot)
+	if err != nil || got.ReleaseID != env.ReleaseID || got.TransactionID != tx || got.SourceRevisions["rag"] != f.source.Revision ||
+		!slices.Contains(got.RetiredRevisions["rag"], retired) {
+		t.Fatalf("forward repair lost retirement evidence for the current transaction: %+v, %v", got, err)
 	}
 }

@@ -129,7 +129,7 @@ func TestV2OneSignedPolicyCoversComponentSelections(t *testing.T) {
 	}
 }
 
-func TestV2RejectsInvalidClusterSelections(t *testing.T) {
+func TestV2AdmitsAppWithDamagedOptionalComponents(t *testing.T) {
 	for _, scenario := range []string{"unknown-component", "missing-cluster-metadata", "invalid-cluster-sha", "invalid-rag-class"} {
 		t.Run(scenario, func(t *testing.T) {
 			f := newV2PolicyFixture(t, true)
@@ -153,14 +153,14 @@ func TestV2RejectsInvalidClusterSelections(t *testing.T) {
 				f.state.ComponentMetadata["rag"] = rag
 			}
 			d, err := f.check(t)
-			if err != nil || d.Status != "blocked" || d.Reason != "component_update_incompatible" || d.Next != nil {
-				t.Fatalf("invalid installed component selection authorized: decision=%+v err=%v", d, err)
+			if err != nil || d.Status != "direct" || d.Next == nil || d.Next.ID != "r2" {
+				t.Fatalf("old optional component prevented App update: decision=%+v err=%v", d, err)
 			}
 		})
 	}
 }
 
-func TestV2ComponentMetadataMustProveSourceFormatClass(t *testing.T) {
+func TestV2AdmitsAppWithDifferentSourceComponentClass(t *testing.T) {
 	for _, scenario := range []string{"missing", "unknown-tag", "wrong-abi", "wrong-base", "wrong-packages", "revision-disagrees"} {
 		t.Run(scenario, func(t *testing.T) {
 			f := newV2PolicyFixture(t, true)
@@ -187,8 +187,8 @@ func TestV2ComponentMetadataMustProveSourceFormatClass(t *testing.T) {
 			if err != nil {
 				t.Fatalf("source incompatibility needs a bounded decision: %v", err)
 			}
-			if d.Status != "blocked" || (d.Reason != "component_state_unknown" && d.Reason != "component_update_incompatible") {
-				t.Fatalf("unproved source component class authorized: %+v", d)
+			if d.Status != "direct" || d.Next == nil || d.Next.ID != "r2" {
+				t.Fatalf("old optional component class prevented App update: %+v", d)
 			}
 		})
 	}

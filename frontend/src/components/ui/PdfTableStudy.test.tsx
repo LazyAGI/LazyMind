@@ -73,7 +73,7 @@ describe('safe PDF table reading',()=>{
  it('does not invent table numbers for unnamed tables',()=>{
   const unnumbered={...block,table:{...block.table!,number:undefined}};
   render(<PdfTableStudy {...props} blocks={[unnumbered]} selected={unnumbered}/>);
-  expect(within(screen.getByRole('combobox')).getByRole('option',{name:/Unnumbered table/})).toBeInTheDocument();
+  expect(within(screen.getByRole('combobox')).getByRole('option',{name:/Table number unverified/})).toBeInTheDocument();
  });
 });
 

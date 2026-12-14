@@ -129,50 +129,30 @@
     &:not(:disabled):hover { color: var(--defaults-accent); background: var(--provider-sidebar, #f8f9fb); }
     &:disabled { color: var(--ant-color-text-disabled, #a3aab5); background: transparent; }
   }
-  .model-provider-model-select.ant-select,
   .model-provider-default-picker.ant-btn {
     width: 100%;
     min-width: 0;
     min-height: var(--defaults-control-height);
     height: var(--defaults-control-height);
-    font-size: 13px;
-  }
-  .model-provider-model-select .ant-select-selector,
-  .model-provider-default-picker.ant-btn {
-    min-height: var(--defaults-control-height) !important;
-    height: var(--defaults-control-height) !important;
     padding: 0 10px !important;
     align-items: center;
     border-color: var(--defaults-line) !important;
     border-radius: 6px !important;
-  }
-  .model-provider-model-select:hover .ant-select-selector,
-  .model-provider-model-select.ant-select-focused .ant-select-selector,
-  .model-provider-model-select.ant-select-open .ant-select-selector,
-  .model-provider-default-picker.ant-btn:not(:disabled):hover,
-  .model-provider-default-picker.ant-btn:focus-visible {
-    border-color: var(--defaults-accent) !important;
-    box-shadow: 0 0 0 2px var(--provider-blue-soft, #edf3ff) !important;
-  }
-  .model-provider-default-picker.ant-btn {
+    font-size: 13px;
+    &:not(:disabled):hover,
+    &:focus-visible {
+      border-color: var(--defaults-accent) !important;
+      box-shadow: 0 0 0 2px var(--provider-blue-soft, #edf3ff) !important;
+    }
     justify-content: flex-start;
     gap: 8px;
     text-align: start;
+    .model-provider-select-value-text { color: var(--defaults-text); font-size: 13px; font-weight: 400; }
     .model-provider-cloud-service-icon { width: 22px; height: 22px; border-radius: 5px; font-size: 12px; }
     &:not(:disabled) .model-provider-default-picker-placeholder,
     &:not(:disabled) .model-provider-default-picker-caret { color: var(--defaults-muted); }
     .model-provider-default-picker-caret { margin-inline-start: auto; font-size: 10px; }
   }
-  .model-provider-select-value { display: flex; width: 100%; gap: 8px; }
-  .model-provider-select-value-text { color: var(--defaults-text); font-size: 13px; font-weight: 400; }
-  .model-provider-logo.is-compact {
-    width: 22px;
-    height: 22px;
-    border: 0;
-    border-radius: 5px;
-    img { padding: 2px; }
-  }
-
   .model-defaults-extensions-heading {
     margin: 24px 0 14px;
     p { margin: 5px 0 0; color: var(--defaults-muted); font-size: 12px; line-height: 1.6; }
@@ -232,54 +212,6 @@
 
   @media (prefers-reduced-motion: reduce) {
     .model-defaults-group-toggle, .model-defaults-group-caret { transition: none; }
-  }
-}
-
-.model-provider-select-dropdown.model-defaults-select-dropdown.ant-select-dropdown {
-  padding: 4px;
-  border-color: #e6e9ef;
-  border-radius: 8px;
-  box-shadow: 0 6px 20px rgb(16 24 40 / 10%);
-
-  .ant-select-item-group { padding: 0; }
-  .model-provider-supplier-group-toggle {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    width: 100%;
-    min-height: 38px;
-    padding: 6px 10px;
-    border: 0;
-    border-radius: 6px;
-    background: #f5f7fa;
-    color: #465365;
-    font: inherit;
-    text-align: start;
-    cursor: pointer;
-    &:hover { background: #edf1f7; }
-    &:focus-visible { outline: 2px solid #2f6df6; outline-offset: -2px; }
-    > .anticon { flex-shrink: 0; font-size: 10px; transition: transform 150ms ease; }
-    > .anticon.is-collapsed { transform: rotate(-90deg); }
-  }
-  .model-provider-supplier-group-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; font-weight: 600; }
-  .model-provider-supplier-group-count { color: #697586; font-size: 11px; font-variant-numeric: tabular-nums; }
-  @media (prefers-reduced-motion: reduce) {
-    .model-provider-supplier-group-toggle > .anticon { transition: none; }
-  }
-
-  .ant-select-item-option,
-  .ant-select-item-option .model-provider-select-option { border-radius: 6px; }
-  .ant-select-item-option .model-provider-select-option { box-sizing: border-box; gap: 8px; padding: 8px; }
-  .ant-select-item-option .model-provider-select-option.is-child { padding-inline-start: 36px; }
-  .model-provider-select-copy { flex: 1; }
-  .model-provider-select-copy strong { color: #202735; font-size: 13px; font-weight: 500; }
-  .model-provider-select-copy small { color: #697586; font-size: 11px; }
-  .model-provider-logo.is-compact {
-    width: 24px;
-    height: 24px;
-    border: 0;
-    border-radius: 5px;
-    img { padding: 2px; }
   }
 }
 

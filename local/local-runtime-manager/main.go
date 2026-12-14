@@ -113,7 +113,10 @@ func (c *CLI) Run(ctx context.Context, args []string) error {
 		if err != nil {
 			return updateStateFailure("data_unknown")
 		}
-		state, err := measureDesktopUpdateState(ctx, cfg, paths)
+		// The packaged protocol selects the measurement format. The updater
+		// still verifies the signed policy and installation at their own gates.
+		identity, _ := readInstalledUpdateConfiguration(ctx, paths, "config")
+		state, err := measureDesktopUpdateStateForRelease(ctx, cfg, paths, "", identity.UpdaterProtocol != 2)
 		if err != nil {
 			return err
 		}
@@ -298,6 +301,17 @@ func (c *CLI) runInternal(ctx context.Context, manager *RuntimeManager, args []s
 	}
 	opts, err := parseCommonArgs("internal", subArgs, c.errOut)
 	if err != nil {
+		return err
+	}
+	if sub == "ensure-credential-identity" || sub == "preflight-identity" {
+		cfg, paths, err := newRuntimeConfigWithOptions(opts, true)
+		if err != nil {
+			return err
+		}
+		if sub == "ensure-credential-identity" {
+			return ensureWindowsDesktopCredentialIdentity(cfg, paths)
+		}
+		_, err = checkedCredentialIdentityPath(paths)
 		return err
 	}
 	cfg, paths, err := NewRuntimeConfigWithOptions(opts)
