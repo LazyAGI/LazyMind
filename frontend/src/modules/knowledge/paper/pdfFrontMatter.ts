@@ -25,6 +25,9 @@ function frontMatterPages(pages: string[]): string[] {
 const abstractLabel = /^\s*[【\[［]?(?:摘\s*要|内容提要|本文提要|抽象的(?=\s*$)|abstract\b)\s*[】\]］:：.．—-]?\s*/im;
 const endAbstract = /^\s*[■▪]?\s*(?:[【\[［]?(?:关键词|关键字|key\s*words|index terms|CCS concepts|ACM reference format)|(?:[一1](?:[、.．]\s*|\s+))?(?:引言|绪论|简介|introduction)(?:\s|$))/im;
 const platform = /^(?:CNKI(?: Scholar)?|China National Knowledge Infrastructure|中国知网|知网|维普|万方(?:数据)?|arxiv|springerlink|sciencedirect|ieee xplore|jstor)$/i;
+export function isPdfPlatformName(name: string): boolean {
+    return platform.test(name.trim());
+}
 const compact = (value: string) => value.normalize('NFKC').replace(/\s/g, '').toLowerCase();
 
 function printedNames(line: string): string[] {

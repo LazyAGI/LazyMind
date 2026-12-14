@@ -339,7 +339,7 @@ func (s *Service) Call(ctx context.Context, owner, sessionID, attemptID string, 
 func (s *Service) deliver(ctx context.Context, owner, sessionID, attemptID string, input CallInput, result Result) (Result, error) {
 	// Check again at delivery, including replay, because the handle can be
 	// revoked while the provider is running or while a receipt is being read.
-	_, _, err := executor.AuthorizeExternalToolCall(ctx, s.DB, owner, sessionID, attemptID, input.ExecutionHandle, input.ToolName)
+	contract, declared, err := executor.AuthorizeExternalToolCall(ctx, s.DB, owner, sessionID, attemptID, input.ExecutionHandle, input.ToolName)
 	if err != nil {
 		var denied *controlstore.Error
 		if errors.As(err, &denied) || errors.Is(err, workflowstore.ErrPermissionDenied) || errors.Is(err, workflowstore.ErrNotFound) {
@@ -347,11 +347,22 @@ func (s *Service) deliver(ctx context.Context, owner, sessionID, attemptID strin
 		}
 		return Result{}, &ToolError{Code: "TOOL_DELIVERY_UNAVAILABLE", Message: "The tool outcome is saved. Retry the same command to check execution authorization and retrieve it.", Retryable: true}
 	}
+	if step, _ := imagePublisher(input.ToolName); step != "" && declared.Source == "package" && result.Error == nil {
+		contract.ExecutionHandle = input.ExecutionHandle
+		return s.publishImageResult(ctx, contract, input.ToolName, result)
+	}
 	return result, nil
 }
 
 func (s *Service) callPackage(ctx context.Context, owner string, contract executor.AttemptContext, name string, arguments map[string]any) (Result, error) {
 	var result Result
+	if step, _ := imagePublisher(name); step != "" {
+		trusted, err := imagePublisherContext(contract, name)
+		if err != nil {
+			return Result{}, err
+		}
+		ctx = context.WithValue(ctx, trustedContextKey{}, trusted)
+	}
 	arguments, err := s.resolveFileArguments(ctx, owner, contract, name, arguments)
 	if err != nil {
 		return result, err

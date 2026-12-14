@@ -228,3 +228,34 @@ def test_subagent_merge_joins_producer_on_close_and_repeated_cancel(mode):
         assert helper.future.result() == 'done'
 
     asyncio.run(scenario())
+
+
+def test_completed_agent_does_not_lose_artifact_to_pending_queue_reader():
+    from lazymind.chat.engine.subagent.runner import merge_agent_and_stream_events
+
+    async def scenario():
+        release_reader = asyncio.Event()
+
+        class DelayedReader(asyncio.Queue):
+            async def get(self):
+                await release_reader.wait()
+                return await super().get()
+
+        queue = DelayedReader()
+
+        async def source():
+            yield 'final', 'saved'
+            queue.put_nowait({'type': 'artifact', 'slot': 'first'})
+            queue.put_nowait({'type': 'artifact', 'slot': 'second'})
+
+        received = []
+        async for origin, event in merge_agent_and_stream_events(source(), queue):
+            if origin == 'stream':
+                received.append(event['slot'])
+                release_reader.set()
+                # The real consumer may spend time independently verifying and
+                # committing the preceding artifact while the getter wakes up.
+                await asyncio.sleep(0)
+        assert received == ['first', 'second']
+
+    asyncio.run(scenario())

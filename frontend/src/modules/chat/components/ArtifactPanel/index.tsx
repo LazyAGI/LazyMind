@@ -25,6 +25,7 @@ import { downloadStream } from '@/modules/chat/utils/download';
 import FileViewer from '@/modules/knowledge/components/FileViewer';
 import './index.scss';
 import { useArtifactPreview } from '../ArtifactPreview/context';
+import type { MessageDelivery } from '../ArtifactPreview/messageDeliveries';
 import { filePreviewTarget } from '../ArtifactPreview/target';
 
 const EMPTY_ARTIFACTS: ConversationArtifact[] = [];
@@ -32,6 +33,7 @@ const EMPTY_ARTIFACTS: ConversationArtifact[] = [];
 interface Props {
   sessionId: string;
   overview?: boolean;
+  messageDeliveries?: MessageDelivery[];
   onClose?: () => void;
 }
 
@@ -57,11 +59,15 @@ function fileMeta(file: ArtifactFile, t: (key: string) => string): string {
 export default function ArtifactPanel({
   sessionId,
   overview = false,
+  messageDeliveries,
   onClose,
 }: Props) {
   const { t } = useTranslation();
   const artifacts = useTaskCenterStore(
     (state) => state.artifactsByConversation[sessionId] ?? EMPTY_ARTIFACTS,
+  );
+  const deliveryReceipts = useTaskCenterStore(
+    (state) => state.deliveriesByConversation?.[sessionId] ?? EMPTY_ARTIFACTS,
   );
   const loadConversationArtifacts = useTaskCenterStore(
     (state) => state.loadConversationArtifacts,
@@ -76,6 +82,25 @@ export default function ArtifactPanel({
     [files],
   );
   const preview = useArtifactPreview();
+  const inlineDeliveries = useMemo(() => {
+    if (!preview || !messageDeliveries?.length) return [];
+    const publishedIds = new Set(published.map(file => file.artifact.artifact_id));
+    for (const receipt of deliveryReceipts) {
+      if (receipt.v2_artifact_id && publishedIds.has(receipt.v2_artifact_id)) {
+        publishedIds.add(receipt.artifact_id);
+      }
+    }
+    return messageDeliveries.filter(item =>
+      item.target.conversationId === sessionId && !publishedIds.has(item.id));
+  }, [preview, messageDeliveries, published, deliveryReceipts, sessionId]);
+  const listItem = (file: ArtifactFile) => ({
+    id: file.id, filename: file.filename, meta: fileMeta(file, t),
+  });
+  const publishedItems = [...published.map(listItem), ...inlineDeliveries.map(item => ({
+    id: item.id, filename: item.target.filename,
+    meta: `${t(artifactSourceKey('main_chat'))} · ${t('chat.artifactPanelGenerated')}`,
+  }))];
+  const fileCount = files.length + inlineDeliveries.length;
   const [selectedId, setSelectedId] = useState<string>();
   const [view, setView] = useState<'detail' | 'versions'>('detail');
 
@@ -92,6 +117,11 @@ export default function ArtifactPanel({
 
   const selected = files.find((file) => file.id === selectedId);
   const selectFile = (id: string) => {
+    const inlineDelivery = inlineDeliveries.find(item => item.id === id);
+    if (preview && inlineDelivery) {
+      preview.open(inlineDelivery.target);
+      return;
+    }
     const file = files.find(item => item.id === id);
     if (preview && file) {
       const versions = file.origin === 'published' && ['main_chat', 'subagent'].includes(file.sourceType) && (file.artifact.revision_count ?? 0) > 0;
@@ -116,7 +146,7 @@ export default function ArtifactPanel({
       {!overview && <div className="artifact-panel__header">
         <span className="artifact-panel__title">
           {t('chat.artifactPanelTitle')}
-          <span className="artifact-panel__count">{files.length}</span>
+          <span className="artifact-panel__count">{fileCount}</span>
         </span>
         {onClose && (
           <button
@@ -151,7 +181,7 @@ export default function ArtifactPanel({
             onOpenVersions={() => setView('versions')}
           />
         )
-      ) : files.length === 0 && !overview ? (
+      ) : fileCount === 0 && !overview ? (
         <div className="artifact-panel__empty">{t('chat.artifactPanelEmpty')}</div>
       ) : (
         <div className="artifact-panel__content">
@@ -159,13 +189,13 @@ export default function ArtifactPanel({
           <ArtifactGroup
             collapsible={overview}
             title={t(overview ? 'chat.sidebar.attachments' : 'chat.artifactPanelUploads')}
-            files={uploads}
+            items={uploads.map(listItem)}
             onSelect={selectFile}
           />
           <ArtifactGroup
             collapsible={overview}
             title={t(overview ? 'chat.sidebar.artifacts' : 'chat.artifactPanelPublished')}
-            files={published}
+            items={publishedItems}
             onSelect={selectFile}
           />
         </div>
@@ -177,22 +207,21 @@ export default function ArtifactPanel({
 function ArtifactGroup({
   collapsible = false,
   title,
-  files,
+  items,
   onSelect,
 }: {
   collapsible?: boolean;
   title: string;
-  files: ArtifactFile[];
+  items: { id: string; filename: string; meta: string }[];
   onSelect: (id: string) => void;
 }) {
-  const { t } = useTranslation();
-  if (files.length === 0 && !collapsible) return null;
+  if (items.length === 0 && !collapsible) return null;
   const Wrapper = collapsible ? 'details' : 'section';
   return (
     <Wrapper className="artifact-panel__group" aria-label={title} {...(collapsible ? { open: true } : {})}>
-      {collapsible ? <summary>{title}{files.length > 0 && <span>{files.length}</span>}</summary> : <h3 className="artifact-panel__group-title">{title}</h3>}
+      {collapsible ? <summary>{title}{items.length > 0 && <span>{items.length}</span>}</summary> : <h3 className="artifact-panel__group-title">{title}</h3>}
       <div className="artifact-panel__list" role="list">
-        {files.map((file) => {
+        {items.map((file) => {
           const key = file.id;
           return (
             <button
@@ -200,7 +229,7 @@ function ArtifactGroup({
               role="listitem"
               key={key}
               className="artifact-panel__item"
-              aria-label={`${file.filename} ${fileMeta(file, t)}`}
+              aria-label={`${file.filename} ${file.meta}`}
               onClick={() => onSelect(key)}
             >
               <span className="artifact-panel__item-icon" aria-hidden>
@@ -208,7 +237,7 @@ function ArtifactGroup({
               </span>
               <span className="artifact-panel__item-copy">
                 <span className="artifact-panel__item-name">{file.filename}</span>
-                <span className="artifact-panel__item-meta">{fileMeta(file, t)}</span>
+                <span className="artifact-panel__item-meta">{file.meta}</span>
               </span>
               <RightOutlined className="artifact-panel__item-chevron" aria-hidden />
             </button>

@@ -225,7 +225,8 @@ func InternalIngestTaskEvent(w http.ResponseWriter, r *http.Request) {
 	}
 	accepted, err := ingestRemoteTaskEvent(r.Context(), store.DB(), event, strings.TrimSpace(r.Header.Get("X-Workflow-Lease-Token")))
 	if err != nil {
-		taskdisplay.ReplyError(w, r, "task event rejected", http.StatusConflict)
+		message, status := remoteTaskEventError(err)
+		taskdisplay.ReplyError(w, r, message, status)
 		return
 	}
 	event.DurableToolResults = nil
@@ -235,6 +236,25 @@ func InternalIngestTaskEvent(w http.ResponseWriter, r *http.Request) {
 		publishTaskEvent(r.Context(), store.DB(), store.State(), event, false, true)
 	}
 	common.ReplyOK(w, map[string]any{"accepted": true})
+}
+
+// Only storage contention is retryable; conflicts and terminal fencing remain
+// hard boundaries. Never return raw database errors or event payloads.
+func remoteTaskEventError(err error) (string, int) {
+	switch {
+	case common.IsSQLiteBusy(err):
+		return "task event storage busy", http.StatusServiceUnavailable
+	case errors.Is(err, ErrStaleExecution):
+		return "stale task execution", http.StatusConflict
+	case errors.Is(err, ErrPublicEventConflict):
+		return "public event conflict", http.StatusConflict
+	case errors.Is(err, ErrTaskTerminal):
+		return "task event after terminal", http.StatusConflict
+	case errors.Is(err, taskdisplay.ErrInvalidProcessStep):
+		return "invalid public process step", http.StatusBadRequest
+	default:
+		return "task event persistence failed", http.StatusInternalServerError
+	}
 }
 
 func authorizeWorkflowExecutorTask(w http.ResponseWriter, r *http.Request, taskID string) bool {
@@ -298,9 +318,10 @@ func remoteStepContent(event TaskEvent) (string, json.RawMessage) {
 				resultValue = result["content"]
 			}
 			results = append(results, map[string]any{
-				"tool_call_id": toolCallID,
-				"name":         result["name"],
-				"result":       resultValue,
+				"tool_call_id":         toolCallID,
+				"name":                 result["name"],
+				"result":               resultValue,
+				"workflow_input_scope": result["workflow_input_scope"],
 			})
 		}
 		role, value = "tool", map[string]any{"tool_results": results}
@@ -383,6 +404,7 @@ type taskProgressDTO struct {
 }
 
 type stepDTO struct {
+	CreatedAt   *time.Time      `json:"created_at,omitempty"`
 	ExecutionID string          `json:"execution_id,omitempty"`
 	Seq         int             `json:"seq"`
 	Role        string          `json:"role"`
@@ -442,6 +464,9 @@ func toArtifactDTO(a *orm.SubAgentArtifact, workspacePath string) artifactDTO {
 
 func toStepDTO(s *orm.SubAgentStep) stepDTO {
 	dto := toPrivateStepDTO(s)
+	if !s.CreatedAt.IsZero() {
+		dto.CreatedAt = &s.CreatedAt
+	}
 	var content map[string]json.RawMessage
 	if json.Unmarshal(dto.Content, &content) == nil {
 		delete(content, "assistant_message")

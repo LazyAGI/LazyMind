@@ -31,7 +31,11 @@ func TestPaperViewsUseRequestedProcessingInsteadOfDatasetDefault(t *testing.T) {
 			paper := importDraft(t, "papers", "metadata", libraryDraft("paper", "Paper", "10.1234/observed")).Data.Papers[0]
 			db.Model(&orm.PaperImportItem{}).Where("library_paper_id=?", paper.ID).Updates(map[string]any{"status": "succeeded", "stage": "done", "result_kind": "metadata_only"})
 			path := filepath.Join(t.TempDir(), "paper.pdf")
-			if err := os.WriteFile(path, []byte("%PDF original"), 0600); err != nil {
+			pdf := "%PDF original"
+			if test.active > 0 {
+				pdf = "%PDF-1.4 original"
+			}
+			if err := os.WriteFile(path, []byte(pdf), 0600); err != nil {
 				t.Fatal(err)
 			}
 			now := time.Now().UTC()
@@ -48,6 +52,12 @@ func TestPaperViewsUseRequestedProcessingInsteadOfDatasetDefault(t *testing.T) {
 				}
 			}
 			view := readLibrary(t, "papers")
+			if test.active > 0 {
+				structure := view.Data.Attachments[0].PDFStructure
+				if structure == nil || structure.Status != "not_requested" {
+					t.Fatalf("fixture must show independently inactive PDF structure: %+v", structure)
+				}
+			}
 			if view.Data.Attachments[0].Parse != test.wantParse {
 				t.Errorf("attachment parse=%s; want %s", view.Data.Attachments[0].Parse, test.wantParse)
 			}

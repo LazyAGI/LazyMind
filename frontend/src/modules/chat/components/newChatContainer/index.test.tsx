@@ -142,13 +142,11 @@ vi.mock("./hooks/useChatConversation", () => ({
     const [content, setContent] = useState("");
     return {
     activeStreamRef: { current: false },
-    appendAutoAdvanceTurn: vi.fn(),
     content,
     conversationMessagesCache: { current: new Map() },
     createNewChat: vi.fn(),
     currentConversationIdRef: { current: "conversation-1" },
     disconnectConversationStream: vi.fn(),
-    ensureAutoAdvanceUserTurn: vi.fn(),
     isStreaming: mocks.isStreaming,
     canStopGeneration: mocks.canStopGeneration,
     loading: mocks.loading,

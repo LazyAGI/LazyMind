@@ -683,6 +683,10 @@ func TestUpdateBootstrapIdentityFanout(t *testing.T) {
 		old.expect(t, "desktop core binary not found:", "native_install_unavailable", "update_transaction_conflict", "update_incomplete")
 	})
 	t.Run("exited service and later request verify again", func(t *testing.T) {
+		// This case checks verifier lifetime, not recovery from the preceding
+		// application's and helper's replacements. Give it an untouched signed
+		// installation and supervisor; retain the real restart within this case.
+		f := newFanoutFixture(t)
 		b := f.hold(t, false)
 		first := f.service(t, coreProcessName, normal)
 		b.waitForProvider(t)

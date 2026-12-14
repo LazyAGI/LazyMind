@@ -2232,6 +2232,7 @@ export interface ChatChunkResponse {
     'runtime_event'?: ChatRuntimeEvent;
     'seq'?: number;
     'sources'?: Array<object>;
+    'thinking_activity'?: string;
     'thinking_duration_s'?: number;
 }
 
@@ -3438,6 +3439,8 @@ export interface ConversationHistoryItem {
     'run_terminal'?: RunTerminal;
     'seq'?: number;
     'sources'?: Array<object>;
+    'synthetic_source'?: string;
+    'thinking_activity'?: string;
     'thinking_time_s'?: number;
 }
 export interface ConversationHistoryListResponse {
@@ -5605,7 +5608,8 @@ export const EmbeddingSwitchPreviewResponseOutcomeEnum = {
     Empty: 'empty',
     Same: 'same',
     ClearRequired: 'clear_required',
-    ProbeFailed: 'probe_failed'
+    ProbeFailed: 'probe_failed',
+    RagUnavailable: 'rag_unavailable'
 } as const;
 
 export type EmbeddingSwitchPreviewResponseOutcomeEnum = typeof EmbeddingSwitchPreviewResponseOutcomeEnum[keyof typeof EmbeddingSwitchPreviewResponseOutcomeEnum];
@@ -6978,6 +6982,7 @@ export const ModelProbeResponseCodeEnum = {
     Timeout: 'timeout',
     ConnectionError: 'connection_error',
     InvalidResponse: 'invalid_response',
+    ResponseTooLarge: 'response_too_large',
     EmptyResponse: 'empty_response',
     UpstreamError: 'upstream_error',
     ConfigurationChanged: 'configuration_changed',
@@ -9460,6 +9465,7 @@ export interface SkillOrganizeApprovalItemOpenAPIResponse {
     'content'?: string;
     'delete_keys'?: Array<string>;
     'depends_on'?: Array<string>;
+    'error'?: string;
     'id': string;
     'source_keys'?: Array<string>;
     'source_skill_ids'?: Array<string>;
@@ -25913,11 +25919,12 @@ export const DefaultApiAxiosParamCreator = function (configuration?: Configurati
          * @param {string} block
          * @param {string} dataset
          * @param {string} document
+         * @param {boolean} [cachedOnly] Only retrieve the current user\&#39;s saved explanation. Return 204 on a miss without running the model.
          * @param {PDFPaperReadingRequest} [pDFPaperReadingRequest]
          * @param {*} [options] Override http request option.
          * @throws {RequiredError}
          */
-        apiCoreDatasetsDatasetDocumentsDocumentPdfIrBlocksBlockExplanationPost: async (block: string, dataset: string, document: string, pDFPaperReadingRequest?: PDFPaperReadingRequest, options: RawAxiosRequestConfig = {}): Promise<RequestArgs> => {
+        apiCoreDatasetsDatasetDocumentsDocumentPdfIrBlocksBlockExplanationPost: async (block: string, dataset: string, document: string, cachedOnly?: boolean, pDFPaperReadingRequest?: PDFPaperReadingRequest, options: RawAxiosRequestConfig = {}): Promise<RequestArgs> => {
             // verify required parameter 'block' is not null or undefined
             assertParamExists('apiCoreDatasetsDatasetDocumentsDocumentPdfIrBlocksBlockExplanationPost', 'block', block)
             // verify required parameter 'dataset' is not null or undefined
@@ -25938,6 +25945,10 @@ export const DefaultApiAxiosParamCreator = function (configuration?: Configurati
             const localVarRequestOptions = { method: 'POST', ...baseOptions, ...options};
             const localVarHeaderParameter = {} as any;
             const localVarQueryParameter = {} as any;
+
+            if (cachedOnly !== undefined) {
+                localVarQueryParameter['cached_only'] = cachedOnly;
+            }
 
             localVarHeaderParameter['Content-Type'] = 'application/json';
             localVarHeaderParameter['Accept'] = 'application/json';
@@ -38499,12 +38510,13 @@ export const DefaultApiFp = function(configuration?: Configuration) {
          * @param {string} block
          * @param {string} dataset
          * @param {string} document
+         * @param {boolean} [cachedOnly] Only retrieve the current user\&#39;s saved explanation. Return 204 on a miss without running the model.
          * @param {PDFPaperReadingRequest} [pDFPaperReadingRequest]
          * @param {*} [options] Override http request option.
          * @throws {RequiredError}
          */
-        async apiCoreDatasetsDatasetDocumentsDocumentPdfIrBlocksBlockExplanationPost(block: string, dataset: string, document: string, pDFPaperReadingRequest?: PDFPaperReadingRequest, options?: RawAxiosRequestConfig): Promise<(axios?: AxiosInstance, basePath?: string) => AxiosPromise<PDFVisualExplanationEnvelope>> {
-            const localVarAxiosArgs = await localVarAxiosParamCreator.apiCoreDatasetsDatasetDocumentsDocumentPdfIrBlocksBlockExplanationPost(block, dataset, document, pDFPaperReadingRequest, options);
+        async apiCoreDatasetsDatasetDocumentsDocumentPdfIrBlocksBlockExplanationPost(block: string, dataset: string, document: string, cachedOnly?: boolean, pDFPaperReadingRequest?: PDFPaperReadingRequest, options?: RawAxiosRequestConfig): Promise<(axios?: AxiosInstance, basePath?: string) => AxiosPromise<PDFVisualExplanationEnvelope>> {
+            const localVarAxiosArgs = await localVarAxiosParamCreator.apiCoreDatasetsDatasetDocumentsDocumentPdfIrBlocksBlockExplanationPost(block, dataset, document, cachedOnly, pDFPaperReadingRequest, options);
             const localVarOperationServerIndex = configuration?.serverIndex ?? 0;
             const localVarOperationServerBasePath = operationServerMap['DefaultApi.apiCoreDatasetsDatasetDocumentsDocumentPdfIrBlocksBlockExplanationPost']?.[localVarOperationServerIndex]?.url;
             return (axios, basePath) => createRequestFunction(localVarAxiosArgs, globalAxios, BASE_PATH, configuration)(axios, localVarOperationServerBasePath || basePath);
@@ -44005,7 +44017,7 @@ export const DefaultApiFactory = function (configuration?: Configuration, basePa
          * @throws {RequiredError}
          */
         apiCoreDatasetsDatasetDocumentsDocumentPdfIrBlocksBlockExplanationPost(requestParameters: DefaultApiApiCoreDatasetsDatasetDocumentsDocumentPdfIrBlocksBlockExplanationPostRequest, options?: RawAxiosRequestConfig): AxiosPromise<PDFVisualExplanationEnvelope> {
-            return localVarFp.apiCoreDatasetsDatasetDocumentsDocumentPdfIrBlocksBlockExplanationPost(requestParameters.block, requestParameters.dataset, requestParameters.document, requestParameters.pDFPaperReadingRequest, options).then((request) => request(axios, basePath));
+            return localVarFp.apiCoreDatasetsDatasetDocumentsDocumentPdfIrBlocksBlockExplanationPost(requestParameters.block, requestParameters.dataset, requestParameters.document, requestParameters.cachedOnly, requestParameters.pDFPaperReadingRequest, options).then((request) => request(axios, basePath));
         },
         /**
          * Requires document read permission and current PDF IR. One model response may include a suggested display_latex repair and all symbol definitions. The original PDF formula remains authoritative. Source pages are zero based and bounding boxes use normalized visible-page coordinates. The backend supplies verbatim evidence; model paraphrases and derivations are marked inferred. Language defaults to zh. focus_symbol is retained for older clients; it optionally requests the exact clicked symbol with a separate cache entry. force refreshes the source/model/language/focus-specific cache.
@@ -47956,6 +47968,11 @@ export interface DefaultApiApiCoreDatasetsDatasetDocumentsDocumentPdfIrBlocksBlo
 
     readonly document: string
 
+    /**
+     * Only retrieve the current user\&#39;s saved explanation. Return 204 on a miss without running the model.
+     */
+    readonly cachedOnly?: boolean
+
     readonly pDFPaperReadingRequest?: PDFPaperReadingRequest
 }
 
@@ -51230,7 +51247,7 @@ export class DefaultApi extends BaseAPI {
      * @throws {RequiredError}
      */
     public apiCoreDatasetsDatasetDocumentsDocumentPdfIrBlocksBlockExplanationPost(requestParameters: DefaultApiApiCoreDatasetsDatasetDocumentsDocumentPdfIrBlocksBlockExplanationPostRequest, options?: RawAxiosRequestConfig) {
-        return DefaultApiFp(this.configuration).apiCoreDatasetsDatasetDocumentsDocumentPdfIrBlocksBlockExplanationPost(requestParameters.block, requestParameters.dataset, requestParameters.document, requestParameters.pDFPaperReadingRequest, options).then((request) => request(this.axios, this.basePath));
+        return DefaultApiFp(this.configuration).apiCoreDatasetsDatasetDocumentsDocumentPdfIrBlocksBlockExplanationPost(requestParameters.block, requestParameters.dataset, requestParameters.document, requestParameters.cachedOnly, requestParameters.pDFPaperReadingRequest, options).then((request) => request(this.axios, this.basePath));
     }
 
     /**
@@ -69181,7 +69198,7 @@ export const SkillsApiAxiosParamCreator = function (configuration?: Configuratio
             };
         },
         /**
-         * Returns pending and accepted plan items after the organize task has finished writing. Items from a running task are omitted.
+         * Returns pending, stale and accepted plan items once the organize task finishes writing, including item-level approval errors.
          * @summary List completed skill organize approvals
          * @param {*} [options] Override http request option.
          * @throws {RequiredError}
@@ -70167,7 +70184,7 @@ export const SkillsApiFp = function(configuration?: Configuration) {
             return (axios, basePath) => createRequestFunction(localVarAxiosArgs, globalAxios, BASE_PATH, configuration)(axios, localVarOperationServerBasePath || basePath);
         },
         /**
-         * Returns pending and accepted plan items after the organize task has finished writing. Items from a running task are omitted.
+         * Returns pending, stale and accepted plan items once the organize task finishes writing, including item-level approval errors.
          * @summary List completed skill organize approvals
          * @param {*} [options] Override http request option.
          * @throws {RequiredError}
@@ -70544,7 +70561,7 @@ export const SkillsApiFactory = function (configuration?: Configuration, basePat
             return localVarFp.apiCoreBuiltinSkillsGet(options).then((request) => request(axios, basePath));
         },
         /**
-         * Returns pending and accepted plan items after the organize task has finished writing. Items from a running task are omitted.
+         * Returns pending, stale and accepted plan items once the organize task finishes writing, including item-level approval errors.
          * @summary List completed skill organize approvals
          * @param {*} [options] Override http request option.
          * @throws {RequiredError}
@@ -71016,7 +71033,7 @@ export class SkillsApi extends BaseAPI {
     }
 
     /**
-     * Returns pending and accepted plan items after the organize task has finished writing. Items from a running task are omitted.
+     * Returns pending, stale and accepted plan items once the organize task finishes writing, including item-level approval errors.
      * @summary List completed skill organize approvals
      * @param {*} [options] Override http request option.
      * @throws {RequiredError}

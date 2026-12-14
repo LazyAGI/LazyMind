@@ -54,7 +54,7 @@ type cleanupFixture struct {
 	cmd  *exec.Cmd
 	in   io.WriteCloser
 	out  *json.Decoder
-	done chan error
+	done chan struct{}
 }
 
 func newCleanupFixture(t *testing.T, binary, owner string, configure func(*exec.Cmd)) *cleanupFixture {
@@ -98,8 +98,11 @@ func newCleanupFixture(t *testing.T, binary, owner string, configure func(*exec.
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)
 	}
-	fixture := &cleanupFixture{cmd: cmd, in: in, out: json.NewDecoder(out), done: make(chan error, 1)}
-	go func() { fixture.done <- cmd.Wait() }()
+	fixture := &cleanupFixture{cmd: cmd, in: in, out: json.NewDecoder(out), done: make(chan struct{})}
+	go func() {
+		_ = cmd.Wait()
+		close(fixture.done)
+	}()
 	t.Cleanup(func() {
 		_ = in.Close()
 		_ = cmd.Process.Kill()

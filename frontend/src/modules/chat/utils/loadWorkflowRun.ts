@@ -119,7 +119,7 @@ export async function loadWorkflowRun(
 }
 
 /** SSE is only a change bell; the page reloads the same query the panel already understands. */
-export function watchWorkflowRun(sessionId: string, onChange: () => void): () => void {
+export function watchWorkflowRun(sessionId: string, onChange: () => void, onError?: (message: string) => void): () => void {
   let timer: ReturnType<typeof setTimeout> | undefined;
   const ring = () => {
     if (timer) clearTimeout(timer);
@@ -131,6 +131,11 @@ export function watchWorkflowRun(sessionId: string, onChange: () => void): () =>
   const subscription = subscribeWorkflowEventStream(sessionId, 0, ring, ring, {
     additionalEvents: ['control.changed', 'binding.changed', 'delivery.changed', 'review.changed', 'execution.settled', 'artifact.delete'],
     onOpen: ring,
+    onError: message => {
+      if (timer) clearTimeout(timer);
+      timer = undefined;
+      onError?.(message);
+    },
   });
   return () => {
     if (timer) clearTimeout(timer);

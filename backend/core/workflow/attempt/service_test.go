@@ -385,3 +385,67 @@ func TestClaimHookSharesTheLeaseTransaction(t *testing.T) {
 		})
 	}
 }
+
+// A rolled-back settlement must re-read its lease, not retry only the failed
+// UPDATE with a stale authorization snapshot.
+func TestTerminalContentionRetriesWholeSettlementAndRechecksLease(t *testing.T) {
+	for _, expire := range []bool{false, true} {
+		t.Run(fmt.Sprint(expire), func(t *testing.T) {
+			service, db := testService(t)
+			if err := db.AutoMigrate(&orm.WorkflowSession{}); err != nil {
+				t.Fatal(err)
+			}
+			if err := db.Create(&orm.WorkflowSession{ID: "session", CreateUserID: "owner"}).Error; err != nil {
+				t.Fatal(err)
+			}
+			queue(t, service, "contention-attempt", "session", "step")
+			claim, err := service.Claim(t.Context(), "worker")
+			if err != nil {
+				t.Fatal(err)
+			}
+			var initialEvents int64
+			if err := db.Model(&orm.WorkflowEvent{}).Where("event_type = ?", "attempt.patch").Count(&initialEvents).Error; err != nil {
+				t.Fatal(err)
+			}
+			calls := 0
+			if err := db.Callback().Update().After("gorm:update").Register("test:terminal_contention", func(tx *gorm.DB) {
+				if tx.Statement.Table == "plugin_session_steps" {
+					if values, ok := tx.Statement.Dest.(map[string]any); ok && values["status"] == "succeeded" {
+						calls++
+						if calls == 1 {
+							tx.AddError(errors.New("database is locked (517)"))
+							if expire {
+								service.now = func() time.Time { return claim.LeaseExpiresAt.Add(time.Second) }
+							}
+						}
+					}
+				}
+			}); err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { db.Callback().Update().Remove("test:terminal_contention") })
+			err = service.Complete(t.Context(), claim.AttemptID, claim.LeaseToken, json.RawMessage(`{"summary":"verified"}`))
+			if expire && !errors.Is(err, ErrLeaseLost) {
+				t.Fatalf("expired lease accepted: %v", err)
+			}
+			if !expire && err != nil {
+				t.Fatal(err)
+			}
+			row, err := service.Attempt(t.Context(), claim.AttemptID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var count int64
+			if err := db.Model(&orm.WorkflowEvent{}).Where("event_type = ?", "attempt.patch").Count(&count).Error; err != nil {
+				t.Fatal(err)
+			}
+			if expire {
+				if row.Status != "claimed" || count != initialEvents {
+					t.Fatalf("rolled-back settlement leaked: %s %d", row.Status, count)
+				}
+			} else if row.Status != "succeeded" || calls != 2 || count != initialEvents+1 {
+				t.Fatalf("settlement not exactly once: %s calls=%d events=%d", row.Status, calls, count)
+			}
+		})
+	}
+}

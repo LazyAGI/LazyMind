@@ -2,6 +2,7 @@
 """Validate a persisted v2 RAG index with the target release's Python runtime."""
 
 import argparse
+import base64
 from contextlib import closing, contextmanager, ExitStack
 import hashlib
 import importlib.util
@@ -12,8 +13,10 @@ import platform
 import plistlib
 import posixpath
 import re
+import runpy
 import shutil
 import site
+import sqlite3
 import stat
 import subprocess
 import sys
@@ -29,6 +32,8 @@ EXPECTED_ID = 2
 PARTITION = '_default'
 SHA256 = re.compile(r'[a-f0-9]{64}\Z')
 MAX_METADATA = 1024 * 1024
+CORE_MIGRATIONS = 'app/backend/core/migrations/'
+FORMAT_RECIPE = 'config/update-format-v2.json'
 
 
 def require(condition, message):
@@ -145,8 +150,8 @@ def fixture_fingerprint(fixture):
     return hashlib.sha256(json.dumps(entries, separators=(',', ':')).encode()).hexdigest()
 
 
-def load_json(filename):
-    require(filename.stat().st_size <= MAX_METADATA, 'Update metadata exceeds the size limit')
+def load_json(filename, *, max_bytes=MAX_METADATA):
+    require(filename.stat().st_size <= max_bytes, 'Update metadata exceeds the size limit')
     return json.loads(filename.read_text(encoding='utf-8'))
 
 
@@ -333,27 +338,44 @@ def run_windows_installer(executable, arguments, *, timeout):
                    {'LM_EVIDENCE_EXECUTABLE': str(executable), 'LM_EVIDENCE_ARGUMENTS': arguments}, timeout=timeout)
 
 
-def install_windows_default(package):
-    install_dir = Path(os.environ['LOCALAPPDATA']) / 'Programs/LazyMind'
-    require(not os.path.lexists(install_dir), 'Refusing to reuse an existing Windows installation')
-    run_windows_installer(package, '/S --full-install', timeout=1950)
-    return install_dir
+def windows_default_install_paths(local_app_data):
+    default = local_app_data / 'Programs/LazyMind'
+    app, data = default / 'App', default / 'Data'
+    if os.path.lexists(app / '.lazymind-installed'):
+        require(read_plain_file(app, '.lazymind-installed').stat().st_size == 0, 'Invalid App storage marker')
+        read_plain_file(data, '.lazymind-data-owner')
+        return app, data
+    return default, local_app_data / 'LazyMind'
 
 
-def remove_empty_install_tree(directory):
+def install_windows_default(package, *, simple=False):
+    local_app_data = Path(os.environ['LOCALAPPDATA'])
+    require(not os.path.lexists(local_app_data / 'Programs/LazyMind'), 'Refusing to reuse an existing Windows installation')
+    require(not os.path.lexists(local_app_data / 'LazyMind'), 'Refusing to reuse existing Windows application data')
+    flags = '/S --simple-install' if simple else '/S --full-install'
+    run_windows_installer(package, flags, timeout=1950)
+    return windows_default_install_paths(local_app_data)[0]
+
+
+def remove_empty_install_tree(directory, *, allowed_file=None):
     try:
         info = directory.lstat()
     except FileNotFoundError:
         return
-    require(stat.S_ISDIR(info.st_mode) and not (getattr(info, 'st_file_attributes', 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT),
-            'Windows uninstall left a file or a reparse point')
+    unexpected = f'Windows uninstall left a file or a reparse point: {directory}'
+    require(not (getattr(info, 'st_file_attributes', 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT), unexpected)
+    if directory == allowed_file:
+        require(stat.S_ISREG(info.st_mode) and info.st_nlink == 1, unexpected)
+        directory.unlink()
+        return
+    require(stat.S_ISDIR(info.st_mode), unexpected)
     for child in directory.iterdir():
-        remove_empty_install_tree(child)
-    directory.rmdir()  # Never unlink files, even if one appears during the check.
+        remove_empty_install_tree(child, allowed_file=allowed_file)
+    directory.rmdir()  # Refuse any unrecognized files, even if they appear during cleanup.
 
 
 @contextmanager
-def materialized_app(package, release, directory, unsigned_test, *, mode='official'):
+def materialized_app(package, release, directory, unsigned_test, *, mode='official', windows_metadata=False):
     if release['platform'] == 'darwin':
         name = 'LazyMind.app'
         probe('mac.validate-zip', validate_app_zip, package, name, release['package']['unpackedBytes'])
@@ -372,19 +394,25 @@ def materialized_app(package, release, directory, unsigned_test, *, mode='offici
     role = 'source' if directory.name == 'source-app' else 'target'
     # The build artifact or signed history pins the installer bytes.
     verified_file(package.parent, package.name, release['package'])
-    install_dir = probe(role + '.install', install_windows_default, package)
+    install_dir = probe(role + '.install', install_windows_default, package, simple=windows_metadata)
     uninstall = read_plain_file(install_dir, 'Uninstall LazyMind.exe')
     try:
         read_plain_file(install_dir, 'LazyMind.exe')
         verified_installed_manifest(install_dir / 'resources', release)
         yield install_dir / 'resources'
     finally:
-        probe(role + '.uninstall', run_windows_installer, uninstall, '/S', timeout=300)
-        probe(role + '.cleanup-empty-directories', remove_empty_install_tree, install_dir)
+        split_storage = (install_dir / '.lazymind-installed').is_file()
+        probe(role + '.uninstall', run_windows_installer, uninstall, '/S --purge-lazymind-local-data', timeout=300)
+        probe(role + '.cleanup-empty-directories', remove_empty_install_tree, install_dir.parent if split_storage else install_dir)
+        legacy = Path(os.environ['LOCALAPPDATA']) / 'LazyMind'
+        # Preflight logs to the legacy root before a fresh split-layout install is registered.
+        # The hosted account had no legacy tree at entry, so only this installer trace is disposable.
+        probe(role + '.cleanup-legacy-data', remove_empty_install_tree, legacy,
+              allowed_file=legacy / 'Logs/desktop/installer-maintenance.log')
 
 
 def format_profile(runtime):
-    recipe = load_json(read_plain_file(runtime, 'config/update-format-v2.json'))
+    recipe = load_json(read_plain_file(runtime, FORMAT_RECIPE))
     normalized = {
         'version': recipe['version'],
         'families': dict(sorted(recipe['families'].items())),
@@ -393,6 +421,53 @@ def format_profile(runtime):
     }
     encoded = json.dumps(normalized, ensure_ascii=False, separators=(',', ':')).encode('utf-8')
     return 'format-v2-' + hashlib.sha256(encoded).hexdigest()
+
+
+def core_recipe(runtime):
+    recipe = load_json(read_plain_file(runtime, FORMAT_RECIPE))
+    fingerprint = recipe['families'].pop('core')
+    require(isinstance(fingerprint, str) and SHA256.fullmatch(fingerprint), 'Invalid Core fingerprint')
+    return fingerprint, recipe
+
+
+def source_core_inputs(runtime):
+    files = [FORMAT_RECIPE]
+    files.extend(sorted(path.relative_to(runtime).as_posix()
+                        for path in (runtime / CORE_MIGRATIONS).rglob('*.sql')))
+    require(len(files) > 1, 'Packaged Core migration files are missing')
+    inputs = []
+    for name in files:
+        with read_plain_file(runtime, name).open('rb') as stream:
+            inputs.append((name, hashlib.file_digest(stream, 'sha256').hexdigest()))
+    return tuple(inputs)
+
+
+def build_core_fixture_producer(directory):
+    executable = directory / ('core-fixture.exe' if sys.platform == 'win32' else 'core-fixture')
+    core = Path(__file__).resolve().parents[2] / 'backend' / 'core'
+    subprocess.run(['go', 'build', '-o', str(executable), './testdata/update-format-producer'],
+                   cwd=core, check=True, timeout=600)
+    return executable
+
+
+def run_core_fixture(runtime, database, producer, *, source):
+    require((not database.exists()) if source else database.is_file(), 'Core fixture is outside the expected migration stage')
+    subprocess.run([str(producer), str(database)], cwd=runtime / 'app' / 'backend' / 'core',
+                   check=True, timeout=180)
+    shape_hash = runpy.run_path(str(Path(__file__).with_name('generate-update-format.py')))['shape_hash']
+    marker = ('update-fixture-dataset', 'old document collection', 'fixture-user', 'fixture')
+    with closing(sqlite3.connect(database)) as db:
+        require(db.execute('PRAGMA quick_check').fetchall() == [('ok',)], 'Core fixture failed SQLite integrity verification')
+        require(shape_hash(db, core=True)[0] == core_recipe(runtime)[0], 'Core fixture does not match the packaged fingerprint')
+        if source:
+            db.execute('INSERT INTO default_datasets '
+                       '(dataset_id, dataset_name, create_user_id, create_user_name, created_at, updated_at) '
+                       'VALUES (?, ?, ?, ?, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)', marker)
+            db.commit()
+        else:
+            saved = db.execute('SELECT dataset_id, dataset_name, create_user_id, create_user_name '
+                               'FROM default_datasets WHERE dataset_id = ?', marker[:1]).fetchall()
+            require(saved == [marker], 'Core fixture migration did not retain the original row')
 
 
 def inspect_runtime(resources, release, catalog_file, descriptor, expected=None, *, mode=None):
@@ -478,7 +553,29 @@ def index_worker(python, command, fixture, overlay, runtime, abi):
     return row['id'] == EXPECTED_ID
 
 
-def download_source(release, target, directory, *, include_feed=False):
+def download_source_artifact(publisher, opener, path, artifact):
+    def read():
+        try:
+            response = opener.open(artifact['url'], timeout=60)
+        except HTTPError as error:
+            if path.name == 'feed.json' and error.code == 404:
+                error.close()
+                return  # A missing optional delta baseline still allows a full upgrade.
+            raise
+        created = False
+        try:
+            with response as stream, path.open('xb') as file:
+                created = True
+                publisher.digest(stream, artifact, write=file.write)
+        except BaseException:
+            if created:
+                path.unlink()
+            raise
+
+    publisher.verified_read(read, path.name, retry_integrity=True)
+
+
+def download_source(release, target, directory, *, include_feed=False, include_package=True):
     config = target['config']
     require(all(release[key] == config[key] for key in ('platform', 'arch', 'signingIdentity', 'updaterProtocol')),
             'Historical release is not for the target platform, signer and updater')
@@ -489,7 +586,9 @@ def download_source(release, target, directory, *, include_feed=False):
     opener = build_opener(publisher.PinnedRedirects(origins))
     package = directory / ('package.zip' if release['platform'] == 'darwin' else 'package.exe')
     catalog = directory / 'components.json'
-    downloads = [(catalog, release['components']), (package, release['package'])]
+    downloads = [(catalog, release['components'])]
+    if include_package:
+        downloads.append((package, release['package']))
     if include_feed and release['feed']['size'] <= MAX_METADATA:
         downloads.append((directory / 'feed.json', release['feed']))
     if config['mode'] == 'windows-policy':
@@ -505,22 +604,7 @@ def download_source(release, target, directory, *, include_feed=False):
         require(type(limit) is int and limit > 0 and SHA256.fullmatch(artifact['sha256']), 'Invalid artifact size or SHA-256')
         metadata_limit = publisher.MAX_INSTALLED_MANIFEST_BYTES if path.name == 'installed-manifest.json' else MAX_METADATA
         require(path == package or limit <= metadata_limit, path.name + ' exceeds the size limit')
-        digest = hashlib.sha256()
-        size = 0
-        try:
-            response = opener.open(url, timeout=60)
-        except HTTPError as error:
-            if path.name == 'feed.json' and error.code == 404:
-                error.close()
-                continue  # A missing optional delta baseline still allows a full upgrade.
-            raise
-        with response as stream, path.open('xb') as file:
-            while chunk := stream.read(min(1024 * 1024, limit - size + 1)):
-                size += len(chunk)
-                require(size <= limit, path.name + ' exceeds signed size')
-                digest.update(chunk)
-                file.write(chunk)
-        require(size == limit and digest.hexdigest() == artifact['sha256'], path.name + ' size or SHA-256 mismatch')
+        download_source_artifact(publisher, opener, path, artifact)
     return package, catalog
 
 
@@ -541,52 +625,61 @@ def write_json(path, value):
         stream.write('\n')
 
 
+def windows_manifest_inventory(directory, release):
+    manifest = verified_installed_manifest(directory, release)
+    envelope = load_json(manifest, max_bytes=release['installedManifest']['size'])
+    # The release descriptor comes from the verified policy or the sealed build.
+    # Its digest authenticates the complete installed-manifest envelope.
+    body = json.loads(base64.b64decode(envelope['payload'], validate=True))
+    require(body['schemaVersion'] == 1 and body['kind'] == 'windows-installed-manifest'
+            and all(body[key] == release[key] for key in ('releaseId', 'version', 'platform', 'arch')),
+            'Windows installed manifest is for a different release')
+    return body['files']
+
+
+def build_windows_pair_delta(output_dir, source_dir, old, new, resources, target_dir):
+    delta = load_script('desktop-update-delta.py')
+    if not (source_dir / 'feed.json').exists():
+        return
+    old_bytes = verified_file(source_dir, 'feed.json', old['feed']).read_bytes()
+    if not old_bytes.lstrip().startswith(b'{'):
+        return
+    index = json.loads(old_bytes).get('fileDelta')
+    proof_path = target_dir / 'delta-build.json'
+    if not index or 'emptyDirectories' not in index or not proof_path.is_file():
+        return  # This Windows baseline predates sealed empty-directory evidence.
+    require(index['version'] == 1 and index['targetReleaseId'] == old['releaseId']
+            and index['targetPackageSHA256'] == old['package']['sha256'], 'Foreign historical delta index')
+    proof = load_json(proof_path)
+    delta.check_proof(proof, new)
+    before = delta.windows_tree(windows_manifest_inventory(source_dir, old), old, index['emptyDirectories'])
+    after = delta.windows_tree(windows_manifest_inventory(resources, new), new, proof['emptyDirectories'])
+
+    def open_file(name):
+        return read_plain_file(resources.parent, name).open('rb')
+
+    require(delta.semver(old['version']) < delta.semver(new['version']), 'Invalid delta upgrade order')
+    output_dir.mkdir(parents=True, exist_ok=True)
+    delta.write_delta(output_dir / (old['releaseId'] + '.zip'), old, new, before, after, open_file, {}, {}, None, None)
+
+
 def build_pair_delta(output_dir, old_package, source, new_package, target, resources, target_dir):
     """Both complete packages have been opened by the native evidence runner."""
-    import base64
-    delta = load_script('desktop-update-delta.py')
     old, new = source['release'], target['release']
-    windows = new['platform'] == 'windows'
-    with ExitStack() as files:
-        before_meta, after_meta = {}, {}
-        root_mode = open_metadata = None
-        if windows:
-            if not (old_package.parent / 'feed.json').exists():
-                return
-            old_bytes = verified_file(old_package.parent, 'feed.json', old['feed']).read_bytes()
-            if not old_bytes.lstrip().startswith(b'{'):
-                return
-            old_feed = json.loads(old_bytes)
-            index = old_feed.get('fileDelta')
-            proof_path = target_dir / 'delta-build.json'
-            if not index or 'emptyDirectories' not in index or not proof_path.is_file():
-                return  # This Windows baseline predates sealed empty-directory evidence.
-            require(index['version'] == 1 and index['targetReleaseId'] == old['releaseId']
-                    and index['targetPackageSHA256'] == old['package']['sha256'], 'Foreign historical delta index')
-            proof = load_json(proof_path)
-            delta.check_proof(proof, new)
+    if new['platform'] == 'windows':
+        return build_windows_pair_delta(output_dir, old_package.parent, old, new, resources, target_dir)
 
-            def inventory(root, release, empty):
-                envelope = json.loads(verified_installed_manifest(root, release).read_bytes())
-                body = json.loads(base64.b64decode(envelope['payload'], validate=True))
-                return delta.windows_tree(body['files'], release, empty)
+    delta = load_script('desktop-update-delta.py')
+    with zipfile.ZipFile(old_package) as old_zip, zipfile.ZipFile(new_package) as new_zip:
+        before, before_meta, _, _ = delta.mac_tree(old_zip, old)
+        after, after_meta, root_mode, members = delta.mac_tree(new_zip, new)
 
-            before = inventory(old_package.parent, old, index['emptyDirectories'])
-            after = inventory(resources, new, proof['emptyDirectories'])
+        def open_file(name):
+            return new_zip.open(members['LazyMind.app/' + name])
 
-            def open_file(name):
-                return read_plain_file(resources.parent, name).open('rb')
-        else:
-            old_zip = files.enter_context(zipfile.ZipFile(old_package))
-            new_zip = files.enter_context(zipfile.ZipFile(new_package))
-            before, before_meta, _, _ = delta.mac_tree(old_zip, old)
-            after, after_meta, root_mode, members = delta.mac_tree(new_zip, new)
+        def open_metadata(name):
+            return new_zip.open(members[name])
 
-            def open_file(name):
-                return new_zip.open(members['LazyMind.app/' + name])
-
-            def open_metadata(name):
-                return new_zip.open(members[name])
         require(delta.semver(old['version']) < delta.semver(new['version']), 'Invalid delta upgrade order')
         output_dir.mkdir(parents=True, exist_ok=True)
         delta.write_delta(output_dir / (old['releaseId'] + '.zip'), old, new, before, after,
@@ -599,6 +692,10 @@ def generate_evidence(args):
         require(not args.source_record_output.exists() and args.source_record_output.resolve() != args.output.resolve(),
                 'Source record output must be a new, separate file')
     target, new_package, new_catalog, new_components = probe('target.validate-artifacts', release_inputs, args.target, args.unsigned_test)
+    core_forward = getattr(args, 'core_forward', False)
+    if core_forward:
+        require(args.published_source, 'Core migration verification requires a published source')
+    core_proof_cache = getattr(args, 'core_proof_cache', {})
     mode = {'mode': 'windows-policy'} if target['config']['mode'] == 'windows-policy' else {}
     tools = load_script('verify-python-components.py')
     scratch = os.environ.get('RUNNER_TEMP') if sys.platform == 'win32' else None
@@ -606,6 +703,7 @@ def generate_evidence(args):
         staging = Path(temp).resolve()
         fixture = staging / 'old-index'
         before = None
+        core_key = producer = None
         delta_output = getattr(args, 'delta_output', None)
         with ExitStack() as old_app:
             if args.source:
@@ -622,6 +720,12 @@ def generate_evidence(args):
                 if args.source:
                     resources = old_app.enter_context(materialized_app(old_package, source['release'], staging / 'source-app', args.unsigned_test, **mode))
                     runtime, python = probe('source.inspect-runtime', verify_runtime, resources, source, old_catalog)
+                if core_forward and source['formatProfile'] != target['formatProfile']:
+                    source_fingerprint, source_other = core_recipe(runtime)
+                    core_key = (source_core_inputs(runtime), target['release']['package']['sha256'])
+                    if core_key not in core_proof_cache:
+                        producer = probe('core.build-fixture', build_core_fixture_producer, staging)
+                        probe('source.create-core', run_core_fixture, runtime, staging / 'core.db', producer, source=True)
                 entry = old_components['rag']
                 overlay = probe('source.extract-rag', extract_overlay, entry, staging / 'source-rag', args.source_components_dir, python, source['config'], tools)
                 require(probe('source.create-index', index_worker, python, 'create-index', fixture, overlay, runtime, entry['pythonAbi']),
@@ -633,6 +737,13 @@ def generate_evidence(args):
             with materialized_app(new_package, target['release'], staging / 'target-app', args.unsigned_test, **mode) as resources:
                 runtime, python = probe('target.inspect-runtime', verify_runtime, resources, target, new_catalog)
                 if not reason:
+                    if core_key is not None:
+                        target_fingerprint, target_other = core_recipe(runtime)
+                        require(source_other == target_other and source_fingerprint != target_fingerprint,
+                                'Only Core may change in a verified Core migration')
+                        if producer is not None:
+                            probe('target.migrate-core', run_core_fixture, runtime, staging / 'core.db', producer, source=False)
+                            core_proof_cache[core_key] = True
                     entry = new_components['rag']
                     overlay = probe('target.extract-rag', extract_overlay, entry, staging / 'target-rag', args.target_components_dir, python, target['config'], tools)
                     if not probe('target.read-index', index_worker, python, 'read-index', fixture, overlay, runtime, entry['pythonAbi']):
@@ -666,6 +777,11 @@ def generate_evidence(args):
         evidence['sourceDataProfile'] = source['formatProfile']
         evidence.update(dataProfile=target['formatProfile'], targetComponentsSHA256=target['release']['components']['sha256'],
                         fixtureSHA256=before, sourceClasses=[source_class], passed=True, readOnly=True)
+        if core_key is not None:
+            evidence['coreMigration'] = {
+                'sourcePackageSHA256': source['release']['package']['sha256'],
+                'targetPackageSHA256': target['release']['package']['sha256'],
+            }
     if args.source_record_output:
         write_json(args.source_record_output, source)
     write_json(args.output, evidence)

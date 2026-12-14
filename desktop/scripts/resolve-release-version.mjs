@@ -28,11 +28,25 @@ export function normalizeReleaseTag(tag) {
   };
 }
 
+function branchVersion(packageVersion, runNumber) {
+  const base = typeof packageVersion === "string" && packageVersion.split(/[-+]/, 1)[0];
+  const line = /^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)$/.exec(base);
+  // Windows installers store each numeric version component in 16 bits.
+  if (!line || Number(line[1]) > 65535 || Number(line[2]) > 65535) {
+    throw new Error("package.json must provide a numeric release line that fits the installer version");
+  }
+  if (!/^[1-9][0-9]{0,4}$/.test(runNumber) || Number(runNumber) > 65535) {
+    throw new Error("The workflow run number must fit in the installer's 16-bit patch component (1–65535)");
+  }
+  const version = `${line[1]}.${line[2]}.${runNumber}`;
+  return { releaseTag: "", packageVersion: version, artifactVersion: version };
+}
+
 function parseArguments(argv) {
   const result = {};
   for (let index = 0; index < argv.length; index += 1) {
     const name = argv[index];
-    if (!["--tag", "--package", "--github-output"].includes(name)) {
+    if (!["--tag", "--run-number", "--package", "--github-output"].includes(name)) {
       throw new Error(`Unknown argument ${name}`);
     }
     index += 1;
@@ -41,17 +55,17 @@ function parseArguments(argv) {
     }
     result[name.slice(2)] = argv[index];
   }
-  if (!result.tag || !result.package) {
-    throw new Error("Usage: resolve-release-version.mjs --tag <tag> --package <package.json> [--github-output <path>]");
+  if (!result.package || Boolean(result.tag) === Boolean(result["run-number"])) {
+    throw new Error("Usage: resolve-release-version.mjs (--tag <tag> | --run-number <number>) --package <package.json> [--github-output <path>]");
   }
   return result;
 }
 
 function main(argv) {
   const options = parseArguments(argv);
-  const metadata = normalizeReleaseTag(options.tag);
   const packagePath = path.resolve(options.package);
   const packageJson = JSON.parse(fs.readFileSync(packagePath, "utf8"));
+  const metadata = options.tag ? normalizeReleaseTag(options.tag) : branchVersion(packageJson.version, options["run-number"]);
   packageJson.version = metadata.packageVersion;
   fs.writeFileSync(packagePath, `${JSON.stringify(packageJson, null, 2)}\n`);
 

@@ -114,7 +114,9 @@ func TestDesktopLocalProxyDownStopsOnlyItsOwnedProxy(t *testing.T) {
 	if err := NewLocalProxyManager(&ExecRunner{}).Down(ctx, cfg, paths); err != nil {
 		t.Fatal(err)
 	}
-	if processAlive(proxy.cmd.Process.Pid) {
+	select {
+	case <-proxy.done:
+	case <-ctx.Done():
 		t.Fatal("Desktop local-proxy-down reported success without stopping the owned proxy")
 	}
 	connector.assertTools(t, 2)

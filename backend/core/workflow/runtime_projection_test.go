@@ -5,18 +5,46 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"reflect"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/gorilla/mux"
 	"gorm.io/gorm"
 
 	"lazymind/core/common/orm"
+	"lazymind/core/store"
 	"lazymind/core/tasktiming"
 	"lazymind/core/workflow/artifactgraph"
 	"lazymind/core/workflow/graphengine"
 )
+
+func TestProjectionReadsDismissedRunWithoutRestoringOrResumingIt(t *testing.T) {
+	db, _ := setupBatchTransitionSession(t)
+	store.Init(db.DB, nil, nil)
+	t.Cleanup(func() { store.Init(nil, nil, nil) })
+	if err := db.Model(&orm.WorkflowSession{}).Where("id = ?", "batch-session").Updates(map[string]any{
+		"dismissed": true, "status": "stopped",
+	}).Error; err != nil {
+		t.Fatal(err)
+	}
+	req := mux.SetURLVars(httptest.NewRequest(http.MethodGet, "/workflow-sessions/batch-session/projection", nil), map[string]string{"session_id": "batch-session"})
+	rec := httptest.NewRecorder()
+	GetSessionProjection(rec, req)
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"state_version":4`) {
+		t.Fatalf("historical projection=%d %s", rec.Code, rec.Body.String())
+	}
+	var session orm.WorkflowSession
+	if err := db.First(&session, "id = ?", "batch-session").Error; err != nil {
+		t.Fatal(err)
+	}
+	if !session.Dismissed || session.Status != "stopped" || session.StateVersion != 4 {
+		t.Fatalf("read changed panel or execution state: %+v", session)
+	}
+}
 
 func TestReadStepProgressKeepsHistoricalAttemptsAfterRevisionRemoval(t *testing.T) {
 	db, _ := setupBatchTransitionSession(t)
@@ -141,6 +169,44 @@ func TestSuccessfulStepHandoffPreservesExecutionClock(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestFreezeRouteDecisionRetriesContentionAtomically(t *testing.T) {
+	db, _ := setupBatchTransitionSession(t)
+	if db.Dialector.Name() != orm.DriverSQLite {
+		t.Skip("SQLite contention regression")
+	}
+	if err := db.Create(&orm.WorkflowSessionStep{ID: "branch-b-attempt", TaskID: "branch-b-task",
+		SessionID: "batch-session", StepID: "branch_b", Attempt: 1, Status: "succeeded", Validity: "effective"}).Error; err != nil {
+		t.Fatal(err)
+	}
+	attempts := 0
+	const callback = "test:route_projection_busy"
+	if err := db.Callback().Create().Before("gorm:create").Register(callback, func(tx *gorm.DB) {
+		if event, ok := tx.Statement.Dest.(*orm.WorkflowEvent); ok && event.SessionID == "batch-session" {
+			attempts++
+			if attempts == 1 {
+				tx.AddError(errors.New("database is locked (5) (SQLITE_BUSY)"))
+			}
+		}
+	}); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { db.Callback().Create().Remove(callback) })
+	if err := freezeRouteDecision(t.Context(), db.DB, "batch-session", "branch_b", "branch-b-task"); err != nil {
+		t.Fatal(err)
+	}
+	var routes []orm.WorkflowRouteDecision
+	if err := db.Where("session_id = ? AND from_step_id = ?", "batch-session", "branch_b").Find(&routes).Error; err != nil {
+		t.Fatal(err)
+	}
+	var events int64
+	if err := db.Model(&orm.WorkflowEvent{}).Where("session_id = ? AND event_type = ?", "batch-session", "workflow.snapshot").Count(&events).Error; err != nil {
+		t.Fatal(err)
+	}
+	if attempts != 2 || len(routes) != 1 || routes[0].Validity != "effective" || events != 1 {
+		t.Fatalf("attempts=%d routes=%+v snapshots=%d", attempts, routes, events)
 	}
 }
 

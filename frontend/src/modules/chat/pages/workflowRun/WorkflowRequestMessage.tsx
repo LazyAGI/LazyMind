@@ -1,5 +1,6 @@
 import { CopyOutlined } from '@ant-design/icons';
 import { Button, Tooltip, message } from 'antd';
+import { formatAgentQuestionReply } from "../../utils/agentQuestionReply";
 import { workflowRequestText } from '../../utils/workflowRequestText';
 import dayjs from 'dayjs';
 import { useTranslation } from 'react-i18next';
@@ -20,7 +21,7 @@ export default function WorkflowRequestMessage({ session, fallback }: { session:
       {time?.isValid() && <time className='chat-time' dateTime={session.created_at}>{time.format('MM/DD HH:mm')}</time>}
       <div className='user-wrap'>
         <div className='chat-user-bubble-row'>
-          <div className='chat-user'><div className='chat-user-mention-text'>{text}</div></div>
+          <div className='chat-user'><div className='chat-user-mention-text'>{formatAgentQuestionReply(text) ?? text}</div></div>
           <IdentityAvatar className='chat-user-avatar' kind='profile' size={32} />
         </div>
         <div className='chat-user-toolbar'><Tooltip title={t('chat.copy')}>

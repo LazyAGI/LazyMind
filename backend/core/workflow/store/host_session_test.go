@@ -273,3 +273,50 @@ func TestApprovalSnapshotClearsOnReload(t *testing.T) {
 		})
 	}
 }
+
+func TestInitializedHostSessionRetriesBusySnapshotWithoutDuplicateEffects(t *testing.T) {
+	repo := testRepo(t)
+	createTestConversation(t, repo, "contention-chat", "owner")
+	var old orm.WorkflowSession
+	old = orm.WorkflowSession{ID: "old", ConversationID: "contention-chat", CreateUserID: "owner", Status: "completed"}
+	if err := repo.db.Create(&old).Error; err != nil {
+		t.Fatal(err)
+	}
+	failures := 0
+	// Fail after the insertion so rollback must restore both the old session's
+	// visibility and the new session, not merely replay the failed INSERT.
+	if err := repo.db.Callback().Create().After("gorm:create").Register("test:init_busy", func(tx *gorm.DB) {
+		if row, ok := tx.Statement.Dest.(*orm.WorkflowSession); ok && row.ID == "new" {
+			failures++
+			if failures == 1 {
+				tx.AddError(errors.New("database is locked (517)"))
+			}
+		}
+	}); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { repo.db.Callback().Create().Remove("test:init_busy") })
+	pkg := WorkflowPackage{WorkflowID: "report", WorkflowRef: "builtin:report", RevisionID: "revision"}
+	create := func() (orm.WorkflowSession, bool, error) {
+		return repo.CreateInitializedHostSession(t.Context(), "owner", "new", "contention-chat", "lazymind", "contention-chat", "lazymind", pkg, "auto", "original input", nil, ControlSettings{})
+	}
+	session, fresh, err := create()
+	if err != nil || !fresh || session.IntentContext != "original input" || failures != 2 {
+		t.Fatalf("initialization failed: %+v fresh=%v attempts=%d err=%v", session, fresh, failures, err)
+	}
+	again, fresh, err := create()
+	if err != nil || fresh || again.ID != session.ID {
+		t.Fatalf("replay duplicated initialization: %+v %v %v", again, fresh, err)
+	}
+	var count int64
+	if err := repo.db.Model(&orm.WorkflowSession{}).Where("id=?", "new").Count(&count).Error; err != nil || count != 1 {
+		t.Fatalf("sessions=%d err=%v", count, err)
+	}
+	if err := repo.db.First(&old, "id=?", "old").Error; err != nil || !old.Dismissed {
+		t.Fatalf("prior terminal session not archived: %v", err)
+	}
+	var snapshots int64
+	if err := repo.db.Model(&Event{}).Where("session_id=? AND event_type=?", "new", "workflow.snapshot").Count(&snapshots).Error; err != nil || snapshots != 1 {
+		t.Fatalf("snapshots=%d err=%v", snapshots, err)
+	}
+}

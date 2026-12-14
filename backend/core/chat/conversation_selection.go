@@ -11,7 +11,7 @@ import (
 // Read the complete, lightweight selection in one SQL statement. Unlike the
 // activity-sorted history pages, this set cannot skip rows when activity changes
 // between HTTP requests. The caller supplies the normal visibility predicates.
-func listConversationSelection(w http.ResponseWriter, r *http.Request, query *gorm.DB, userID string) {
+func listConversationSelection(w http.ResponseWriter, r *http.Request, db, query *gorm.DB, userID string) {
 	items := make([]struct {
 		ConversationID  string     `json:"conversation_id"`
 		GroupID         *string    `json:"group_id"`
@@ -27,6 +27,7 @@ func listConversationSelection(w http.ResponseWriter, r *http.Request, query *go
 	if groupID := strings.TrimSpace(r.URL.Query().Get("selection_group_id")); groupID != "" {
 		query = query.Where(groupSQL+" = ?", userID, userID, groupID)
 	}
+	query = preferCodexWorkflowHistory(db, query, userID)
 	// Aggregate the user's active family locks once. A correlated lookup per root
 	// would repeatedly scan historical snapshots, including already finished runs.
 	// Archive/delete also lock dependent side chats; project members retain their

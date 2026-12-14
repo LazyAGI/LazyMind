@@ -29,7 +29,7 @@ def test_package_declares_three_final_deliverable_routes():
     assert state['steps']['ordinary_prepare']['terminal_tools'] == ['prepare_ordinary_request']
 
 
-def test_ordinary_and_edit_routes_use_workflow_owned_baoyu_seedream_tools():
+def test_ordinary_route_uses_configured_models_and_edit_keeps_explicit_seedream_binding():
     workflow = _load('workflow.yaml')
     state = _load('scenario/state.yml')
     declarations = {
@@ -46,7 +46,8 @@ def test_ordinary_and_edit_routes_use_workflow_owned_baoyu_seedream_tools():
     assert state['steps']['ordinary_generate']['terminal_tools'] == ['generate_ordinary_image']
     assert state['steps']['edit_candidate']['tools'] == ['generate_edit_candidate']
     assert state['steps']['edit_candidate']['terminal_tools'] == ['generate_edit_candidate']
-    assert 'Seedream 5.0' in state['steps']['ordinary_generate']['prompt']
+    assert 'configured LazyMind image_generator' in state['steps']['ordinary_generate']['prompt']
+    assert 'Seedream' not in state['steps']['ordinary_generate']['prompt']
     edit_prompt = ' '.join(state['steps']['edit_candidate']['prompt'].split())
     assert 'authoritative image and complete edit contract' in edit_prompt
 
@@ -54,11 +55,11 @@ def test_ordinary_and_edit_routes_use_workflow_owned_baoyu_seedream_tools():
 def test_meme_route_keeps_native_media_toolchain_and_validated_brief():
     workflow = _load('workflow.yaml')
     state = _load('scenario/state.yml')
-    support_tools = next(
+    support_tools = set().union(*(
         set(entry['functions'])
         for entry in workflow['tool_scripts']
-        if entry['path'] == 'scripts/tools.py'
-    )
+        if entry['path'] in {'scripts/tools.py', 'scripts/external_image_tools.py'}
+    ))
     assert {
         'save_validated_meme_brief',
         'compose_character_anchor_sheet',

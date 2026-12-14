@@ -15,6 +15,7 @@ import (
 	"math"
 	"net/http"
 	"reflect"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -95,7 +96,14 @@ func resolveLibraryWork(ctx context.Context, tx *gorm.DB, dataset, id string, m 
 	return work, tx.Where("id=?", workID).Take(&work).Error
 }
 func confirmedMetadata(m paperlibrary.Metadata) json.RawMessage {
-	return marshal(map[string]any{"title": m.Title, "authors": m.Authors, "venue": m.Venue, "year": m.Year, "abstract": m.Abstract, "citationCount": m.CitationCount})
+	fields := map[string]any{"title": m.Title, "authors": m.Authors, "venue": m.Venue, "year": m.Year, "abstract": m.Abstract, "citationCount": m.CitationCount}
+	if m.TitleSource != "" {
+		fields["titleSource"] = m.TitleSource
+	}
+	if m.AuthorsSource != "" {
+		fields["authorsSource"] = m.AuthorsSource
+	}
+	return marshal(fields)
 }
 func validateAttachedWork(tx *gorm.DB, dataset, paperID string, work orm.AcademicWork) error {
 	var states []orm.AcademicDocumentState
@@ -236,6 +244,23 @@ func PatchLibraryPaper(w http.ResponseWriter, r *http.Request) {
 			return paperlibrary.ErrConflict
 		}
 		if input.Metadata != nil {
+			if row.ImportMethod == "upload" {
+				var work orm.AcademicWork
+				if err := tx.Where("id=?", row.AcademicWorkID).Take(&work).Error; err != nil {
+					return err
+				}
+				previous, err := paperlibrary.EffectiveMetadata(tx, row, work)
+				if err != nil {
+					return err
+				}
+				input.Metadata.TitleSource, input.Metadata.AuthorsSource = previous.TitleSource, previous.AuthorsSource
+				if input.Metadata.Title != previous.Title {
+					input.Metadata.TitleSource = paperlibrary.MetadataSourceManual
+				}
+				if !slices.Equal(input.Metadata.Authors, previous.Authors) {
+					input.Metadata.AuthorsSource = paperlibrary.MetadataSourceManual
+				}
+			}
 			if err := applyLibraryMetadata(r.Context(), tx, &row, *input.Metadata); err != nil {
 				return err
 			}

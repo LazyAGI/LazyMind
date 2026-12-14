@@ -27,6 +27,7 @@ type adaptiveGap struct {
 	ExpectedImprovement string   `json:"expectedImprovement"`
 }
 type adaptiveFeedback struct {
+	Wait         *adaptiveEvaluationWait `json:"wait,omitempty"`
 	Planning     *adaptivePlanningRecord `json:"planning,omitempty"`
 	Requirements []adaptiveRequirement   `json:"requirements"`
 	Gaps         []adaptiveGap           `json:"gaps"`
@@ -64,6 +65,9 @@ func validateAdaptiveFeedback(request adaptiveEvaluation, proposal adaptivePropo
 	}
 	requirements := map[string]adaptiveRequirement{}
 	for _, r := range f.Requirements {
+		if strings.HasPrefix(r.ID, "criterion:") {
+			return fmt.Errorf("criterion requirement IDs are reserved for fixed runtime criteria")
+		}
 		if r.ID == "" || len(r.ID) > 64 || r.Quote == "" || len(r.Quote) > 2000 || strings.TrimSpace(r.Meaning) == "" || len(r.Meaning) > 2000 || !strings.Contains(sources[r.Source], r.Quote) {
 			return fmt.Errorf("requirement %s lacks a verifiable source quote", r.ID)
 		}
@@ -79,6 +83,13 @@ func validateAdaptiveFeedback(request adaptiveEvaluation, proposal adaptivePropo
 	}
 	if len(request.Requirements) > 0 && !reflect.DeepEqual(request.Requirements, f.Requirements) {
 		return fmt.Errorf("frozen demand basis cannot be rewritten by the optimizer")
+	}
+	// Fixed acceptance is independently frozen by Core. Initial model extraction
+	// must not make an omitted acceptance clause ineligible for later repair.
+	for _, criterion := range request.Criteria {
+		id := "criterion:" + criterion.ID
+		requirements[id] = adaptiveRequirement{ID: id, Kind: "constraint", Source: criterion.ID,
+			Quote: criterion.Requirement, Meaning: criterion.Requirement}
 	}
 	var artifacts []adaptiveArtifact
 	if err := json.Unmarshal([]byte(request.Artifacts), &artifacts); err != nil {
@@ -177,10 +188,14 @@ func adaptiveRepairsUpstreamInput(request adaptiveEvaluation, op adaptiveOperati
 
 // Ignore labels and generated gap IDs when recognizing a previously failed plan.
 func adaptivePlanKey(ops []adaptiveOperation) string {
-	type action struct{ Kind, Step, After, Before, Instruction string }
+	type action struct {
+		Kind, Step, After, Before, Instruction string
+		Outputs                                []adaptiveInsertedOutput
+		Acceptance                             []string
+	}
 	actions := make([]action, 0, len(ops))
 	for _, op := range ops {
-		actions = append(actions, action{op.Kind, op.StepID, op.After, op.Before, strings.Join(strings.Fields(op.Instruction), " ")})
+		actions = append(actions, action{op.Kind, op.StepID, op.After, op.Before, strings.Join(strings.Fields(op.Instruction), " "), op.Outputs, op.AcceptanceCriteria})
 	}
 	raw, _ := json.Marshal(actions)
 	return string(raw)

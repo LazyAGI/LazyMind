@@ -214,6 +214,23 @@ it('keeps the task-center panel in its column and refreshes from the page header
   expect(screen.getByRole('tab', { name: '对话' })).toBeVisible();
 });
 
+it('keeps refresh callbacks stable and prevents duplicate manual refresh while pending', async () => {
+  render(<WorkflowRunPage />);
+  await screen.findByRole('button', { name: '确认测试审核' });
+  const original = fixture.panel.mock.lastCall![0].onRefresh;
+  let finish!: (value: unknown) => void;
+  const baseline = fixture.load.mock.results[0].value;
+  fixture.load.mockReturnValueOnce(new Promise(resolve => { finish = resolve; }));
+  const button = screen.getByRole('button', { name: /刷\s*新/ });
+  fireEvent.click(button);
+  expect(button).toBeDisabled();
+  fireEvent.click(button);
+  expect(fixture.load).toHaveBeenCalledTimes(2);
+  await act(async () => { finish(await baseline); });
+  expect(button).toBeEnabled();
+  expect(fixture.panel.mock.lastCall![0].onRefresh).toBe(original);
+});
+
 it.each([true, false])('opens both shortcuts in the run workbench (resultsOnly=%s)', async resultsOnly => {
   const baseline = await fixture.load();
   baseline.session.steps = [{ id: 'step-1', step_id: 'generate_ppt', status: 'failed', attempt: 1 }];

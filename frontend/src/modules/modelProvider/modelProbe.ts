@@ -4,7 +4,7 @@ import { modelProvidersApi, unwrapModelProviderData } from "./api";
 export const modelProbeCodes = [
   "ok", "accepted", "unsupported_type", "unsupported_provider", "unknown_type",
   "authentication_failed", "permission_denied", "model_not_found", "rate_limited",
-  "quota_exceeded", "invalid_request", "timeout", "connection_error", "invalid_response",
+  "quota_exceeded", "invalid_request", "timeout", "connection_error", "invalid_response", "response_too_large",
   "empty_response", "upstream_error", "configuration_changed", "key_disabled", "key_required", "probe_in_progress",
 ] as const;
 export type ModelProbeCode = typeof modelProbeCodes[number];

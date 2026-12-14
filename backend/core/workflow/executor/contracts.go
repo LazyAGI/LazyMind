@@ -37,6 +37,7 @@ type AttemptContext struct {
 	DeclaredOutputs         []string            `json:"declared_outputs,omitempty"`
 	DeclaredOutputTypes     map[string]string   `json:"declared_output_types,omitempty"`
 	RequiredOutputs         []string            `json:"required_outputs,omitempty"`
+	VisibleOutputs          []string            `json:"visible_outputs,omitempty"`
 	OutputCardinality       map[string]string   `json:"output_cardinality,omitempty"`
 	Capabilities            []string            `json:"capabilities,omitempty"`
 	LegacyTools             []string            `json:"legacy_tools,omitempty"`
@@ -102,6 +103,7 @@ type PostStepCheckpoint struct {
 }
 
 type Result struct {
+	HostEvidence       *HostEvidence       `json:"host_evidence,omitempty"`
 	Error              string              `json:"error,omitempty"`
 	PostStepCheckpoint *PostStepCheckpoint `json:"post_step_checkpoint,omitempty"`
 	Summary            string              `json:"summary,omitempty"`
@@ -120,6 +122,9 @@ type ArtifactSink interface {
 }
 
 type Completion struct {
+	HostEvidence       *HostEvidence       `json:"host_evidence,omitempty"`
+	HostConnectorID    string              `json:"-"`
+	HostCredential     string              `json:"-"`
 	PostStepCheckpoint *PostStepCheckpoint `json:"post_step_checkpoint,omitempty"`
 	ExecutionHandle    string              `json:"execution_handle"`
 	Outcome            string              `json:"outcome"`

@@ -219,3 +219,32 @@ func TestPDFParseStatusExposesIngestionStructureWithoutChangingRetrievalStatus(t
 		t.Fatalf("unexpected parse status: %d %s", out.Code, out.Body)
 	}
 }
+
+func TestPDFIRStatusProjectsMinerUAuthFailureAndNewAttempt(t *testing.T) {
+	db := newDocumentTestDB(t)
+	if err := db.AutoMigrate(&orm.AsyncJob{}); err != nil {
+		t.Fatal(err)
+	}
+	row := orm.Document{ID: "paper", DatasetID: "library"}
+	now := time.Now().UTC()
+	failed := orm.AsyncJob{ID: "auth-failed", JobType: pdfIRJobType, ResourceType: pdfIRJobType, ResourceID: pdfIRResource(row.DatasetID, row.ID),
+		Status: "failed", ErrorCode: "pdf_ir_failed", ErrorMessage: "MinerU HTTP 401", CreatedAt: now,
+		PayloadJSON: mustJSON(pdfIRPayload{Revision: pdfir.Revision, SourceSHA256: "hash"})}
+	if err := db.Create(&failed).Error; err != nil {
+		t.Fatal(err)
+	}
+	state, err := pdfIRStatus(t.Context(), row, "hash")
+	if err != nil || state.Status != "failed" || state.ErrorCode != "mineru_auth_failed" || !strings.Contains(state.ErrorMessage, "API Key") {
+		t.Fatalf("MinerU auth failure was not projected: %+v %v", state, err)
+	}
+	retry := failed
+	retry.ID, retry.Status, retry.ErrorCode, retry.ErrorMessage, retry.IdempotencyKey = "retry", "pending", "", "", "retry"
+	retry.CreatedAt = now.Add(time.Second)
+	if err := db.Create(&retry).Error; err != nil {
+		t.Fatal(err)
+	}
+	state, err = pdfIRStatus(t.Context(), row, "hash")
+	if err != nil || state.Status != "queued" || state.ErrorCode != "" || state.ErrorMessage != "" {
+		t.Fatalf("previous auth failure masked the queued attempt: %+v %v", state, err)
+	}
+}

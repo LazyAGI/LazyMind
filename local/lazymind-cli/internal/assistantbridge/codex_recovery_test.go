@@ -142,6 +142,24 @@ func TestCodexRecoveryPersistsOperationsAndCompletesOnlyAfterEveryHandoff(t *tes
 	}
 }
 
+func TestCodexDraftStartRecoveryRequiresBoundVersionAndThread(t *testing.T) {
+	thread := "11111111-2222-3333-4444-555555555555"
+	for _, tc := range []struct {
+		version any
+		driver  string
+		valid   bool
+	}{{3, thread, true}, {0, thread, false}, {1.5, thread, false}, {3, "another-thread", false}} {
+		args, err := json.Marshal(map[string]any{"draft_id": "existing-draft", "expected_version": tc.version, "driver_session_id": tc.driver})
+		if err != nil {
+			t.Fatal(err)
+		}
+		intent := codexhost.RecoveryIntent{ID: strings.Repeat("a", 32), ThreadID: thread, Tool: "workflow.draft.start", Fingerprint: strings.Repeat("b", 64), Arguments: args}
+		if validRecoveryIntent(intent) != tc.valid {
+			t.Fatalf("draft recovery validity: %+v", tc)
+		}
+	}
+}
+
 func TestCodexRecoveryRefreshesIssueWithoutLosingSavedOperations(t *testing.T) {
 	issues := []codexhost.ConnectionIssue{
 		{Code: "CODEX_CONTROL_UNAVAILABLE", Message: "still loading", CanRestart: false},

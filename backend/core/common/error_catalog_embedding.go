@@ -25,6 +25,7 @@ func init() {
 		{2005096, http.StatusConflict, "The knowledge index changed; retry after model switching finishes", []string{"knowledge index changed; retry after model switching finishes"}},
 		{2005097, http.StatusConflict, "The knowledge index is busy or has changed; refresh and retry", []string{"embedding_index_busy"}},
 		{2005098, http.StatusConflict, "Knowledge-base cleanup is incomplete; retry clearing before switching models", []string{"embedding_cleanup_failed"}},
+		{2005099, http.StatusConflict, "Install and enable the RAG component before clearing text vectors", []string{"embedding_rag_unavailable"}},
 	} {
 		for _, source := range item.sources {
 			registerAdditionalErrorAlias(source, item.message, item.status, item.code)
@@ -52,4 +53,5 @@ func init() {
 	registerAdditionalErrorAlias("mineru tls certificate verification failed; check the certificate trust chain", "MinerU certificate verification failed; check the certificate trust chain", http.StatusBadGateway, 2004978)
 	registerAdditionalErrorAlias("mineru request timed out; retry when the service is reachable", "MinerU request timed out; check connectivity and retry", http.StatusGatewayTimeout, 2004979)
 	registerAdditionalErrorAlias("mineru network connection failed; check dns, proxy and service connectivity", "MinerU connection failed; check DNS, proxy and service connectivity", http.StatusBadGateway, 2004980)
+	registerAdditionalErrorAlias("索引服务未返回任务编号，请检查知识库的索引配置后重试。", "The indexing service did not return a task ID. Check the index configuration and retry.", http.StatusBadGateway, 2004981)
 }

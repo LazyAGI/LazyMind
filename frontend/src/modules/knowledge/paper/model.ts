@@ -16,6 +16,8 @@ export interface PaperFolder {
 export interface PaperMetadata {
     title: string;
     authors: string[];
+    titleSource?: 'filename' | 'pdf' | 'manual';
+    authorsSource?: 'missing' | 'pdf' | 'manual';
     venue: string;
     year: number;
     abstract?: string;
@@ -648,7 +650,7 @@ export function assignFolders(data: PaperLibraryData, papers: PaperRecord[], fol
             return { ...item, folderId: item.folderId ?? fallbackFolderId };
         let parentId = fallbackFolderId;
         for (const segment of name.split(/\s+\/\s+/).map(part => part.trim()).filter(Boolean)) {
-            let folder = folders.find(entry => entry.name === segment && (entry.parentId || null) === parentId);
+            let folder = folders.find(entry => entry.name.toLowerCase() === segment.toLowerCase() && (entry.parentId || null) === parentId);
             if (!folder) {
                 folder = { id: uuidv4(), name: segment, parentId };
                 folders.push(folder);

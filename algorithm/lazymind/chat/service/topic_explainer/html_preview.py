@@ -9,6 +9,9 @@ import sys
 from tempfile import TemporaryDirectory
 
 
+_PREVIEW_TIMEOUT_SECONDS = 25
+
+
 class _PreviewError(ValueError):
     pass
 
@@ -60,7 +63,7 @@ def render_html(html, selector, output, controls=None, measure=None):
         text=True, start_new_session=os.name != 'nt',
     )
     try:
-        stdout, _ = process.communicate(html, timeout=25)
+        stdout, stderr = process.communicate(html, timeout=_PREVIEW_TIMEOUT_SECONDS)
         if process.returncode:
             try:
                 failure = json.loads(stdout)
@@ -70,7 +73,7 @@ def render_html(html, selector, output, controls=None, measure=None):
                 raise ToolExecutionError('HTML preview: ' + failure['error'])
             raise ToolExecutionError(
                 'HTML preview failed: check the selector, script execution and local Chromium availability.'
-            )
+            ) from RuntimeError(f'HTML preview worker exited with code {process.returncode}: {stderr[-4000:]}')
         return json.loads(stdout)
     except subprocess.TimeoutExpired as exc:
         raise ToolExecutionError('HTML preview exceeded 25 seconds; simplify the selected view or script.') from exc
@@ -118,7 +121,9 @@ def _render_worker():
     with sync_playwright() as playwright:
         browser = playwright.chromium.launch(
             executable_path=os.environ.get('LAZYMIND_EXPLAINER_BROWSER_EXECUTABLE') or None,
-            timeout=10000,
+            # Cold startup shares the parent's end-to-end deadline; it must not
+            # fail at an earlier, unrelated limit while that budget is available.
+            timeout=_PREVIEW_TIMEOUT_SECONDS * 1000,
         )
         try:
             context = browser.new_context(viewport={'width': 1440, 'height': 1000},

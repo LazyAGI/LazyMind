@@ -138,26 +138,28 @@ def test_requested_aspect_ratio_is_deterministic(launch_request: str, expected: 
     assert module._requested_aspect_ratio(launch_request) == expected
 
 
-def test_generate_ordinary_image_only_publishes_real_provider_file(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
+@pytest.mark.parametrize('references,role', [([], 'image_generator'), (['source.png'], 'image_editor')])
+def test_generate_ordinary_image_uses_configured_role_and_publishes_real_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, references, role,
 ):
     generated = tmp_path / 'generated.png'
-    generated.write_bytes(b'png')
-    saved = []
-    monkeypatch.setattr(module, '_artifact_text', lambda key: 'A spring valley')
-    monkeypatch.setattr(module, '_artifact_image_refs', lambda *keys: [])
+    Image.new('RGB', (32, 32), 'white').save(generated)
+    saved, calls = [], []
+    prompt = 'Original subject. Execution refinement: use equal-size grid cells.'
+    monkeypatch.setattr(module, '_artifact_text', lambda key: prompt)
+    monkeypatch.setattr(module, '_artifact_image_refs', lambda *keys: references)
+    monkeypatch.setattr(module, '_resolve_source_image_paths', lambda refs: ['resolved-source.png'])
     monkeypatch.setattr(module, '_immutable_request', lambda: '16:9 横版')
-    monkeypatch.setattr(
-        module,
-        'baoyu_image_generator',
-        lambda prompt, aspect_ratio, urls: {
-            'images': [{'local_path': str(generated), 'image_url': '/static-files/x'}],
-            'provider': 'seedream',
-            'model': 'seedream-5',
-            'image_size': '2688x1512',
-        },
-    )
+    monkeypatch.setattr(module, 'get_model_role_runtime_identity', lambda selected: {
+        'role': selected, 'source': 'configured-provider', 'model': 'configured-model',
+    })
+    monkeypatch.setattr(module, '_seedream_api_key', lambda: pytest.fail('Must not request a separate Seedream key'))
+
+    def generate(selected, text, **kwargs):
+        calls.append((selected, text, kwargs))
+        return {'images': [{'local_path': str(generated)}], 'image_size': kwargs['image_size']}
+
+    monkeypatch.setattr(module, 'run_image_model', generate)
     fake_tools = SimpleNamespace(
         _save_artifact=lambda *args, **kwargs: saved.append((args, kwargs)) or {'status': 'ok'}
     )
@@ -165,26 +167,44 @@ def test_generate_ordinary_image_only_publishes_real_provider_file(
 
     result = module.generate_ordinary_image()
 
+    assert calls == [(role, prompt, {
+        'files': ['resolved-source.png'] if references else None,
+        'image_size': '2816x1584', 'batch_size': 1,
+    })]
+    assert result['provider'] == 'configured-provider'
+    assert result['model'] == 'configured-model'
     assert result['saved_count'] == 1
     assert saved[0][0] == ('ordinary_output', {'path': str(generated)})
     assert saved[0][1]['internal_publish'] is True
     assert saved[0][1]['publisher_list_index'] == 0
 
 
-def test_generate_ordinary_image_cannot_publish_after_provider_failure(
-    monkeypatch: pytest.MonkeyPatch,
+@pytest.mark.parametrize('structured_failure', [False, True])
+def test_generate_ordinary_image_preserves_provider_error_without_retry_or_publication(
+    monkeypatch: pytest.MonkeyPatch, structured_failure,
 ):
+    calls, published = [], []
     monkeypatch.setattr(module, '_artifact_text', lambda key: 'prompt')
     monkeypatch.setattr(module, '_artifact_image_refs', lambda *keys: [])
     monkeypatch.setattr(module, '_immutable_request', lambda: '1:1')
-    monkeypatch.setattr(
-        module,
-        'baoyu_image_generator',
-        lambda *args, **kwargs: (_ for _ in ()).throw(ToolExecutionError('provider failed')),
-    )
+    monkeypatch.setattr(module, 'get_model_role_runtime_identity', lambda selected: {
+        'source': 'configured-provider', 'model': 'configured-model',
+    })
 
-    with pytest.raises(ToolExecutionError, match='provider failed'):
+    def generate(*args, **kwargs):
+        calls.append(args)
+        if structured_failure:
+            return {'ok': False, 'value': 'provider failed (HTTP 429)', 'retryable': True}
+        raise ToolExecutionError('provider failed (HTTP 429)')
+
+    monkeypatch.setattr(module, 'run_image_model', generate)
+    monkeypatch.setitem(__import__('sys').modules, 'lazymind.chat.engine.subagent.tools', SimpleNamespace(
+        _save_artifact=lambda *args, **kwargs: published.append(args),
+    ))
+    with pytest.raises(ToolExecutionError, match=r'provider failed \(HTTP 429\)'):
         module.generate_ordinary_image()
+    assert len(calls) == 1
+    assert not published
 
 
 def test_generate_edit_candidate_uses_contract_and_real_source(

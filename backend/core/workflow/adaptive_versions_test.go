@@ -122,6 +122,9 @@ func TestAdaptiveCommitInvalidatesRoutesAndIsolatesConversation(t *testing.T) {
 		t.Fatal(err)
 	}
 	proposal := insertProposal()
+	if err := db.Create(&orm.WorkflowSlotRevision{ID: "retained-source", SessionID: s.ID, SlotID: "source", Slot: "source", StepID: "a", Attempt: 0, Revision: 1, ProducerAttemptID: "a1", Selected: true, Validity: "effective", ContentSnapshot: json.RawMessage(`"source"`)}).Error; err != nil {
+		t.Fatal(err)
+	}
 	out, affected, err := applyAdaptivePatch(files, proposal)
 	if err != nil {
 		t.Fatal(err)
@@ -152,8 +155,8 @@ func TestAdaptiveCommitInvalidatesRoutesAndIsolatesConversation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if graphengine.Project(graph, snapshot).Nodes["a"].Readiness != "ready" {
-		t.Fatal("optimized predecessor is not ready to rerun")
+	if graphengine.Project(graph, snapshot).Nodes["check"].Readiness != "ready" {
+		t.Fatal("inserted step is not ready against retained predecessor output")
 	}
 	admitted, err := prepareContinuation(t.Context(), db, s.ID)
 	if err != nil || !admitted {
@@ -161,8 +164,8 @@ func TestAdaptiveCommitInvalidatesRoutesAndIsolatesConversation(t *testing.T) {
 	}
 	var count int64
 	db.Model(&orm.WorkflowSessionStep{}).Where("session_id=? AND validity='effective'", s.ID).Count(&count)
-	if count != 0 {
-		t.Fatal("dependent attempts remain valid")
+	if count != 1 {
+		t.Fatal("only the unchanged predecessor should remain valid")
 	}
 	db.First(&route, "id=?", route.ID)
 	if route.Validity != "stale" {

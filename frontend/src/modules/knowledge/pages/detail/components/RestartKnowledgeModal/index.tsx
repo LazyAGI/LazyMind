@@ -14,7 +14,7 @@ import type { ParserConfig } from "@/api/generated/knowledge-client";
 import { TaskServiceApi } from "@/modules/knowledge/utils/request";
 import { localizeErrorCode } from "@/components/request";
 import { useRAGComponent } from "@/modules/modelProvider/contexts/RAGComponentContext";
-import { getImportErrorMessage } from "@/modules/knowledge/utils/importError";
+import { getImportErrorMessage, ImportTaskStartError } from "@/modules/knowledge/utils/importError";
 import {
   waitForRuntimeCapability,
 } from "@/runtime/readiness";
@@ -185,6 +185,18 @@ const RestartKnowledgeModal = (
         return;
       }
       if (error && typeof error === 'object' && 'errorFields' in error) return;
+      if (error instanceof ImportTaskStartError && error.acceptedDocumentIds.length > 0) {
+        message.warning(<div>
+          <div>{t("knowledge.reparseTaskPartial", {
+            started: error.acceptedDocumentIds.length,
+            failed: error.rejectedTaskIds.length,
+          })}</div>
+          <div style={{ whiteSpace: "pre-line" }}>{error.message}</div>
+        </div>);
+        onFinish?.([...error.acceptedDocumentIds]);
+        onCancel();
+        return;
+      }
       console.error(error);
       if (onError) {
         setSubmissionFailed(true);

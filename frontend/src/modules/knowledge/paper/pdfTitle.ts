@@ -143,7 +143,9 @@ export function extractPdfTitle(items: TextContent['items'], view: readonly numb
     && pdfTitlesMatch(title, value));
   if (metadataTitle) return metadataTitle.trim();
 
-  const bodySizes = lines.filter(line => line.top > selected[selected.length - 1].top && line.text.length > 50)
+  // CJK body lines can carry a full sentence with substantially fewer characters.
+  const bodySizes = lines.filter(line => line.top > selected[selected.length - 1].top
+      && (line.text.length > 50 || (line.text.match(/\p{Script=Han}/gu)?.length ?? 0) >= 20))
     .map(line => line.size).sort((a, b) => a - b);
   const bodySize = bodySizes[Math.floor(bodySizes.length / 2)];
   return bodySize && size / bodySize >= 1.08 ? title : undefined;

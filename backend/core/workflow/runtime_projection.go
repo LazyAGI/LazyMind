@@ -270,7 +270,7 @@ func projectSession(ctx context.Context, db *gorm.DB, session *orm.WorkflowSessi
 			DurationSec:   duration, ArtifactCount: int64(len(artifacts)), StartedAt: attempt.CreatedAt.UTC().Format(time.RFC3339), UpdatedAt: attempt.UpdatedAt.UTC().Format(time.RFC3339Nano),
 		})
 		var bindings []orm.WorkflowAttemptInputBinding
-		if err := db.WithContext(ctx).Where("attempt_id = ?", attempt.ID).Order("created_at ASC").Find(&bindings).Error; err != nil {
+		if err := db.WithContext(ctx).Where("attempt_id = ? AND source_type <> 'adaptive_reuse'", attempt.ID).Order("created_at ASC").Find(&bindings).Error; err != nil {
 			return projectionResponse{}, err
 		}
 		for _, binding := range bindings {
@@ -353,7 +353,9 @@ func GetSessionProjection(w http.ResponseWriter, r *http.Request) {
 	var projection projectionResponse
 	err := store.DB().WithContext(r.Context()).Transaction(func(tx *gorm.DB) error {
 		var session orm.WorkflowSession
-		if err := tx.Where("id = ? AND dismissed = false", common.PathVar(r, "session_id")).First(&session).Error; err != nil {
+		// Dismissal hides the chat panel; an explicitly addressed, authorized run
+		// still needs its projection and event stream for historical viewing.
+		if err := tx.Where("id = ?", common.PathVar(r, "session_id")).First(&session).Error; err != nil {
 			return err
 		}
 		var err error
@@ -400,7 +402,7 @@ func persistRouteDecision(ctx context.Context, db *gorm.DB, sessionID, from, att
 }
 
 func freezeRouteDecision(ctx context.Context, db *gorm.DB, sessionID, from, taskID string) error {
-	return db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+	return common.TransactionWithSQLiteBusyRetry(ctx, db, func(tx *gorm.DB) error {
 		session, err := artifactgraph.LockSession(tx, sessionID)
 		if err != nil {
 			return err

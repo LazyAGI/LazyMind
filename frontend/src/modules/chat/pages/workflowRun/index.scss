@@ -21,6 +21,17 @@ html.workflow-run-embed #app {
     h1 { font-size: 20px; margin: 0; overflow-wrap: anywhere; }
   }
 
+  &__refresh.ant-btn {
+    flex: 0 0 auto;
+    width: auto;
+    padding: 4px 10px;
+    height: 30px;
+    border-radius: 8px;
+    color: #64748b;
+    box-shadow: none;
+    &:hover:not(:disabled) { color: #2563eb; background: #eff6ff; }
+  }
+
   &.workflow-run--results {
     padding: 0;
     > .ask-wizard { max-height: 45%; flex: 0 1 auto; overflow: auto; margin: 0; }

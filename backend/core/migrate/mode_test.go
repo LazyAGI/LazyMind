@@ -102,13 +102,13 @@ func TestRepositoryStructuredMigrationCatalogLoads(t *testing.T) {
 		v03.Aggregate == nil || v03.Aggregate.Version != 20260805000000 {
 		t.Fatalf("unexpected v0_3 mode: %#v", v03)
 	}
-	if len(v03.Dev) != 168 {
-		t.Fatalf("v0_3 dev migration count=%d, want 168", len(v03.Dev))
+	if len(v03.Dev) != 170 {
+		t.Fatalf("v0_3 dev migration count=%d, want 170", len(v03.Dev))
 	}
 	for _, version := range []uint64{
 		20261125064718, 20261125075906, 20261125091535,
 		20261125095334, 20261126023336, 20261126024744,
-		20261126025925, 20261126085535, 20261127084049, 20261201022848,
+		20261126025925, 20261126085535, 20261127084049, 20261201022848, 20261203032616,
 	} {
 		if !containsMigrationFileVersion(v03.Dev, version) {
 			t.Fatalf("v0_3 dev migrations are missing adaptive workflow migration %d", version)
@@ -121,6 +121,9 @@ func TestRepositoryStructuredMigrationCatalogLoads(t *testing.T) {
 	}
 	if !containsMigrationFileVersion(v03.Dev, 20261204080718) {
 		t.Fatal("v0_3 dev migrations are missing the DSH execution host")
+	}
+	if !containsMigrationFileVersion(v03.Dev, 20261211043559) {
+		t.Fatal("v0_3 dev migrations are missing the external chat Host report version")
 	}
 	if !containsMigrationFileVersion(v03.Dev, 20261125090000) {
 		t.Fatal("v0_3 dev migrations are missing the writer restore source")

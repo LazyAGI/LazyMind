@@ -21,7 +21,7 @@ func init() {
 		{2005407, http.StatusConflict, "Automatic reading preparation stopped because its policy changed", []string{"自动准备策略已变化，本篇不再符合条件", "%s自动准备已停止", "自动准备策略已停止", "自动准备策略不存在", "%s未开启自动准备；缺少结果时请开启自动或手动准备"}},
 		{2005408, http.StatusTooManyRequests, "The daily automatic reading preparation limit has been reached", []string{"已达到每日自动准备文档上限", "每日自动额度已用尽", "等待 PDF 解析自动额度：%s（%w）", "%w：%s今日已用 %d/%d 篇，将于次日自动继续"}},
 		{2005409, http.StatusBadRequest, "Daily automatic PDF parsing and study limits must be 1–10000 papers; automatic concurrency must be 1", []string{"无效的研读数量上限", "每日自动文档和每篇研读数量须为 1–100；自动并发目前固定为 1", "每日自动解析和精读额度须为 1–10000 篇；自动并发目前固定为 1", "无效的自动额度身份"}},
-		{2005410, http.StatusBadGateway, "Reading preparation failed; existing results are preserved", []string{"结构化解析失败", "%s 准备失败", "structured task response contract mismatch", "publish shared MinerU archive failed", "MinerU result contains no structured blocks", "MinerU result contains incomplete structure"}},
+		{2005410, http.StatusBadGateway, "Reading preparation failed; existing results are preserved", []string{"结构化解析失败", "%s 准备失败", "structured task response contract mismatch", "publish shared MinerU archive failed", "MinerU result contains no structured blocks", "MinerU result contains incomplete structure", "%d 项研读未生成，原因可能是原文依据不足或模型返回格式无效。可查看原文或继续生成。", "%d 项研读因缺少可核对的原文依据未生成。请查看 PDF 原页。"}},
 		{2005411, http.StatusConflict, "The PDF structure is not ready", []string{"PDF 结构尚未就绪", "等待 PDF 结构：请手动解析或开启自动解析，结构就绪后自动继续精读"}},
 		{2005412, http.StatusBadRequest, "Automatic study requires automatic PDF structure parsing", []string{"自动研读需要自动准备结构化 PDF 解析，请先将解析设为自动或关闭自动研读"}},
 		{2005413, http.StatusForbidden, "New generation is disabled in AI reading preferences; existing results remain available", []string{"已禁止新的%s准备；已有结果仍可查看，请在 AI 阅读准备设置中修改"}},
@@ -35,6 +35,8 @@ func init() {
 		{2005421, http.StatusServiceUnavailable, "Question model unavailable", []string{"question model unavailable"}},
 		{2005422, http.StatusServiceUnavailable, "Could not generate follow-up questions", []string{"could not generate follow-up questions"}},
 		{2005423, http.StatusInternalServerError, "Could not save follow-up questions", []string{"could not save follow-up questions"}},
+		{2005424, http.StatusConflict, "The original paper file was deleted", []string{"论文原文件已删除"}},
+		{2005425, http.StatusBadGateway, "MinerU authorization failed. Check or update the MinerU API key and retry.", []string{"MinerU API authorization failed", "MinerU 鉴权失败，请检查或更新 MinerU API Key 后重试。"}},
 	} {
 		for _, source := range group.sources {
 			if strings.Contains(source, "%") {

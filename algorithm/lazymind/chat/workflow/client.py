@@ -45,6 +45,8 @@ class RemoteExecutorClient:
             except ValueError:
                 raise exc
             error = body.get('error') if isinstance(body, dict) else None
+            if error is None and isinstance(body, dict) and body.get('code') and body.get('message'):
+                error = body
             if isinstance(error, dict) and isinstance(error.get('message'), str):
                 code = str(error.get('code') or 'WORKFLOW_REMOTE_ERROR')
                 raise httpx.HTTPStatusError(
@@ -103,7 +105,7 @@ class RemoteExecutorClient:
                 url, headers=self.headers(lease), json=event, **options,
             )
             if response.status_code != 503 or attempt == 5:
-                response.raise_for_status()
+                self.data(response)
                 return response
             # Core uses 503 for transient SQLite writer contention. Retrying the
             # same fenced event keeps the workflow Attempt and task projection

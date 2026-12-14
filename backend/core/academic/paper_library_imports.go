@@ -168,6 +168,59 @@ func applyImportFolders(tx *gorm.DB, dataset string, folders []paperlibrary.Fold
 	}
 	return nil
 }
+
+// PDF receipts persist the browser-relative path independently from the draft
+// metadata, so resuming confirmation after a refresh creates the same folders.
+func placePdfImport(tx *gorm.DB, dataset, parent string, path []string) (string, error) {
+	if len(path) > 32 {
+		return "", invalidLibraryMutation("INVALID_PAPER_LIBRARY", "导入目录层级超过 32 层")
+	}
+	if err := paperlibrary.CheckFolder(tx, dataset, parent); err != nil {
+		return "", err
+	}
+	if len(path) == 0 {
+		return parent, nil
+	}
+	depth := len(path)
+	for id := parent; id != ""; {
+		depth++
+		if depth > 32 {
+			return "", invalidLibraryMutation("INVALID_PAPER_LIBRARY", "导入目录层级超过 32 层")
+		}
+		var folder orm.PaperLibraryFolder
+		if err := tx.Where("dataset_id=? AND id=?", dataset, id).Take(&folder).Error; err != nil {
+			return "", err
+		}
+		id = folder.ParentID
+	}
+	for _, segment := range path {
+		name := strings.TrimSpace(segment)
+		if name == "" || name == "." || name == ".." || len(name) > 255 || strings.Contains(name, "/") {
+			return "", invalidLibraryMutation("INVALID_PAPER_LIBRARY", "导入目录名称无效")
+		}
+		key := strings.ToLower(name)
+		var folder orm.PaperLibraryFolder
+		lookup := func() error {
+			return tx.Where("dataset_id=? AND parent_id=? AND name_key=?", dataset, parent, key).Take(&folder).Error
+		}
+		err := lookup()
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			now := time.Now().UTC()
+			folder = orm.PaperLibraryFolder{DatasetID: dataset, ID: uuid.NewString(), ParentID: parent, Name: name, NameKey: key, Revision: 1, CreatedAt: now, UpdatedAt: now}
+			if err := tx.Clauses(clause.OnConflict{Columns: []clause.Column{{Name: "dataset_id"}, {Name: "parent_id"}, {Name: "name_key"}}, DoNothing: true}).Create(&folder).Error; err != nil {
+				return "", err
+			}
+			folder = orm.PaperLibraryFolder{}
+			err = lookup()
+		}
+		if err != nil {
+			return "", err
+		}
+		parent = folder.ID
+	}
+	return parent, nil
+}
+
 func createLibraryImport(w http.ResponseWriter, r *http.Request, user string, input createImportRequest) {
 	catalog, err := libraryImportDataset(r, input.TargetDatasetID)
 	if err != nil {
@@ -188,7 +241,12 @@ func createLibraryImport(w http.ResponseWriter, r *http.Request, user string, in
 		replyLibraryError(w, err)
 		return
 	}
-	out, e := libraryResult(r, store.DB(), input.TargetDatasetID, ids)
+	var receipt struct {
+		FolderPath []string `json:"folder_path"`
+	}
+	_ = json.Unmarshal(batch.SourceContextJSON, &receipt)
+	view, e := loadLibraryView(r, store.DB(), input.TargetDatasetID, ids, input.EntryType == "pdf_upload" && len(receipt.FolderPath) > 0)
+	out := libraryChanges{Data: view.Data}
 	if e != nil {
 		replyLibraryError(w, e)
 		return
@@ -574,6 +632,26 @@ func confirmLibraryUpload(ctx context.Context, tx *gorm.DB, batch *orm.PaperImpo
 	folder := input.FolderID
 	if draft.FolderID != nil {
 		folder = *draft.FolderID
+	}
+	if entry.ID == "" {
+		var receipt struct {
+			FolderPath []string `json:"folder_path"`
+		}
+		if err := json.Unmarshal(batch.SourceContextJSON, &receipt); err != nil {
+			return "", err
+		}
+		if len(receipt.FolderPath) > 0 {
+			var existing int64
+			if err := tx.Model(&orm.PaperLibraryEntry{}).Where("dataset_id=? AND academic_work_id=?", batch.TargetDatasetID, work.ID).Count(&existing).Error; err != nil {
+				return "", err
+			}
+			if existing == 0 {
+				folder, err = placePdfImport(tx, batch.TargetDatasetID, folder, receipt.FolderPath)
+				if err != nil {
+					return "", err
+				}
+			}
+		}
 	}
 	entry, err = importedLibraryEntry(ctx, tx, batch.TargetDatasetID, work, draft, folder, "upload", true)
 	if err != nil {

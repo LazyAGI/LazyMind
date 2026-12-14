@@ -11,6 +11,7 @@ import (
 	"lazymind/core/log"
 	"lazymind/core/state"
 	"lazymind/core/subagent"
+	"lazymind/core/workflow/controlstore"
 )
 
 // Persisted leases cover claimed assessments. Recovery never retries the
@@ -21,10 +22,28 @@ func StartAdaptiveAssessmentRecovery(ctx context.Context, db *gorm.DB, cache sta
 		defer close(done)
 		ticker := time.NewTicker(30 * time.Second)
 		defer ticker.Stop()
+		controlledDone := make(chan struct{})
+		controlledAfter := ""
+		close(controlledDone)
 		for {
+			// External evaluations may wait for a model. Keep one bounded scan in
+			// flight without delaying native lease recovery or spawning duplicates.
+			select {
+			case <-controlledDone:
+				controlledDone = make(chan struct{})
+				go func(done chan struct{}) {
+					defer close(done)
+					if err := recoverControlledAdaptiveBoundaries(ctx, db, &controlledAfter); err != nil && ctx.Err() == nil {
+						log.Logger.Warn().Err(err).Msg("controlled adaptive boundary recovery failed")
+					}
+				}(controlledDone)
+			default:
+			}
 			if err := recoverAdaptiveAssessments(ctx, db, func(ctx context.Context, s orm.WorkflowSession, a orm.WorkflowAdaptiveAssessment) error {
-				if err := reconcileController(ctx, s); err != nil {
-					return err
+				if !controlstore.Controlled(s) {
+					if err := reconcileController(ctx, s); err != nil {
+						return err
+					}
 				}
 				return resumeAdaptiveAssessmentBoundary(ctx, db, cache, s, a)
 			}); err != nil && ctx.Err() == nil {
@@ -32,6 +51,7 @@ func StartAdaptiveAssessmentRecovery(ctx context.Context, db *gorm.DB, cache sta
 			}
 			select {
 			case <-ctx.Done():
+				<-controlledDone
 				return
 			case <-ticker.C:
 			}
@@ -46,7 +66,7 @@ func recoverAdaptiveAssessments(ctx context.Context, db *gorm.DB, resume func(co
 	db = db.WithContext(ctx)
 	now := time.Now().UTC().Truncate(time.Microsecond)
 	var rows []orm.WorkflowAdaptiveAssessment
-	if err := db.Where("phase IN ? AND (lease_expires_at <= ? OR (lease_expires_at IS NULL AND created_at <= ?))", []string{"evaluating", "recovering"}, now, now.Add(-workflowEvaluationTimeout)).Order("created_at,id").Limit(32).Find(&rows).Error; err != nil {
+	if err := db.Where("phase IN ? AND (lease_expires_at <= ? OR (lease_expires_at IS NULL AND created_at <= ?))", []string{"evaluating", "recovering", "reuse_evaluating"}, now, now.Add(-workflowEvaluationTimeout)).Order("created_at,id").Limit(32).Find(&rows).Error; err != nil {
 		return err
 	}
 	for _, row := range rows {
@@ -61,7 +81,7 @@ func recoverAdaptiveAssessments(ctx context.Context, db *gorm.DB, resume func(co
 			if err := tx.First(&a, "id=?", row.ID).Error; err != nil {
 				return err
 			}
-			if (a.Phase != "evaluating" && a.Phase != "recovering") || (a.LeaseExpiresAt != nil && a.LeaseExpiresAt.After(now)) {
+			if (a.Phase != "evaluating" && a.Phase != "recovering" && a.Phase != "reuse_evaluating") || (a.LeaseExpiresAt != nil && a.LeaseExpiresAt.After(now)) {
 				return nil
 			}
 			// Editing, stopping or dispatching a newer operation wins over an
@@ -69,7 +89,16 @@ func recoverAdaptiveAssessments(ctx context.Context, db *gorm.DB, resume func(co
 			if s.StateVersion != a.ClaimStateVersion || s.AdaptiveAttemptID != a.TaskID || s.Dismissed || s.Status == "stopped" || s.Status == "pausing" {
 				return abandonAdaptiveAssessment(tx, s, a)
 			}
-			if a.Phase == "evaluating" {
+			if a.Phase == "reuse_evaluating" {
+				a.Summary = "复用评估已超时或中断，未确认复用的步骤按原计划重跑。"
+				if err := expireAdaptiveReuse(tx, s, a); err != nil {
+					return err
+				}
+				s.StateVersion++
+				if err := tx.Model(&s).Updates(map[string]any{"state_version": s.StateVersion, "adaptive_error": a.Summary}).Error; err != nil {
+					return err
+				}
+			} else if a.Phase == "evaluating" {
 				a.Summary = "评估准备或模型调用已超时/中断，未完成验收，保留已有结果。"
 				var v orm.WorkflowConversationVersion
 				if err := tx.First(&v, "id=?", s.AdaptiveVersionID).Error; err != nil {
@@ -107,13 +136,28 @@ func recoverAdaptiveAssessments(ctx context.Context, db *gorm.DB, resume func(co
 			return err
 		}
 		if err := common.TransactionWithSQLiteBusyRetry(ctx, db, func(tx *gorm.DB) error {
+			var current orm.WorkflowSession
+			if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(&current, "id=?", s.ID).Error; err != nil {
+				return err
+			}
+			if current.StateVersion != a.ClaimStateVersion || current.AdaptiveAttemptID != a.TaskID {
+				return abandonAdaptiveAssessment(tx, current, a)
+			}
 			updated := tx.Model(&orm.WorkflowAdaptiveAssessment{}).Where("id=? AND phase='recovering' AND claim_state_version=? AND lease_expires_at=?", a.ID, a.ClaimStateVersion, a.LeaseExpiresAt).Updates(map[string]any{"phase": "error", "lease_expires_at": nil})
 			if updated.Error != nil || updated.RowsAffected == 0 {
 				return updated.Error
 			}
+			if controlstore.Controlled(current) {
+				return nil // Only the coordinator may release the external barrier.
+			}
 			return tx.Model(&orm.WorkflowSessionStep{}).Where("session_id=? AND task_id=?", s.ID, a.BoundaryTaskID).Update("adaptive_boundary_pending", false).Error
 		}); err != nil {
 			return err
+		}
+		if controlstore.Controlled(s) {
+			if err := settleControlledAdaptiveBoundary(ctx, db, s.ID); err != nil {
+				return err
+			}
 		}
 	}
 	return nil
@@ -125,10 +169,28 @@ func abandonAdaptiveAssessment(tx *gorm.DB, s orm.WorkflowSession, a orm.Workflo
 	if err := tx.Model(&a).Updates(map[string]any{"phase": "error", "verdict": "unknown", "lease_expires_at": nil, "summary": "评估已中断或运行状态已改变，本次结果未应用。"}).Error; err != nil {
 		return err
 	}
+	if controlstore.Controlled(s) {
+		return nil
+	}
 	return tx.Model(&orm.WorkflowSessionStep{}).Where("session_id=? AND task_id=?", s.ID, a.BoundaryTaskID).Update("adaptive_boundary_pending", false).Error
 }
 
 func resumeAdaptiveAssessmentBoundary(ctx context.Context, db *gorm.DB, cache state.Store, s orm.WorkflowSession, a orm.WorkflowAdaptiveAssessment) error {
+	if controlstore.Controlled(s) {
+		current, err := GetSession(ctx, db, s.ID)
+		if err != nil {
+			return err
+		}
+		if current.StateVersion != a.ClaimStateVersion || current.Dismissed || current.Status == "stopped" || current.Status == "pausing" {
+			return nil
+		}
+		view, err := projectSession(ctx, db, current)
+		if err != nil {
+			return err
+		}
+		_, err = settleAdaptiveBoundary(ctx, db, s.ID, adaptiveBoundaryDecision{AssessmentTaskID: a.TaskID, Summary: a.Summary, Completed: view.Projection.Completed, Failed: current.Status == "failed"})
+		return err
+	}
 	current, err := GetSession(ctx, db, s.ID)
 	if err != nil {
 		return err

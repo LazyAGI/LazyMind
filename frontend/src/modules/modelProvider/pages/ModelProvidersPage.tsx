@@ -130,6 +130,7 @@ export interface ProviderOption {
   source: string;
   baseUrl: string;
   capabilities: ModelCapability[];
+  catalogModelTypes?: string[];
   models: ProviderModel[];
 }
 
@@ -347,6 +348,7 @@ interface ApiProvider {
   is_custom?: boolean;
   protocol_name?: string;
   runtime_identity?: string;
+  model_types?: string[];
   description?: string;
   base_url?: string;
 }
@@ -417,6 +419,7 @@ function mapApiProvider(
     backendDescription,
     source: provider.protocol_name || provider.name,
     baseUrl: provider.base_url || "",
+    catalogModelTypes: provider.model_types,
     capabilities: [
       "LLM_CHAT",
       "EMBEDDING",
@@ -505,6 +508,7 @@ function getCredentialRestoreFailureCode(error: unknown) {
 interface ModelProviderPageProps {
   onConfigurationChanged?: () => void | Promise<void>;
   highlightProviderId?: string;
+  highlightModelTypes?: readonly string[];
   onBack?: () => void;
 }
 
@@ -514,6 +518,7 @@ type CloudSystemProviderState =
 export default function ModelProviderPage({
   onConfigurationChanged,
   highlightProviderId,
+  highlightModelTypes,
   onBack,
 }: ModelProviderPageProps) {
   const { t, i18n } = useTranslation();
@@ -1618,6 +1623,44 @@ export default function ModelProviderPage({
     return operation;
   };
 
+  const [selectableMatches, setSelectableMatches] = useState<{
+    types: readonly string[];
+    ids: Set<string>;
+  }>();
+  useEffect(() => {
+    if (!highlightModelTypes?.length) return;
+    let current = true;
+    void Promise.allSettled(highlightModelTypes.map(async (modelType) => {
+      const response = await modelProvidersApi.apiCoreModelProvidersModelsGet(
+        { modelType },
+        withModelProviderJsonOptions({ silentError: true }),
+      );
+      const { models = [] } = unwrapModelProviderData<{
+        models?: { provider_id?: string; user_model_provider_id?: string; source?: string }[];
+      }>(response.data);
+      return models.flatMap((model) => {
+        const id = model.provider_id || model.user_model_provider_id;
+        return id && model.source !== "cloud" ? [id] : [];
+      });
+    })).then((results) => {
+      if (current) setSelectableMatches({
+        types: highlightModelTypes,
+        ids: new Set(results.flatMap((result) => result.status === "fulfilled" ? result.value : [])),
+      });
+    });
+    return () => { current = false; };
+  }, [highlightModelTypes]);
+
+  const normalizedHighlightTypes = highlightModelTypes?.map(normalizeRuntimeModelType) ?? [];
+  const highlightedSupplierIds = highlightModelTypes?.length ? new Set(providerOptions.filter((supplier) => {
+    if (selectableMatches && selectableMatches.types === highlightModelTypes && selectableMatches.ids.has(supplier.id)) {
+      return true;
+    }
+    return !supplier.isCustom && supplier.catalogModelTypes?.some((type) =>
+      normalizedHighlightTypes.includes(normalizeRuntimeModelType(type)) &&
+      isModelTypeSupportedByProtocol(type, supplier.protocolName || supplier.source, supplier.runtimeIdentity || supplier.name));
+  }).map(({ id }) => id)) : undefined;
+
   const catalogProvider = addedProviderList.find((provider) => provider.id === catalogTarget?.providerId);
   const catalogGroup = catalogProvider?.groups.find((group) => group.id === catalogTarget?.groupId);
 
@@ -1632,6 +1675,7 @@ export default function ModelProviderPage({
         highlightProviderId={
           highlightProviderId || legacyProviderLocation.item || undefined
         }
+        highlightedSupplierIds={highlightedSupplierIds}
         onBack={onBack}
         capabilityLabel={getCapabilityLabel}
         onLoadModels={(provider, group) =>

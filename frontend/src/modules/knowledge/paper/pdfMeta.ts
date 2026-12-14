@@ -2,7 +2,7 @@ import { pdfDocumentOptions } from '@/components/ui/pdfDocumentOptions';
 import { pdfjs } from 'react-pdf';
 import { createPaperRecord, identifiersInText } from './model';
 import { unresolvedPageImages } from './pdfPageImages';
-import { beforeReferences, readFirstPageLayout, readPrintedFields } from './pdfFrontMatter';
+import { beforeReferences, isPdfPlatformName, readFirstPageLayout, readPrintedFields } from './pdfFrontMatter';
 import { extractPdfTitle, pdfTitlesMatch, textLines } from './pdfTitle';
 import { previewPaperLink, recognizePdfMetadata, type RecognizedPdfMetadata } from '../api/academicReferences';
 import type { PdfPaper } from './pdfAssociation';
@@ -18,16 +18,18 @@ function fillMissing(fields: RecognizedPdfMetadata, additional: RecognizedPdfMet
         arxiv_id: fields.arxiv_id || additional.arxiv_id };
 }
 
-export async function paperFromPdf(file: File, datasetId?: string): Promise<PdfPaper> {
+export async function paperFromPdf(file: File, datasetId?: string, onOpened?: () => void): Promise<PdfPaper> {
     const document = await pdfjs.getDocument({ ...pdfDocumentOptions, data: new Uint8Array(await file.arrayBuffer()) }).promise;
     try {
+        const firstPage = await document.getPage(1);
+        onOpened?.();
         const embedded = await document.getMetadata().catch(() => ({ info: {}, metadata: null }));
         let printedTitle: string | undefined;
         let layout: ReturnType<typeof readFirstPageLayout> | undefined;
         let found = identifiersInText('');
         const pages: string[] = [];
         for (let i = 1; i <= Math.min(document.numPages || 1, datasetId ? 4 : 1); i++) {
-            const page = i === 1 ? await document.getPage(i) : await document.getPage(i).catch(() => null);
+            const page = i === 1 ? firstPage : await document.getPage(i).catch(() => null);
             if (!page) {
                 pages.push('');
                 continue;
@@ -69,8 +71,9 @@ export async function paperFromPdf(file: File, datasetId?: string): Promise<PdfP
         const printed = readPrintedFields(pages, printedTitle);
         if (!datasetId) {
             const author = (embedded.info as { Author?: string }).Author || embedded.metadata?.get('dc:creator');
-            const names = Array.isArray(author) ? author : typeof author === 'string' ? author.split(/[;；]/) : [];
-            if (names.length > (printed.authors?.length || 0)) printed.authors = names.map(name => String(name).trim()).filter(Boolean);
+            const embeddedNames = Array.isArray(author) ? author : typeof author === 'string' ? author.split(/[;；]/) : [];
+            const names = embeddedNames.map(name => String(name).trim()).filter(name => name && !isPdfPlatformName(name));
+            if (names.length > (printed.authors?.length || 0)) printed.authors = names;
         }
         if (layout?.abstract) printed.abstract = layout.abstract;
         if (layout?.authors.length) printed.authors = layout.authors;

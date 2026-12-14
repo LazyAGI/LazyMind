@@ -579,6 +579,23 @@ def test_published_legacy_font_resource_is_required_for_native_export(html_tools
     assert 'data:font/' not in html
 
 
+def test_packaged_font_removes_only_identical_unmanaged_host_face(tmp_path, monkeypatch):
+    from lazymind.chat.engine.tools.file_resources.font_library import register_font
+    from lazymind.chat.engine.tools.file_resources.portable_fonts import package_html_fonts
+    monkeypatch.setenv('LAZYMIND_FONT_DIR', str(tmp_path / 'library'))
+    monkeypatch.setenv('LAZYMIND_UPLOAD_ROOT', str(tmp_path / 'uploads'))
+    record = register_font(make_font(tmp_path, text='Title'))
+    exact = (f'@font-face {{ font-family: "Test Font"; font-weight: {record["weight"]}; '
+             f'font-style: {record["style"]}; src: url(/static-files/presentation-fonts/{record["file"]}); }}')
+    custom = exact.replace('src:', 'unicode-range: U+0041; src:')
+    other = exact.replace('Test Font', 'Other Font')
+    html = f'<html><head><style>{exact}{custom}{other}</style></head><body>Title</body></html>'
+    result = package_html_fonts(html, 'Test Font', [record])
+    assert result.count('@font-face') == 3  # one managed + two intentionally distinct faces
+    assert custom in result and other in result
+    assert package_html_fonts(result, 'Test Font', [record]) == result
+
+
 def test_external_native_build_preserves_order_notes_and_subsets_each_face_once(deck, monkeypatch):
     import base64
     import io

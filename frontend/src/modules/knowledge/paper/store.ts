@@ -92,8 +92,8 @@ export function deleteLibraryFolder(dataset: string, folder: PaperFolder) { retu
 // Backup graphs may contain auxiliary fields that the strict mutation API does
 // not accept. Project only writable metadata; the server retains graph extras.
 function writableMetadata(metadata: PaperMetadata): PaperMetadata {
-    const { title, authors, venue, year, abstract, citationCount, identifiers: { doi, arxiv } } = metadata;
-    return { title, authors, venue, year, abstract, citationCount, identifiers: { doi, arxiv } };
+    const { title, authors, titleSource, authorsSource, venue, year, abstract, citationCount, identifiers: { doi, arxiv } } = metadata;
+    return { title, authors, titleSource, authorsSource, venue, year, abstract, citationCount, identifiers: { doi, arxiv } };
 }
 function importPaper(paper: PaperRecord) { const { id, metadata, folderId, source, sourceUrl, arxivVersion, tags } = paper; return { id, metadata: writableMetadata(metadata), folderId, source, sourceUrl, arxivVersion, tags }; }
 export function importLibraryPapers(dataset: string, papers: PaperRecord[], folders: PaperFolder[], key: string, format: 'bib' | 'ris' | 'csv', fileName?: string) { return mutation(dataset, 'post', 'imports', { entry_type: 'bibliography', target_dataset_id: dataset, idempotency_key: key, format, file_name: fileName, folders: folders.map(f => ({ id: f.id, name: f.name, parentId: f.parentId || null, revision: f.revision || 0 })), items: papers.map(paper => ({ paper: importPaper(paper) })) }); }

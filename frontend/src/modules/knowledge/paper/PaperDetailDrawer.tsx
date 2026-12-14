@@ -105,6 +105,9 @@ export default function PaperDetailDrawer({ datasetId, paper, data, initialTab =
     const selectedAttachment = attachments.find(item => item.id === selectedAttachmentId) || primary;
     const sourceUrl = safePaperUrl(current.sourceUrl);
     const attachmentSourceUrl = safePaperUrl(primary?.sourceUrl);
+    const { titleSource, authorsSource } = current.metadata;
+    const hasFieldSources = !!(titleSource || authorsSource);
+    const sourceNames = { filename: '文件名暂填', missing: '待补全', pdf: 'PDF 识别', manual: '人工编辑' };
     const identifyStatus = academic?.state.manual ? '已手动确认' : ({ pending: '待识别', processing: '识别中', succeeded: '识别成功', failed: '识别失败' }[academic?.state.status || ''] || '未记录');
     const readButton = <Tooltip title={!primaryPdf ? '请先在附件中添加 PDF' : undefined}><Button type="primary" aria-label="阅读 PDF" icon={<ReadOutlined aria-hidden />} disabled={!primaryPdf} href={primaryPdf?.contentRef && !onOpenAttachment ? `/lib/knowledge/knowledge/${encodeURIComponent(datasetId)}/${encodeURIComponent(primaryPdf.contentRef)}` : undefined} onClick={primaryPdf?.contentRef && onOpenAttachment ? () => onOpenAttachment(primaryPdf.contentRef!) : undefined}>阅读 PDF</Button></Tooltip>;
     const run = async (action: () => Promise<void>, fallback: string, personal = false) => {
@@ -214,7 +217,7 @@ export default function PaperDetailDrawer({ datasetId, paper, data, initialTab =
                     setRecognizing(false);
                 }
               }}>从 PDF 重新识别</Button>}
-              {academic && <span className={academic.state.status === 'failed' && !academic.state.manual ? 'paper-detail-status-failed' : undefined} role="status" aria-label="论文信息自动识别">{identifyStatus}</span>}
+              {academic && !hasFieldSources && <span className={academic.state.status === 'failed' && !academic.state.manual ? 'paper-detail-status-failed' : undefined} role="status" aria-label="论文信息自动识别">{identifyStatus}</span>}
               {academic?.state.status === 'failed' && onRetryIdentification && <Button size="small" aria-label="重试自动识别" disabled={disabled || saving || editing} loading={saving} onClick={() => void run(onRetryIdentification, '自动识别重试失败，请稍后重试')}>重试自动识别</Button>}
             </div>
           </div>
@@ -237,7 +240,7 @@ export default function PaperDetailDrawer({ datasetId, paper, data, initialTab =
                         }, '论文信息保存失败，请重试')}/>
             <Button disabled={disabled || saving} onClick={() => setEditing(false)}>取消编辑</Button>
           </> : <>
-            <dl><dt>标题</dt><dd>{current.metadata.title}</dd><dt>年份</dt><dd>{current.metadata.year || '待补全'}</dd><dt>会议／期刊</dt><dd>{current.metadata.venue || '待补全'}</dd><dt>DOI</dt><dd>{current.metadata.identifiers.doi || '未填写'}</dd><dt>arXiv</dt><dd>{current.metadata.identifiers.arxiv ? `${current.metadata.identifiers.arxiv}${current.arxivVersion || ''}` : '未填写'}</dd><dt>摘要</dt><dd>{current.metadata.abstract || '待补全'}</dd></dl>
+            <dl><dt>标题</dt><dd>{current.metadata.title}</dd>{titleSource && <><dt>标题来源</dt><dd>{sourceNames[titleSource]}</dd></>}{authorsSource && <><dt>作者来源</dt><dd>{sourceNames[authorsSource]}</dd></>}<dt>年份</dt><dd>{current.metadata.year || '待补全'}</dd><dt>会议／期刊</dt><dd>{current.metadata.venue || '待补全'}</dd><dt>DOI</dt><dd>{current.metadata.identifiers.doi || '未填写'}</dd><dt>arXiv</dt><dd>{current.metadata.identifiers.arxiv ? `${current.metadata.identifiers.arxiv}${current.arxivVersion || ''}` : '未填写'}</dd><dt>摘要</dt><dd>{current.metadata.abstract || '待补全'}</dd></dl>
             <div className="paper-detail-tags">{getPaperTags(current.tags).map(tag => <Tag key={tag}>{tag}</Tag>)}</div>
           </>}
           <div className="paper-detail-section-head"><h3>全文附件</h3></div>

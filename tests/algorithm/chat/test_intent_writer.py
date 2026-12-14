@@ -106,6 +106,22 @@ def test_intentwrite_rejects_non_user_evidence():
         tool('conversation', [_operation(evidence='用户没有说过')])
 
 
+def test_intent_replacement_cannot_archive_new_requirement_without_adding_it():
+    tool = build_intentwrite_tool(conversation_id='conv-1', current_query='改成中文，保留三段')
+    enable_workflow_intent_scopes(tool, session_id='session', workflow_id='writer', valid_step_ids=['draft'])
+    with patch('lazymind.chat.engine.tools.intent_writer._write_agent_data') as write:
+        with pytest.raises(ToolExecutionError, match='exact OLD item'):
+            tool('workflow_session', [
+                _operation(op='supersede', field='constraints', value='使用中文', evidence='改成中文'),
+            ])
+        write.assert_not_called()
+        tool('workflow_session', [
+            _operation(op='supersede', field='constraints', value='使用英文', evidence='改成中文'),
+            _operation(op='add', field='constraints', value='使用中文', evidence='改成中文'),
+        ])
+        assert [item['value'] for item in write.call_args.kwargs['operations']] == ['使用英文', '使用中文']
+
+
 def test_workflow_step_is_validated_without_exposing_step_list():
     tool = build_intentwrite_tool(
         conversation_id='conv-1', current_query='修改初稿', current_intent={},

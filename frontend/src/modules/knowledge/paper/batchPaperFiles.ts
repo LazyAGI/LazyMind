@@ -74,18 +74,35 @@ export function selectTarget(row: FileRow, data: PaperLibraryData, target?: Pape
     return { ...row, target, attachmentId: match?.id, decision: undefined, confirmed: false };
 }
 
-export async function recognizeFile(selection: FileSelection, datasetId: string, ready: () => Promise<PaperLibraryData>, folderId: string | null, targetId: string | null): Promise<FileRow[]> {
+export async function validatePdfHeader(file: File): Promise<void> {
+    const prefix = new TextDecoder().decode(await file.slice(0, 1024).arrayBuffer());
+    if (!/%PDF-[12]\.\d/.test(prefix)) {
+        const error = new Error('PDF 文件无效或已损坏');
+        error.name = 'InvalidPDFException';
+        throw error;
+    }
+}
+
+export async function recognizeFile(selection: FileSelection, datasetId: string, ready: () => Promise<PaperLibraryData>, folderId: string | null, targetId: string | null, onPdfOpened?: () => void): Promise<FileRow[]> {
     const row: FileRow = { ...selection, key: uuid(), state: 'ready' };
     const file = row.file;
     if (!file) return [{ ...row, state: 'failed', reason: selection.error || '文件不可用' }];
     const extension = file.name.split('.').pop()?.toLowerCase();
     if (extension === 'pdf') {
+        await validatePdfHeader(file);
         const [pdf, hash] = await Promise.all([
-            paperFromPdf(file).catch(() => ({ ...createPaperRecord({ title: file.name.replace(/\.pdf$/i, ''), authors: [], venue: '', year: 0 }, { source: 'local', importMethod: 'upload', incomplete: true }), identityVerified: false })),
+            paperFromPdf(file, undefined, onPdfOpened).catch(error => {
+                if (error?.name === 'InvalidPDFException') throw error;
+                onPdfOpened?.();
+                return { ...createPaperRecord({ title: '', authors: [], venue: '', year: 0 }, { source: 'local', importMethod: 'upload', incomplete: true }), identityVerified: false };
+            }),
             computeFileSha256(file),
         ]);
         pdf.metadata = {
-            ...pdf.metadata, title: pdf.metadata.title || file.name.replace(/\.pdf$/i, ''), year: 0, venue: '', abstract: undefined,
+            ...pdf.metadata,
+            titleSource: pdf.metadata.title ? 'pdf' : 'filename',
+            authorsSource: pdf.metadata.authors.length ? 'pdf' : 'missing',
+            title: pdf.metadata.title || file.name.replace(/\.pdf$/i, ''), year: 0, venue: '', abstract: undefined,
         };
         const data = await ready();
         const owner = data.attachments.find(a => hash && a.contentHash === hash && a.available !== false && a.kind === 'pdf');
@@ -139,7 +156,8 @@ export async function savePdfRow(row: FileRow, datasetId: string, data: PaperLib
     let documentId = row.documentId;
     if (!documentId) {
         if (!upload || !row.file) throw new Error('PDF 上传不可用');
-        const result = await upload(row.file, { idempotency_key: row.key, library_paper_id: target.id, title: target.metadata.title, paper: target, source_version: row.pdf.arxivVersion, batch_group_id: batchGroupId });
+        const folderPath = row.target ? undefined : row.path.split('/').slice(0, -1);
+        const result = await upload(row.file, { folder_path: folderPath?.length ? folderPath : undefined, idempotency_key: row.key, library_paper_id: target.id, title: target.metadata.title, paper: target, source_version: row.pdf.arxivVersion, batch_group_id: batchGroupId });
         if (!result?.trim()) throw new Error('PDF 上传未返回有效文档 ID');
         documentId = result.trim();
         onUploaded(documentId);

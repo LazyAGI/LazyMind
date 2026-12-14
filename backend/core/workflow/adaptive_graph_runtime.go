@@ -130,6 +130,53 @@ func validateAdaptiveRuntime(ctx context.Context, tx *gorm.DB, s orm.WorkflowSes
 	return nil
 }
 
+// An insertion changes a control edge, not the successful predecessor's work.
+// Preserve the frozen branch decision and its witnesses; never reevaluate it
+// against newer materials or manufacture an execution. The old fact remains
+// available to the trial checkpoint and rollback.
+func rewireAdaptiveInsertions(tx *gorm.DB, s orm.WorkflowSession, proposal adaptiveProposal) error {
+	for _, op := range proposal.Operations {
+		if op.Kind != "insert_step" {
+			continue
+		}
+		var routes []orm.WorkflowRouteDecision
+		if err := tx.Where("session_id=? AND from_step_id=? AND validity='effective'", s.ID, op.After).Find(&routes).Error; err != nil {
+			return err
+		}
+		for _, route := range routes {
+			var activated, pruned []string
+			if err := json.Unmarshal(route.ActivatedJSON, &activated); err != nil {
+				return err
+			}
+			if err := json.Unmarshal(route.PrunedJSON, &pruned); err != nil {
+				return err
+			}
+			changed := false
+			for _, values := range [][]string{activated, pruned} {
+				for i, target := range values {
+					if target == op.Before {
+						values[i] = op.StepID
+						changed = true
+					}
+				}
+			}
+			if !changed {
+				continue
+			}
+			if err := tx.Model(&orm.WorkflowRouteDecision{}).Where("id=?", route.ID).Update("validity", "stale").Error; err != nil {
+				return err
+			}
+			route.ID, route.CreatedAt, route.StateVersion = uuid.NewString(), time.Now().UTC(), s.StateVersion+1
+			route.ActivatedJSON, _ = json.Marshal(activated)
+			route.PrunedJSON, _ = json.Marshal(pruned)
+			if err := tx.Create(&route).Error; err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
 // Record a new route fact rather than deleting the node or pretending it succeeded.
 // The original routes remain in history and the graph stays publishable unchanged.
 func applyAdaptiveSkips(ctx context.Context, tx *gorm.DB, s *orm.WorkflowSession, proposal adaptiveProposal) error {

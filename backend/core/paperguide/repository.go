@@ -20,6 +20,7 @@ const JobType = "document.paper_guide"
 
 var (
 	ErrModelTimeout  = errors.New("paper_guide_model_timeout")
+	ErrModelBalance  = errors.New("paper_guide_model_balance_exhausted")
 	ErrModelRequest  = errors.New("paper_guide_model_request_failed")
 	ErrRegenerate    = errors.New("paper_guide_regeneration_required")
 	ErrGeneration    = errors.New("paper_guide_generation_failed")
@@ -27,6 +28,7 @@ var (
 	ErrModelChanged  = errors.New("paper_guide_model_unavailable")
 	ErrSourceChanged = errors.New("paper_guide_source_changed")
 	ErrPrecision     = errors.New("paper_guide_source_precision_unavailable")
+	ErrMinerUConfig  = errors.New("paper_guide_mineru_configuration_required")
 	ErrPreparation   = errors.New("paper_guide_preparation_required")
 	ErrForbidden     = errors.New("paper_guide_permission_revoked")
 	ErrDisabled      = errors.New("paper_guide_disabled")

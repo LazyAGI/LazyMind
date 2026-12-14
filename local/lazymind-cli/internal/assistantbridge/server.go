@@ -30,6 +30,7 @@ import (
 	"lazymind/agentconnector/internal/connectorconfig"
 	"lazymind/agentconnector/internal/credentials"
 	"lazymind/agentconnector/internal/executorpolicy"
+	"lazymind/agentconnector/internal/localfile"
 	"lazymind/agentconnector/internal/mcpbridge"
 	"lazymind/agentconnector/internal/workbuddyhost"
 )
@@ -194,6 +195,19 @@ func (s *Server) Serve(ctx context.Context, provision, runAgentHosts func(contex
 	runCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	s.stop = cancel
+	if s.scope == "local" {
+		home := s.store.Directory()
+		if err := os.MkdirAll(home, 0700); err != nil {
+			return err
+		}
+		lockCtx, stopWaiting := context.WithTimeout(runCtx, time.Second)
+		unlock, err := localfile.LockContext(lockCtx, filepath.Join(home, "bridge-serve.lock"))
+		stopWaiting()
+		if err != nil {
+			return fmt.Errorf("cannot acquire Local Assistant Bridge process lock: %w", err)
+		}
+		defer unlock()
+	}
 	if launch := os.Getenv(bridgeUpgradeEnv); s.scope == "local" && launch != "" {
 		role, launchID, ok := strings.Cut(launch, "/")
 		if !ok || launchID == "" {
@@ -331,7 +345,7 @@ func (s *Server) routes() http.Handler {
 	mux.HandleFunc("GET /v1/health", func(writer http.ResponseWriter, request *http.Request) {
 		executable, _ := os.Executable()
 		status := map[string]any{
-			"ok": true, "pid": os.Getpid(), "version": bridgeProtocol,
+			"ok": true, "pid": os.Getpid(), "version": bridgeVersion(s.scope, s.isolated),
 			"platform": runtime.GOOS, "executable": executable,
 			"service": bridgeProduct, "home": s.store.Directory(), "isolated": s.isolated, "scope": s.scope,
 		}

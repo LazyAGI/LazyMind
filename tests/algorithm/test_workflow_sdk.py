@@ -632,6 +632,26 @@ def test_prepare_preserves_explicit_host_chat_turn(history_id):
     assert ('trigger_history_id' in payload) == bool(history_id)
 
 
+def test_start_draft_transports_bound_conversation_and_exact_version_without_publishing():
+    from lazymind.workflow_sdk import WorkflowClient
+
+    transport = MagicMock()
+    transport.post.return_value = httpx.Response(200, json={'data': {'session_id': 'draft-1'}})
+    client = WorkflowClient('http://core', 'owner', transport=transport, trigger_history_id='current-turn')
+    result = client.start_workflow_draft(
+        'draft-1', 3, 'chat-1', 'Analyze and deliver a report', 'auto',
+        {'source': {'resource_id': 'input-1'}},
+    )
+    assert result.result['session_id'] == 'draft-1'
+    transport.post.assert_called_once()
+    assert transport.post.call_args.args[0] == 'http://core/workflow-authoring/v1/drafts/draft-1:start'
+    assert transport.post.call_args.kwargs['json'] == {
+        'expected_version': 3, 'conversation_id': 'chat-1', 'request_context': 'Analyze and deliver a report',
+        'workflow_mode': 'auto', 'trigger_history_id': 'current-turn',
+        'input_bindings': {'source': {'resource_id': 'input-1'}},
+    }
+
+
 @pytest.mark.parametrize('resume', [True, False])
 def test_paused_rerun_transport_binds_host_turn_without_changing_ordinary_advance(resume):
     from lazymind.workflow_sdk import AdvanceRequest, StepCommand, WorkflowClient
@@ -647,3 +667,31 @@ def test_paused_rerun_transport_binds_host_turn_without_changing_ordinary_advanc
         assert payload['trigger_history_id'] == 'current-turn'
     else:
         assert 'resume_for_rerun' not in payload and 'trigger_history_id' not in payload
+
+
+def test_authoring_sdk_sends_creation_identity_and_atomic_patch():
+    from lazymind.workflow_sdk import WorkflowClient
+    seen = []
+
+    def respond(request):
+        seen.append((request.method, request.url.path, json.loads(request.content)))
+        return httpx.Response(200, json={'code': 0, 'data': {'draft': {'id': 'draft', 'version': 1}}})
+
+    with httpx.Client(transport=httpx.MockTransport(respond)) as transport:
+        client = WorkflowClient('http://core', 'user', transport=transport)
+        context = {'conversation_id': 'chat', 'requests': ['source', 'correction']}
+        client.create_workflow_draft('Report', files={'workflow.yaml': 'id: report'},
+                                     idempotency_key='stable-operation', task_context=context, diagnose=True)
+        files = {'scenario/state.yml': 'steps: {}', 'scenario/scenario.md': '# Report'}
+        client.update_workflow_draft_files('draft', files, 4, request_update='latest correction')
+        client.update_workflow_draft_files('imported', {}, 1, diagnose=False, task_context=context)
+    assert seen[0][2]['idempotency_key'] == 'stable-operation'
+    assert seen[0][2]['task_context'] == context
+    assert seen[0][2]['diagnose'] is True
+    assert seen[1] == ('PUT', '/workflow-authoring/v1/drafts/draft/files', {
+        'files': files, 'expected_version': 4, 'diagnose': True, 'request_update': 'latest correction',
+    })
+
+    assert seen[2] == ('PUT', '/workflow-authoring/v1/drafts/imported/files', {
+        'files': {}, 'expected_version': 1, 'diagnose': False, 'request_update': '', 'task_context': context,
+    })

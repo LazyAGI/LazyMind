@@ -170,7 +170,7 @@ func TestStructuredTaskSuccessContractMismatchRetainsSafeTypedUsage(t *testing.T
 			t.Setenv("LAZYMIND_CHAT_SERVICE_URL", endpoint)
 			result, err := RunStructuredTask(t.Context(), StructuredTaskRequest{Task: "paper.explainer.plan", Version: "paper-guide-v28"})
 			var failure *StructuredTaskError
-			if !errors.As(err, &failure) || failure.Code != "invalid_model_output" || failure.Usage != usage || failure.Retryable || len(result.Output) != 0 || calls != 1 {
+			if !errors.As(err, &failure) || failure.Code != "invalid_model_output" || failure.Usage != usage || failure.Retryable || !failure.ResponseContractMismatch || len(result.Output) != 0 || calls != 1 {
 				t.Fatalf("wrong classification, usage or attempts: result=%+v err=%#v calls=%d", result, err, calls)
 			}
 			if strings.Contains(err.Error(), "provider-secret") {

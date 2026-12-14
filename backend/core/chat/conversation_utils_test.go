@@ -275,3 +275,16 @@ func TestParseConversationHistoryPage_InvalidParams(t *testing.T) {
 		t.Fatalf("offset: got %d, want 0", off)
 	}
 }
+
+func TestMergeChunksToFirstChunkPreservesThinkingActivityOrder(t *testing.T) {
+	got := mergeChunksToFirstChunk([]*ChatChunkResponse{
+		{HistoryID: "h", ReasoningContent: "First thought"},
+		{HistoryID: "h", Delta: "<tp>Search</tp><trp>Found a paper</trp>"},
+		{HistoryID: "h", ReasoningContent: "Second thought"},
+		{HistoryID: "h", DeltaMode: ChatDeltaModeReplace, Delta: "Final explanation"},
+	})
+	want := "<think>First thought</think><tp>Search</tp><trp>Found a paper</trp><think>Second thought</think>"
+	if got.ThinkingActivity != want {
+		t.Fatalf("thinking_activity = %q, want %q", got.ThinkingActivity, want)
+	}
+}

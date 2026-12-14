@@ -3,6 +3,7 @@ import { ThunderboltOutlined } from '@ant-design/icons';
 import { Alert, Button, Collapse, InputNumber, Modal, Select, Space, Spin, Typography, theme } from 'antd';
 import { getLocalizedErrorMessage } from '@/components/request';
 import { getReadingPreferences, saveReadingPreferences, type ReadingPreferences, type ReadingCapabilityId, type ReadingMode } from '../api/readingPreparation';
+import ReadingStudyModelSelect from './ReadingStudyModelSelect';
 import './ReadingPreferencesModal.css';
 const names: Record<ReadingCapabilityId, string> = { paper_guide: '论文导读', pdf_parse: 'PDF 解析', ai_study: 'AI 论文精读' };
 export default function ReadingPreferencesModal({ open, onClose }: { open: boolean; onClose: () => void }) {
@@ -36,11 +37,14 @@ export default function ReadingPreferencesModal({ open, onClose }: { open: boole
           const missing = selected && !metadata?.options.some(option => option.id === selected);
           return <div className="reading-capability" key={kind}><div><strong>{label}</strong> <a href={href} aria-label={`配置${label}`}>去配置</a>
             {metadata?.unavailable_reason && selected === loadedRefs[field] && <p><Typography.Text type="warning">{metadata.unavailable_reason}</Typography.Text></p>}</div>
-            <Select aria-label={label} disabled={saving} value={selected} onChange={(value: string) => setDraft({ ...draft, [field]: value })} options={[
+            {kind === 'study'
+              ? <ReadingStudyModelSelect open={open} disabled={saving} value={selected} metadata={metadata}
+                  onChange={value => setDraft({ ...draft, [field]: value })} />
+              : <Select aria-label={label} disabled={saving} value={selected} onChange={(value: string) => setDraft({ ...draft, [field]: value })} options={[
               { value: '', label: `跟随默认${metadata?.default_label ? `（${metadata.default_label}）` : ''}` },
               ...(metadata?.options || []).map(option => ({ value: option.id, label: option.label })),
               ...(missing ? [{ value: selected, label: '已选服务不可用', disabled: true }] : []),
-            ]} />
+            ]} />}
           </div>;
         })}
         <Typography.Paragraph type="secondary">精读模型独立于聊天模型。切换服务或模型后会继续保留已有结果。</Typography.Paragraph>
@@ -56,22 +60,22 @@ export default function ReadingPreferencesModal({ open, onClose }: { open: boole
         })}
       </div>
       {needsStructureHint && <Alert type="info" showIcon message="自动精读优先使用已有结构；缺少结构时需开启自动解析或手动解析。" />}
-      <div className="reading-quota-summary" aria-label="今日自动额度">
-        <div className="reading-section-heading"><span>今日自动额度</span><span className="reading-section-hint">已用 / 上限 · UTC 日期</span></div>
+      <section className="reading-quota-summary" aria-label="研读上限设置">
+        <div className="reading-section-heading"><span>研读上限设置</span><span className="reading-section-hint">今日已用 / 上限 · UTC</span></div>
         {(['pdf_parse', 'ai_study'] as const).map(id => {
           const quota = draft.usage?.[id];
           return quota && <div className="reading-quota-row" key={id}>
             <span>{names[id]}</span><span>{quota.used} / {quota.limit} 篇</span>
           </div>;
         })}
-      </div>
+      </section>
       {(['pdf_parse', 'ai_study'] as const).map(id => {
         const quota = draft.usage?.[id];
-        return quota && quota.used >= quota.limit && <Alert key={id} type="warning" showIcon message={`${names[id]}额度已用尽，待处理的自动任务将等待次日额度。`} />;
+        return quota && quota.used >= quota.limit && <Alert key={id} type="warning" showIcon message={`${names[id]}已达今日上限，待处理的自动任务将于次日继续。`} />;
       })}
-      <Collapse ghost items={[{ key: 'limits', label: '调整每日自动额度', children: <div className="reading-limits">
-        {([['pdf_parse', 'daily_pdf_documents'], ['ai_study', 'daily_study_documents']] as const).map(([id, field]) => <label key={id}>{names[id]}每日额度<InputNumber aria-label={`${names[id]}每日额度`} disabled={saving} min={1} max={10000} precision={0} value={draft.limits[field]} onChange={(value: number | null) => value != null && setDraft({ ...draft, limits: { ...draft.limits, [field]: value } })} />篇</label>)}
-        <Typography.Text type="secondary">两类额度分别按论文计数。缓存复用和按需准备不占自动额度。自动任务串行执行（并发 1）。</Typography.Text>
+      <Collapse ghost items={[{ key: 'limits', label: '调整每日上限', children: <div className="reading-limits">
+        {([['pdf_parse', 'daily_pdf_documents'], ['ai_study', 'daily_study_documents']] as const).map(([id, field]) => <label key={id}>{names[id]}每日上限<InputNumber aria-label={`${names[id]}每日上限`} disabled={saving} min={1} max={10000} precision={0} value={draft.limits[field]} onChange={(value: number | null) => value != null && setDraft({ ...draft, limits: { ...draft.limits, [field]: value } })} />篇</label>)}
+        <Typography.Text type="secondary">两类任务分别按论文篇数计入上限。复用已有结果和按需准备不计入，自动任务逐篇处理。</Typography.Text>
       </div> }]} />
       <Typography.Paragraph className="reading-cost-note" type="secondary">自动准备适用于之后导入的论文，可能产生费用。禁用后保留已有结果，已发出的请求可能继续计费。</Typography.Paragraph>
     </div>}

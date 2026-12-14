@@ -22,12 +22,11 @@ func unlockFile(f *os.File) error {
 	return windows.UnlockFileEx(windows.Handle(f.Fd()), 0, 1, 0, &overlapped)
 }
 
-func startupUpLockProcessAlive(lockFile string) (bool, error) {
-	name := lockFile
+func windowsFilePath(name string) (*uint16, error) {
 	if len(name) >= 248 && !strings.HasPrefix(name, `\\?\`) && !strings.HasPrefix(name, `\\.\`) {
 		absolute, err := filepath.Abs(name)
 		if err != nil {
-			return false, err
+			return nil, err
 		}
 		if serverPath, unc := strings.CutPrefix(absolute, `\\`); unc {
 			name = `\\?\UNC\` + serverPath
@@ -35,7 +34,11 @@ func startupUpLockProcessAlive(lockFile string) (bool, error) {
 			name = `\\?\` + absolute
 		}
 	}
-	path, err := windows.UTF16PtrFromString(name)
+	return windows.UTF16PtrFromString(name)
+}
+
+func startupUpLockProcessAlive(lockFile string) (bool, error) {
+	path, err := windowsFilePath(lockFile)
 	if err != nil {
 		return false, err
 	}
@@ -65,14 +68,35 @@ func startupUpLockProcessAlive(lockFile string) (bool, error) {
 	return pidFileProcessAlive(raw), nil
 }
 
+func openRuntimeState(name string) (*os.File, error) {
+	path, err := windowsFilePath(name)
+	if err != nil {
+		return nil, &os.PathError{Op: "open", Path: name, Err: err}
+	}
+	// Readers retain a complete snapshot while allowing the writer to replace
+	// the published file atomically. os.Open omits FILE_SHARE_DELETE on Windows.
+	handle, err := windows.CreateFile(path, windows.GENERIC_READ,
+		windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE|windows.FILE_SHARE_DELETE,
+		nil, windows.OPEN_EXISTING, windows.FILE_ATTRIBUTE_NORMAL, 0)
+	if err != nil {
+		return nil, &os.PathError{Op: "open", Path: name, Err: err}
+	}
+	return os.NewFile(uintptr(handle), name), nil
+}
+
 func replaceRuntimeState(from, to string) error {
-	source, err := windows.UTF16PtrFromString(from)
+	dir := filepath.Dir(to)
+	source, err := filepath.Rel(dir, from)
 	if err != nil {
 		return err
 	}
-	target, err := windows.UTF16PtrFromString(to)
+	root, err := os.OpenRoot(dir)
 	if err != nil {
 		return err
 	}
-	return windows.MoveFileEx(source, target, windows.MOVEFILE_REPLACE_EXISTING|windows.MOVEFILE_WRITE_THROUGH)
+	defer root.Close()
+	// Go's directory-relative rename uses FILE_RENAME_POSIX_SEMANTICS on
+	// Windows: unlike MoveFileEx, it can replace a file with open shared readers.
+	// The temporary file's contents were already synced before this publication.
+	return root.Rename(source, filepath.Base(to))
 }

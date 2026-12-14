@@ -174,6 +174,9 @@ func (b *Bridge) RunStdio(ctx context.Context) error {
 		return err
 	}
 	workflowClient.HostProvider = b.sourceProvider
+	if b.sourceProvider == "codex" {
+		workflowClient.CollectHostEvidence = b.codexExecutionEvidence
+	}
 	leaseCtx, cancelLeases := context.WithCancel(ctx)
 	defer cancelLeases()
 	workflowClient.EnableStepLeaseRenewal(leaseCtx, scope)

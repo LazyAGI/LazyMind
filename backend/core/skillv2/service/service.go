@@ -400,11 +400,7 @@ func (s *SkillService) PatchSkill(ctx context.Context, req PatchSkillRequest) (P
 				updates["description"] = *req.Description
 				updates["sort_rank"] = skillv2.NextSortRank(s.clock.Now())
 			}
-			applySearchMetadata(updates, req)
-			if req.Tags != nil {
-				tags, _ := json.Marshal(*req.Tags)
-				updates["tags"] = tags
-			}
+			ApplySearchMetadataPatch(updates, req)
 			if req.AutoEvo != nil {
 				updates["auto_evo"] = *req.AutoEvo
 				updates["auto_evo_generation"] = gorm.Expr("auto_evo_generation + 1")
@@ -569,11 +565,7 @@ func (s *SkillService) PatchSkill(ctx context.Context, req PatchSkillRequest) (P
 				updates["ext"] = nextExt
 			}
 		}
-		applySearchMetadata(updates, req)
-		if req.Tags != nil {
-			tags, _ := json.Marshal(*req.Tags)
-			updates["tags"] = tags
-		}
+		ApplySearchMetadataPatch(updates, req)
 		if req.AutoEvo != nil {
 			updates["auto_evo"] = *req.AutoEvo
 			updates["auto_evo_generation"] = gorm.Expr("auto_evo_generation + 1")

@@ -20,9 +20,13 @@ it('shows actual evidence separately from cumulative changes and expands escaped
     files: { 'scenario/state.yml': 'prompt: <img src=x onerror=alert(1)>blue\n', 'untouched': 'same' },
     adjustmentFeedback: { requirements: [{ id: 'r1', kind: 'constraint', source: 'intent', meaning: '蓝色背景', quote: '蓝色背景' }], gaps: [{ id: 'g1', requirementId: 'r1', stepId: 'draw', evidence: '实际背景是绿色', expectedImprovement: '背景改为蓝色' }] },
     hasUnvalidatedEdits: true, selection: 'adopted', comparison: { selection: 'adopted', reason: 'Background matches after regeneration' },
+    reuseDecisions: [{ stepId: 'plot', reuse: true, reason: '指标未改变，复用已有图表' }, { stepId: 'report', reuse: false, reason: '引用数据已变化，需要更新报告' }],
   } as AdaptiveVersionContent;
   const { container } = render(<VersionChangeReport record={record} summaryEditor={<input aria-label='summary' />} />);
   expect(screen.getByText('实际背景是绿色')).toBeInTheDocument();
+  expect(screen.getByText('plot · chat.workflowResultReused')).toBeInTheDocument();
+  expect(screen.getByText('report · chat.workflowResultRerun')).toBeInTheDocument();
+  expect(screen.getByText('指标未改变，复用已有图表')).toBeInTheDocument();
   expect(screen.getByText(/chat.versionReportField_prompt/)).toBeInTheDocument();
   expect(screen.getByText('chat.workflowVersionEdited')).toBeInTheDocument();
   expect(screen.queryByText('untouched')).not.toBeInTheDocument();

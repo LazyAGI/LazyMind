@@ -1,3 +1,4 @@
+import { computeFileSha256 } from '../utils/fileHash';
 import PaperAuthors from './PaperAuthors';
 import { useEffect, useRef, useState, type MutableRefObject, type Dispatch, type SetStateAction, type ChangeEvent } from 'react';
 import { Alert, Button, Input, Modal, Radio, Tooltip, message, type RadioChangeEvent } from 'antd';
@@ -7,7 +8,7 @@ import { assignFolders, classifyIdentifier, duplicateOf, parseAuthorInput, parse
 import { mergeLibraryChanges, previewLibraryPapers, importLibraryPapers, type LibraryChanges } from './store';
 import { previewPaperLink, previewPaperPDF, importPaperLink, isImportPreviewExpired, type PaperUploadContext, type ImportPreviewItem, type ImportOperationItem } from '../api/academicReferences';
 import BatchPaperUpload from './BatchPaperUpload';
-import { recognizeFile, savePdfRow, selectTarget, type FileSelection, type FileRow } from './batchPaperFiles';
+import { recognizeFile, savePdfRow, validatePdfHeader, selectTarget, type FileSelection, type FileRow } from './batchPaperFiles';
 import { getImportErrorMessage } from '../utils/importError';
 import { isArxivInput } from './arxivImport';
 import { pdfTargetCandidates, type PdfPaper } from './pdfAssociation';
@@ -46,6 +47,7 @@ export function usePaperImports(options: ImportOptions) {
     const [linkFailurePhase, setLinkFailurePhase] = useState<PaperLinkPhase>("metadata");
     const [linkPreview, setLinkPreview] = useState<ImportPreviewItem>();
     const pendingImportKey = useRef(uuidv4());
+    const pdfOpenChecks = useRef(new WeakMap<File, Promise<boolean>>());
     const batchBibliographyRequests = useRef(new Map<string, Parameters<typeof importLibraryPapers>>());
     const bibliographyFile = useRef<string>();
     const linkRequestKey = useRef(uuidv4());
@@ -339,14 +341,27 @@ export function usePaperImports(options: ImportOptions) {
     };
     const uploadFolder = libraryView === 'directory' ? folderId : null;
     const batchUpload = {
+        folderId: uploadFolder,
         recognize: async (file: FileSelection) => {
-            if (!loadedRef.current) await reload();
-            return recognizeFile(file, datasetId, async () => {
-                while (reloadPromiseRef.current) await reloadPromiseRef.current;
-                if (!isCurrentScope() || !loadedRef.current) throw new Error('论文库尚未就绪，请重试识别');
-                if (!canWriteRef.current) throw new Error('当前论文库没有编辑权限，无法导入文献');
-                return dataRef.current;
-            }, uploadFolder, importTargetPaperId);
+            let finishPdfCheck: (valid: boolean) => void = () => {};
+            if (file.file && /\.pdf$/i.test(file.file.name)) {
+                const check = new Promise<boolean>(resolve => { finishPdfCheck = resolve; });
+                pdfOpenChecks.current.set(file.file, check);
+            }
+            try {
+                if (!loadedRef.current) await reload();
+                const recognized = await recognizeFile(file, datasetId, async () => {
+                    while (reloadPromiseRef.current) await reloadPromiseRef.current;
+                    if (!isCurrentScope() || !loadedRef.current) throw new Error('论文库尚未就绪，请重试识别');
+                    if (!canWriteRef.current) throw new Error('当前论文库没有编辑权限，无法导入文献');
+                    return dataRef.current;
+                }, uploadFolder, importTargetPaperId, () => finishPdfCheck(true));
+                finishPdfCheck(true);
+                return recognized;
+            } catch (error) {
+                finishPdfCheck(!(error instanceof Error && error.name === 'InvalidPDFException'));
+                throw error;
+            }
         },
         save: async (row: FileRow, onUploaded: (id: string) => void, batchGroupId: string) => {
             const notice = { id: 'import-submit', title: '文献导入保存失败' };
@@ -355,7 +370,8 @@ export function usePaperImports(options: ImportOptions) {
                 let request = batchBibliographyRequests.current.get(row.key);
                 if (!request) {
                     if (duplicateOf(current.papers, row.paper)) return false as const;
-                    const placed = assignFolders(current, [row.paper], [row.folderName || null], uploadFolder);
+                    const folderName = [...row.path.split('/').slice(0, -1), row.folderName].filter(Boolean).join(' / ');
+                    const placed = assignFolders(current, [row.paper], [folderName], uploadFolder);
                     const folders = placed.folders.filter(folder => !current.folders.some(saved => saved.id === folder.id));
                     request = [datasetId, placed.papers, folders, row.key, row.format, row.file?.name];
                     // The server compares the complete request, including generated folder IDs, on replay.
@@ -368,8 +384,18 @@ export function usePaperImports(options: ImportOptions) {
             }
             // Recognition may finish after submit starts. Recheck before upload so
             // a normal import never silently attaches to an existing paper.
-            if (!row.target && row.pdf && pdfTargetCandidates(dataRef.current.papers, row.pdf).length)
-                return false as const;
+            if (!row.documentId && !row.hash && row.file) {
+                // Submission needs the PDF to open, but the local byline and title
+                // can finish independently. The backend can recover the placeholders.
+                if (await pdfOpenChecks.current.get(row.file) === false) throw new Error('PDF 文件无效或已损坏');
+                await validatePdfHeader(row.file);
+                row = { ...row, hash: await computeFileSha256(row.file) };
+            }
+            if (!row.documentId && !row.target && row.pdf) {
+                const current = dataRef.current;
+                if (current.attachments.some(a => a.kind === 'pdf' && a.available !== false && a.contentHash && a.contentHash === row.hash)
+                    || pdfTargetCandidates(current.papers, row.pdf).length) return false as const;
+            }
             await mutate(() => savePdfRow(row, datasetId, dataRef.current, onUploadPdf, onUploaded, isCurrentScope, batchGroupId), notice);
             return { updated: dataRef.current.papers.find(p => p.id === row.target?.id) };
         },

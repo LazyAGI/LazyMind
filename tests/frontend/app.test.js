@@ -1,7 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
   appSource,
-  defaultModelConfigPanelSource,
   formRulesSource,
   frontendDockerfileSource,
   indexHtml,
@@ -96,11 +95,12 @@ describe('runtime facade contract', () => {
     expect(routerSource).toContain('runtimeFeatures.hideEvo');
     expect(mainLayoutSource).toContain('runtimeFeatures.hideEvo');
     expect(loginSource).toContain('runtimeFeatures.hideRegister');
-    expect(defaultModelConfigPanelSource).toContain(
-      'import { runtimeFeatures } from "@/runtime/features";',
-    );
-    expect(defaultModelConfigPanelSource).toContain(
-      'runtimeFeatures.hideUserGroupSurfaces',
+    const settingsVisibility = readFrontendFile('src/modules/settings/settingsSectionVisibility.ts');
+    expect(settingsVisibility).toContain('from "@/runtime/features";');
+    expect(settingsVisibility).toContain('features: SettingsVisibilityFeatures = runtimeFeatures');
+    expect(settingsVisibility).toContain('isAdmin && !features.hideUserGroupSurfaces');
+    expect(readFrontendFile('src/modules/settings/index.tsx')).toContain(
+      'isSettingsSectionVisible("organization", isAdmin)',
     );
     expect(mainLayoutSource).not.toContain('VITE_HIDE_EVO');
     expect(routerSource).not.toContain('VITE_HIDE_EVO');

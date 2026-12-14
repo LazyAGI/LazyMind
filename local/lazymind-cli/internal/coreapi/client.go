@@ -39,6 +39,9 @@ type UpstreamError struct {
 }
 
 func (e *Error) Error() string {
+	if e.Code == "" && e.Message == "" {
+		return fmt.Sprintf("HTTP %d %s", e.StatusCode, http.StatusText(e.StatusCode))
+	}
 	if e.Code == "" {
 		return e.Message
 	}

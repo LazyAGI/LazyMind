@@ -1,3 +1,6 @@
+ALTER TABLE plugin_drafts ADD COLUMN authoring_request_hash VARCHAR(64) NOT NULL DEFAULT '';
+ALTER TABLE plugin_drafts ADD COLUMN authoring_context_json TEXT NOT NULL DEFAULT '{}';
+
 CREATE TABLE IF NOT EXISTS external_agent_workflow_tasks (
     id VARCHAR(36) PRIMARY KEY,
     owner_user_id VARCHAR(255) NOT NULL,
@@ -928,6 +931,7 @@ CREATE TABLE IF NOT EXISTS external_chat_hosts (
     installed BOOLEAN NOT NULL,
     ready BOOLEAN NOT NULL,
     unavailable_reason VARCHAR(512) NOT NULL DEFAULT '',
+    report_version INTEGER NOT NULL DEFAULT 0,
     last_seen TIMESTAMP NOT NULL,
     updated_at TIMESTAMP NOT NULL,
     PRIMARY KEY (actor_user_id, provider, host_id)
@@ -1399,6 +1403,7 @@ CREATE TABLE IF NOT EXISTS external_chat_hosts (
     installed BOOLEAN NOT NULL,
     ready BOOLEAN NOT NULL,
     unavailable_reason VARCHAR(512) NOT NULL DEFAULT '',
+    report_version INTEGER NOT NULL DEFAULT 0,
     last_seen DATETIME NOT NULL,
     updated_at DATETIME NOT NULL,
     PRIMARY KEY (actor_user_id, provider, host_id)

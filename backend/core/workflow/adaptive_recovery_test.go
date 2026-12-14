@@ -28,6 +28,86 @@ func exhaustAdaptiveRun(t *testing.T, db *gorm.DB, s orm.WorkflowSession) orm.Wo
 	return run
 }
 
+func TestAdaptiveRecoveredAttemptGetsFreshIndependentAssessmentAfterPlanningStops(t *testing.T) {
+	for _, reason := range []string{"planner_no_candidate", "execution_budget", "no_improvement"} {
+		t.Run(reason, func(t *testing.T) {
+			db, s := adaptiveEvaluatorFixture(t)
+			calls := 0
+			evaluate := func(_ context.Context, request adaptiveEvaluation) (adaptiveProposal, error) {
+				calls++
+				if calls == 2 && (!request.AssessmentOnly || request.EvaluationWaitSupported) {
+					t.Fatal("recovered attempt must be independently checked without reopening planning")
+				}
+				return adaptiveProposal{Summary: "Independent input check still fails", Assessment: testAdaptiveVerdict("needs_improvement", 0)}, nil
+			}
+			if _, err := optimizeAdaptiveBoundary(t.Context(), db, s.ID, "before-recovery", "a", "failed", "conflicting input", evaluate); err != nil {
+				t.Fatal(err)
+			}
+			run := adaptiveResult(t, db, s)
+			run.Result, run.StopReason = "partial", reason
+			if err := db.Save(&run).Error; err != nil {
+				t.Fatal(err)
+			}
+			if err := db.First(&s, "id=?", s.ID).Error; err != nil {
+				t.Fatal(err)
+			}
+			if err := beginAdaptiveUserRecovery(t.Context(), db, s); err != nil {
+				t.Fatal(err)
+			}
+			for range 2 {
+				if _, err := optimizeAdaptiveBoundary(t.Context(), db, s.ID, "after-recovery", "a", "failed", "new attempt evidence", evaluate); err != nil {
+					t.Fatal(err)
+				}
+			}
+			var fresh orm.WorkflowAdaptiveAssessment
+			if err := db.Where("session_id=? AND boundary_task_id=?", s.ID, "after-recovery").First(&fresh).Error; err != nil {
+				t.Fatal(err)
+			}
+			after := adaptiveResult(t, db, s)
+			if calls != 2 || fresh.Phase != "completed" || fresh.Verdict != "needs_improvement" ||
+				after.LastAssessmentID != fresh.ID || after.StopReason != reason || after.Adjustments != run.Adjustments || after.Reassessments != run.Reassessments+1 {
+				t.Fatalf("recovery reused acceptance or reopened planning: calls=%d assessment=%+v run=%+v", calls, fresh, after)
+			}
+		})
+	}
+}
+
+func TestAdaptiveExplicitContinueCanExecuteReadyStepAfterTrialRollback(t *testing.T) {
+	for _, origin := range []string{"automatic", "user"} {
+		t.Run(origin, func(t *testing.T) {
+			db, s := adaptiveEvaluatorFixture(t)
+			// The rejected candidate remains as immutable stale history. There
+			// is no effective failed attempt, so advance resolves to execute.
+			if err := db.Create(&orm.WorkflowSessionStep{ID: "rejected", TaskID: "rejected", SessionID: s.ID,
+				StepID: "a", Attempt: 1, Status: "succeeded", Validity: "stale"}).Error; err != nil {
+				t.Fatal(err)
+			}
+			original := exhaustAdaptiveRun(t, db, s)
+			if err := db.Model(&s).Update("status", SessionStatusFailed).Error; err != nil {
+				t.Fatal(err)
+			}
+			req := transitionCommandRequest{CommandID: "continue-ready", TaskID: "recovered-ready", Operation: "advance",
+				RetryOrigin: origin, TargetStepID: "a", ExpectedStateVersion: s.StateVersion, UserInput: "继续"}
+			response, code := transitionWorkflowSession(t.Context(), db, s.ID, req)
+			run := adaptiveResult(t, db, s)
+			if origin == "automatic" {
+				if code == http.StatusOK || response.Accepted || run.UserRecoveries != 0 {
+					t.Fatalf("automatic command reopened recovery: %d %+v %+v", code, response, run)
+				}
+				return
+			}
+			if code != http.StatusOK || !response.Accepted || run.UserRecoveries != 1 || run.Result != "running" ||
+				run.ExtraExecutions != original.ExtraExecutions || run.Adjustments != original.Adjustments {
+				t.Fatalf("explicit continuation did not reserve Ready work: %d %+v %+v", code, response, run)
+			}
+			replay, code := transitionWorkflowSession(t.Context(), db, s.ID, req)
+			if code != http.StatusOK || !replay.Accepted || adaptiveResult(t, db, s).UserRecoveries != 1 {
+				t.Fatalf("replay changed recovery allowance: %d %+v", code, replay)
+			}
+		})
+	}
+}
+
 func TestAdaptiveExplicitRetriesRemainUnlimitedAndReplayDoesNotReopen(t *testing.T) {
 	for _, operation := range []string{"advance", "retry"} {
 		t.Run(operation, func(t *testing.T) {

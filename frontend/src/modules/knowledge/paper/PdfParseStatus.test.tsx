@@ -31,12 +31,21 @@ describe('PDF parse status', () => {
     expect(screen.getByText('已解析')).toBeInTheDocument();
     expect(screen.queryByText('尚未解析')).not.toBeInTheDocument();
   });
+  it('preserves an existing Chinese explanation in the details', async () => {
+    const diagnostic = '当前知识库缺少解析算法绑定，请恢复知识库配置后重试。';
+    render(<PdfParseStatus status="failed" error={diagnostic} />);
+    fireEvent.click(screen.getByRole('button', { name: 'PDF 解析：解析失败' }));
+    fireEvent.click(await screen.findByText('查看详情'));
+    expect(screen.getByText(diagnostic).closest('details')).toHaveAttribute('open');
+  });
   it('provides explicit retry and collapsed diagnostics', async () => {
     const retry = vi.fn();
     render(<PdfParseStatus status="failed" error="TLS mismatch" onParse={retry} />);
     expect(screen.queryByText('TLS mismatch')).not.toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: 'PDF 解析：解析失败' }));
-    expect(await screen.findByText('查看详情')).toBeInTheDocument();
+    fireEvent.click(await screen.findByText('查看详情'));
+    expect(screen.getByText('PDF 解析未完成，请稍后重试。').closest('details')).toHaveAttribute('open');
+    expect(screen.queryByText('TLS mismatch')).not.toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: '重试解析' }));
     expect(retry).toHaveBeenCalledOnce();
   });

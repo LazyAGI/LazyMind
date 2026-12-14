@@ -364,3 +364,5 @@
   cursor: pointer;
   &:hover, &:focus-visible { background: #e3eef8; }
 }
+
+.paper-assistant-figure-preview { display: block; max-width: 100%; max-height: 100px; object-fit: contain; }

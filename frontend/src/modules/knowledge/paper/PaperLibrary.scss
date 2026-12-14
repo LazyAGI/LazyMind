@@ -149,14 +149,6 @@
 .paper-library-view-heading { padding: 22px 24px 18px; }
 .paper-library-view-heading h2 { margin: 0; color: var(--ink); font-size: 19px; font-weight: 600; overflow-wrap: anywhere; }
 .paper-library-board > div > .paper-library-active-tags { margin: 0 24px 16px; }
-.paper-library-child-folders { padding: 0 24px 20px; }
-.paper-library-child-heading { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-height: 26px; margin-bottom: 7px; color: var(--muted); font-size: 12px; }
-.paper-library-child-heading > .ant-btn { height: 26px; padding: 0 2px; color: var(--blue); font-size: 12px; }
-.paper-library-child-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 180px), 1fr)); gap: 8px; }
-.paper-library-child-grid > .ant-btn { display: flex; justify-content: flex-start; gap: 9px; min-width: 0; width: 100%; height: 40px; padding: 0 11px; border-radius: 7px; background: var(--paper); color: var(--ink); font-size: 13px; }
-.paper-library-child-grid > .ant-btn > .ant-btn-icon { flex: none; color: var(--blue); }
-.paper-library-child-name { min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
-.paper-library-child-count { flex: none; margin-left: auto; color: var(--muted); font-size: 12px; font-variant-numeric: tabular-nums; }
 .paper-pdf-review { display: grid; gap: 14px; margin: 14px 0; }
 .paper-pdf-review .ant-select { width: 100%; }
 .paper-pdf-metadata-editor { display: grid; gap: 12px; min-width: 0; }
@@ -441,7 +433,6 @@
 @container paperBoard (max-width: 480px) {
   .paper-library-view-heading { padding: 18px 16px 16px; }
   .paper-library-view-heading h2 { font-size: 17px; }
-  .paper-library-child-folders { padding: 0 16px 16px; }
   .paper-library-table, .paper-library-table thead, .paper-library-table tbody { display: block; }
   .paper-library-table colgroup { display: none; }
   .paper-library-table tr { display: grid; grid-template-columns: 48px minmax(0, 1fr); }

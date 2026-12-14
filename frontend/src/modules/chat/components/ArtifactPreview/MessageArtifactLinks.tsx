@@ -6,8 +6,7 @@ import { useTaskCenterStore } from '../../store/taskCenter';
 import { useWorkflowStore } from '../../store/workflowPanel';
 import { toArtifactFiles } from '../ArtifactCollectorCard/artifactFiles';
 import type { ChatExport } from '../newChatContainer/types';
-import { exportCitationMarkdown } from '../../utils/chatExportCitations';
-import { chatExportContent } from '../../utils/chatExportContent';
+import { messageExportDeliveries } from './messageDeliveries';
 import type { ChatSourceCollection } from '../../utils/sourceAdapter';
 import { useArtifactPreview } from './context';
 import { filePreviewTarget, previewFilename, type ArtifactPreviewTarget } from './target';
@@ -19,7 +18,6 @@ export default function MessageArtifactLinks({ conversationId, historyId, conten
   conversationId: string; historyId: string; content: string; rawContent?: string;
   exports?: ChatExport[]; sources?: ChatSourceCollection;
 }) {
-  content = chatExportContent(content, rawContent);
   const { t } = useTranslation();
   const preview = useArtifactPreview();
   const deliveries = useTaskCenterStore(state => state.deliveriesByConversation[conversationId]
@@ -60,15 +58,8 @@ export default function MessageArtifactLinks({ conversationId, historyId, conten
   }
   const targets = new Map(publishedTargets);
   // Inline exports are already part of this reply; previewing them must not create a saved artifact.
-  let cursor = 0;
-  for (const item of exports) {
-    if (item.start < cursor || item.end <= item.start || item.end > content.length) continue;
-    cursor = item.end;
-    if (!targets.has(item.export_id)) targets.set(item.export_id, {
-      key: `${conversationId}:${historyId}:${item.export_id}`, conversationId, filename: item.filename,
-      content: exportCitationMarkdown(content.slice(item.start, item.end), sources, window.location.origin),
-      mimeType: 'text/markdown',
-    });
+  for (const { id, target } of messageExportDeliveries(conversationId, historyId, content, rawContent, exports, sources)) {
+    if (!targets.has(id)) targets.set(id, target);
   }
   if (!targets.size) return null;
   return <>

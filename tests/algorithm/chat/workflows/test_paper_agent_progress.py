@@ -45,6 +45,25 @@ def test_real_analysis_content_replaces_tool_rows_and_retains_failed_attempt(ser
     assert task == before
 
 
+def test_phase_clock_uses_durable_call_and_result_times_across_polls():
+    task = dict(status='running', execution_id='current', analysis_steps=[])
+    record(task, 'paper_analyze', dict(plan={}, code='pass'), ok=True, value={})
+    call, result = task['analysis_steps']
+    call['created_at'] = '2026-12-09T10:00:10Z'
+    result['created_at'] = '2026-12-09T10:00:30Z'
+    task['analysis_steps'] = [call]
+    assert agent_progress.project(task)['process_steps'][-1]['started_at'] == call['created_at']
+    task['analysis_steps'].append(result)
+    phases = agent_progress.project(task)['process_steps']
+    assert phases[-2]['finished_at'] == phases[-1]['started_at'] == result['created_at']
+    task['analysis_steps'].append(dict(seq=3, role='think', content={}, created_at='2026-12-09T10:01:05Z'))
+    assert agent_progress.project(task)['process_steps'][-1]['started_at'] == result['created_at']
+    record(task, 'paper_plot', dict(specification={}, code='pass'))
+    task['analysis_steps'][-1]['created_at'] = '2026-12-09T10:01:15Z'
+    current = agent_progress.project(task)['process_steps'][-1]
+    assert current['status'] == 'running' and current['started_at'] == '2026-12-09T10:01:15Z'
+
+
 def test_plot_details_exclude_receipts_svg_and_private_reasoning():
     task = dict(status='failed', execution_id='current', analysis_steps=[
         dict(seq=1, role='think', content=dict(content='PRIVATE_REASONING'))])

@@ -1681,26 +1681,56 @@ class CompletionGateTests(unittest.TestCase):
     def test_complete_deck_is_rebuilt_only_when_workflow_marks_outputs_stale(self):
         for stale in (False, True):
             with self.subTest(stale=stale), tempfile.TemporaryDirectory() as tmp:
-                deck, _ = make_deck(Path(tmp))
+                deck, page = make_deck(Path(tmp))
+                old_brief = '# Old title'
+                new_brief = '# 新版页面方案'
+                regenerated = PAGE_HTML.replace('Old title', '新版页面方案')
+                TOOLS._write_page_generation_checkpoint(deck, 1, TOOLS._page_generation_input_hash(deck, old_brief))
+                self.assertTrue(TOOLS._page_checkpoint_matches(deck, 1, old_brief))
+
                 params = {'launch_user_input': '生成中文演示',
                           'current_user_input': '重新设计底图和逐页布局',
                           'rebuild_stale_outputs': stale}
-                published = {'status': 'ok', 'ok': 1, 'failed': 0, 'published': [{'page': 1}]}
-                with mock.patch.object(TOOLS, 'require_context', return_value=mock.Mock(params=params)), \
-                     mock.patch.object(TOOLS, '_resolve_deck_dir', return_value=deck), \
-                     mock.patch.object(TOOLS, '_selected_slide_outline_items',
-                                       return_value=[(0, '# 新版页面方案')]), \
-                     mock.patch.object(TOOLS, 'ppt_run_stage', side_effect=[{'status': 'ok'}, published]) as run:
-                    if stale:
-                        result = TOOLS.ppt_generate_pages(str(deck))
-                        self.assertEqual(result['published_count'], 1)
-                        self.assertEqual([call.kwargs['stage'] for call in run.call_args_list],
-                                         ['asset-plan', 'batch-page-html'])
-                        self.assertIn('新版页面方案', (deck / 'outline.json').read_text())
-                    else:
+                runtime = mock.Mock()
+
+                def capture(command, current_deck, page_no=None, brief=None, **_kwargs):
+                    self.assertEqual(current_deck, deck)
+                    if command is runtime.cmd_asset_plan:
+                        return 0, {'status': 'ok'}
+                    self.assertIs(command, runtime.cmd_page_html_from_brief)
+                    self.assertEqual((page_no, brief), (1, new_brief))
+                    self.assertFalse(TOOLS._page_checkpoint_matches(deck, 1, new_brief))
+                    page.write_text(regenerated, encoding='utf-8')
+                    return 0, {'status': 'ok', 'page_no': page_no}
+
+                def read_artifact(_ctx, slot, **_kwargs):
+                    return (new_brief, 'text') if slot == 'slide_outline' else (None, None)
+
+                runtime._capture_cmd.side_effect = capture
+                with (
+                    mock.patch.object(TOOLS, 'require_context', return_value=mock.Mock(params=params)),
+                    mock.patch.object(TOOLS, '_resolve_deck_dir', return_value=deck),
+                    mock.patch.object(TOOLS, '_selected_slide_outline_items', return_value=[(0, new_brief)]),
+                    mock.patch.object(TOOLS, '_resolve_artifact_text', side_effect=read_artifact),
+                    mock.patch.object(TOOLS, '_load_sn_ppt_modules', return_value=(mock.Mock(), runtime)),
+                    mock.patch.object(TOOLS, '_ui_slot_order_list', side_effect=lambda _slot: [4]),
+                    mock.patch.object(TOOLS, '_save_artifact', return_value={'ok': True}) as save,
+                ):
+                    if not stale:
                         with self.assertRaisesRegex(ToolExecutionError, 'existing deck is complete'):
                             TOOLS.ppt_generate_pages(str(deck))
-                        run.assert_not_called()
+                        runtime._capture_cmd.assert_not_called()
+                        save.assert_not_called()
+                        self.assertEqual(page.read_text(encoding='utf-8'), PAGE_HTML)
+                        continue
+                    result = TOOLS.ppt_generate_pages(str(deck))
+                self.assertEqual(result['published_count'], 1)
+                self.assertEqual(page.read_text(encoding='utf-8'), regenerated)
+                self.assertTrue(TOOLS._page_checkpoint_matches(deck, 1, new_brief))
+                preview, = [call.kwargs for call in save.call_args_list if call.kwargs['key'] == 'preview_html']
+                self.assertEqual(preview['publisher_list_index'], 4)
+                self.assertIn('新版页面方案', preview['value'])
+                self.assertNotIn('Old title', preview['value'])
 
     def test_partial_or_missing_acknowledgement_cannot_complete_deck(self):
         for payload in [

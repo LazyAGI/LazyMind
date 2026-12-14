@@ -7,6 +7,7 @@ import { AgentAppsAuth } from "@/components/auth";
 import ChatContainerComponent, {
   type ChatImperativeProps,
 } from "@/modules/chat/components/newChatContainer";
+import { uploadFileInChunks } from "@/modules/chat/utils/chunkUpload";
 import { Method, SSE } from "@/modules/chat/utils/sse";
 import {
   CHAT_RESUME_STREAM_URL,
@@ -25,6 +26,7 @@ import { getDocumentConversations, getDocumentTranscript, type DocumentConversat
 import { clearCachedPdfChat, readCachedPdfChat, touchCachedPdfChat } from "./cache";
 import { getDocumentParseStatus, ensureDocumentParsed, retryDocumentParsed, type DocumentParseResult } from "@/modules/knowledge/api/pdfArtifacts";
 import { useChatModelProviderGuard } from "@/modules/chat/hooks/useChatModelProviderGuard";
+import { toChatModelSelectionRequest, useModelSelectionStore } from "@/modules/chat/store/modelSelection";
 
 interface PdfTemporaryChatProps {
   datasetId: string;
@@ -45,6 +47,7 @@ interface PdfTemporaryChatProps {
 export interface PdfTemporaryChatHandle {
   startNewConversation: () => void;
   openConversation: (row: DocumentConversation) => Promise<boolean>;
+  deleteConversation: (id: string) => Promise<void>;
 }
 
 function newPreviewConversationId() {
@@ -69,6 +72,7 @@ export function documentContextForSelection(
     segment_id: selection?.segmentId,
     segment_number: selection?.segmentNumber,
     segment_group: selection?.group,
+    ...(selection?.figure ? { selection_kind: "figure", figure_block_id: selection.figure.blockId } : {}),
     selected_text: selection?.text,
     paragraph_text: selection?.context,
     ...(selection?.quickExplain ? { expand_paper_context: true } : {}),
@@ -89,7 +93,7 @@ function scopedDocumentContext(
   ) {
     return { ...snapshot, dataset_id: datasetId, document_id: documentId, file_name: fileName };
   }
-  return documentContextForSelection(datasetId, documentId, fileName, selection);
+  return documentContextForSelection(datasetId, documentId, fileName, selection?.figure ? undefined : selection);
 }
 
 const PdfTemporaryChat = forwardRef<PdfTemporaryChatHandle, PdfTemporaryChatProps>(function PdfTemporaryChat({
@@ -125,6 +129,49 @@ const PdfTemporaryChat = forwardRef<PdfTemporaryChatHandle, PdfTemporaryChatProp
   const requestedQuickParseRef = useRef<DocumentChatSelection>();
   const activeSelectionRef = useRef<DocumentChatSelection>();
   activeSelectionRef.current = activeSelection;
+  const figureSendPending = useRef<DocumentChatSelection>();
+  const mounted = useRef(true);
+  const [uploadingFigure, setUploadingFigure] = useState<DocumentChatSelection>();
+  useEffect(() => {
+    mounted.current = true;
+    return () => { mounted.current = false; };
+  }, []);
+
+  const sendFigureQuestion: ChatImperativeProps["sendMessage"] = async params => {
+    const selected = activeSelectionRef.current;
+    if (!selected?.figure || figureSendPending.current === selected) return false;
+    const conversationAtSend = conversationIdRef.current;
+    figureSendPending.current = selected;
+    setUploadingFigure(selected);
+    try {
+      const blob = await (await fetch(selected.figure.preview)).blob();
+      const file = new File([blob], `paper-figure-p${selected.page}.png`, { type: "image/png" });
+      const uri = await uploadFileInChunks(file);
+      const chat = chatRef.current;
+      if (!mounted.current || !chat || selected !== activeSelectionRef.current
+          || conversationAtSend !== conversationIdRef.current) return false;
+      const sent = await chat.sendMessage({
+        ...params,
+        citeMessages: [selected.text],
+        referencedFiles: [...(params.referencedFiles || []), { input_type: "image", uri, filename: file.name }],
+        document_context: documentContextForSelection(datasetId, documentId, fileName, selected),
+      });
+      if (sent && mounted.current && selected === activeSelectionRef.current) {
+        setDismissedSelection(selected);
+        onClearSelection?.();
+      }
+      return sent;
+    } catch (error) {
+      message.error(getLocalizedErrorMessage(error));
+      return false;
+    } finally {
+      if (figureSendPending.current === selected) {
+        figureSendPending.current = undefined;
+        if (mounted.current) setUploadingFigure(undefined);
+      }
+    }
+  };
+
   const handledTranslationRequestRef = useRef(0);
   const pendingTranslationRef = useRef<(DocumentTranslationRequest & { conversationId: string }) | null>(null);
   const [conversationId, setConversationId] = useState(initialConversationIdRef.current);
@@ -156,8 +203,13 @@ const PdfTemporaryChat = forwardRef<PdfTemporaryChatHandle, PdfTemporaryChatProp
     const scope = parseScopeRef.current;
     setRetrying(true);
     try {
-      await (retry ? retryDocumentParsed : ensureDocumentParsed)(datasetId, documentId);
+      const result = await (retry ? retryDocumentParsed : ensureDocumentParsed)(datasetId, documentId);
       if (scope !== parseScopeRef.current) return;
+      if (result?.status === "failed") {
+        setParseState("failed");
+        setParseError(result.error?.message || t("knowledge.pdfChatParseReasonUnknown"));
+        return;
+      }
       setParseAttempt(value => value + 1);
     } catch (error) {
       if (scope !== parseScopeRef.current) return;
@@ -200,6 +252,7 @@ const PdfTemporaryChat = forwardRef<PdfTemporaryChatHandle, PdfTemporaryChatProp
   }, [conversationId]);
 
   const historyVersion = useRef(0);
+  const deletedConversations = useRef(new Set<string>());
   const activeTitle = useRef("");
   const openConversation = async (row: DocumentConversation) => {
     const version = ++historyVersion.current;
@@ -209,7 +262,7 @@ const PdfTemporaryChat = forwardRef<PdfTemporaryChatHandle, PdfTemporaryChatProp
         getDocumentTranscript(id, () => version === historyVersion.current),
         ChatServiceApi().conversationServiceGetChatStatus({ conversationId: id }),
       ]);
-      if (historyVersion.current !== version || !chatRef.current) return false;
+      if (historyVersion.current !== version || deletedConversations.current.has(id) || !chatRef.current) return false;
       const generating = Boolean(status.data?.is_generating);
       const list = buildChatMessageListFromHistory(history, { isGenerating: generating });
       if (id !== conversationIdRef.current) {
@@ -264,6 +317,10 @@ const PdfTemporaryChat = forwardRef<PdfTemporaryChatHandle, PdfTemporaryChatProp
       }
       if (!chatRef.current) return;
       preparedSelectionRef.current = activeSelection;
+      if (activeSelection.figure) {
+        chatRef.current.prepareMessage({ citeMessages: [] });
+        return;
+      }
       chatRef.current.prepareMessage({
         ...(activeSelection.question?.trim() ? {text: activeSelection.question.trim()} : {}),
         citeMessage: activeSelection.text,
@@ -339,6 +396,16 @@ const PdfTemporaryChat = forwardRef<PdfTemporaryChatHandle, PdfTemporaryChatProp
     extras?: Record<string, unknown>,
   ) => {
     ++historyVersion.current;
+    const { __prepareClientConversationId: prepareClientConversationId, ...requestExtras } = extras ?? {};
+    // The server echoes this client-generated ID when creating the conversation.
+    // Register it so the composer can switch from its draft to the saved model.
+    if (!conversationCreated) {
+      if (typeof prepareClientConversationId === "function") prepareClientConversationId(conversationId);
+      // Quick explanations and other imperative sends bypass the composer.
+      requestExtras.initial_model_selection ??= toChatModelSelectionRequest(
+        useModelSelectionStore.getState().selections[conversationId],
+      );
+    }
     if (!activeTitle.current) activeTitle.current = input.find(item => item.text?.trim())?.text?.trim() || "";
     return new SSE(CHAT_STREAM_URL, {
       method: Method.POST,
@@ -349,7 +416,7 @@ const PdfTemporaryChat = forwardRef<PdfTemporaryChatHandle, PdfTemporaryChatProp
       },
       timeout: 1800000,
       payload: JSON.stringify({
-        ...extras,
+        ...requestExtras,
         action,
         conversation_id: conversationId,
         conversation: {
@@ -424,7 +491,15 @@ const PdfTemporaryChat = forwardRef<PdfTemporaryChatHandle, PdfTemporaryChatProp
     return nextId;
   };
 
-  useImperativeHandle(ref, () => ({ startNewConversation, openConversation }));
+  const deleteConversation = async (id: string) => {
+    await ChatServiceApi().conversationServiceDeleteConversation({ conversation: id });
+    deletedConversations.current.add(id);
+    if (conversationIdRef.current === id) startNewConversation();
+    else if (readCachedPdfChat(documentId)?.conversationId === id) clearCachedPdfChat(documentId);
+    onHistoryChange?.();
+  };
+
+  useImperativeHandle(ref, () => ({ startNewConversation, openConversation, deleteConversation }));
 
   useEffect(() => {
     if (!translationRequest || handledTranslationRequestRef.current === translationRequest.id) return;
@@ -508,16 +583,18 @@ const PdfTemporaryChat = forwardRef<PdfTemporaryChatHandle, PdfTemporaryChatProp
       {isPaper && activeSelection && <div className="paper-assistant-quote">
         <div className="paper-assistant-quote__heading">
           <button type="button" disabled={!onNavigateSelection} onClick={() => onNavigateSelection?.(activeSelection)}>
-            {copy.quote}{activeSelection.page ? (zh ? ` · 第 ${activeSelection.page} 页` : ` · Page ${activeSelection.page}`) : ""}
+            {activeSelection.figure ? (zh ? "已选图片" : "Selected figure") : copy.quote}{activeSelection.page ? (zh ? ` · 第 ${activeSelection.page} 页` : ` · Page ${activeSelection.page}`) : ""}
           </button>
-          <Button type="text" size="small" icon={<CloseOutlined />} aria-label={copy.remove} onClick={() => {
+          <Button type="text" size="small" icon={<CloseOutlined />} aria-label={activeSelection.figure ? (zh ? "取消选图" : "Remove selected figure") : copy.remove} onClick={() => {
             setDismissedSelection(activeSelection);
             preparedSelectionRef.current = activeSelection;
             chatRef.current?.prepareMessage({ citeMessages: [] });
             onClearSelection?.();
           }} />
         </div>
+        {activeSelection.figure && <img className="paper-assistant-figure-preview" src={activeSelection.figure.preview} alt={activeSelection.text} />}
         <blockquote>{activeSelection.text}</blockquote>
+        {activeSelection.figure && uploadingFigure === activeSelection && <span role="status">{zh ? "正在上传选图…" : "Uploading figure…"}</span>}
       </div>}
       <div className="pdf-temporary-chat__body">
         {!hasSource && parseState === "parsing" ? (
@@ -539,6 +616,7 @@ const PdfTemporaryChat = forwardRef<PdfTemporaryChatHandle, PdfTemporaryChatProp
         />}
         <ChatContainerComponent
           ref={chatRef}
+          onComposerSend={activeSelection?.figure ? sendFigureQuestion : undefined}
           initialCard={isPaper ? <PaperQuestions datasetId={datasetId} documentId={documentId}
             language={zh ? "zh" : "en"} ready={parseState === "loading" ? undefined : parseState === "parsed"}
             onPrepare={text => chatRef.current?.prepareMessage({ text, appendCitations: true })} /> : undefined}
@@ -567,10 +645,10 @@ const PdfTemporaryChat = forwardRef<PdfTemporaryChatHandle, PdfTemporaryChatProp
           showSkillDeposit={false}
           showConversationConfig={false}
           vlmReady={vlmReady}
-          showModelSelector={isPaper}
+          showModelSelector
           composerVariant={isPaper ? "paper" : "default"}
           paperFollowUps={isPaper}
-          modelSelectionDraft={isPaper && !conversationCreated}
+          modelSelectionDraft={!conversationCreated}
           allowLocalWorkspace={false}
           fixedThinkingDepth="low"
         />

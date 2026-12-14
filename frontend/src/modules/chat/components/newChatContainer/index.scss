@@ -150,7 +150,7 @@
       }
 
       .user-wrap {
-        // padding-left: var(--chat-gap);
+        min-width: 0;
         display: flex;
         flex-direction: column;
         align-items: flex-end;
@@ -243,6 +243,12 @@
           // margin-left: var(--chat-gap);
 
           background-color: #d1e6ff;
+          overflow-wrap: anywhere;
+
+          > .ant-flex {
+            max-width: 100%;
+            min-width: 0;
+          }
         }
 
         .chat-user-mention-text {
@@ -514,6 +520,15 @@
         font-size: 12px;
         line-height: 20px;
         white-space: nowrap;
+      }
+
+      .knowledge-tool-activity {
+        display: grid;
+        gap: 8px;
+        margin-bottom: 12px;
+
+        .chat-think-status { margin-bottom: 0; }
+        .chat-think-text { margin-top: 4px; }
       }
 
       .chat-think-status {

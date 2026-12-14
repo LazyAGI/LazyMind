@@ -79,6 +79,7 @@ interface Props {
   loadError: boolean;
   onRetry: () => void;
   highlightProviderId?: string;
+  highlightedSupplierIds?: ReadonlySet<string>;
   onBack?: () => void;
   capabilityLabel: (capability: ModelCapability) => string;
   onLoadModels: (
@@ -630,7 +631,7 @@ export function ProviderWorkspace(props: Props) {
     <button type="button" key={item.id} data-provider-id={item.id}
       ref={(button) => { if (button) supplierButtons.current.set(item.id, button); else supplierButtons.current.delete(item.id); }}
       aria-label={nested ? getProviderServiceDisplayName(item, language) : getProviderDisplayName(item, language)}
-      className={`provider-workspace-provider${nested ? " is-service" : ""}${provider?.id === item.id ? " is-active" : ""}`}
+      className={`provider-workspace-provider${nested ? " is-service" : ""}${provider?.id === item.id ? " is-active" : ""}${props.highlightedSupplierIds?.has(item.id) ? " is-capability-match" : ""}`}
       aria-current={provider?.id === item.id ? "page" : undefined}
       disabled={initializing || providerSaving || providerDeleting}
       onClick={(event) => changeProvider(item.id, event.currentTarget)} title={getProviderDisplayName(item, language)}>
@@ -723,8 +724,9 @@ export function ProviderWorkspace(props: Props) {
               if (!node.isBrandGroup) return leafButton(node.children[0]);
               const expanded = Boolean(search.trim()) || expandedBrands.has(node.id);
               const listId = `${navigationId}-${node.id}`;
+              const match = !expanded && node.children.some((child) => props.highlightedSupplierIds?.has(child.id));
               return <>
-                <button type="button" className="provider-workspace-provider is-brand"
+                <button type="button" className={`provider-workspace-provider is-brand${match ? " is-capability-match" : ""}`}
                   ref={(button) => { if (button) supplierButtons.current.set(node.id, button); else supplierButtons.current.delete(node.id); }}
                   aria-label={getProviderBrandDisplayName(node, language)} aria-expanded={expanded} aria-controls={listId}
                   disabled={initializing || providerSaving || providerDeleting}

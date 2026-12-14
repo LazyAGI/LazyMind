@@ -14,10 +14,13 @@ import (
 
 func TestBlockedCodexOperationKeepsArgumentsAndStableRetryIdentity(t *testing.T) {
 	thread := "11111111-2222-3333-4444-555555555555"
-	for _, tool := range []string{"workflow.start", "workflow.step.begin", "workflow.step.claim", "workflow.step.resume"} {
+	for _, tool := range []string{"workflow.start", "workflow.draft.start", "workflow.step.begin", "workflow.step.claim", "workflow.step.resume"} {
 		t.Run(tool, func(t *testing.T) {
 			call := &mcp.CallToolRequest{Params: &mcp.CallToolParamsRaw{Name: tool, Meta: mcp.Meta{"threadId": thread}}}
 			input := map[string]any{"workflow_id": "ppt", "session_id": "existing-run", "step_id": "outline", "execution_id": "existing-execution", "request_context": "original task", "input_bindings": map[string]any{"source": "resource-1"}}
+			if tool == "workflow.draft.start" {
+				input["draft_id"], input["expected_version"] = "existing-draft", 3
+			}
 			intent, err := newCodexRecoveryIntent(call, thread, input)
 			if err != nil {
 				t.Fatal(err)
@@ -28,6 +31,9 @@ func TestBlockedCodexOperationKeepsArgumentsAndStableRetryIdentity(t *testing.T)
 			}
 			if saved["request_context"] != "original task" || saved["execution_id"] != "existing-execution" || intent.ThreadID != thread {
 				t.Fatal("lost original request")
+			}
+			if tool == "workflow.draft.start" && (saved["draft_id"] != "existing-draft" || saved["expected_version"] != float64(3) || saved["driver_session_id"] != thread) {
+				t.Fatal("recovery lost the durable draft version or host binding")
 			}
 			key := "command_id"
 			if tool == "workflow.start" {

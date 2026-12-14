@@ -50,6 +50,21 @@ def test_preview_timeout_terminates_authored_javascript(tmp_path):
     assert time.monotonic() - start < 30
 
 
+def test_preview_preserves_worker_failure_for_diagnostics(tmp_path, monkeypatch):
+    from lazymind.chat.service.topic_explainer.html_preview import render_html
+
+    missing_browser = tmp_path / 'missing-chromium'
+    monkeypatch.setenv('LAZYMIND_EXPLAINER_BROWSER_EXECUTABLE', str(missing_browser))
+    with pytest.raises(ToolExecutionError, match='HTML preview failed') as error:
+        render_html('<p>preview</p>', '', None)
+    cause = error.value.__cause__
+    assert isinstance(cause, RuntimeError)
+    assert 'worker exited with code' in str(cause)
+    assert 'missing-chromium' in str(cause)
+    # Keep the internal browser diagnostic out of the user-facing tool message.
+    assert 'missing-chromium' not in str(error.value)
+
+
 def test_html_state_checks_runtime_readouts_without_vision(tmp_path, monkeypatch):
     from lazymind.chat.service.topic_explainer import sources
 

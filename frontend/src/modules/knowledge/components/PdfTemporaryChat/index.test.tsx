@@ -5,7 +5,10 @@ import { ChatServiceApi } from "@/modules/chat/utils/request";
 import { buildChatMessageListFromHistory } from "@/modules/chat/utils/message";
 import PdfTemporaryChat, { type PdfTemporaryChatHandle } from "./index";
 import { ChatConversationsRequestActionEnum } from "@/api/generated/chatbot-client";
+import { useModelSelectionStore } from "@/modules/chat/store/modelSelection";
 
+const uploadCrop = vi.hoisted(() => vi.fn());
+vi.mock("@/modules/chat/utils/chunkUpload", () => ({uploadFileInChunks: uploadCrop}));
 const requests = vi.hoisted(() => ({ options: [] as Array<{ payload: string }> }));
 const locale = vi.hoisted(() => ({ language: "en-US" }));
 const modelGuard = vi.hoisted(() => ({ vlmReady: false as boolean | null }));
@@ -59,6 +62,7 @@ vi.mock("@/modules/chat/components/newChatContainer", async () => {
 beforeEach(() => {
   locale.language = "en-US";
   modelGuard.vlmReady = false;
+  useModelSelectionStore.setState({ selections: {} });
   requests.options.length = 0;
   chatActions.createNewChat.mockClear();
   chatActions.sendMessage.mockReset().mockResolvedValue(true);
@@ -149,6 +153,18 @@ describe("document question context", () => {
     expect(retryDocumentParsed).toHaveBeenCalledWith("dataset-a", "broken-pdf");
     expect(screen.getByText("knowledge.pdfChatParsing")).toBeInTheDocument();
     expect(screen.queryByText("Reader could not decode the PDF")).not.toBeInTheDocument();
+  });
+
+  it("keeps the reason from the current reparse attempt when the previous status reported another failure", async () => {
+    const reason = "This knowledge base has no parsing algorithm binding";
+    getDocumentParseStatus.mockResolvedValueOnce({ status: "failed", error: { message: "Previous parse failed" } });
+    retryDocumentParsed.mockResolvedValueOnce({ status: "failed", error: { code: "PROCESSING_FAILED", message: reason } });
+    render(<PdfTemporaryChat datasetId="dataset-a" documentId="paper" fileName="paper.pdf" paperMode onClose={() => {}} />);
+    await screen.findByText("Previous parse failed");
+    fireEvent.click(screen.getByRole("button", { name: "knowledge.pdfChatRetryParse" }));
+    await screen.findByText(reason);
+    expect(screen.queryByText("Previous parse failed")).not.toBeInTheDocument();
+    expect(getDocumentParseStatus).toHaveBeenCalledTimes(1);
   });
 
   it("explains how to configure a missing parser without showing internal configuration text", async () => {
@@ -371,7 +387,48 @@ it('keeps ordinary PDFs in document chat when the library is not a paper collect
  expect(container.querySelector('.pdf-temporary-chat--paper')).toBeNull();
  expect(screen.getByRole('button',{name:/knowledge.pdfChatSave/})).toBeInTheDocument();
  expect(screen.queryByText('Make sense of this paper')).toBeNull();
- expect(chatActions.composer).toMatchObject({composerVariant:'default',showModelSelector:false,modelSelectionDraft:false});
+ expect(chatActions.composer).toMatchObject({composerVariant:'default',showModelSelector:true,modelSelectionDraft:true});
+});
+
+it("uses a draft model for the first TXT turn and the conversation model after confirmation", async () => {
+  getDocumentParseStatus.mockResolvedValueOnce({ status: "parsed" });
+  render(<PdfTemporaryChat datasetId="d" documentId="model-selection-txt" fileName="notes.txt" onClose={vi.fn()} />);
+  await waitFor(() => expect(chatActions.composer.canChat).toBe(true));
+  expect.soft(chatActions.composer).toMatchObject({
+    composerVariant: "default",
+    showModelSelector: true,
+    modelSelectionDraft: true,
+  });
+
+  const draftId = chatActions.composer.sessionId as string;
+  const prepare = vi.fn();
+  const input = [{ input_type: "text", text: "What is the verification code?" }];
+  const selection = { mode: "fixed", model_id: "model-a", source: "own" };
+  chatActions.openSSE?.(input, ChatConversationsRequestActionEnum.ChatActionNext, {}, {
+    __prepareClientConversationId: prepare,
+    initial_model_selection: selection,
+  });
+  expect.soft(prepare).toHaveBeenCalledOnce();
+  expect.soft(prepare).toHaveBeenCalledWith(draftId);
+  expect(JSON.parse(requests.options[0].payload)).toMatchObject({
+    conversation_id: draftId,
+    initial_model_selection: selection,
+    document_context: { dataset_id: "d", document_id: "model-selection-txt" },
+  });
+
+  // The backend echoes this same ID once it has created the conversation.
+  const acknowledge = chatActions.composer.onConversationIdChange as (id: string) => void;
+  act(() => acknowledge(draftId));
+  expect(chatActions.composer).toMatchObject({ showModelSelector: true, modelSelectionDraft: false, sessionId: draftId });
+
+  prepare.mockClear();
+  chatActions.openSSE?.(input, ChatConversationsRequestActionEnum.ChatActionNext, {}, {
+    __prepareClientConversationId: prepare,
+  });
+  expect(prepare).not.toHaveBeenCalled();
+  const nextPayload = JSON.parse(requests.options[1].payload);
+  expect(nextPayload.conversation_id).toBe(draftId);
+  expect(nextPayload).not.toHaveProperty("initial_model_selection");
 });
 
 it('lets the workspace title bar start a new paper conversation without remounting chat',()=>{
@@ -478,11 +535,17 @@ it('sends quick explanation with the selected passage and current paper context'
    chatActions.openSSE?.([{query:'Explain this in the paper.'}],ChatConversationsRequestActionEnum.ChatActionNext,{},params);
    return true;
  });
- render(<PdfTemporaryChat datasetId="paper-library" documentId="paper-1" fileName="paper.pdf" paperMode selection={{source:'pdf',text:'scaled dot-product attention',context:'Attention uses scaled dot products to score keys.',page:4,bbox:[10,20,30,40],question:'Explain this in the paper.',quickExplain:true}} onClose={vi.fn()}/>);
+ const props = { datasetId: "paper-library", documentId: "paper-1", fileName: "paper.pdf", paperMode: true, onClose: vi.fn() };
+ const view = render(<PdfTemporaryChat {...props} />);
+ const draftId = chatActions.composer.sessionId as string;
+ useModelSelectionStore.getState().setSelection(draftId, { mode: "fixed", model_id: "reading-model-b", source: "own", version: 0 });
+ view.rerender(<PdfTemporaryChat {...props} selection={{source:'pdf',text:'scaled dot-product attention',context:'Attention uses scaled dot products to score keys.',page:4,bbox:[10,20,30,40],question:'Explain this in the paper.',quickExplain:true}} />);
  await waitFor(()=>expect(chatActions.sendMessage).toHaveBeenCalledTimes(1));
  expect(chatActions.sendMessage).toHaveBeenCalledWith(expect.objectContaining({text:'Explain this in the paper.',citeMessage:'scaled dot-product attention',clearInput:false,fileList:[],document_context:expect.objectContaining({dataset_id:'paper-library',document_id:'paper-1',page:4,expand_paper_context:true})}));
  expect(chatActions.prepareMessage).not.toHaveBeenCalled();
- expect(JSON.parse(requests.options[requests.options.length-1].payload).document_context).toMatchObject({
+ const payload = JSON.parse(requests.options.at(-1)!.payload);
+ expect(payload.initial_model_selection).toEqual({ mode: "fixed", model_id: "reading-model-b", source: "own" });
+ expect(payload.document_context).toMatchObject({
    dataset_id:'paper-library',document_id:'paper-1',page:4,bbox:[10,20,30,40],
    selected_text:'scaled dot-product attention',paragraph_text:'Attention uses scaled dot products to score keys.',expand_paper_context:true,
  });
@@ -597,6 +660,40 @@ it("keeps B's prepare busy until B settles after A's old request settles", async
   expect(ensureDocumentParsed).toHaveBeenNthCalledWith(2, "dataset-a", "document-b");
 });
 
+describe("selected paper figure", () => {
+  const props = { datasetId: "ds", documentId: "paper", fileName: "paper.pdf", paperMode: true, onClose: vi.fn() };
+  const figure = (page: number) => ({
+    source: "pdf" as const, text: `Figure ${page}`, page, context: `Caption ${page}`,
+    figure: { preview: "data:image/png;base64,iVBORw0KGgo=", blockId: `image-${page}` },
+  });
+  const send = () => (chatActions.composer.onComposerSend as (p: {text: string}) => Promise<boolean>)({text: "Explain this arrow"});
+
+  it("submits only the last selected crop with its matching caption and page", async () => {
+    uploadCrop.mockResolvedValueOnce("/uploads/figure.png");
+    const view = render(<PdfTemporaryChat {...props} selection={figure(1)} />);
+    view.rerender(<PdfTemporaryChat {...props} selection={figure(2)} />);
+    await act(async () => { expect(await send()).toBe(true); });
+    expect(chatActions.sendMessage).toHaveBeenCalledWith(expect.objectContaining({
+      text: "Explain this arrow", citeMessages: ["Figure 2"],
+      referencedFiles: [{input_type: "image", filename: "paper-figure-p2.png", uri: "/uploads/figure.png"}],
+      document_context: expect.objectContaining({document_id: "paper", page: 2, paragraph_text: "Caption 2", figure_block_id: "image-2"}),
+    }));
+    expect(chatActions.composer.onComposerSend).toBeUndefined();
+  });
+
+  it("does not send a cancelled crop when its upload finishes later", async () => {
+    let finish!: (uri: string) => void;
+    uploadCrop.mockImplementationOnce(() => new Promise<string>(resolve => { finish = resolve; }));
+    render(<PdfTemporaryChat {...props} selection={figure(3)} />);
+    const pending = send();
+    await waitFor(() => expect(finish).toBeDefined());
+    fireEvent.click(screen.getByRole("button", {name: "Remove selected figure"}));
+    finish("/uploads/old.png");
+    expect(await pending).toBe(false);
+    expect(chatActions.sendMessage).not.toHaveBeenCalled();
+  });
+});
+
 it("uses the verified paper structure without polling for semantic chunks", () => {
   render(<PdfTemporaryChat datasetId="kb" documentId="ir-only" fileName="paper.pdf" paperMode paperSourceReady onClose={vi.fn()}/>);
   expect(chatActions.composer.canChat).toBe(true);
@@ -644,4 +741,31 @@ it("ignores a late history response after the reader starts a new conversation",
   await act(async () => { resolve({data:{history:[]}}); expect(await request).toBe(false); });
   expect(changed).toHaveBeenCalledTimes(1);
   expect(changed).toHaveBeenCalledWith(undefined);
+});
+
+it("keeps the open chat unless the deleted conversation is current", async () => {
+  const ref = createRef<PdfTemporaryChatHandle>();
+  const remove = vi.fn().mockResolvedValue({});
+  vi.mocked(ChatServiceApi).mockReturnValue({
+    conversationServiceGetConversationHistory: () => Promise.resolve({data:{history:[]}}),
+    conversationServiceGetChatStatus: () => Promise.resolve({data:{}}),
+    conversationServiceDeleteConversation: remove,
+  } as unknown as ReturnType<typeof ChatServiceApi>);
+  const changed = vi.fn();
+  const props = { datasetId: "d", documentId: "delete-test", fileName: "paper.pdf", paperMode: true, paperSourceReady: true, onClose: vi.fn() };
+  render(<PdfTemporaryChat {...props} ref={ref} onConversationChange={changed} />);
+  await act(async () => {
+    await ref.current!.openConversation({ conversation_id: "current", display_name: "Current", summary: "", update_time: "" });
+  });
+  changed.mockClear();
+
+  await act(async () => { await ref.current!.deleteConversation("other"); });
+  expect(remove).toHaveBeenLastCalledWith({ conversation: "other" });
+  expect(changed).not.toHaveBeenCalled();
+
+  await act(async () => { await ref.current!.deleteConversation("current"); });
+  expect(remove).toHaveBeenLastCalledWith({ conversation: "current" });
+  expect(changed.mock.calls).toEqual([[undefined]]);
+  fireEvent.click(screen.getByRole("button", { name: "Ask document" }));
+  expect(JSON.parse(requests.options[0].payload).conversation_id).not.toBe("current");
 });

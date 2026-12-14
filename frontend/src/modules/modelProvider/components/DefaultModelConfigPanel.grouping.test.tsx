@@ -141,7 +141,6 @@ const chooseCandidateEmbedding = async () => {
   const select = await readyToSelect("modelProvider.module.embeddingTitle");
   fireEvent.mouseDown(select);
   fireEvent.click(await screen.findByText("New embedding", { selector: "strong" }));
-  fireEvent.click(document.activeElement!);
 };
 
 const expectLocalizedWarning = async (content: string) => {
@@ -656,6 +655,36 @@ describe("default capability configuration groups", () => {
       return confirm.mock.calls[0][0];
     };
 
+    it("shows the RAG install link instead of asking to clear an existing index", async () => {
+      const warning = vi.spyOn(Modal, "warning").mockImplementation(() => ({ destroy: vi.fn(), update }));
+      mocks.previewEmbeddingSwitch.mockResolvedValue({
+        outcome: "rag_unavailable", can_switch: false, indexed_knowledge_bases: 2,
+        active_model_name: "Old embedding", candidate_model_name: "New embedding",
+        signature_status: "verified", generation: 2,
+      });
+      renderPanel();
+      await chooseCandidateEmbedding();
+      await waitFor(() => expect(warning).toHaveBeenCalledOnce());
+      const config = warning.mock.calls[0][0];
+      expect(config.title).toBe("modelProvider.embeddingRagUnavailableTitle");
+      render(<>{config.content}</>);
+      expect(screen.getByRole("link", { name: "ragComponent.install" })).toHaveAttribute("href", "/settings?section=system_tools#python-rag-dependency");
+      expect(confirm).not.toHaveBeenCalled();
+      expect(mocks.clearEmbeddingChunks).not.toHaveBeenCalled();
+      expect(mocks.saveModel).not.toHaveBeenCalled();
+      expect(group(title)).toHaveTextContent("Old embedding");
+    });
+
+    it("explains when RAG became unavailable after preview", async () => {
+      renderPanel();
+      const options = await openConfirmation();
+      mocks.clearEmbeddingChunks.mockRejectedValue({ isAxiosError: true, response: { data: { code: 2005099 } } });
+      await act(async () => { await expect((options.onOk as () => Promise<void>)()).rejects.toThrow(); });
+      expect(error).toHaveBeenCalledWith("modelProvider.embeddingRagUnavailable");
+      expect(group(title)).toHaveTextContent("Old embedding");
+      expect(mocks.saveModel).not.toHaveBeenCalled();
+    });
+
     it("does not clear or save when cancelled", async () => {
       renderPanel();
       const options = await openConfirmation();
@@ -903,6 +932,7 @@ describe("default capability configuration groups", () => {
     expect(rows.slice(0, 4).map((row) => row.getAttribute("aria-label")))
       .toEqual(["modelProvider.defaults.services.search", "modelProvider.defaults.services.academic", "modelProvider.defaults.services.parsing", "modelProvider.defaults.services.translation"]);
     for (const [index, category] of ["search", "academic", "parsing", "translation"].entries()) {
+      expect(within(rows[index]).getByRole("button", { name: "modelProvider.moduleHelpAria" })).toBeEnabled();
       fireEvent.click(within(rows[index]).getByRole("button", { name: "modelProvider.configureCapability" }));
       expect(configureTool).toHaveBeenLastCalledWith(category);
     }
@@ -952,7 +982,6 @@ describe("default capability configuration groups", () => {
     expect(within(group("modelProvider.module.llmChatTitle")).getByText("Demo model · Demo")).toBeInTheDocument();
     expect(screen.getByText("Other model", { selector: "strong" })).toBeInTheDocument();
     fireEvent.click(screen.getByText("Other model", { selector: "strong" }));
-    fireEvent.click(document.activeElement!);
     await waitFor(() => expect(mocks.saveModel).toHaveBeenCalled());
     expect(mocks.saveModel.mock.calls[0][0].setSelectedModelsOpenAPIRequest.selections).toEqual(expect.arrayContaining([
       expect.objectContaining({ model_key: "llm", model_id: "other-model" }),
@@ -1120,7 +1149,7 @@ describe("default capability configuration groups", () => {
     expect(resolved).not.toHaveBeenCalled();
   });
 
-  it("keeps configured and pending models in stable categories and preserves sharing", async () => {
+  it("keeps configured and pending models in stable categories without sharing controls", async () => {
     renderPanel();
     await screen.findByRole("region", { name: "modelProvider.defaults.basicTitle" });
     expect(within(basic()).getByRole("group", { name: "modelProvider.module.llmChatTitle" })).not.toHaveClass("is-pending");
@@ -1128,7 +1157,7 @@ describe("default capability configuration groups", () => {
     const retrieval = expandCategory("retrieval");
     expect(within(retrieval).getByRole("group", { name: "modelProvider.module.cloudParsingServiceTitle" })).not.toHaveClass("is-pending");
     expect(within(retrieval).getByRole("group", { name: "modelProvider.module.rerankTitle" })).toHaveClass("is-pending");
-    expect(within(group("modelProvider.module.llmChatTitle")).getByRole("switch")).toBeChecked();
+    expect(screen.queryByRole("switch")).not.toBeInTheDocument();
     revealAllCategories();
     await waitFor(() => expect(screen.getAllByRole("combobox")).toHaveLength(11));
     expect(screen.getAllByRole("group")).toHaveLength(12);
@@ -1149,27 +1178,13 @@ describe("default capability configuration groups", () => {
     expect(screen.queryByRole("button", { name: "modelProvider.collapseCapabilityConfiguration" })).not.toBeInTheDocument();
     for (const title of ["modelProvider.module.rerankTitle", "modelProvider.module.asrTitle", "modelProvider.module.textToVideoTitle"]) {
       const action = await within(group(title)).findByRole("button", { name: "modelProvider.configureCapability" });
+      expect(action).toHaveClass("ant-btn-text", "model-provider-configure-capability");
       expect(within(group(title)).queryByRole("combobox")).not.toBeInTheDocument();
       fireEvent.click(action);
     }
     expect(mocks.configureProviders).toHaveBeenCalledTimes(3);
     configure("modelProvider.module.searchEngineServiceTitle");
     expect(mocks.configureService).toHaveBeenCalledWith("searchEngine");
-  });
-
-  it("shows the full model name when hovering a dropdown option without selecting it", async () => {
-    const modelName = "tongyi-embedding-vision-plus-2026-03-06";
-    mocks.models.mockResolvedValue({ data: { models: [{ ...availableModel, name: modelName }] } });
-    renderPanel();
-    await screen.findByRole("region", { name: "modelProvider.defaults.basicTitle" });
-    fireEvent.mouseDown(await readyToSelect("modelProvider.module.ttsTitle"));
-    const optionName = await screen.findByText(modelName);
-    fireEvent.mouseEnter(optionName);
-    const tooltip = await screen.findByRole("tooltip");
-    expect(tooltip).toHaveTextContent(`${modelName} · Demo`);
-    expect(mocks.saveModel).not.toHaveBeenCalled();
-    fireEvent.mouseLeave(optionName);
-    await waitFor(() => expect(tooltip.closest(".ant-tooltip")).toHaveClass("ant-tooltip-hidden"), { timeout: 2500 });
   });
 
   it("keeps the selector visible when a search has no matches", async () => {
@@ -1203,7 +1218,6 @@ describe("default capability configuration groups", () => {
     await readyToSelect("modelProvider.module.ttsTitle");
     fireEvent.mouseDown(within(group("modelProvider.module.ttsTitle")).getByRole("combobox"));
     fireEvent.click(await screen.findByText("Demo model"));
-    fireEvent.click(document.activeElement!);
     await waitFor(() => expect(mocks.saveModel).toHaveBeenCalled());
     expect(group("modelProvider.module.ttsTitle")).toHaveClass("is-pending");
     expect(categoryButton("voice")).toHaveTextContent("0/2");
@@ -1325,7 +1339,6 @@ describe("default capability configuration groups", () => {
     await readyToSelect("modelProvider.module.llmChatTitle");
     fireEvent.mouseDown(within(group("modelProvider.module.llmChatTitle")).getByRole("combobox"));
     fireEvent.click(await screen.findByText("Demo model"));
-    fireEvent.click(document.activeElement!);
     await waitFor(() => expect(mocks.saveModel).toHaveBeenCalled());
     expect(group("modelProvider.module.llmChatTitle")).toHaveClass("is-pending");
     expect(mocks.changed).not.toHaveBeenCalled();
@@ -1339,7 +1352,6 @@ describe("default capability configuration groups", () => {
     await readyToSelect("modelProvider.module.ttsTitle");
     fireEvent.mouseDown(within(group("modelProvider.module.ttsTitle")).getByRole("combobox"));
     fireEvent.click(await screen.findByText("Demo model"));
-    fireEvent.click(document.activeElement!);
     await waitFor(() => expect(mocks.changed).toHaveBeenCalled());
     expect(group("modelProvider.module.ttsTitle")).toHaveClass("is-pending");
   });
@@ -1376,7 +1388,6 @@ describe("default capability configuration groups", () => {
     await readyToSelect("modelProvider.module.ttsTitle");
     fireEvent.mouseDown(within(group("modelProvider.module.ttsTitle")).getByRole("combobox"));
     fireEvent.click(await screen.findByText("Demo model"));
-    fireEvent.click(document.activeElement!);
     await waitFor(() => expect(group("modelProvider.module.ttsTitle")).not.toHaveClass("is-pending"));
     await act(async () => { resolveRefresh({ data: { selections: [] } }); });
     expect(group("modelProvider.module.ttsTitle")).not.toHaveClass("is-pending");

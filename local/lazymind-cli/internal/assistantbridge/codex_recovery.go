@@ -376,6 +376,9 @@ func validRecoveryIntent(intent codexhost.RecoveryIntent) bool {
 	switch intent.Tool {
 	case "workflow.start":
 		return text("workflow_id") != "" && len(text("idempotency_key")) >= 16 && len(text("idempotency_key")) <= 256 && text("driver_session_id") == intent.ThreadID
+	case "workflow.draft.start":
+		version, ok := args["expected_version"].(float64)
+		return text("draft_id") != "" && ok && version >= 1 && version == float64(int64(version)) && text("driver_session_id") == intent.ThreadID
 	case "workflow.step.begin":
 		return text("session_id") != "" && text("step_id") != "" && text("command_id") != ""
 	case "workflow.step.claim", "workflow.step.resume":

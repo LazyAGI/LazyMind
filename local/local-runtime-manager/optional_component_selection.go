@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 
 	"github.com/mesotron7x/LazyMind/local/local-runtime-manager/internal/desktopupdate"
@@ -125,4 +126,55 @@ func previousComponentRevision(paths RuntimePaths, id string) string {
 		}
 	}
 	return ""
+}
+
+// The OTA transaction preserves intent even if a selected overlay no longer
+// loads. Only the target catalog can authorize a payload for installation.
+func sourceComponentSelection(paths RuntimePaths, identity desktopupdate.Config) ([]string, map[string]desktopupdate.ComponentDescriptor) {
+	var catalog struct {
+		Components map[string]desktopupdate.ComponentDescriptor
+	}
+	if raw, err := readUpdateStateBytes(filepath.Join(paths.ResourcesRoot, "config", "python-components.json")); err == nil {
+		_ = json.Unmarshal(raw, &catalog)
+	}
+	prior, _ := desktopupdate.ReadSelectedComponents(paths.RuntimeRoot)
+	running, err := readRuntimeState(paths.StateFile)
+	usedRAG := err == nil && running.Profile == "desktop" && sameRuntimePath(running.RuntimeRoot, paths.RuntimeRoot) &&
+		sameRuntimePath(running.ResourcesRoot, paths.ResourcesRoot) && !running.Config.Algorithm.RAGDisabled
+	sources := map[string]desktopupdate.ComponentDescriptor{}
+	var wanted []string
+	for _, id := range pythonComponentIDs {
+		pin := catalog.Components[id]
+		base := filepath.Join(paths.RuntimeRoot, "deps", "python-components", id)
+		selected := (prior != nil && slices.Contains(prior.Wanted, id)) || (id == "rag" && pin.ID == "rag" && usedRAG)
+		// A fixed pin or an online receipt can predate selected-update.json.
+		// Revision directories are only published after installation.
+		entries, _ := os.ReadDir(base)
+		for _, entry := range entries {
+			if entry.IsDir() && componentDigestPattern.MatchString(entry.Name()) {
+				selected = true
+			}
+		}
+		if componentDigestPattern.MatchString(pin.Tag) {
+			receipt := filepath.Join(base, "catalog-"+pin.Tag+".json")
+			if info, err := os.Lstat(receipt); err == nil && info.Mode().IsRegular() {
+				selected = true
+				var old desktopupdate.ComponentDescriptor
+				if raw, err := readUpdateStateBytes(receipt); err == nil && json.Unmarshal(raw, &old) == nil &&
+					old.Tag == pin.Tag && old.ID == id && old.Platform == identity.Platform && old.Arch == identity.Arch &&
+					desktopupdate.ValidUpdateComponent(old) {
+					pin = old
+				}
+			}
+		}
+		if !selected {
+			continue
+		}
+		wanted = append(wanted, id)
+		if pin.ID == id && pin.Platform == identity.Platform && pin.Arch == identity.Arch && desktopupdate.ValidUpdateComponent(pin) {
+			sources[id] = pin
+		}
+	}
+	slices.Sort(wanted)
+	return wanted, sources
 }
