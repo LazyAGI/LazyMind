@@ -29,7 +29,7 @@ const MAX_FALLBACK_HEIGHT = 128;
 interface ReferenceLine { text: string; left: number; top: number; right: number; bottom: number; baseline: number }
 interface ReferenceCandidate { number: number; text: string; region: PdfCitationRegion; inReferenceList: boolean }
 
-function isTextItem(value: unknown): value is { str: string; transform: ArrayLike<number>; width: number; height: number } {
+export function isPdfTextItem(value: unknown): value is { str: string; transform: ArrayLike<number>; width: number; height: number } {
   if (!value || typeof value !== "object") return false;
   const item = value as { str?: unknown; transform?: unknown; width?: unknown; height?: unknown };
   const transform = item.transform;
@@ -68,7 +68,7 @@ async function fallbackCandidatesOnPage(page: PreviewPage, pageNumber: number): 
   if (!viewport.convertToViewportPoint) return [];
   const content = await page.getTextContent();
   const fragments = content.items.flatMap(item => {
-    if (!isTextItem(item)) return [];
+    if (!isPdfTextItem(item)) return [];
     const [x, baseline] = viewport.convertToViewportPoint!(item.transform[4], item.transform[5]);
     const left = Math.min(x, x + item.width);
     const right = Math.max(x, x + item.width);

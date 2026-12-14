@@ -333,7 +333,7 @@ export function validatePdfLayoutBlocks(blocks: PdfLayoutBlock[], pageCount: num
   const coveredPages = new Set(positioned.map((block) => block.page)).size;
   const minimumCoverage = Math.max(1, Math.ceil(pageCount * 0.6));
   if (!positioned.length || malformed || coveredPages < minimumCoverage) {
-    throw new Error("Reader 布局结果不完整，无法可靠重建 PDF；请在“重新解析”中选择“全部重新解析（MinerU）”后再试");
+    throw new Error("Reader 布局结果不完整，无法可靠重建 PDF；请在论文集中对该论文执行“重新解析”后再试");
   }
 }
 

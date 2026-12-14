@@ -241,8 +241,10 @@ def save_chat_file(
         pptx_storage_path(destination_dir, filename)
         if filename.lower().endswith('.pptx') else os.path.join(destination_dir, filename)
     )
-    temporary = os.path.join(destination_dir, f'.{uuid.uuid4().hex[:8]}.tmp')
+    # The adjacent temporary basename fits wherever the short PPTX storage name fits.
+    temporary = os.path.join(destination_dir, f'.{uuid.uuid4().hex[:8]}')
     created_directory = False
+    created_temporary = False
 
     try:
         if replace_existing:
@@ -251,6 +253,7 @@ def save_chat_file(
             os.makedirs(destination_dir, exist_ok=False)
             created_directory = True
         with open_input_file(source) as incoming, open(temporary, 'xb') as outgoing:
+            created_temporary = True
             shutil.copyfileobj(incoming, outgoing)
         os.replace(temporary, destination)
         size = os.path.getsize(destination)
@@ -272,10 +275,11 @@ def save_chat_file(
             **metadata,
         )
     except Exception:
-        try:
-            os.unlink(temporary)
-        except FileNotFoundError:
-            pass
+        if created_temporary:
+            try:
+                os.unlink(temporary)
+            except FileNotFoundError:
+                pass
         if created_directory:
             shutil.rmtree(destination_dir, ignore_errors=True)
         raise

@@ -59,7 +59,14 @@ describe("MarkdownViewer editable writing blocks", () => {
   });
 
   it("opens the source selected from an editable citation", () => {
-    const popup = { opener: window as Window | null, document: document.implementation.createHTMLDocument(), location: { replace: vi.fn() } };
+    const popup = { opener: window as Window | null, document: document.implementation.createHTMLDocument() };
+    const navigate = vi.fn();
+    popup.document.addEventListener("click", (event) => {
+      if (event.target instanceof HTMLAnchorElement) {
+        event.preventDefault();
+        navigate(event.target.href, event.target.rel, event.target.target, popup.opener);
+      }
+    });
     const open = vi.spyOn(window, "open").mockReturnValue(popup as unknown as Window);
     render(
       <MarkdownViewer
@@ -80,9 +87,8 @@ describe("MarkdownViewer editable writing blocks", () => {
 
     expect(screen.getByTestId("source-label")).toHaveTextContent("docs.python.org");
     expect(open).toHaveBeenCalledWith("about:blank", "_blank");
-    expect(popup.opener).toBeNull();
-    expect(popup.document.querySelector('meta[name="referrer"]')?.getAttribute('content')).toBe('no-referrer');
-    expect(popup.location.replace).toHaveBeenCalledWith("https://docs.python.org/3/");
+    expect(navigate.mock.calls).toEqual([["https://docs.python.org/3/", "noreferrer", "_self", null]]);
+    open.mockRestore();
   });
 
   it("keeps an editable fence read-only while the response is streaming", () => {

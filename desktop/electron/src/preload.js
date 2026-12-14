@@ -34,12 +34,14 @@ function createDesktopBridge(ipcRenderer, webUtils) {
     runtimeStatus: () => ipcRenderer.invoke("lazymind:runtimeStatus"),
     updateStatus: () => ipcRenderer.invoke("lazymind:update:status"),
     updateCheck: () => ipcRenderer.invoke("lazymind:update:check"),
+    updateDismissNotice: (noticeId) => ipcRenderer.invoke("lazymind:update:dismiss-notice", noticeId),
     updateDownload: (releaseId) => ipcRenderer.invoke("lazymind:update:download", releaseId),
     updateResume: () => ipcRenderer.invoke("lazymind:update:resume"),
     updateInstall: (releaseId) => ipcRenderer.invoke("lazymind:update:install", releaseId),
     updateLater: () => ipcRenderer.invoke("lazymind:update:later"),
     updateCancel: () => ipcRenderer.invoke("lazymind:update:cancel"),
     updateReveal: () => ipcRenderer.invoke("lazymind:update:reveal"),
+    workflowAskDraft: (scope, answers) => ipcRenderer.invoke("lazymind:workflowAskDraft", scope, answers),
     onUpdateState: (handler) => {
       const listener = (_event, state) => handler(state);
       ipcRenderer.on("lazymind:update:state", listener);

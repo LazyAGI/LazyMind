@@ -33,6 +33,8 @@ const (
 	terminalTimeout          = 10 * time.Second
 	sessionCatalogInterval   = time.Minute
 	executionDisabledReason  = "Disabled in LazyMind settings"
+	// Distinguishes availability from legacy Bridges that share this Host ID.
+	hostReportVersion = 1
 )
 
 type Run struct {
@@ -183,10 +185,7 @@ func (h *Host) Run(ctx context.Context) error {
 			Run *Run `json:"run"`
 		}
 		path := "/external-chat/hosts/" + url.PathEscape(h.provider) + "/claim"
-		err, policyChanged := h.claim(ctx, policyChanges, path, map[string]any{
-			"host_id": h.id, "installed": h.installed, "ready": h.ready,
-			"unavailable_reason": h.unavailableReason,
-		}, &response)
+		err, policyChanged := h.claim(ctx, policyChanges, path, h.availabilityReport(), &response)
 		if err != nil {
 			if policyChanged {
 				continue
@@ -224,20 +223,21 @@ func (h *Host) Run(ctx context.Context) error {
 	return ctx.Err()
 }
 
+func (h *Host) availabilityReport() map[string]any {
+	return map[string]any{
+		"host_id": h.id, "installed": h.installed, "ready": h.ready,
+		"unavailable_reason": h.unavailableReason, "report_version": hostReportVersion,
+	}
+}
+
 func (h *Host) refreshAvailability() {
 	if h.runner == nil {
 		h.ready = false
 		return
 	}
-	enabled, err := h.policy.Enabled(h.provider)
-	if err != nil {
+	if issue := h.executionPolicyIssue(); issue != "" {
 		h.ready = false
-		h.unavailableReason = "Read LazyMind execution policy: " + err.Error()
-		return
-	}
-	if !enabled {
-		h.ready = false
-		h.unavailableReason = executionDisabledReason
+		h.unavailableReason = issue
 		return
 	}
 	h.ready = true
@@ -245,6 +245,17 @@ func (h *Host) refreshAvailability() {
 	if status, ok := h.runner.(availabilityReporter); ok {
 		h.ready, h.unavailableReason = status.Availability()
 	}
+}
+
+func (h *Host) executionPolicyIssue() string {
+	enabled, err := h.policy.Enabled(h.provider)
+	if err != nil {
+		return "Read LazyMind execution policy: " + err.Error()
+	}
+	if !enabled {
+		return executionDisabledReason
+	}
+	return ""
 }
 
 func (h *Host) claim(ctx context.Context, policyChanges <-chan struct{}, path string, input, output any) (error, bool) {
@@ -425,13 +436,17 @@ func (h *Host) execute(parent context.Context, run Run) {
 			case <-ctx.Done():
 				return
 			case <-ticker.C:
+				// Reuse the last CLI probe so a slow executable cannot delay lease renewal.
+				report := h.availabilityReport()
+				report["lease_token"] = run.LeaseToken
+				if issue := h.executionPolicyIssue(); issue != "" {
+					report["ready"], report["unavailable_reason"] = false, issue
+				}
 				var response struct {
 					StopRequested bool `json:"stop_requested"`
 				}
 				path := "/external-chat/runs/" + url.PathEscape(run.RunID) + ":heartbeat"
-				if err := h.doJSON(ctx, heartbeatRequestTimeout, http.MethodPost, path, map[string]any{
-					"host_id": h.id, "lease_token": run.LeaseToken,
-				}, &response); err != nil {
+				if err := h.doJSON(ctx, heartbeatRequestTimeout, http.MethodPost, path, report, &response); err != nil {
 					// Core may be restarting. Continue only inside a window that is
 					// strictly shorter than Core's 30-second lease, so another Host
 					// can never claim while this process is still executing.

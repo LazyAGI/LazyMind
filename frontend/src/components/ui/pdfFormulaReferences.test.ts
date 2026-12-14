@@ -1,11 +1,18 @@
 import {describe,it,expect} from 'vitest';
-import {formulaNumberMap, referenceAtPoint, formulaReferenceForClick} from './pdfFormulaReferences';
+import {effectiveStudyFormula, formulaNumberMap, referenceAtPoint, formulaReferenceForClick} from './pdfFormulaReferences';
 const formula={id:'a',type:'formula',page:0,latex:'x=1 \\tag{3}'};
 describe('equation references',()=>{
  it('maps explicit tags but does not guess ambiguous or absent numbers',()=>{
  expect(formulaNumberMap([formula]).get('3')?.id).toBe('a');
  expect(formulaNumberMap([formula,{...formula,id:'b'}]).has('3')).toBe(false);
  expect(formulaNumberMap([{...formula,latex:'x=1'}]).size).toBe(0);
+ });
+ it('uses the projected formula number and region without losing its original identity',()=>{
+ const body={...formula,latex:'x=1',formula_study:{latex:'x=1 \\qquad \\text{Description}\\tag{3}',bbox:[.1,.2,.8,.3] as [number,number,number,number]}};
+ const note={...formula,id:'note',formula_study:{combined_into:'a'}};
+ expect(formulaNumberMap([body,note]).get('3')?.id).toBe('a');
+ expect(effectiveStudyFormula(body)).toMatchObject({id:'a',latex:body.formula_study.latex,bbox:body.formula_study.bbox});
+ expect(body.latex).toBe('x=1');
  });
  it('matches references split across PDF text spans without modifying selection DOM',()=>{
  const page=document.createElement('div'); page.innerHTML='<div class="react-pdf__Page__textContent"><span>See Eq.</span><span> (3) for details</span></div>';

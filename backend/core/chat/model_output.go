@@ -184,11 +184,14 @@ func (o *chatModelOutput) replacement(p chatOutputProjection, ext json.RawMessag
 	if len(tail) != len(raw) {
 		text = stripThinkTags(stripToolTags(tail))
 	}
-	return &ChatChunkResponse{ConversationID: convID, HistoryID: historyID, Seq: int32(seq), Delta: text, DeltaMode: ChatDeltaModeReplace, ReasoningContent: extractThinkContent(tail), Sources: sources, Exports: &exports, ModelOutput: o.metadata()}
+	return &ChatChunkResponse{ConversationID: convID, HistoryID: historyID, Seq: int32(seq), Delta: text, DeltaMode: ChatDeltaModeReplace, ReasoningContent: extractThinkContent(tail), ThinkingActivity: orderedThinkingActivity(tail), Sources: sources, Exports: &exports, ModelOutput: o.metadata()}
 }
 
 // The first DB/REST frame hydrates the same projection as a cache snapshot.
 func addModelOutputSnapshot(fields map[string]any, history orm.ChatHistory) {
+	if activity := orderedThinkingActivity(steeringTail(history.Result, history.Ext, history.RunID)); activity != "" {
+		fields["thinking_activity"] = activity
+	}
 	metadata := modelOutputFromExt(history.Ext)
 	if metadata == nil || metadata.RunID != history.RunID {
 		return

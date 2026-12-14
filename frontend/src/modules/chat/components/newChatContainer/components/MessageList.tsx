@@ -29,6 +29,7 @@ import {
 import { IdentityAvatar } from "@/modules/identityAvatar";
 import type { ChatSource } from "@/modules/chat/utils/sourceAdapter";
 import { mailDraftsFromAskPending } from "@/modules/chat/utils/message";
+import { findEditableUserMessageIndex } from "../utils/citeMessage";
 
 const WORKFLOW_CONTROL_NOTIFICATION_PATTERN = /^\[LazyMind action_id=[^\]\r\n]+\]\r?\nLazyMind workflow \S+ has a control notification\. Call workflow\.state first; the notification may be delayed\.[\s\S]*Do not create a new workflow\.$/;
 
@@ -400,14 +401,7 @@ const MessageList: React.FC<MessageListProps> = ({
     return files;
   }, [messageList]);
 
-  const lastUserIndex = useMemo(
-    () =>
-      messageList.reduce(
-        (lastIndex, msg, idx) => (msg.role === RoleTypes.USER ? idx : lastIndex),
-        -1,
-      ),
-    [messageList],
-  );
+  const lastUserIndex = useMemo(() => findEditableUserMessageIndex(messageList), [messageList]);
 
   const handleEditMessageKeyDown = (
     event: React.KeyboardEvent<HTMLTextAreaElement>,
@@ -606,6 +600,7 @@ const MessageList: React.FC<MessageListProps> = ({
     >
       {messageList.length > 0 &&
         messageList.map((item, index) => {
+          if (item.role === RoleTypes.SYSTEM) return null;
           if (item.role === RoleTypes.USER && !item.steering_message) {
             paperExpansionTurn = item.mentions?.some((mention: ChatMention) =>
               mention.type === "workflow" && mention.resource_id === "builtin:paper_expansion",

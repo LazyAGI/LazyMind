@@ -209,8 +209,9 @@ def test_apply_rejects_stale_preview(monkeypatch, tmp_path):
 def test_pptx_template_application_runs_in_main_chat_and_preserves_uploads(
     monkeypatch, tmp_path, long_windows_path, existing_draft,
 ):
+    import builtins
     from pptx import Presentation
-    from lazymind.chat.engine.tools import conversation_workspace
+    from lazymind.chat.engine.tools import chat_artifact, conversation_workspace
 
     name = ('source-' + 'x' * 50 if long_windows_path else 'source') + '.pptx'
     source = tmp_path / name
@@ -247,6 +248,18 @@ def test_pptx_template_application_runs_in_main_chat_and_preserves_uploads(
 
         monkeypatch.setattr(pptx_template_apply, 'apply_pptx_template', apply_with_windows_limit)
     monkeypatch.setattr(attachment_edit, 'chat_agent_workspace', lambda *_: str(workspace))
+    monkeypatch.setattr(conversation_workspace, 'chat_agent_workspace', lambda *_: str(workspace))
+    publish_dir = tmp_path / 'published'
+    if long_windows_path:
+        publish_dir = Path(str(publish_dir).ljust(246, 'w'))
+        assert len(str(publish_dir).encode('utf-16-le')) == 246 * 2
+
+        def open_with_windows_limit(path, mode):
+            assert not conversation_workspace.windows_path_too_long(path), path
+            return builtins.open(path, mode)
+
+        monkeypatch.setattr(chat_artifact, 'open', open_with_windows_limit, raising=False)
+    monkeypatch.setattr(chat_artifact, '_published_file_directory', lambda *_: str(publish_dir))
     expected_title = 'Source title'
     if existing_draft:
         import hashlib
@@ -257,12 +270,7 @@ def test_pptx_template_application_runs_in_main_chat_and_preserves_uploads(
         slide.shapes.title.text = expected_title
         source_prs.save(legacy_dir / 'file.pptx')
     published = {}
-
-    def fake_save(filename, path, caption=None, artifact_id=None, replace_existing=False, **kwargs):
-        published.update(filename=filename, path=path, content=Path(path).read_bytes())
-        return {'artifact_id': artifact_id, 'filename': filename, 'message': 'saved'}
-
-    monkeypatch.setattr(attachment_edit, 'save_chat_file', fake_save)
+    monkeypatch.setattr(chat_artifact, '_write_agent_data', lambda _tag, **event: published.update(event))
     result = attachment_tools.edit_presentation(
         name, 'apply_template', template_filename='template.pptx',
     )
@@ -271,12 +279,12 @@ def test_pptx_template_application_runs_in_main_chat_and_preserves_uploads(
     assert result['action'] == 'apply_template'
     assert result['slide_count'] == 1
     assert published['filename'] == name
-    if long_windows_path:
-        assert len(published['path']) < 260
-        assert Path(published['path']).name == 'file.pptx'
-        assert list(Path(published['path']).parent.iterdir()) == [Path(published['path'])]
+    assert result['file_markdown'] == f"[{name}](file_id:{published['artifact_id']})"
+    applied = Path(published['value']['path'])
+    assert applied.parent == publish_dir
+    assert applied.name == ('file.pptx' if long_windows_path else name)
+    assert list(publish_dir.iterdir()) == [applied]
+    assert published['value']['size'] == applied.stat().st_size
     assert source.read_bytes() == original_source
     assert template.read_bytes() == original_template
-    applied = tmp_path / 'applied.pptx'
-    applied.write_bytes(published['content'])
     assert Presentation(applied).slides[0].shapes.title.text == expected_title

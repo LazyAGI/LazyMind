@@ -1,7 +1,8 @@
+import {isPaperFigure} from '@/components/ui/paperReaderLabels';
 import { useEffect, useRef } from 'react';
 import { Spin } from 'antd';
 import type { Document } from 'react-pdf';
-import { formulaNumber } from '@/components/ui/pdfFormulaReferences';
+import { effectiveStudyFormula, formulaNumber } from '@/components/ui/pdfFormulaReferences';
 import type { PdfIRBlock, PdfIRDocument } from '../api/pdfIR';
 import type { ReadingPreparation } from '../api/readingPreparation';
 import { studyKinds } from './ReadingPreparationAction';
@@ -43,14 +44,15 @@ export default function ReadingStudyResults({ ir, pdf, state, statusError, onSel
   const results = state?.capabilities?.flatMap(cap => cap.results || []) || [];
   function label(b: PdfIRBlock) {
     const number = b.type === 'formula' ? formulaNumber(b) : b.image?.number || b.table?.number;
-    const kind = b.type === 'image' ? '图' : b.type === 'table' ? '表' : '公式';
-    return number ? `${kind} ${number}` : `${kind}（原文未编号）`;
+    const kind = isPaperFigure(b.type) ? '图' : b.type === 'table' ? '表' : '公式';
+    return number ? `${kind} ${number}` : `${kind}（编号待核对）`;
   }
   return <div className="study-result-panel">{!state ? statusError ? <p role="alert">{statusError}</p> : <Spin/> : !results.length ? <p>暂无已生成的解读。点击「研读论文」可查看本篇进度。</p> : !ir ? <p>正在读取原文位置…</p> : studyKinds.map(kind => {
     const cap = state.capabilities?.find(c => c.id === kind.id);
     if (!cap?.results?.length) return null;
-    return <section key={kind.id}><h3>{kind.name}解读 · {cap.completed}</h3>{cap.results.map(result => {
-      const item = ir.blocks.find(b => b.id === result.block_id);
+    return <section key={kind.id}><h3>{kind.name}解读 · {cap.completed}</h3>{cap.error_message&&<p role="status">{cap.error_message}</p>}{cap.results.map(result => {
+      const source = ir.blocks.find(b => b.id === result.block_id);
+      const item = source?.type === 'formula' ? effectiveStudyFormula(source) : source;
       return item && <button className="study-result-item" key={item.id} onClick={() => onSelect(item)}><StudyThumbnail block={item} pdf={pdf}/><strong>{label(item)} · 第 {item.page + 1} 页</strong></button>;
     })}</section>;
   })}</div>;

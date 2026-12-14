@@ -1,4 +1,5 @@
 export interface DocumentChatSelection {
+  figure?: import("@/components/ui/RenderPdf").PdfTextSelection["figure"];
   question?: string;
   quickExplain?: boolean;
   source: "pdf" | "segment";

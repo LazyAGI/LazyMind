@@ -8,6 +8,8 @@ import (
 	"strings"
 )
 
+var ErrReadingParserUnavailable = errors.New("所选文档解析服务不可用，请在 AI 阅读准备中重新选择")
+
 // ReadingOption is deliberately a safe projection, never a runtime configuration.
 type ReadingOption struct {
 	ID    string `json:"id"`
@@ -71,7 +73,7 @@ func ResolveReadingParser(ctx context.Context, db *gorm.DB, user, ref string) (m
 		}
 		return cfg, nil
 	}
-	return nil, errors.New("所选文档解析服务不可用，请在 AI 阅读准备中重新选择")
+	return nil, ErrReadingParserUnavailable
 }
 func ResolveReadingStudyModel(ctx context.Context, db *gorm.DB, user, ref string) (*AvailableChatModel, error) {
 	models, err := LoadAvailableChatModels(ctx, db, user)
