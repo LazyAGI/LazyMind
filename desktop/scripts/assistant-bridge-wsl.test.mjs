@@ -38,6 +38,7 @@ if(process.env.CASE_MODE === 'native-failure') process.exit(1);
 // Simulate a Windows failure whose low eight bits are zero. No success receipt.
 if(process.env.CASE_MODE === 'truncated-failure') {console.error('Windows launcher failed');process.exit(0);}
 if(process.env.CASE_MODE === 'wrong-receipt') {console.log('LAZYMIND_ASSISTANT_BRIDGE_OK:other');process.exit(0);}
+if(process.env.LAZYMIND_WSL_BRIDGE_ACTION === 'stop') console.log(JSON.stringify({ok:true,released:true,running:true,remaining_clients:1}));
 process.stdout.write('LAZYMIND_ASSISTANT_BRIDGE_OK:'+process.env.LAZYMIND_WSL_BRIDGE_ACTION+'\\r\\n');
 `);
   const log = path.join(root, 'probe.json');
@@ -74,6 +75,9 @@ for (const shell of ['/bin/sh', '/bin/bash']) {
         assert.deepEqual(paths, [['-w', path.join(f.root,'local/scripts/assistant-bridge-win.ps1')], ['-w',path.join(f.root,'local/build/bin/lazymind.exe')]]);
         assert.equal(existsSync(path.join(f.root,'local/build/bin/lazymind')), action !== 'start');
         assert.equal(result.stdout.includes('已启动'), action === 'start');
+        if (action === 'stop') {
+          assert.deepEqual(JSON.parse(result.stdout), { ok: true, released: true, running: true, remaining_clients: 1 });
+        }
       });
     }
   }

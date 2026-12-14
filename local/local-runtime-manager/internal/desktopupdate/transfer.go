@@ -191,12 +191,12 @@ func downloadWithStage(ctx context.Context, c Config, state LocalState, root, ex
 		if receipt.FileDelta != nil {
 			keep = filepath.Join(dir, receipt.FileDelta.Artifact.SHA256+".delta.zip")
 		}
-		if err := pruneWindowsDeltaStages(root, c, keep); err != nil {
+		if err := pruneWindowsDeltaStages(root, c, runtimeResources, keep); err != nil {
 			return DownloadReceipt{}, err
 		}
 		defer func() {
 			if !retainStage || ctx.Err() != nil {
-				_ = pruneWindowsDeltaStages(root, c, "")
+				_ = pruneWindowsDeltaStages(root, c, runtimeResources, "")
 			}
 		}()
 		if decision.Source == nil || decision.Source.InstalledManifest == nil {
@@ -260,7 +260,7 @@ func downloadWithStage(ctx context.Context, c Config, state LocalState, root, ex
 			receipt.FileDelta, receipt.FeedPath = nil, ""
 			artifacts[0] = full
 			if guardedFull {
-				if e := pruneWindowsDeltaStages(root, c, guardedPath); e != nil {
+				if e := pruneWindowsDeltaStages(root, c, runtimeResources, guardedPath); e != nil {
 					return DownloadReceipt{}, e
 				}
 			}

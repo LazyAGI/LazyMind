@@ -139,7 +139,8 @@ class WindowsPolicyFormatEvidenceTest(unittest.TestCase):
         self.write(app / 'Uninstall LazyMind.exe', b'MZ uninstaller fixture')
         # The temporary Windows-runner branch is exercised with process and
         # uninstall operations mocked. It never uses the host's installation.
-        with mock.patch.dict(recipe.os.environ, {'RUNNER_ENVIRONMENT': 'github-hosted', 'GITHUB_ACTIONS': 'true'}), \
+        with mock.patch.dict(recipe.os.environ, {'RUNNER_ENVIRONMENT': 'github-hosted', 'GITHUB_ACTIONS': 'true',
+                                                 'LOCALAPPDATA': str(self.root / 'isolated-account')}), \
              mock.patch.object(recipe, 'install_windows_default', return_value=app) as install, \
              mock.patch.object(recipe, 'run_windows_installer') as uninstall, \
              mock.patch.object(recipe, 'remove_empty_install_tree'):

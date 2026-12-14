@@ -32,6 +32,8 @@ export interface ChatImperativeProps {
 }
 
 export interface ChatContainerProps {
+  onComposerSend?: ChatImperativeProps["sendMessage"];
+  onMessageListChange?: (conversationId: string, messages: ChatMessage[]) => void;
   onIntentChange?: (intent: Record<string, unknown> | null) => void;
   sideChatAction?: ReactNode;
   onOpenSources?: (sources: import("@/modules/chat/utils/sourceAdapter").ChatSource[], summary?: string) => void;
@@ -116,6 +118,7 @@ export interface ChatMessage {
   delta?: string;
   raw_delta?: string;
   raw_reasoning_content?: string;
+  thinking_activity?: string;
   delta_mode?: "append" | "replace";
   images?: {
     base64?: string;

@@ -24,7 +24,7 @@ test("an in-place test build uses its own startup binaries and the configured da
   assert.ok(connectorStart > end && connectorEnd > connectorStart);
   const actual = vm.runInNewContext(main.slice(start, end) + main.slice(connectorStart, connectorEnd) +
     "\n({ runtimeResourcesRoot, repoRoot, sidecarPath, agentConnectorPath, explicitRuntimeRoot })", {
-    isPackaged: true, isWindows: false, unsignedTestProfile: {}, randomBytes: Buffer.alloc,
+    isPackaged: true, isWindows: false, hasInstalledStorage: false, unsignedTestProfile: {}, randomBytes: Buffer.alloc,
     resolveAgentConnectorPath: dev.resolveAgentConnectorPath, isExternalRuntimeDev: false,
     process: { env, resourcesPath }, path, loadDesktopCloudConfiguration: () => ({}),
   });

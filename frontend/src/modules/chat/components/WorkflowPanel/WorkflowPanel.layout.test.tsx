@@ -2587,7 +2587,8 @@ it.each(['awaiting_user', 'stopped'] as const)('uses the shared approval step de
 });
 
 
-it('offers regeneration after edits on both native and hosted panels', async () => {
+it.each([false, true])('labels the PPT input-change action by whether the next step has an invalidated result (result=%s)', async hasResult => {
+  fixture.session.workflow_id = 'ppt-workflow';
   fixture.session.status = 'waiting';
   fixture.session.projection = {
     display: { status: 'waiting', reason: 'inputs_changed', approval_step_id: '' },
@@ -2596,18 +2597,27 @@ it('offers regeneration after edits on both native and hosted panels', async () 
       reachability: 'reachable', readiness: 'ready', branch: 'active',
     } },
   };
-  fixture.session.steps = fixture.session.steps!.map(step => ({ ...step, validity: 'stale' }));
+  fixture.session.steps = fixture.session.steps!
+    .filter(step => hasResult || step.step_id !== 'write_document')
+    .map(step => ({ ...step, validity: 'stale' }));
+  if (!hasResult) {
+    fixture.session.current_step_id = 'prepare';
+    fixture.session.slots = [];
+  }
+  const label = hasResult ? '重新生成' : '继续';
+  const status = hasResult ? '等待重新生成' : '等待下一步';
   const send = vi.fn();
   const native = render(<WorkflowPanel conversationId='layout-test' onSendMessage={send} />);
-  expect(await screen.findByText('等待重新生成')).toBeVisible();
+  expect(await screen.findByText(status)).toBeVisible();
   expect(screen.queryByRole('group', { name: '工作流审批操作' })).not.toBeInTheDocument();
-  await act(async () => fireEvent.click(screen.getByRole('button', { name: '重新生成' })));
-  expect(send).toHaveBeenCalledWith('继续', { session_id: 'layout-test', kind: 'continue', expected_state_version: 0 });
+  expect(screen.queryByRole('button', { name: hasResult ? '继续' : '重新生成' })).not.toBeInTheDocument();
+  await act(async () => fireEvent.click(screen.getByRole('button', { name: label })));
+  expect(send).toHaveBeenCalledWith(label, { session_id: 'layout-test', kind: 'continue', expected_state_version: 0 });
   native.unmount();
   const execute = vi.fn(async () => {});
   render(<WorkflowPanel conversationId='layout-test' controlAdapter={{ execute }} />);
-  expect(await screen.findByText('等待重新生成')).toBeVisible();
-  await act(async () => fireEvent.click(screen.getByRole('button', { name: '重新生成' })));
+  expect(await screen.findByText(status)).toBeVisible();
+  await act(async () => fireEvent.click(screen.getByRole('button', { name: label })));
   expect(execute).toHaveBeenCalledWith({ kind: 'continue' });
 });
 
@@ -2644,7 +2654,7 @@ it('does not approve obsolete results when saving edits invalidates the checkpoi
   expect(send).not.toHaveBeenCalled();
   expect(await screen.findByText('等待重新生成')).toBeVisible();
   await act(async () => fireEvent.click(screen.getByRole('button', { name: '重新生成' })));
-  expect(send).toHaveBeenCalledWith('继续', { session_id: 'layout-test', kind: 'continue', expected_state_version: 1 });
+  expect(send).toHaveBeenCalledWith('重新生成', { session_id: 'layout-test', kind: 'continue', expected_state_version: 1 });
 });
 
 

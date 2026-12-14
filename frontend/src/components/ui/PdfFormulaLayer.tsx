@@ -48,7 +48,7 @@ export function PdfFormulaLayer({blocks,onExplain}: {blocks:PdfIRBlock[];onExpla
     let hovered:string|undefined;
     const move=(event:PointerEvent)=>{
       if((event.target as Element).closest('button')) return;
-      if(event.buttons || window.getSelection()?.toString()){hovered=undefined;close();return;}
+      if(event.buttons || window.getSelection()?.isCollapsed===false){hovered=undefined;close();return;}
       const hit=formulaAtPoint(candidates,event.clientX,event.clientY,page.getBoundingClientRect());
       if(hit){cancelClose();if(hovered!==hit.id){clearTimeout(openTimer.current);hovered=hit.id;openTimer.current=setTimeout(()=>open(hit),300);}}
       else {hovered=undefined;scheduleClose();}
@@ -56,7 +56,10 @@ export function PdfFormulaLayer({blocks,onExplain}: {blocks:PdfIRBlock[];onExpla
     const down=(event:PointerEvent)=>{if(!(event.target as Element).closest('button')){hovered=undefined;close();}};
     const leave=()=>{hovered=undefined;scheduleClose();};
     const escape=(event:KeyboardEvent)=>{if(event.key==='Escape' && card.current){close();trigger.current?.focus();}};
-    const selection=()=>{if(window.getSelection()?.toString() && !card.current?.contains(window.getSelection()?.anchorNode || null)){hovered=undefined;close();}};
+    const selection=()=>{
+      const current=window.getSelection();
+      if(current&&!current.isCollapsed&&!card.current?.contains(current.anchorNode)){hovered=undefined;close();}
+    };
     const scroll=(event:Event)=>{if(!(event.target instanceof Node) || !card.current?.contains(event.target))close();};
     page.addEventListener('pointermove',move);page.addEventListener('pointerdown',down);page.addEventListener('pointerleave',leave);
     document.addEventListener('keydown',escape);document.addEventListener('selectionchange',selection);

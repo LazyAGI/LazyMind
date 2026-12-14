@@ -65,7 +65,11 @@ if ($Action -eq 'stop') {
     } else {
         $null
     }
-    if ($binary) { Invoke-Bridge $binary (@('assistant', 'stop') + $clientArguments) | Out-Null }
+    if ($binary) {
+        Write-Output (Invoke-Bridge $binary (@('assistant', 'stop') + $clientArguments))
+    } else {
+        throw 'No Assistant Bridge launcher found; unable to verify shutdown.'
+    }
     Write-Output 'LAZYMIND_ASSISTANT_BRIDGE_OK:stop'
     return
 }

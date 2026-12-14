@@ -37,7 +37,7 @@ def validate_source_skills(skills: list[SourceSkill], *, mode: str = 'light') ->
 def validate_plan(plan: SkillOrganizePlan, source_skills: list[SourceSkill], *, mode: str = 'light') -> None:
     validate_source_skills(source_skills, mode=mode)
     if not plan.plans:
-        raise ValueError('organize plan must contain at least one plan item')
+        return
     source_keys = {item.key for item in source_skills}
     covered_keys: set[str] = set()
     key_plan_index: dict[str, int] = {}

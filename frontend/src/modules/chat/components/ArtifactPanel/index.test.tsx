@@ -3,8 +3,10 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type { ConversationArtifact } from '@/modules/chat/store/taskCenter';
 import ArtifactPanel from './index';
+import { ArtifactPreviewContext } from '../ArtifactPreview/context';
 
 const artifacts: ConversationArtifact[] = [];
+const deliveryReceipts: ConversationArtifact[] = [];
 
 const artifactApi = vi.hoisted(() => ({
   listRevisions: vi.fn(),
@@ -16,9 +18,11 @@ const artifactApi = vi.hoisted(() => ({
 vi.mock('@/modules/chat/store/taskCenter', () => ({
   useTaskCenterStore: (selector: (state: {
     artifactsByConversation: Record<string, ConversationArtifact[]>;
+    deliveriesByConversation: Record<string, ConversationArtifact[]>;
     loadConversationArtifacts: () => void;
   }) => unknown) => selector({
     artifactsByConversation: artifacts.length ? { 'conv-1': artifacts } : {},
+    deliveriesByConversation: { 'conv-1': deliveryReceipts },
     loadConversationArtifacts: vi.fn(),
   }),
 }));
@@ -52,6 +56,43 @@ function seed(items: ConversationArtifact[]) {
 }
 
 describe('ArtifactPanel', () => {
+  it('opens the same reply target and prefers an existing saved export', () => {
+    seed([]);
+    const delivery = {
+      id: 'export-id',
+      target: { key: 'conv-1:h1:export-id', conversationId: 'conv-1', filename: 'reading.md', content: 'PagedAttention' },
+    };
+    const open = vi.fn();
+    const preview = { target: null, open, close: vi.fn(), onVersions: undefined };
+    const panel = (id: string) => <ArtifactPreviewContext.Provider value={preview}>
+      <ArtifactPanel sessionId={id} overview messageDeliveries={[delivery]} />
+    </ArtifactPreviewContext.Provider>;
+    const view = render(panel('conv-1'));
+    fireEvent.click(view.getByRole('listitem', { name: /reading.md/ }));
+    expect(open).toHaveBeenCalledWith(delivery.target);
+    view.rerender(panel('conv-2'));
+    expect(view.queryByText('reading.md')).not.toBeInTheDocument();
+
+    const saved = {
+      artifact_id: 'logical-id', v2_artifact_id: 'logical-id', conversation_id: 'conv-1', history_id: 'h1',
+      source_type: 'main_chat', filename: 'reading.md', content_type: 'text',
+      slot: 'reading', value: { text: 'PagedAttention' }, revision: 1, revision_id: 'revision-1',
+    } as ConversationArtifact;
+    seed([saved]);
+    deliveryReceipts.push({ ...saved, artifact_id: 'export-id' });
+    try {
+      view.rerender(panel('conv-1'));
+      expect(view.getAllByRole('listitem', { name: /reading.md/ })).toHaveLength(1);
+      fireEvent.click(view.getByRole('listitem', { name: /reading.md/ }));
+      expect(open).toHaveBeenLastCalledWith(expect.objectContaining({
+        key: 'conv-1:logical-id:revision-1', content: 'PagedAttention',
+      }), undefined);
+    } finally {
+      deliveryReceipts.length = 0;
+      seed([]);
+    }
+  });
+
   it('keeps both overview lists visible and collapsible when empty', () => {
     seed([]);
     const { container } = render(<ArtifactPanel sessionId="conv-1" overview />);

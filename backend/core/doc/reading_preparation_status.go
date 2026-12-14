@@ -31,6 +31,7 @@ type readingCapabilityStatus struct {
 	Running      int                  `json:"running,omitempty"`
 	Failed       int                  `json:"failed,omitempty"`
 	ErrorMessage string               `json:"error_message,omitempty"`
+	unavailable  int
 }
 
 // Keys are the same source-, document-, user- and language-scoped paths as the
@@ -84,8 +85,13 @@ func readingWorkFor(path string) readingWorkState {
 	}
 	return state
 }
-func paperVisualCacheKey(d pdfir.Document, blockID, language string, evidence []formulaEvidence) string {
-	keyData, _ := json.Marshal([]any{paperReadingPromptVersion, "visual", blockID, d.SourceSHA256, d.Parser, pdfir.Revision, d.ProjectionVersion, "", language, evidence, []pdfir.Block(nil)})
+func paperVisualCacheKey(d pdfir.Document, block pdfir.Block, language string, evidence []formulaEvidence) string {
+	// Later projection upgrades keep visual cache keys for unchanged evidence.
+	input := []any{paperReadingPromptVersion, "visual", block.ID, d.SourceSHA256, d.Parser, pdfir.Revision, min(d.ProjectionVersion, 3), "", language, evidence, []pdfir.Block(nil)}
+	if block.Table != nil && len(block.Table.HeaderReview) > 0 {
+		input = append(input, block.Table.HeaderReview)
+	}
+	keyData, _ := json.Marshal(input)
 	return pdfir.Digest(string(keyData))
 }
 func readingArtifactDir(source, dataset, document, user, kind string) string {
@@ -107,17 +113,23 @@ func readReadingCapabilities(state pdfIRResponse, source, dataset, document, use
 	caps := []readingCapabilityStatus{{ID: "formula"}, {ID: "figure"}, {ID: "table"}}
 	ready := state.Document != nil && state.Document.Version == 1 && state.Document.CoordinateSpace == "normalized_top_left"
 	if ready {
+		failedBlocks := map[string]string{}
+		for _, job := range jobs {
+			for id, scope := range preparationOutcome(job.ResultJSON).FailedBlocks {
+				failedBlocks[id] = scope
+			}
+		}
 		d := *state.Document
 		for _, block := range d.Blocks {
 			index := -1
 			kind := "paper-reading"
-			switch block.Type {
-			case "formula":
+			switch studyBlockScope(block) {
+			case readingpolicy.Formula:
 				index = 0
 				kind = "formula-explanations"
-			case "image":
+			case readingpolicy.Figure:
 				index = 1
-			case "table":
+			case readingpolicy.Table:
 				index = 2
 			}
 			if index < 0 {
@@ -125,19 +137,28 @@ func readReadingCapabilities(state pdfIRResponse, source, dataset, document, use
 			}
 			c := &caps[index]
 			c.Total++
+			if chartEvidenceError(block) != nil {
+				c.unavailable++
+				c.Failed++
+				c.ErrorMessage = "部分图表缺少可核对的原文依据，请查看 PDF 原页。"
+				continue
+			}
 			var evidence []formulaEvidence
 			var err error
 			if index == 0 {
-				_, evidence, err = formulaExplanationContext(d, block.ID)
+				block, evidence, err = formulaExplanationContext(d, block.ID)
+				if block.FormulaStudy != nil && block.FormulaStudy.Incomplete {
+					c.ErrorMessage = "部分公式的结构化提取可能不完整，请核对 PDF 原页。"
+				}
 			} else {
 				_, evidence, err = paperVisualContext(d, block.ID)
 			}
 			if err != nil {
 				continue
 			}
-			completed, running, failed := false, false, false
+			completed, running, failed := false, false, failedBlocks[block.ID] == c.ID
 			for _, language := range []string{"zh", "en"} {
-				key := paperVisualCacheKey(d, block.ID, language, evidence)
+				key := paperVisualCacheKey(d, block, language, evidence)
 				if index == 0 {
 					key = formulaExplanationCacheKey(d, block.ID, block.Latex, "saved-explanation:"+language, evidence)
 				}
@@ -156,6 +177,7 @@ func readReadingCapabilities(state pdfIRResponse, source, dataset, document, use
 					if index == 0 {
 						var value formulaExplanation
 						value, err = validateCachedFormulaExplanation(raw, evidence)
+						applyFormulaSourceWarnings(&value, block, language)
 						summary, explanation = value.Summary, value
 					} else {
 						var value paperVisualExplanation
@@ -207,16 +229,18 @@ func finalizeReadingCapability(c *readingCapabilityStatus, ready bool, jobs []or
 		if json.Unmarshal(jobs[i].PayloadJSON, &p) != nil {
 			continue
 		}
-		// A batch stops at its first failed item. Only that capability failed;
-		// other requested scopes may not have started. Older rows without this
-		// evidence retain their existing conservative interpretation.
+		// Older batches record just the scope where execution stopped. New
+		// batches may also contain isolated failures from several scopes.
 		if jobs[i].Status == "failed" {
-			var outcome struct {
-				FailedScope string `json:"failed_scope"`
-			}
-			_ = json.Unmarshal(jobs[i].ResultJSON, &outcome)
-			if (outcome.FailedScope == "formula" || outcome.FailedScope == "figure" || outcome.FailedScope == "table") && outcome.FailedScope != c.ID {
-				continue
+			outcome := preparationOutcome(jobs[i].ResultJSON)
+			if outcome.FailedScope != "" || len(outcome.FailedBlocks) > 0 {
+				affected := outcome.FailedScope == c.ID
+				for _, scope := range outcome.FailedBlocks {
+					affected = affected || scope == c.ID
+				}
+				if !affected {
+					continue
+				}
 			}
 		}
 		for _, scope := range p.Scopes {
@@ -250,7 +274,9 @@ func finalizeReadingCapability(c *readingCapabilityStatus, ready bool, jobs []or
 		c.Status = "partial"
 	case c.Failed > 0:
 		c.Status = "failed"
-		c.ErrorMessage = "研读生成失败，请重试"
+		if c.ErrorMessage == "" {
+			c.ErrorMessage = "研读生成失败，请重试"
+		}
 	case latest != nil && (latest.Status == "failed" || latest.Status == "canceled"):
 		c.Status = "failed"
 	case latest != nil && latest.Status == "succeeded":
@@ -262,7 +288,7 @@ func finalizeReadingCapability(c *readingCapabilityStatus, ready bool, jobs []or
 	if latest != nil && latest.ErrorCode == readingpolicy.QuotaErrorCode && c.Status == "pending" {
 		c.ErrorMessage = latest.ErrorMessage
 	}
-	if latest != nil && latest.Status == "failed" && latest.ErrorMessage != "" && c.Status != "succeeded" && c.Status != "empty" && active == "" {
+	if latest != nil && latest.Status == "failed" && latest.ErrorMessage != "" && c.Status != "succeeded" && c.Status != "empty" && active == "" && (c.unavailable == 0 || c.unavailable < c.Failed) {
 		c.ErrorMessage = latest.ErrorMessage
 	}
 }
