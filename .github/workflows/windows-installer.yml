@@ -726,12 +726,18 @@ jobs:
       MODELSCOPE_UPDATE_TOKEN: ${{ secrets.MODELSCOPE_UPDATE_TOKEN || secrets.MODELSCOPE_API_TOKEN }}
 
   mirror-windows-installer:
-    name: Mirror windows installer to ${{ matrix.host }} (non-blocking)
+    name: Mirror Windows installer to ${{ matrix.host }}
     needs: [build-windows-installer, test-windows-installer]
     if: >-
       ${{ !cancelled() && needs.build-windows-installer.result == 'success' &&
           ((github.ref_type == 'branch' && needs.build-windows-installer.outputs.is_release == 'false') ||
            (github.ref_type == 'tag' && github.ref_protected && inputs.publish_release && needs.test-windows-installer.result == 'success')) }}
+    # Only the MS leg for the dispatched test build may use its environment.
+    environment: &windows-ms-environment >-
+      ${{ matrix.host == 'ms' && github.event_name == 'workflow_dispatch' && github.ref_type == 'branch' &&
+          !vars.LAZYMIND_WINDOWS_BRANCH_UPDATE_CONFIG_JSON && vars.LAZYMIND_WINDOWS_TEST_UPDATE_CONFIG_JSON &&
+          (!inputs.git_ref || inputs.git_ref == github.sha || inputs.git_ref == github.ref || inputs.git_ref == github.ref_name) &&
+          needs.build-windows-installer.outputs.source_sha == github.sha && 'desktop_updates_test' || '' }}
     runs-on: ubuntu-latest
     timeout-minutes: 45
     strategy:
@@ -741,7 +747,7 @@ jobs:
     steps:
       - uses: actions/checkout@v6
         with:
-          ref: ${{ inputs.git_ref || github.ref }}
+          ref: ${{ needs.build-windows-installer.outputs.source_sha }}
           persist-credentials: false
       - uses: actions/download-artifact@v8
         with:
@@ -750,7 +756,9 @@ jobs:
       - uses: astral-sh/setup-uv@v6
       - name: Upload installer to Realease
         env:
-          UPLOAD_TOKEN: ${{ secrets[matrix.host == 'ms' && 'MODELSCOPE_API_TOKEN' || 'HF_TOKEN'] }}
+          UPLOAD_TOKEN: >-
+            ${{ secrets[matrix.host == 'ms' && 'MODELSCOPE_API_TOKEN' || 'HF_TOKEN'] ||
+                (matrix.host == 'ms' && env.LAZYMIND_WINDOWS_EXISTING_BRANCH_SIGNER == 'true' && secrets.MODELSCOPE_UPDATE_TOKEN) || '' }}
           MIRROR_HOST: ${{ matrix.host }}
           MS_REPO: ${{ vars.LAZYMIND_MS_COMPONENT_REPO || 'CarlosShaoting/lazymind-cst' }}
           HF_REPO: ${{ vars.LAZYMIND_HF_COMPONENT_REPO || 'LazyAGI/LazyMind' }}
@@ -759,6 +767,10 @@ jobs:
         run: |
           set -euo pipefail
           if [[ -z "${UPLOAD_TOKEN:-}" ]]; then
+            if [[ "${MIRROR_HOST}" == "ms" && "${LAZYMIND_WINDOWS_EXISTING_BRANCH_SIGNER:-}" == "true" ]]; then
+              echo "::error::Windows test installer upload requires MODELSCOPE_API_TOKEN or MODELSCOPE_UPDATE_TOKEN."
+              exit 1
+            fi
             echo "::warning::${MIRROR_HOST} token missing; installer remains available in GitHub Artifacts."
             exit 0
           fi
@@ -780,6 +792,7 @@ jobs:
       ${{ !cancelled() && needs.build-windows-installer.result == 'success' &&
           ((github.ref_type == 'branch' && needs.build-windows-installer.outputs.is_release == 'false') ||
            (github.ref_type == 'tag' && github.ref_protected && inputs.publish_release && needs.test-windows-installer.result == 'success')) }}
+    environment: *windows-ms-environment
     strategy:
       fail-fast: false
       matrix:
@@ -807,8 +820,8 @@ jobs:
         run: |
           set -euo pipefail
           if [[ -z "${UPLOAD_TOKEN:-}" ]]; then
-            if [[ ( "${IS_RELEASE}" == "true" || "${REQUIRE_COMPONENTS}" == "true" ) && "${MIRROR_HOST}" == "ms" ]]; then
-              echo "::error::MODELSCOPE_API_TOKEN is required for release RAG publication."
+            if [[ "${MIRROR_HOST}" == "ms" && ( "${IS_RELEASE}" == "true" || "${REQUIRE_COMPONENTS}" == "true" || "${LAZYMIND_WINDOWS_EXISTING_BRANCH_SIGNER:-}" == "true" ) ]]; then
+              echo "::error::Windows RAG upload requires MODELSCOPE_API_TOKEN or MODELSCOPE_UPDATE_TOKEN."
               exit 1
             fi
             echo "::warning::No token for ${MIRROR_HOST}; skipping RAG upload."

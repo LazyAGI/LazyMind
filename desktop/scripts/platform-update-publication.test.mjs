@@ -848,6 +848,86 @@ for (const platform of platforms) {
   });
 }
 
+for (const name of ["mirror-windows-installer", "publish-windows-rag"]) {
+  const wf = workflow("windows-installer");
+  const job = wf.jobs[name];
+  const upload = job.steps.find(s => s.env?.UPLOAD_TOKEN);
+  const mirror = name === "mirror-windows-installer";
+  const alternate = { ref: "refs/heads/other", commit: "b".repeat(40) };
+
+  function uploadContext({ host = "ms", ref = "", artifactOnly = false, tag = false, branchConfig = false, commit } = {}) {
+    const ctx = tag ? manualTagRelease("windows", true) : completedInstaller("windows", "branch", "fix-1211");
+    ctx.inputs = tag ? calledInputs(wf, workflow("desktop-release").jobs.windows, ctx)
+      : { git_ref: ref, artifact_only: artifactOnly };
+    ctx.matrix.host = host;
+    ctx.vars.LAZYMIND_WINDOWS_TEST_UPDATE_CONFIG_JSON = '{"mode":"windows-policy"}';
+    ctx.vars.LAZYMIND_WINDOWS_BRANCH_UPDATE_CONFIG_JSON = branchConfig ? '{"mode":"windows-policy"}' : "";
+    ctx.vars.LAZYMIND_MS_COMPONENT_REPO = "fixture/updates";
+    if (commit) ctx.steps.checkout.outputs.commit = commit;
+    const outputs = ctx.needs["build-windows-installer"].outputs;
+    outputs.source_sha = value(wf.jobs["build-windows-installer"].outputs.source_sha, ctx);
+    outputs.update_enabled = String(value(wf.env.LAZYMIND_WINDOWS_UPDATE_ENABLED, ctx));
+    outputs.artifact_name = "fixture.exe";
+    return ctx;
+  }
+
+  test(`${name} restricts desktop_updates_test to the dispatched Windows source and MS host`, () => {
+    const { sha, ref, ref_name } = uploadContext().github;
+    const checkout = job.steps.find(s => s.uses?.startsWith("actions/checkout@"));
+    for (const gitRef of ["", sha, ref, ref_name]) {
+      const ctx = uploadContext({ ref: gitRef });
+      assert.equal(ready(job, ctx), true);
+      assert.equal(value(job.environment, ctx), "desktop_updates_test");
+      assert.equal(value(checkout.with.ref, ctx), sha);
+      assert.equal(checkout.with["persist-credentials"], false);
+    }
+    const unconfigured = uploadContext();
+    unconfigured.vars.LAZYMIND_WINDOWS_TEST_UPDATE_CONFIG_JSON = "";
+    for (const ctx of [uploadContext({ branchConfig: true }), unconfigured, uploadContext({ tag: true }),
+      uploadContext({ host: "hf" }), uploadContext(alternate)]) {
+      assert.equal(ready(job, ctx), true);
+      assert.ok(!value(job.environment, ctx), "unrelated uploads must not gain environment credentials");
+      assert.equal(value(checkout.with.ref, ctx), ctx.steps.checkout.outputs.commit);
+    }
+  });
+
+  test(`${name} sends the right token to the publisher and fails a missing test MS upload`, () => {
+    const api = { MODELSCOPE_API_TOKEN: "api-fixture", MODELSCOPE_UPDATE_TOKEN: "update-fixture", HF_TOKEN: "hf-fixture" };
+    const update = { MODELSCOPE_UPDATE_TOKEN: api.MODELSCOPE_UPDATE_TOKEN };
+    for (const [options, secrets, expected] of [
+      [{ branchConfig: true }, {}, mirror ? "skip" : "error"], [alternate, {}, "skip"],
+      [{ tag: true }, {}, mirror ? "skip" : "error"], [{ tag: true }, api, "api-fixture"],
+      [{ host: "hf" }, api, "hf-fixture"], [{ host: "hf" }, update, "skip"],
+      [{}, api, "api-fixture"], [{}, update, "update-fixture"], [{}, { HF_TOKEN: api.HF_TOKEN }, "error"],
+      [{ artifactOnly: true }, update, "update-fixture"], [{ artifactOnly: true }, {}, "error"],
+    ]) {
+      const ctx = uploadContext(options);
+      const { host } = ctx.matrix;
+      ctx.secrets = secrets;
+      ctx.env = Object.fromEntries(Object.entries(wf.env).map(([k, v]) => [k, String(value(v, ctx) ?? "")]));
+      const env = { ...ctx.env, PATH: process.env.PATH, HOME: os.tmpdir(), GITHUB_STEP_SUMMARY: os.devNull };
+      for (const [k, v] of Object.entries(upload.env)) env[k] = String(value(v, ctx) ?? "");
+      assert.equal(ready(job, ctx) && enabled(upload, ctx), true);
+      if (options.artifactOnly) assert.equal(value(job.environment, ctx), "desktop_updates_test");
+      const token = mirror ? "UPLOAD_TOKEN" : host === "ms" ? "MODELSCOPE_API_TOKEN" : "HF_TOKEN";
+      const run = `uv() { echo "publisher $(printenv ${token}) $*"; }\n${upload.run}`;
+      const result = spawnSync("bash", ["-euc", run], { env, encoding: "utf8" });
+      const output = result.stdout + result.stderr;
+      if (expected === "error" || expected === "skip") {
+        assert.ok(!value(job["continue-on-error"], ctx) && !value(upload["continue-on-error"], ctx));
+        assert.equal(result.status, expected === "error" ? 1 : 0, output);
+        assert.match(output, expected === "error" ? /::error::/ : /::warning::/);
+        assert.doesNotMatch(output, /publisher /);
+      } else {
+        assert.equal(result.status, 0, output);
+        assert.ok(output.includes(`publisher ${expected} `), output);
+        assert.ok(output.includes(mirror ? "publish-installer-mirror.py" : "publish-python-components.py"), output);
+        assert.ok(output.includes(`--host ${host} --repo ${host === "ms" ? "fixture/updates" : "LazyAGI/LazyMind"}`), output);
+      }
+    }
+  });
+}
+
 test("legacy branch environment uses the existing signer, dataset and caller token without new variables", t => {
   const spec = workflow("desktop-update-publish");
   const updateRepo = "fixture/updates";
