@@ -6,6 +6,12 @@ it("keeps fixed chapter meanings regardless of mentioned topics", () => {
   expect(sectionIconKind({role:"results",title:"实验结果：噪声与训练"})).toBe("results");
   expect(sectionIconKind({role:"overview"})).toBe("summary");
 });
+it("uses distinct icons for the guide landing features", () => {
+  const roles = ["big-idea", "how-it-works", "playground"];
+  const { container } = render(<>{roles.map(role => <GuideSectionIcon key={role} role={role} />)}</>);
+  const paths = Array.from(container.querySelectorAll("svg path"), path => path.getAttribute("d"));
+  expect(new Set(paths).size).toBe(roles.length);
+});
 it.each([
   ["noise-objective", "噪声预测与损失权重", "learning"],
   ["progressive-coding", "渐进生成与有损压缩", "compression"],

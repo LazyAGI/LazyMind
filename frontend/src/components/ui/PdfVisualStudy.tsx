@@ -33,6 +33,7 @@ export function PdfVisualStudy({target,document,block,pdf,sourcePreview,initialE
    <div className="pdf-visual-source-actions">{block.type==='table'&&!block.table&&<button onClick={()=>onInspectTable(block)}>{label('openTable')}</button>}<button onClick={()=>onNavigate(block.id)}>{label('originalRegion')}</button>{canReturn&&<button onClick={onReturn}>{label('back')}</button>}</div>
   </div>
   <div className="pdf-visual-body">
+   {request.status==='restoring'&&<p role="status">{text('正在读取已保存的解读…','Loading saved explanation…')}</p>}
    {request.status==='loading'&&<div className="pdf-visual-generation" role="status"><div><span>{request.data?text('正在更新解读…','Updating explanation…'):text('正在解读图表…','Explaining this visual…')}</span><time aria-live="off">{elapsed}s</time></div><progress aria-label={text('图表解读生成进度','Visual explanation progress')}/><div><small>{text('完成后一次呈现全部解读，点击各项无需再次生成。','The complete explanation will appear together; exploring it needs no further generation.')}</small><button onClick={request.cancel}>{label('cancel')}</button></div></div>}
    {request.status==='error'&&<p role="alert">{request.sourceMismatch?label('sourceChanged'):(request.error || label('error'))}{request.data&&text(' 已保留上次解读。',' Your previous explanation is still available.')}</p>}
    {request.status==='cancelled'&&<p role="status">{text('已取消生成。','Generation cancelled.')}{request.data&&text(' 已保留上次解读。',' Your previous explanation is still available.')}</p>}
@@ -40,7 +41,7 @@ export function PdfVisualStudy({target,document,block,pdf,sourcePreview,initialE
     <section className="pdf-visual-takeaway"><h3>{text('这张图表说明什么','What this visual tells us')}</h3><p><FormulaMathText text={request.data.summary}/></p></section>
     {!!request.data.observations.length&&<section className="pdf-visual-findings"><h3>{text('理解要点','Reading the visual')}</h3>{request.data.observations.map((item,index)=><article key={index}><FormulaMathText text={item.text}/></article>)}</section>}
    </>}
-   {request.status!=='loading'&&<div className="pdf-visual-footer"><button onClick={()=>void request.load(!!request.data)}>{request.data?label('regenerate'):label('retry')}</button></div>}
+   {request.status!=='restoring'&&request.status!=='loading'&&<div className="pdf-visual-footer"><button onClick={()=>void request.load(!!request.data)}>{request.data?label('regenerate'):label('retry')}</button></div>}
   </div>
  </aside>;
 }
