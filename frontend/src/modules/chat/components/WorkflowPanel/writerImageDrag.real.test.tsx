@@ -189,6 +189,20 @@ it('labels insertion and merge zones on a scrolled image and clears feedback on 
   expect(hint).not.toBeInTheDocument();
 });
 
+it('undoes a toolbar deletion without first selecting the image or refocusing the text', async () => {
+  await i18n.changeLanguage('en-US');
+  const markdown = 'Before\n\n![Coast](https://example.com/coast.png)\n\nAfter';
+  const view = renderMarkdownInEditMode(<MarkdownArtifactEditor markdown={markdown} sourceRevision={1} onSave={async () => 2} />);
+  const remove = await view.findByTitle('Delete image');
+  const editor = remove.closest('[contenteditable="true"]');
+  remove.focus();
+  fireEvent.click(remove);
+  await waitFor(() => expect(view.queryByAltText('Coast')).toBeNull());
+  await waitFor(() => expect(editor).toHaveFocus());
+  fireEvent.keyDown(document.activeElement!, { key: 'z', ctrlKey: true });
+  expect(await view.findByAltText('Coast')).toBeInTheDocument();
+});
+
 it('keeps the surviving images in their sliding gallery after deleting the middle image', async () => {
   await i18n.changeLanguage('en-US');
   const content = ['First', 'Second', 'Third'].map(name => `![${name}](https://example.com/${name}.png)`).join('\n\n');
