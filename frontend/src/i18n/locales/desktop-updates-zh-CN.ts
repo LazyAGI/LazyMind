@@ -8,6 +8,7 @@ export default {
   bridge: "需要分 {{count}} 次更新至 {{version}}，每一步都会重新检查兼容性。",
   downloadSize: "下载大小：{{size}}",
   available: "新版本 {{version}} 可用",
+  availableVia: "新版本 {{targetVersion}} 可用，需先更新到 {{version}}。",
   check: "检查更新",
   checking: "正在检查更新…",
   upToDate: "当前没有适合此安装的更新。",

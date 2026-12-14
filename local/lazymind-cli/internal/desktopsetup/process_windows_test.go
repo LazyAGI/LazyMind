@@ -30,6 +30,16 @@ func TestNativeWindowsProcessAndListenerIdentity(t *testing.T) {
 	if !ListenerMatches(ctx, exe, port) {
 		t.Fatal("own listener was not recognized")
 	}
+	staged, err := filepath.EvalSymlinks(exe)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !ListenerProcessMatches(ctx, staged, os.Getpid(), port) {
+		t.Fatalf("own listener was not recognized by its resolved path: %q -> %q", exe, staged)
+	}
+	if ListenerProcessMatches(ctx, staged, os.Getpid()+1, port) || ListenerProcessMatches(ctx, wrong, os.Getpid(), port) {
+		t.Fatal("listener was accepted with the wrong PID or executable")
+	}
 	if ListenerMatches(ctx, wrong, port) {
 		t.Fatal("foreign executable was accepted")
 	}

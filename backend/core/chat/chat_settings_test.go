@@ -485,8 +485,8 @@ func TestPatchConversationSettings_RejectsInvalidExecutor(t *testing.T) {
 func TestPatchConversationSettings_PersistsRuntimeSettings(t *testing.T) {
 	setupChatSettingsTest(t)
 	db := corestore.DB()
-	if err := newExternalChatApplication(db).reportHost(
-		context.Background(), "user-1", ChatExecutorCodex, "test-host", true, true, "",
+	if err := reportTestExternalChatHost(
+		context.Background(), newExternalChatApplication(db), "user-1", ChatExecutorCodex, "test-host", true, true, "", 0,
 	); err != nil {
 		t.Fatalf("report external Host: %v", err)
 	}
@@ -562,8 +562,8 @@ func TestPatchConversationSettings_AllowsOneBindingPerAgent(t *testing.T) {
 	}).Error; err != nil {
 		t.Fatal(err)
 	}
-	if err := newExternalChatApplication(db).reportHost(
-		context.Background(), "user-1", ChatExecutorCursor, "cursor-host", true, true, "",
+	if err := reportTestExternalChatHost(
+		context.Background(), newExternalChatApplication(db), "user-1", ChatExecutorCursor, "cursor-host", true, true, "", 0,
 	); err != nil {
 		t.Fatal(err)
 	}

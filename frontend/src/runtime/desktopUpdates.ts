@@ -17,11 +17,13 @@ export interface DesktopUpdateState {
   updating?: boolean;
   packageAvailable?: boolean;
   secondsRemaining?: number;
+  notice?: { id: string; dismissed: boolean };
 }
 
 type UpdateBridge = {
   updateStatus?: () => Promise<unknown>;
   updateCheck?: () => Promise<unknown>;
+  updateDismissNotice?: (noticeId: string) => Promise<unknown>;
   updateDownload?: (releaseId: string) => Promise<unknown>;
   updateResume?: () => Promise<unknown>;
   updateInstall?: (releaseId?: string) => Promise<unknown>;
@@ -41,7 +43,8 @@ function state(value: unknown): DesktopUpdateState {
   if (!candidate || !Number.isSafeInteger(candidate.revision) || (candidate.revision as number) < 0
     || !phases.has(candidate.phase || "") || typeof candidate.currentVersion !== "string" || typeof candidate.canInstall !== "boolean"
     || (candidate.pendingDownload !== undefined && typeof candidate.pendingDownload !== "boolean")
-    || (candidate.pendingCancellation !== undefined && typeof candidate.pendingCancellation !== "boolean")) throw new Error("desktop_update_invalid_state");
+    || (candidate.pendingCancellation !== undefined && typeof candidate.pendingCancellation !== "boolean")
+    || (candidate.notice !== undefined && (!candidate.notice || typeof candidate.notice.id !== "string" || typeof candidate.notice.dismissed !== "boolean"))) throw new Error("desktop_update_invalid_state");
   return candidate as DesktopUpdateState;
 }
 export async function desktopUpdateStatus(): Promise<DesktopUpdateState | null> {
@@ -50,6 +53,10 @@ export async function desktopUpdateStatus(): Promise<DesktopUpdateState | null> 
 export async function desktopUpdateCheck(): Promise<DesktopUpdateState> {
   const api = bridge(); if (!api?.updateCheck) throw new Error("desktop_update_unavailable");
   return state(await api.updateCheck());
+}
+export async function desktopUpdateDismissNotice(noticeId: string): Promise<DesktopUpdateState> {
+  const api = bridge(); if (!api?.updateDismissNotice) throw new Error("desktop_update_unavailable");
+  return state(await api.updateDismissNotice(noticeId));
 }
 export async function desktopUpdateDownload(releaseId: string): Promise<DesktopUpdateState> {
   const api = bridge(); if (!api?.updateDownload) throw new Error("desktop_update_unavailable");
