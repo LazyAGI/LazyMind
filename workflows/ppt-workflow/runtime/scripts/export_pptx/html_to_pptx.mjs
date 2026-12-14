@@ -18,7 +18,7 @@ const { ensureDeckPreconditions } = await import('./lib/cli_guards.mjs');
 const { downloadRemoteImages } = await import('./lib/image_downloader.mjs');
 
 function parseArgs(args) {
-  const result = { deckDir: null, pagesDir: null, output: null, outputDir: null, force: false, batch: false, debug: false, embedFonts: true };
+  const result = { deckDir: null, pagesDir: null, output: null, outputDir: null, force: false, batch: false, debug: false, embedFonts: true, tableOverflow: 'paginate' };
   for (let i = 0; i < args.length; i++) {
     if (args[i] === '--deck-dir' && args[i + 1]) {
       result.deckDir = resolve(args[i + 1]);
@@ -41,6 +41,8 @@ function parseArgs(args) {
       result.debug = true;
     } else if (args[i] === '--no-embed-fonts') {
       result.embedFonts = false;
+    } else if (args[i] === '--table-overflow' && args[i + 1]) {
+      result.tableOverflow = args[++i];
     }
   }
   return result;
@@ -87,7 +89,7 @@ async function main() {
 
   // DOM 提取
   console.error('步骤 1/2: 提取 DOM...');
-  const pages = await extractPages(htmlFiles);
+  const pages = await extractPages(htmlFiles, { tableOverflow: args.tableOverflow });
   if (externalOfflineMode()) pages.forEach(page => assertOfflineIR(page.ir));
 
   // --debug: dump IR 到 <deck_dir>/_debug/<page>.ir.json，便于诊断转换问题。
@@ -95,8 +97,8 @@ async function main() {
   if (args.debug && args.deckDir) {
     const debugDir = resolve(args.deckDir, '_debug');
     mkdirSync(debugDir, { recursive: true });
-    for (const p of pages) {
-      const baseName = basename(p.path).replace(/\.html?$/i, '');
+    for (const [index, p] of pages.entries()) {
+      const baseName = basename(p.path).replace(/\.html?$/i, '') + (p.continuation ? `_continuation_${index + 1}` : '');
       const irPath = resolve(debugDir, `${baseName}.ir.json`);
       try {
         writeFileSync(irPath, JSON.stringify({ path: p.path, ir: p.ir, error: p.error }, null, 2));
@@ -141,6 +143,9 @@ async function main() {
     fallbackDetails: result.fallbacks || [],
     failures: result.failures || [],
     fontEmbeddingEnabled: args.embedFonts,
+    tableOverflow: args.tableOverflow,
+    readabilityChoiceAvailable: args.tableOverflow === 'preserve' && pages.some(page => page.needsPagination),
+    continuationPages: pages.filter(page => page.continuation).length,
     embeddedFonts: result.embeddedFonts || [],
     fileSize: `${sizeKB} KB`,
     error: ok ? undefined : `${result.failCount} page(s) failed DOM→PPTX (often Chromium/Playwright mismatch)`,

@@ -8,6 +8,46 @@ import { chromium } from 'playwright';
 import { extractPage, extractPages } from '../lib/dom_extractor.mjs';
 import { buildPptx } from '../lib/pptx_builder.mjs';
 import { prepareStaticContent } from '../lib/static_content.mjs';
+import { identifyExportViews } from '../lib/export_views.mjs';
+import { prepareTableContinuations } from '../lib/table_continuations.mjs';
+
+test('unlabelled view buttons preserve hidden tables, merged labels and long rows', async () => {
+  const browser = await chromium.launch({ headless: true });
+  try {
+    const page = await browser.newPage();
+    const longText = 'A detailed value '.repeat(200).trimEnd();
+    await page.setContent('<style>.wrapper{width:1600px;height:900px}[hidden]{display:none}</style>'
+      + '<div class="wrapper"><h1>Result</h1><button data-view="a">Overview</button><button data-view="b">Details</button>'
+      + '<section id="a"><table><tr><th>ID</th></tr><tr><td>FIRST-VIEW</td></tr></table></section>'
+      + '<section id="b" hidden><table><thead><tr><th>Group</th><th>Details</th></tr></thead><tbody>'
+      + `<tr><td rowspan="2">MERGED-GROUP</td><td>${longText}</td></tr><tr><td>LAST-VIEW-ROW`
+      + '<svg width="20" height="20"><circle cx="10" cy="10" r="8" fill="red"/></svg></td></tr></tbody></table></section>'
+      + '<aside hidden>PRIVATE-NOTES</aside></div><script>document.querySelectorAll("button").forEach(button=>button.onclick=()=>{'
+      + 'document.querySelectorAll("section").forEach(section=>section.hidden=section.id!==button.dataset.view)})</script>');
+    await identifyExportViews(page);
+    assert.equal(await page.locator('section[role=tabpanel]').count(), 2);
+    const continuations = await prepareTableContinuations(page, 14);
+    assert.ok(continuations.length > 3);
+    let joined = '', detailedText = '', groupCount = 0, mediaCount = 0;
+    for (const html of continuations) {
+      await page.setContent(html);
+      joined += await page.locator('tbody').innerText();
+      detailedText += await page.locator('tbody tr').evaluateAll(rows => rows
+        .filter(row => row.cells.length === 2 && !row.cells[1].textContent.includes('LAST-VIEW-ROW'))
+        .map(row => row.cells[1].textContent).join(''));
+      groupCount += await page.getByText('MERGED-GROUP', { exact: true }).count();
+      mediaCount += await page.locator('svg').count();
+      const fits = await page.locator('table').evaluate(table => table.getBoundingClientRect().bottom <= 855 && table.scrollWidth <= 1521);
+      assert.ok(fits, 'continuation must fit without shrinking');
+    }
+    assert.ok(joined.includes('FIRST-VIEW'));
+    assert.ok(joined.includes('LAST-VIEW-ROW'));
+    assert.ok(groupCount >= 2, 'merged label must survive a page boundary');
+    assert.equal(mediaCount, 1, 'inline chart must survive pagination');
+    assert.equal(detailedText, longText, 'every character of a split row must survive');
+    assert.ok(!joined.includes('PRIVATE-NOTES'));
+  } finally { await browser.close(); }
+});
 
 test('static export preserves all tab panels and scrolled rows without changing the HTML preview', async () => {
   const directory = await mkdtemp(path.join(os.tmpdir(), 'ppt-static-content-'));
@@ -91,7 +131,7 @@ test('impossible table density fails explicitly without dropping rows or raster 
     const source = '<style>.wrapper{width:1600px;height:900px}.scroll{height:80px;overflow:auto}</style>'
       + `<div class="wrapper"><div id="ct"><div class="scroll"><table><thead><tr><th>ID</th></tr></thead><tbody>${rows}</tbody></table></div></div></div>`;
     await writeFile(file, source);
-    await assert.rejects(extractPages([file]), error => error.exportCompleteness && /PPTX_READABILITY:/.test(error.message));
+    await assert.rejects(extractPages([file], { tableOverflow: 'strict' }), error => error.exportCompleteness && /PPTX_READABILITY:/.test(error.message));
     assert.equal(await readFile(file, 'utf8'), source);
   } finally { await rm(directory, { recursive: true, force: true }); }
 });
@@ -112,6 +152,55 @@ test('font floor checks nested text and supports an explicit threshold', async (
     assert.equal(await page.content(), source);
     await assert.rejects(prepareStaticContent(page, { minimumTableFontPt: NaN }), /positive number/);
   } finally { await browser.close(); }
+});
+
+test('dense tables paginate by default with editable rows, repeated headers, notes and intact source', async () => {
+  const directory = await mkdtemp(path.join(os.tmpdir(), 'ppt-continuations-'));
+  try {
+    const file = path.join(directory, 'dense.html');
+    const source = '<style>.wrapper{width:1600px;height:900px}.scroll{height:80px;overflow:auto}</style>'
+      + '<div class="wrapper"><h1>Audit</h1><main id="ct"><p>Retained explanation</p><div class="scroll">'
+      + '<table><thead><tr><th>Record</th><th>Value</th></tr></thead><tbody>'
+      + Array.from({ length: 100 }, (_, i) => `<tr><td>RECORD-${i}</td><td>${i}.00</td></tr>`).join('')
+      + '</tbody></table></div><aside hidden>DO-NOT-EXPORT-NOTES</aside></main></div>';
+    await writeFile(file, source);
+    await writeFile(path.join(directory, 'dense.notes.txt'), 'Original speaker notes');
+    const pages = await extractPages([file]);
+    assert.ok(pages.length > 1);
+    assert.match(JSON.stringify(pages[0].ir), /Retained explanation/);
+    assert.doesNotMatch(JSON.stringify(pages), /DO-NOT-EXPORT-NOTES/);
+    const records = [];
+    const visit = node => {
+      if (!node || typeof node !== 'object') return;
+      if (typeof node.text === 'string' && /^RECORD-\d+$/.test(node.text)) {
+        records.push(node.text);
+        assert.ok(parseFloat(node.styles.fontSize) * 720 / 1600 >= 13.95);
+        assert.ok(node.bounds.y + node.bounds.h <= 900);
+      }
+      for (const [key, value] of Object.entries(node)) {
+        if (key === 'tableData' || key === 'textRuns') continue;
+        if (Array.isArray(value)) value.forEach(visit);
+        else if (value && typeof value === 'object') visit(value);
+      }
+    };
+    pages.forEach(page => visit(page.ir));
+    assert.equal(new Set(records).size, 100);
+    assert.equal(records.length, 100, 'data rows must not duplicate');
+    for (const page of pages.slice(1)) assert.match(JSON.stringify(page.ir), /Record/);
+    const output = path.join(directory, 'result.pptx');
+    const result = await buildPptx(pages, directory, output, { embedFonts: false });
+    assert.equal(result.failCount, 0);
+    assert.equal(result.fallbackCount, 0);
+    const audit = JSON.parse(execFileSync('python3', ['-c',
+      'import sys,zipfile,re,json;z=zipfile.ZipFile(sys.argv[1]);print(json.dumps({"notes":sum("Original speaker notes" in z.read(n).decode() for n in z.namelist() if re.fullmatch(r"ppt/notesSlides/notesSlide\\d+\\.xml",n)),"xml":"".join(z.read(n).decode() for n in z.namelist() if re.fullmatch(r"ppt/slides/slide\\d+\\.xml",n))}))', output], { encoding: 'utf8' }));
+    assert.equal(audit.notes, pages.length);
+    for (let i = 0; i < 100; i++) assert.ok(audit.xml.includes(`RECORD-${i}<`));
+    assert.equal(await readFile(file, 'utf8'), source);
+    const compact = await extractPages([file], { tableOverflow: 'preserve' });
+    assert.equal(compact.length, 1);
+    assert.equal(compact[0].needsPagination, true);
+    assert.match(JSON.stringify(compact[0].ir), /RECORD-99/);
+  } finally { await rm(directory, { recursive: true, force: true }); }
 });
 
 test('percentage-width scrolling content fits without widening under zoom', async () => {

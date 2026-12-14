@@ -33,10 +33,11 @@ function readJson(req) {
   });
 }
 
-function runExport(deckDir, embedFonts) {
+function runExport(deckDir, embedFonts, tableOverflow) {
   return new Promise((resolveResult) => {
     const args = [CLI, '--deck-dir', deckDir, '--force'];
     if (!embedFonts) args.push('--no-embed-fonts');
+    args.push('--table-overflow', tableOverflow);
     const child = spawn(process.execPath, args, {
       cwd: __dirname,
       env: process.env,
@@ -93,7 +94,13 @@ const server = createServer(async (req, res) => {
         res.end(JSON.stringify({ status: 'failed', error: `deck_dir not found: ${deckDir}` }));
         return;
       }
-      const payload = await runExport(deckDir, body.embed_fonts !== false);
+      const policy = body.table_overflow ?? 'paginate';
+      if (!['paginate', 'preserve', 'strict'].includes(policy)) {
+        res.writeHead(400, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ status: 'failed', error: 'Invalid table_overflow' }));
+        return;
+      }
+      const payload = await runExport(deckDir, body.embed_fonts !== false, policy);
       // html_to_pptx.mjs emits {success:true,...}; normalize for callers.
       if (payload.success === true && !payload.status) {
         payload.status = 'ok';

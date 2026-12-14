@@ -7,6 +7,8 @@
 import path from 'node:path';
 import { externalOfflineMode, hiddenChromiumLaunchOptions, installHiddenProcessHooks, loadOfflineSlide } from './browser_setup.mjs';
 import { prepareStaticContent } from './static_content.mjs';
+import { prepareTableContinuations } from './table_continuations.mjs';
+import { identifyExportViews } from './export_views.mjs';
 
 // ---------------------------------------------------------------------------
 // 浏览器端执行的 DOM 提取脚本
@@ -769,7 +771,7 @@ underline: cs.getPropertyValue('text-decoration-line').includes('underline'),
  * @param {string} htmlPath - HTML 文件的绝对路径
  * @returns {Promise<{bg:Object|null, ct:Object|null, footer:Object|null}>}
  */
-export async function extractPage(page, htmlPath) {
+export async function extractPage(page, htmlPath, { tableOverflow = 'strict' } = {}) {
   const fileUrl = htmlPath.startsWith('file://')
     ? htmlPath
     : `file://${path.resolve(htmlPath)}`;
@@ -876,9 +878,13 @@ export async function extractPage(page, htmlPath) {
     return result;
   });
 
+  const minimumTableFontPt = Number(process.env.LAZYMIND_PPT_MIN_TABLE_FONT_PT || 14);
+  await identifyExportViews(page);
+  const continuations = tableOverflow === 'paginate'
+    ? await prepareTableContinuations(page, minimumTableFontPt) : [];
   let staticContent;
   try { staticContent = await prepareStaticContent(page, {
-    minimumTableFontPt: Number(process.env.LAZYMIND_PPT_MIN_TABLE_FONT_PT || 14),
+    minimumTableFontPt: tableOverflow === 'preserve' ? 0.01 : minimumTableFontPt,
   }); }
   catch (error) { error.exportCompleteness = true; throw error; }
   await resolveRenderedFonts(page);
@@ -905,6 +911,18 @@ export async function extractPage(page, htmlPath) {
   // Attach chart options to the IR so pptx_builder can emit native charts.
   if (Object.keys(chartOptionsMap).length > 0 && ir) {
     ir._chartOptions = chartOptionsMap;
+  }
+
+  if (continuations.length) {
+    ir.continuations = [];
+    for (const html of continuations) {
+      await page.setContent(html, { waitUntil: 'load' });
+      if (managedFontCss) await page.addStyleTag({ content: managedFontCss });
+      await installMissingFontFallbacks(page, fontOptions);
+      await page.evaluate(() => document.fonts.ready);
+      await resolveRenderedFonts(page);
+      ir.continuations.push(await page.evaluate(BROWSER_EXTRACT_FN));
+    }
   }
 
   return ir;
@@ -950,7 +968,8 @@ function _attachSvgPngsToIR(_ir, _svgPngs) {
  * @param {string[]} htmlPaths - HTML 文件路径数组
  * @returns {Promise<Array<{path:string, ir:Object|null, error?:string}>>}
  */
-export async function extractPages(htmlPaths) {
+export async function extractPages(htmlPaths, { tableOverflow = 'paginate' } = {}) {
+  if (!['paginate', 'preserve', 'strict'].includes(tableOverflow)) throw new Error('Invalid table overflow policy');
   let browser;
   try {
     installHiddenProcessHooks();
@@ -974,20 +993,35 @@ export async function extractPages(htmlPaths) {
 
     for (const htmlPath of htmlPaths) {
       try {
-        const ir = await extractPage(page, htmlPath);
+        let ir;
+        let needsPagination = false;
+        try {
+          ir = await extractPage(page, htmlPath);
+        } catch (error) {
+          if (!error.exportCompleteness || !error.message.includes('PPTX_READABILITY:') || tableOverflow === 'strict') throw error;
+          needsPagination = true;
+          // Reload the immutable source: a failed layout attempt has mutated its
+          // disposable DOM. Only the explicit policy controls added pages/small text.
+          ir = await extractPage(page, htmlPath, { tableOverflow });
+        }
         // Keep a visual transaction fallback for the builder. Most pages use
         // editable DOM IR; this image is only consumed when a page cannot be
         // safely rebuilt. Capturing while the browser is alive lets the PPTX
         // writer avoid producing a blank slide after a late mapping failure.
         let fallbackImageDataUri = null;
-        try {
+        if (!ir.continuations?.length) try {
           fallbackImageDataUri = `data:image/png;base64,${(
             await page.screenshot({ type: 'png', animations: 'disabled', caret: 'hide' })
           ).toString('base64')}`;
         } catch (captureErr) {
           process.stderr.write(`[dom_extractor] Fallback capture unavailable for ${htmlPath}: ${captureErr.message}\n`);
         }
-        results.push({ path: htmlPath, ir, fallbackImageDataUri });
+        const continuations = ir.continuations || [];
+        delete ir.continuations;
+        results.push({ path: htmlPath, ir, fallbackImageDataUri, needsPagination });
+        for (const continuation of continuations) {
+          results.push({ path: htmlPath, ir: continuation, fallbackImageDataUri: null, continuation: true });
+        }
       } catch (err) {
         // A fallback screenshot would preserve the wrong font metrics while
         // PPTX embeds another face. Required font failures must stop export.
