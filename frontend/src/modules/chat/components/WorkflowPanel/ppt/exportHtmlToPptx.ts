@@ -638,7 +638,9 @@ async function buildRasterSlideFromHtml(
 
 /**
  * Browser raster export — each slide is a full-page screenshot image.
- * Default product path when LAZYMIND_OUTPUT_EDITABLE_PPT is off.
+ * Build final raster PPTX bytes when editable export is unavailable. The caller
+ * owns final-file review, fallback handling and download; this function never
+ * downloads unreviewed bytes.
  *
  * Pass sessionId to reuse filmstrip captures from slideRasterCache (skips
  * re-screenshot when thumbs already ran). Missing cache entries are captured
@@ -646,9 +648,8 @@ async function buildRasterSlideFromHtml(
  */
 export async function exportHtmlSlidesAsRasterPptx(
   slides: HtmlSlideInput[],
-  fileName = 'deck.pptx',
   options?: { sessionId?: string },
-): Promise<void> {
+): Promise<Blob> {
   if (!slides.length) {
     throw new Error('No HTML slides to export');
   }
@@ -675,9 +676,11 @@ export async function exportHtmlSlidesAsRasterPptx(
     }
   }
 
+  // The caller sends these exact final bytes through the delivery check. Do
+  // not download here: an HTML screenshot is not a final-PPTX acceptance.
   const blob = await pptx.write({ outputType: 'blob' });
   if (!(blob instanceof Blob)) throw new Error('PPTX export did not produce a file');
-  await downloadWorkflowFile({ blob, filename: fileName.endsWith('.pptx') ? fileName : `${fileName}.pptx` });
+  return blob;
 }
 
 /** @deprecated Use exportHtmlSlidesAsRasterPptx — name was misleading. */

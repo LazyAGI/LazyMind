@@ -140,7 +140,8 @@ def test_workflow_declares_cloud_credentials_and_pr_tools_only_in_collection():
     assert {'ppt_source_connections', 'ppt_collect_github_prs', 'ppt_read_pr_description'} <= declared
 
 
-def test_workflow_tools_connect_pr_description_to_native_template_publication(monkeypatch, tmp_path):
+def test_workflow_tools_connect_pr_description_to_native_template_publication(
+        monkeypatch, tmp_path, ppt_delivery_review_host):
     from pptx import Presentation
     from lazymind.chat.engine.tools.file_resources import github_contributions as live_module
     tool_spec = importlib.util.spec_from_file_location('ppt_pr_pipeline_test_tools',
@@ -168,7 +169,7 @@ def test_workflow_tools_connect_pr_description_to_native_template_publication(mo
               'text': evidence['description']} for slot in page['slots']]
     published = []
     monkeypatch.setattr(tools, '_save_artifact', lambda **kwargs: published.append(kwargs) or {'ok': True})
-    monkeypatch.setattr(tools, '_review_native_pptx', lambda *_: {'status': 'unavailable'})
+    ppt_delivery_review_host(tools)
     result = tools.ppt_fill_template(source.name, page['sha256'], edits)
     assert result['representation'] == 'native_pptx'
     assert published[0]['key'] == 'native_pptx'

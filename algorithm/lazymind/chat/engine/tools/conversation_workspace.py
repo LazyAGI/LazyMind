@@ -9,6 +9,18 @@ from lazymind.config import config as _cfg
 _CHAT_FILE_DIRECTORY = 'chat-artifacts'
 
 
+def windows_path_too_long(path: str) -> bool:
+    return os.name == 'nt' and len(os.path.abspath(path).encode('utf-16-le')) >= 260 * 2
+
+
+def pptx_storage_path(directory: str, filename: str) -> str:
+    """Keep the download name separate from a long Windows storage path."""
+    path = os.path.join(directory, filename)
+    if windows_path_too_long(path) and not os.path.isfile(path):
+        return os.path.join(directory, 'file.pptx')
+    return path
+
+
 def _current_artifact_scope() -> tuple[str, str]:
     config = lazyllm.globals.get('agentic_config') or {}
     user_id = str(config.get('user_id') or '').strip()

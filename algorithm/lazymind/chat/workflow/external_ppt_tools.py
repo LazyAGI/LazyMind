@@ -303,6 +303,22 @@ def _run(command: list[str], timeout: int) -> dict[str, Any]:
         raise ExternalToolError('RENDER_LAUNCH_FAILED', 'The configured renderer could not be launched.') from exc
 
 
+def _review_export(output: Path, filename: str, page_count: int) -> dict[str, Any]:
+    from lazymind.chat.engine.tools.file_resources.pptx_delivery_review import DeliveryReview
+
+    inspection = ppt_inspect_pptx(base64.b64encode(output.read_bytes()).decode())
+    if inspection['page_count'] != page_count:
+        raise ExternalToolError('TOOL_EXECUTION_FAILED', 'The exported slide count differs from the input.')
+    session = DeliveryReview(output, output.parent / 'final-review')
+    session.run()  # No provider or semantic decision on behalf of the host.
+    file = _file(session.selected.read_bytes(), filename,
+                 'application/vnd.openxmlformats-officedocument.presentationml.presentation')
+    review = session.receipt()
+    review.pop('screenshots', None)
+    return {**review, 'ok': review['quality_status'] == 'passed', 'files': [file],
+            'page_count': page_count, 'validation_owner': 'external-agent'}
+
+
 class NativeTextSlide(TypedDict):
     __pydantic_config__ = ConfigDict(extra='forbid')
 
@@ -321,7 +337,8 @@ def ppt_build_native_text(
     Omit font_family unless the brief requires a specific font.
     Use only for plain native text decks. Templates, figures, backgrounds,
     charts, tables and custom layouts require another authoring capability.
-    Returns a downloadable file and a checked page count. Review before publishing.
+    Returns a retained file, checked page count and final-file quality outcome.
+    Without host pixel review this is an unaccepted fallback, not a passed delivery.
     """
     from lazymind.chat.engine.tools.file_resources.font_library import FontUnavailableError
     from lazymind.chat.engine.tools.file_resources.native_presentation import build_native_pptx
@@ -350,12 +367,7 @@ def ppt_build_native_text(
             raise ExternalToolError('TOOL_EXECUTION_FAILED',
                                     'The native PPTX could not be built from the supplied slides.',
                                     public=True) from exc
-        file = _file(output.read_bytes(), output.name,
-                     'application/vnd.openxmlformats-officedocument.presentationml.presentation')
-    inspection = ppt_inspect_pptx(file['content_base64'])
-    if inspection['page_count'] != len(slides):
-        raise ExternalToolError('TOOL_EXECUTION_FAILED', 'The generated slide count differs from the input.')
-    return {'files': [file], 'page_count': len(slides), 'validation_owner': 'external-agent'}
+        return _review_export(output, output.name, len(slides))
 
 
 def ppt_export_html(pages: list[dict[str, Any]], filename: str = 'presentation.pptx') -> dict[str, Any]:
@@ -367,7 +379,8 @@ def ppt_export_html(pages: list[dict[str, Any]], filename: str = 'presentation.p
     Text and table text/lines are editable; this exporter does not promise native
     PowerPoint chart/table objects. Use another authorized authoring capability
     when those object types are required. Returns file bytes and checked page
-    count; the executing agent owns content fidelity and pixel inspection.
+    count and final-file findings; the executing agent owns content fidelity
+    and pixel inspection. Conversion alone is never a passed delivery.
     """
     if not isinstance(pages, list) or not 1 <= len(pages) <= 100:
         raise ExternalToolError('INVALID_ARGUMENT', 'pages must contain between 1 and 100 slides.', public=True)
@@ -401,12 +414,7 @@ def ppt_export_html(pages: list[dict[str, Any]], filename: str = 'presentation.p
         path = root / 'result.pptx'
         if not path.is_file() or result.get('failed', 0):
             raise ExternalToolError('TOOL_EXECUTION_FAILED', 'The exporter did not produce every requested slide.')
-        raw = path.read_bytes()
-        inspection = ppt_inspect_pptx(base64.b64encode(raw).decode())
-        if inspection['page_count'] != len(pages):
-            raise ExternalToolError('TOOL_EXECUTION_FAILED', 'The exported slide count differs from the input.')
-        return {'files': [_file(raw, name, 'application/vnd.openxmlformats-officedocument.presentationml.presentation')],
-                'page_count': len(pages), 'validation_owner': 'external-agent'}
+        return _review_export(path, name, len(pages))
 
 
 def ppt_render_html(html: str) -> dict[str, Any]:

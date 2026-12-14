@@ -1548,6 +1548,11 @@ def test_completed_actions_are_opt_in_and_domain_neutral():
         assert create.call_args.kwargs['params']['source_session'] == 'session-1'
         assert create.call_args.kwargs['tools'] == ['inspect_invoice', 'publish_invoice']
     assert 'source_session' not in policy['completed_actions'][0]['params']
+    rows = toolkit.list_artifacts.return_value['artifacts']
+    rows.append(dict(rows[0]))
+    assert load_completed_actions(toolkit, 'session-1', policy, register=lambda f: f) == []
+    rows[0]['list_index'], rows[1]['list_index'] = 1, 3
+    assert len(load_completed_actions(toolkit, 'session-1', policy, register=lambda f: f)) == 1
 
 
 @pytest.mark.parametrize('content_type', ['text', 'file'])

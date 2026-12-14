@@ -347,7 +347,8 @@ def test_removed_sample_chart_drops_its_workbook_but_keeps_brand_image(template,
         assert not any(b'Fake sample' in archive.read(n) for n in archive.namelist() if n.endswith('.xml'))
 
 
-def test_workflow_publishes_composed_native_deck_and_rejects_ambiguous_requests(template, monkeypatch, tmp_path):
+def test_workflow_publishes_composed_native_deck_and_rejects_ambiguous_requests(
+        template, monkeypatch, tmp_path, ppt_delivery_review_host):
     import importlib.util
     from pathlib import Path
 
@@ -358,7 +359,7 @@ def test_workflow_publishes_composed_native_deck_and_rejects_ambiguous_requests(
     spec.loader.exec_module(tools)
     monkeypatch.setattr(tools, '_resolve_template_file', lambda _: (source, source.name))
     monkeypatch.setattr(tools, '_conversation_root', lambda: tmp_path)
-    monkeypatch.setattr(tools, '_review_native_pptx', lambda *_: {'status': 'unavailable'})
+    ppt_delivery_review_host(tools)
     published = []
     monkeypatch.setattr(tools, '_save_artifact', lambda **kw: published.append(kw) or {'ok': True})
     result = tools.ppt_fill_template(source.name, digest, pages=[page, deepcopy(page)])

@@ -320,6 +320,9 @@ func TestExecuteStaleStepPreservesLaunchIntent(t *testing.T) {
 	if params["launch_user_input"] != "写一篇克苏鲁小说" || params["current_user_input"] != "回退到大纲，需要包含二级标题" {
 		t.Fatalf("lost launch/current request identity: %#v", params)
 	}
+	if params["rebuild_stale_outputs"] != true {
+		t.Fatalf("stale execution did not authorize rebuilding outputs: %#v", params)
+	}
 	if params["retry_hint"] != "Recovery request for this rerun only: 回退到大纲，需要包含二级标题" {
 		t.Fatalf("retry_hint=%v, want current recovery request", params["retry_hint"])
 	}
@@ -413,6 +416,9 @@ func TestExecuteFreshStepKeepsCurrentInput(t *testing.T) {
 			}
 			if _, exists := params["retry_hint"]; exists {
 				t.Fatalf("fresh execution unexpectedly received retry_hint=%v", params["retry_hint"])
+			}
+			if params["rebuild_stale_outputs"] != nil {
+				t.Fatalf("fresh execution unexpectedly authorized rebuilding stale outputs: %#v", params)
 			}
 		})
 	}
