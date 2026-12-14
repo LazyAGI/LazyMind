@@ -1,6 +1,8 @@
 import { afterEach, expect, it, vi } from 'vitest';
 import { downloadWorkflowFile, readEmbeddedWorkflowHostLogs } from './workflowDownload';
 
+vi.mock('i18next', () => ({ default: { resolvedLanguage: 'en-US' } }));
+
 const hostOrigin = 'http://127.0.0.1:54321';
 const bridgeId = '01234567-89ab-cdef-0123-456789abcdef';
 const originalParent = window.parent;
@@ -36,8 +38,11 @@ it('sends the exact Blob to the configured parent and waits for the matching sav
   parent.postMessage.mockImplementation(request => reply(request));
   await downloadWorkflowFile({ filename: 'draft.md', blob });
   expect(parent.postMessage).toHaveBeenCalledTimes(2);
+  expect(parent.postMessage.mock.calls[0]).toEqual([
+    expect.objectContaining({ action: 'capabilities', locale: 'en-US' }), hostOrigin,
+  ]);
   expect(parent.postMessage.mock.calls[1]).toEqual([
-    expect.objectContaining({ action: 'save', filename: 'draft.md', blob }), hostOrigin,
+    expect.objectContaining({ action: 'save', filename: 'draft.md', blob, locale: 'en-US' }), hostOrigin,
   ]);
   expect(click).not.toHaveBeenCalled();
 });

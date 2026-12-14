@@ -33,6 +33,7 @@ def layout_snapshot(source: Path, pages=None) -> list[dict]:
                            'element_id': f'{number}:shape:{shape.shape_id}',
                            'kind': str(shape.shape_type),
                            'text': shape.text[:200] if shape.has_text_frame else '',
+                           'rotation': float(shape.rotation or 0),
                            'box': [round(value / 914400, 6) for value in values]})
             if shape.has_table:
                 shapes[-1]['table'] = {'rows': [[cell.text for cell in row.cells] for row in shape.table.rows],
@@ -110,6 +111,11 @@ def apply_layout_repairs(source: Path, output: Path, plan: dict, *, source_sha25
                 props.insert(0, transform)
         if transform is None:
             raise ValueError('Shape transform is missing')
+        if kind in {'pic', 'grpSp'}:
+            original_w, original_h = item['box'][2:]
+            if min(original_w, original_h) <= 0 or not math.isclose(
+                    w * original_h, h * original_w, rel_tol=0.00001):
+                raise ValueError('Layout repair must preserve picture and group aspect ratios')
         for tag, attributes in [('off', {'x': x, 'y': y}), ('ext', {'cx': w, 'cy': h})]:
             node = transform.find(f'a:{tag}', NS)
             if node is None:

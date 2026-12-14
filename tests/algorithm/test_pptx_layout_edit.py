@@ -121,3 +121,36 @@ def test_group_and_table_patches_keep_children_and_cell_content(deck, tmp_path):
     assert updated.shapes[-2].shapes[0].left == Inches(1)
     assert updated.shapes[-1].table.cell(0, 0).text == 'Cell content'
     assert updated.shapes[-1].left == Inches(1.25)
+
+
+@pytest.mark.parametrize('kind', ['picture', 'group'])
+def test_geometry_repair_rejects_stretching_but_allows_uniform_scaling(deck, tmp_path, kind):
+    import io
+    from PIL import Image
+
+    prs = Presentation(deck)
+    if kind == 'picture':
+        image = io.BytesIO()
+        Image.new('RGB', (20, 10), 'blue').save(image, format='PNG')
+        image.seek(0)
+        prs.slides[0].shapes.add_picture(image, Inches(1), Inches(2), Inches(2), Inches(1))
+    else:
+        group = prs.slides[0].shapes.add_group_shape()
+        group.shapes.add_textbox(Inches(1), Inches(2), Inches(2), Inches(1)).text = 'Keep glyph proportions'
+    prs.save(deck)
+    original = deck.read_bytes()
+    shape = layout_snapshot(deck)[0]['shapes'][-1]
+    output = tmp_path / 'scaled.pptx'
+    move = {'page': 1, 'shape_id': shape['shape_id'], 'expected_box': shape['box'], 'box': [1, 2, 4, 1]}
+    with pytest.raises(ValueError, match='aspect ratios'):
+        patch(deck, output, **move)
+    assert not output.exists() and deck.read_bytes() == original
+    move['box'] = [1, 2, 4, 2]
+    patch(deck, output, **move)
+    updated = Presentation(output).slides[0].shapes[-1]
+    assert updated.width == Inches(4) and updated.height == Inches(2)
+    if kind == 'picture':
+        assert updated.image.blob == image.getvalue()
+    else:
+        assert updated.shapes[0].text == 'Keep glyph proportions'
+        assert updated.shapes[0].width == Inches(2)

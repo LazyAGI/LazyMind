@@ -22,8 +22,11 @@ func hostLogSignature(runID, owner string, binding controlstore.Binding, claims 
 	return mac.Sum(nil)
 }
 
-func issueHostLogGrant(runID, owner string, binding controlstore.Binding, cutoff, now time.Time) string {
+func issueHostLogGrant(runID, owner string, binding controlstore.Binding, cutoff, now time.Time, includeConversation bool) string {
 	claims := strconv.FormatInt(cutoff.UnixMilli(), 10) + "." + strconv.FormatInt(now.Add(hostLogGrantLifetime).UnixMilli(), 10)
+	if includeConversation {
+		claims += ".conversation"
+	}
 	return claims + "." + base64.RawURLEncoding.EncodeToString(hostLogSignature(runID, owner, binding, claims))
 }
 
@@ -33,8 +36,12 @@ func verifyHostLogGrant(grant, runID, owner string, binding controlstore.Binding
 		return 0, false
 	}
 	expires, signature, ok := strings.Cut(signature, ".")
+	if strings.HasPrefix(signature, "conversation.") {
+		signature = strings.TrimPrefix(signature, "conversation.")
+		expires += ".conversation"
+	}
 	cutoff, cutoffErr := strconv.ParseInt(claims, 10, 64)
-	deadline, deadlineErr := strconv.ParseInt(expires, 10, 64)
+	deadline, deadlineErr := strconv.ParseInt(strings.TrimSuffix(expires, ".conversation"), 10, 64)
 	decoded, signatureErr := base64.RawURLEncoding.DecodeString(signature)
 	return cutoff, ok && cutoffErr == nil && deadlineErr == nil && signatureErr == nil &&
 		binding.CredentialHash != "" && cutoff > 0 && cutoff <= deadline && now.UnixMilli() < deadline &&
@@ -71,5 +78,6 @@ func (h Handler) VerifyHostLogGrant(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, envelope{Data: map[string]any{
 		"connector_id": binding.ConnectorID, "driver_session_id": binding.DriverSession, "provider": binding.Provider,
 		"cutoff_ms": through, "results_cutoff_ms": cutoff, "started_ms": session.CreatedAt.UnixMilli(),
+		"include_conversation": strings.Count(input.Grant, ".") == 3,
 	}})
 }

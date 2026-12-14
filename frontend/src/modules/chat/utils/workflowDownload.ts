@@ -1,3 +1,4 @@
+import i18n from 'i18next';
 import { AssistantBridgeRequestError } from '@/runtime/assistantSession';
 
 /** File delivery adapter; the Workflow UI and file generation stay shared. */
@@ -72,7 +73,8 @@ export function readEmbeddedWorkflowHostLogs<T>(grant: string, signal: AbortSign
 export async function downloadWorkflowFile(source: WorkflowDownloadSource): Promise<void> {
   const host = getWorkflowDownloadHost();
   if (host) {
-    await requestHost(host, 'capabilities');
+    const locale = i18n.resolvedLanguage ?? i18n.language;
+    await requestHost(host, 'capabilities', { locale });
     let blob = source.blob;
     if (!blob && source.href) {
       // Fetch in the original page: never pass credentials or private URLs to the host.
@@ -81,7 +83,7 @@ export async function downloadWorkflowFile(source: WorkflowDownloadSource): Prom
       blob = await response.blob();
     }
     if (!blob) throw new Error('Download file is unavailable.');
-    await requestHost(host, 'save', { filename: source.filename, blob });
+    await requestHost(host, 'save', { filename: source.filename, blob, locale });
     return;
   }
   const url = source.href ?? (source.blob ? URL.createObjectURL(source.blob) : undefined);

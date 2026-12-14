@@ -37,7 +37,8 @@ async function exportAs(format = 'editable-pptx') {
   fireEvent.click(await screen.findByText(`chat.workflowExportMode${suffix}`));
 }
 beforeEach(() => {
-  mocks.post.mockResolvedValue({ data: new Blob(['pptx']) });
+  mocks.post.mockResolvedValue({ data: new Blob(['pptx']), headers: { 'x-lazymind-pptx-quality': 'passed' } });
+  mocks.raster.mockResolvedValue(new Blob(['raster-pptx']));
   mocks.sign.mockImplementation(async path => '/signed/' + path);
   vi.stubGlobal('fetch', mocks.fetch);
   vi.stubGlobal('URL', Object.assign(class extends URL {}, { createObjectURL: vi.fn(() => 'blob:test'), revokeObjectURL: vi.fn() }));
@@ -101,4 +102,101 @@ it('reports an inaccessible revised file and allows a successful retry', async (
   await exportAs();
   await waitFor(() => expect(mocks.post).toHaveBeenCalledTimes(1));
   expect(mocks.post.mock.calls[0][1].pages[0].html).toBe(html('恢复后的页面'));
+});
+
+it.each(['needs_revision', 'unavailable'])('retains a %s fallback without downloading it as accepted', async quality => {
+  const fallback = new Blob(['original-fallback']);
+  mocks.post.mockRejectedValue({ response: { status: 422, data: fallback,
+    headers: { 'x-lazymind-pptx-quality': quality } } });
+  mount([revision('pages', 1, html('Original'))], 'editable-pptx', [1]);
+  await exportAs();
+  const button = await screen.findByText('chat.workflowExportDownloadFallback');
+  expect(HTMLAnchorElement.prototype.click).not.toHaveBeenCalled();
+  fireEvent.click(button);
+  expect(HTMLAnchorElement.prototype.click).toHaveBeenCalledTimes(1);
+  expect(URL.createObjectURL).toHaveBeenCalledWith(fallback);
+});
+
+it('downloads a structurally valid PPTX on the first attempt when visual review is unavailable', async () => {
+  const file = new Blob(['unreviewed']);
+  mocks.post.mockResolvedValue({ data: file, headers: { 'x-lazymind-pptx-quality': 'unavailable' } });
+  mount([revision('pages', 1, html('Original'))], 'editable-pptx', [1]);
+  await exportAs();
+  expect(await screen.findByText('chat.workflowExportDownloadedUnreviewed')).toBeVisible();
+  expect(URL.createObjectURL).toHaveBeenCalledWith(file);
+  expect(HTMLAnchorElement.prototype.click).toHaveBeenCalledTimes(1);
+  expect(screen.queryByText('chat.workflowExportDownloadFallback')).toBeNull();
+});
+
+it('clears a prior fallback when a new export fails before obtaining a file', async () => {
+  mocks.post.mockRejectedValueOnce({ response: { status: 422, data: new Blob(['stale']),
+    headers: { 'x-lazymind-pptx-quality': 'needs_revision' } } });
+  mocks.post.mockRejectedValueOnce(new Error('export disconnected'));
+  mount([revision('pages', 1, html('Original'))], 'editable-pptx', [1]);
+  await exportAs();
+  await screen.findByText('chat.workflowExportDownloadFallback');
+  await exportAs();
+  await screen.findByText('export disconnected');
+  expect(screen.queryByText('chat.workflowExportDownloadFallback')).toBeNull();
+});
+
+it('reports an invalid download bridge and re-enables export for retry', async () => {
+  const previousUrl = window.location.href;
+  window.history.replaceState({}, '', '?downloadHostOrigin=https%3A%2F%2Fexample.com');
+  try {
+    mount([revision('pages', 1, html('Original'))], 'editable-pptx', [1]);
+    await exportAs();
+    expect(await screen.findByText('Download connection is invalid. Reopen this panel.')).toBeVisible();
+    expect(mocks.post).not.toHaveBeenCalled();
+  } finally {
+    window.history.replaceState({}, '', previousUrl);
+  }
+  await exportAs();
+  await waitFor(() => expect(HTMLAnchorElement.prototype.click).toHaveBeenCalledTimes(1));
+});
+
+it('does not treat an older server response with no quality result as acceptance', async () => {
+  mocks.post.mockResolvedValue({ data: new Blob(['unverified']) });
+  mount([revision('pages', 1, html('Original'))], 'editable-pptx', [1]);
+  await exportAs();
+  expect(await screen.findByText('chat.workflowExportReviewUnavailable')).toBeVisible();
+  expect(HTMLAnchorElement.prototype.click).not.toHaveBeenCalled();
+  expect(screen.getByText('chat.workflowExportDownloadFallback')).toBeVisible();
+});
+
+it('checks final raster PPTX bytes before download', async () => {
+  mount([revision('pages', 1, html('Raster'))], 'raster-pptx', [1]);
+  await exportAs('raster-pptx');
+  await waitFor(() => expect(mocks.post).toHaveBeenCalled());
+  expect(mocks.post.mock.calls[0][0]).toContain('?review_only=true');
+  expect(atob(mocks.post.mock.calls[0][1].content_base64)).toBe('raster-pptx');
+  await waitFor(() => expect(HTMLAnchorElement.prototype.click).toHaveBeenCalledTimes(1));
+});
+
+it('preserves browser-built fallback bytes when the checker is unreachable', async () => {
+  mocks.post.mockRejectedValue(new Error('checker offline'));
+  mount([revision('pages', 1, html('Raster'))], 'raster-pptx', [1]);
+  await exportAs('raster-pptx');
+  expect(await screen.findByText('checker offline')).toBeVisible();
+  expect(HTMLAnchorElement.prototype.click).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByText('chat.workflowExportDownloadFallback'));
+  expect(HTMLAnchorElement.prototype.click).toHaveBeenCalledTimes(1);
+});
+
+it('checks the selected native file without converting its HTML or changing bytes', async () => {
+  mocks.fetch.mockResolvedValue({ ok: true, blob: async () => new Blob(['native-file-bytes']) });
+  render(<PresentationExportAction
+    action={{ id: 'export', type: 'export', provider: 'html-presentation',
+      inputs: { pages: 'pages', native_file: 'native' }, formats: ['editable-pptx'] } as WorkflowTabAction}
+    tab={{ id: 'preview', label: 'Preview', slots: [{ id: 'pages', label: 'Pages', type: 'text' }] }}
+    session={{ session_id: 'run', slots: [revision('pages', 1, html('Old preview')),
+      revision('native', 1, { filename: 'native.pptx', path: 'native.pptx' }, { content_type: 'file' })] } as WorkflowSession}
+    rows={[1]}
+  />);
+  await exportAs();
+  await waitFor(() => expect(mocks.post).toHaveBeenCalled());
+  expect(mocks.post.mock.calls[0][0]).toContain('?review_only=true');
+  expect(mocks.post.mock.calls[0][1].pages).toBeUndefined();
+  expect(atob(mocks.post.mock.calls[0][1].content_base64)).toBe('native-file-bytes');
+  expect(mocks.raster).not.toHaveBeenCalled();
 });

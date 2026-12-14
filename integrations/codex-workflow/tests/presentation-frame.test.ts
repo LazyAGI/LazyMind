@@ -29,7 +29,11 @@ it('relays native guest controls only from its own frontend and validates host r
  expect(post).toHaveBeenCalledWith(expect.objectContaining({collapsed:true}),'http://localhost:8090')
 })
 
-it.each(['saved', 'cancelled', 'failed'])('opens the Codex save window and reports %s', async outcome => {
+it.each([
+ { outcome: 'saved', locale: 'zh-CN', labels: ['选择保存位置', '取消'] },
+ { outcome: 'cancelled', locale: 'en-US', labels: ['Choose save location', 'Cancel'] },
+ { outcome: 'failed', locale: 'en-US', labels: ['Choose save location', 'Cancel'] },
+])('opens the Codex save window in $locale and reports $outcome', async ({ outcome, locale, labels }) => {
  const mount = crypto.randomUUID(), requestId = crypto.randomUUID()
  dom = new JSDOM('<meta name="lazymind-workflow-frontend" content="http://localhost:8090"><p id="notice"></p><iframe id="workflow"></iframe>', {
    url: `http://127.0.0.1:19091/v1/codex/frame#run=run&mount=${mount}&native=1`,
@@ -51,15 +55,17 @@ it.each(['saved', 'cancelled', 'failed'])('opens the Codex save window and repor
  const blob = new Blob(['run log'])
  window.dispatchEvent(new window.MessageEvent('message', {
    source: iframe.contentWindow, origin: 'http://localhost:8090',
-   data: { type: 'lazymind.workflow.download', bridgeId: mount, requestId, action: 'save', filename: 'run.zip', blob },
+   data: { type: 'lazymind.workflow.download', bridgeId: mount, requestId, action: 'save', filename: 'run.zip', blob, locale },
  }))
  const dialog = document.querySelector<HTMLDialogElement>('dialog[open]')!
  expect(dialog.textContent).toContain('run.zip')
+ expect(Array.from(dialog.querySelectorAll('button'), button => button.textContent)).toEqual(labels)
  expect(picker).not.toHaveBeenCalled()
  dialog.querySelector('button')!.click()
  await vi.waitFor(() => expect(post).toHaveBeenCalledWith(expect.objectContaining({
    type: 'lazymind.workflow.download.result', bridgeId: mount, requestId, ok: outcome === 'saved',
    ...(outcome === 'cancelled' ? { cancelled: true } : {}),
+   ...(outcome === 'failed' ? { error: 'Could not save the file. Try again.' } : {}),
  }), 'http://localhost:8090'))
  expect(picker).toHaveBeenCalledWith({ suggestedName: 'run.zip' })
  if (outcome === 'saved') {

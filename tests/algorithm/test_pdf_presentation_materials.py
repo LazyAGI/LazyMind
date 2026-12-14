@@ -97,7 +97,7 @@ def tools(monkeypatch, tmp_path, pdf):
     return module
 
 
-def test_shared_pdf_pool_feeds_native_pptx_and_html(tools, pdf, tmp_path, monkeypatch):
+def test_shared_pdf_pool_feeds_native_pptx_and_html(tools, pdf, tmp_path, monkeypatch, ppt_delivery_review_host):
     found = tools.ppt_extract_pdf_images(pdf.name, turn=2)
     assert found['images'][0]['visual_inspection']['role'] == 'llm'
     assert len(tools.visual_calls) == 1
@@ -137,8 +137,10 @@ def test_shared_pdf_pool_feeds_native_pptx_and_html(tools, pdf, tmp_path, monkey
     published = []
     monkeypatch.setattr(tools, '_resolve_template_file', lambda _: (source, source.name))
     monkeypatch.setattr(tools, '_save_artifact', lambda **kw: published.append(kw) or {'ok': True})
+    ppt_delivery_review_host(tools)
     result = tools.ppt_fill_template(source.name, page['sha256'], pages=[plan])
     assert result['inserted_image_count'] == 1
+    assert result['visual_review']['quality_status'] == 'passed'
     output = published[0]['value']
     slide = Presentation(output).slides[0]
     picture = next(s for s in slide.shapes if s.shape_type == 13)
