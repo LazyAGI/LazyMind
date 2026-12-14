@@ -21,9 +21,11 @@ import (
 	"testing"
 	"time"
 
+	"lazymind/agentconnector/internal/agentexec"
 	"lazymind/agentconnector/internal/assistantbridge"
 	"lazymind/agentconnector/internal/connectorconfig"
 	"lazymind/agentconnector/internal/credentials"
+	"lazymind/agentconnector/internal/localfile"
 	"lazymind/agentconnector/internal/workflowconnector"
 	"lazymind/agentconnector/internal/workflowconnector/connectortest"
 )
@@ -82,17 +84,15 @@ func developerBridgeTestEnvironment(t *testing.T, profile string) {
 	t.Setenv("HOME", user)
 	t.Setenv("USERPROFILE", user)
 	t.Setenv("CODEX_HOME", filepath.Join(user, ".codex"))
-	t.Setenv("LAZYMIND_HOST_HOME", "")
 	t.Setenv("LAZYMIND_HOME", t.TempDir())
 	t.Setenv("LAZYMIND_RUNTIME_PROFILE", profile)
 	t.Setenv("LAZYMIND_COEXISTENCE_TEST_HELPER", "1")
-	t.Setenv(bridgeWorkingDirFixture, "")
-	t.Setenv(connectorconfig.EnvironmentKey, "")
-	t.Setenv("LAZYMIND_ASSISTANT_BRIDGE_URL", "")
-	t.Setenv("LAZYMIND_ASSISTANT_ORIGIN", "")
-	t.Setenv("LAZYMIND_DESKTOP_OWNER_PID", "")
-	t.Setenv("LAZYMIND_DESKTOP_OWNER_ORIGIN", "")
-	t.Setenv("LAZYMIND_RUNTIME_RESOURCES_ROOT", "")
+	for _, key := range []string{
+		bridgeWorkingDirFixture, connectorconfig.EnvironmentKey, "LAZYMIND_HOST_HOME", "LAZYMIND_RUNTIME_RESOURCES_ROOT",
+		"LAZYMIND_ASSISTANT_BRIDGE_URL", "LAZYMIND_ASSISTANT_ORIGIN", "LAZYMIND_DESKTOP_OWNER_PID", "LAZYMIND_DESKTOP_OWNER_ORIGIN",
+	} {
+		t.Setenv(key, "")
+	}
 }
 
 func unusedBridgeTestAddress(t *testing.T) string {
@@ -134,7 +134,19 @@ func newBridgeTestClient(t *testing.T, id string) (assistantbridge.ClientOptions
 	t.Cleanup(core.Close)
 	client := assistantbridge.ClientOptions{ID: id, ServerURL: core.URL}
 	cleanUpBridgeClient(t, client)
-	return client, bridgeTestHome(t, core.URL)
+	home := bridgeTestHome(t, core.URL)
+	// Bind absent tools so real startup and shutdown never probe a developer's Agent installations.
+	missing := filepath.Join(home, "not-installed")
+	bindings, err := json.Marshal(map[string]any{"version": 1, "paths": map[agentexec.BindingTarget]string{
+		agentexec.CodexCLI: missing, agentexec.CursorCLI: missing, agentexec.WorkBuddyDesktop: missing,
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := localfile.Write(filepath.Join(home, "agent-bindings.json"), bindings, 0600); err != nil {
+		t.Fatal(err)
+	}
+	return client, home
 }
 
 func assertDeveloperBridgeHealth(t *testing.T, status map[string]any, base, home, scope, origin string) {
