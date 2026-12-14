@@ -140,6 +140,21 @@ it('clears a prior fallback when a new export fails before obtaining a file', as
   expect(screen.queryByText('chat.workflowExportDownloadFallback')).toBeNull();
 });
 
+it('reports an invalid download bridge and re-enables export for retry', async () => {
+  const previousUrl = window.location.href;
+  window.history.replaceState({}, '', '?downloadHostOrigin=https%3A%2F%2Fexample.com');
+  try {
+    mount([revision('pages', 1, html('Original'))], 'editable-pptx', [1]);
+    await exportAs();
+    expect(await screen.findByText('Download connection is invalid. Reopen this panel.')).toBeVisible();
+    expect(mocks.post).not.toHaveBeenCalled();
+  } finally {
+    window.history.replaceState({}, '', previousUrl);
+  }
+  await exportAs();
+  await waitFor(() => expect(HTMLAnchorElement.prototype.click).toHaveBeenCalledTimes(1));
+});
+
 it('does not treat an older server response with no quality result as acceptance', async () => {
   mocks.post.mockResolvedValue({ data: new Blob(['unverified']) });
   mount([revision('pages', 1, html('Original'))], 'editable-pptx', [1]);

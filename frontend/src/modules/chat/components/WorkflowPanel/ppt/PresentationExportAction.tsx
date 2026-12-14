@@ -204,46 +204,46 @@ export function PresentationExportAction({
     setExporting(true);
     setExportError(null);
     setFallback(null);
-    const saveInHost = getWorkflowDownloadHost() !== null;
-    const receive = async (
-      response: { data: Blob; headers?: Record<string, unknown> },
-      filename: string,
-      requiresFallback = false,
-    ) => {
-      const quality = response.headers?.['x-lazymind-pptx-quality'];
-      if (requiresFallback || (quality !== 'passed' && quality !== 'unavailable')) {
-        setFallback({ blob: response.data, filename });
-        setExportError(t(quality === 'needs_revision' ? 'chat.workflowExportNeedsRevision' : 'chat.workflowExportReviewUnavailable'));
-        return;
-      }
-      await downloadWorkflowFile({ blob: response.data, filename });
-      setFallback(null);
-      if (quality === 'unavailable') message.warning(t('chat.workflowExportDownloadedUnreviewed'));
-      else if (saveInHost) message.success(t('chat.workflowExportSaved'));
-    };
-    const requestPptx = async (body: Record<string, unknown>, filename: string, reviewOnly = false) => {
-      try {
-        const response = await axiosInstance.post(
-          `${BASE_URL}/api/core/exporters/${encodeURIComponent(action.provider)}:export${reviewOnly ? '?review_only=true' : ''}`,
-          body, { responseType: 'blob', timeout: 20 * 60 * 1000 },
-        );
-        await receive(response, filename);
-      } catch (error) {
-        const response = (error as { response?: { status: number; data: Blob; headers?: Record<string, unknown> } }).response;
-        const quality = response?.headers?.['x-lazymind-pptx-quality'];
-        if (response?.status === 422 && response.data instanceof Blob &&
-          (quality === 'needs_revision' || quality === 'unavailable')) {
-          await receive(response, filename, true);
-        } else throw error;
-      }
-    };
-    const checkFinalFile = async (blob: Blob, filename: string) => {
-      // A disconnected or unavailable checker must not discard bytes already
-      // built by the browser or fetched from the selected native artifact.
-      setFallback({ blob, filename });
-      await requestPptx({ content_base64: await encodePptx(blob), filename }, filename, true);
-    };
     try {
+      const saveInHost = getWorkflowDownloadHost() !== null;
+      const receive = async (
+        response: { data: Blob; headers?: Record<string, unknown> },
+        filename: string,
+        requiresFallback = false,
+      ) => {
+        const quality = response.headers?.['x-lazymind-pptx-quality'];
+        if (requiresFallback || (quality !== 'passed' && quality !== 'unavailable')) {
+          setFallback({ blob: response.data, filename });
+          setExportError(t(quality === 'needs_revision' ? 'chat.workflowExportNeedsRevision' : 'chat.workflowExportReviewUnavailable'));
+          return;
+        }
+        await downloadWorkflowFile({ blob: response.data, filename });
+        setFallback(null);
+        if (quality === 'unavailable') message.warning(t('chat.workflowExportDownloadedUnreviewed'));
+        else if (saveInHost) message.success(t('chat.workflowExportSaved'));
+      };
+      const requestPptx = async (body: Record<string, unknown>, filename: string, reviewOnly = false) => {
+        try {
+          const response = await axiosInstance.post(
+            `${BASE_URL}/api/core/exporters/${encodeURIComponent(action.provider)}:export${reviewOnly ? '?review_only=true' : ''}`,
+            body, { responseType: 'blob', timeout: 20 * 60 * 1000 },
+          );
+          await receive(response, filename);
+        } catch (error) {
+          const response = (error as { response?: { status: number; data: Blob; headers?: Record<string, unknown> } }).response;
+          const quality = response?.headers?.['x-lazymind-pptx-quality'];
+          if (response?.status === 422 && response.data instanceof Blob &&
+            (quality === 'needs_revision' || quality === 'unavailable')) {
+            await receive(response, filename, true);
+          } else throw error;
+        }
+      };
+      const checkFinalFile = async (blob: Blob, filename: string) => {
+        // A disconnected or unavailable checker must not discard bytes already
+        // built by the browser or fetched from the selected native artifact.
+        setFallback({ blob, filename });
+        await requestPptx({ content_base64: await encodePptx(blob), filename }, filename, true);
+      };
       const native = mode === 'editable' ? selectedNativePresentation(action, tab, session, rows) : undefined;
       if (native) {
         const value = native.artifact_value as Record<string, unknown>;

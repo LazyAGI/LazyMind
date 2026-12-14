@@ -306,18 +306,22 @@ def _visible_text_segments(tree: _HtmlTree, index: int) -> list[dict[str, Any]]:
     ]
 
 
-def _write_text_nodes(html: str, text_nodes: list[dict], values: list[str]) -> str:
+def _write_text_nodes(html: str, text_nodes: list[dict], values: list[str], *,
+                      preserve_spacing: bool = True) -> str:
     for text_node, value in reversed(list(zip(text_nodes, values))):
-        if value == text_node['text'].strip():
+        old = text_node['text']
+        if value == (old.strip() if preserve_spacing else old):
             continue
         start = text_node['start']
         end = html.find('<', start)
         if end < 0:
             end = len(html)
-        raw = html[start:end]
-        leading = raw[:len(raw) - len(raw.lstrip())]
-        trailing = raw[len(raw.rstrip()):]
-        replacement = leading + _html_escape(value, quote=False) + trailing
+        replacement = _html_escape(value, quote=False)
+        if preserve_spacing:
+            raw = html[start:end]
+            leading = raw[:len(raw) - len(raw.lstrip())]
+            trailing = raw[len(raw.rstrip()):]
+            replacement = leading + replacement + trailing
         html = html[:start] + replacement + html[end:]
     return html
 
@@ -368,15 +372,15 @@ def edit_visible_ppt_text(html: str, exact_text: str, *, replacement: str = '',
         return _set_inline_styles(html, node, {'color': color, **proxy_style})
     if replacement == exact_text:
         return html
-    spans = [span for span in visible[target] if span['text'].strip()]
-    # Keep inline markup and distribute the new text across the existing runs.
+    spans = visible[target]
+    # Keep inline markup and use the spacing from the replacement itself.
     values = []
-    remaining = replacement
+    offset = 0
     for span in spans[:-1]:
-        length = len(span['text'].strip())
-        values.append(remaining[:length])
-        remaining = remaining[length:]
-    edited = _write_text_nodes(html, spans, [*values, remaining])
+        end = offset + len(span['text'])
+        values.append(replacement[offset:end])
+        offset = end
+    edited = _write_text_nodes(html, spans, [*values, replacement[offset:]], preserve_spacing=False)
     edited = _sync_doc_title(edited, exact_text, _html_escape(replacement, quote=False), [])
     if proxy_style:
         edited = _set_inline_styles(edited, _HtmlTree(edited).nodes[target], proxy_style)

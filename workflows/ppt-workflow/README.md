@@ -311,14 +311,14 @@ External builders without a pixel reviewer return unaccepted fallback files;
 the host must review them before publishing an accepted delivery.
 
 An HTTP/panel export without an active review executor performs deterministic
-render checks but cannot certify pixels or run model-driven repairs. It returns
-the retained PPTX with HTTP 422 and `X-LazyMind-Pptx-Quality` (`needs_revision` or
-`unavailable`), file SHA-256 and review costs. Core preserves these bytes and
-outcomes; it does not perform model-based quality judgment. The panel offers an
-explicit unaccepted-file download instead of automatic accepted delivery. This
-also covers selected native files and browser-built raster PPTX. Existing-file
-checks use `content_base64` and `?review_only=true`, without installing the HTML
-converter. Missing quality metadata from older deployments remains unavailable.
+render checks. When visual review is unavailable and no conflict has been
+confirmed, HTTP 200 delivers the retained file and the panel warns that visual
+review was unavailable. When a conflict is confirmed, HTTP 422 preserves the
+file for an explicit fallback download. Core forwards those bytes and the
+`X-LazyMind-Pptx-Quality`, file SHA-256 and review cost headers. Older deployments
+without quality metadata still offer the file as a fallback. This also covers
+selected native files and browser-built raster PPTX. Existing-file checks use
+`content_base64` and `?review_only=true` without installing the HTML converter.
 
 Rendered geometry contributes conservative overflow, cross-object overlap and
 opaque-rectangle findings. Rotated/vertical text, ambiguous ownership and complex

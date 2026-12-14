@@ -310,10 +310,9 @@ def _review_export(output: Path, filename: str, page_count: int) -> dict[str, An
     if inspection['page_count'] != page_count:
         raise ExternalToolError('TOOL_EXECUTION_FAILED', 'The exported slide count differs from the input.')
     session = DeliveryReview(output, output.parent / 'final-review')
-    session.run()  # No provider or semantic decision on behalf of the host.
+    review = session.run()  # No provider or semantic decision on behalf of the host.
     file = _file(session.selected.read_bytes(), filename,
                  'application/vnd.openxmlformats-officedocument.presentationml.presentation')
-    review = session.receipt()
     review.pop('screenshots', None)
     return {**review, 'ok': review['quality_status'] == 'passed', 'files': [file],
             'page_count': page_count, 'validation_owner': 'external-agent'}

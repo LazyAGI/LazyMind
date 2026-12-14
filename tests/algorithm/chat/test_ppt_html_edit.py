@@ -1,5 +1,6 @@
 from unittest.mock import Mock
 
+from bs4 import BeautifulSoup
 import pytest
 from lazyllm.tools.agent import ToolExecutionError
 
@@ -52,14 +53,16 @@ def test_html_edits_keep_prior_changes_and_reference_branding(monkeypatch):
               '<header><p>Company brand</p></header><img data-el="logo" src="brand-logo.png">'
               '<h1 data-el="title">年度<span>总结</span></h1>'
               '<img data-el="hero" src="old.png" srcset="old@2x.png 2x" width="200">'
-              '<p data-el="body">Long text</p><footer>Company</footer>'
+              '<p data-el="body">Long <span>text</span></p><footer>Company</footer>'
               '<aside hidden data-el="speaker-notes">Old notes</aside></body></html>')
     copied = ppt_html_edit._replace_text(markup, 'Long text', 'Short text')
     copied = ppt_html_edit._replace_text(copied, '年度总结', '季度回顾')
     edited = ppt_html_edit._recolor(copied, '季度回顾', '#007C78')
     assert '<title>季度回顾</title>' in edited
     assert '<span style="color: #007C78 !important">回顾</span>' in edited
-    assert '<p data-el="body">Short text</p>' in edited
+    body = BeautifulSoup(edited, 'html.parser').select_one('[data-el="body"]')
+    assert body.get_text() == 'Short text'
+    assert body.span is not None
 
     monkeypatch.setattr(ppt_html_edit, '_read_ppt_image', lambda _: ('image/png', b'image'))
     edited = ppt_html_edit._replace_image(edited, 'new.png', 2)
