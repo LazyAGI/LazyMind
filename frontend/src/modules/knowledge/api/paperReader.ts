@@ -13,7 +13,15 @@ export function usePaperReaderSession(){
 }
 // Source- and account-scoped, bounded cache: reopening a study is immediate.
 const readingCache=new Map<string,{data:{source_sha256:string};expires:number}>();
-if(typeof window!=='undefined')for(const event of [AUTH_USER_CHANGE_EVENT,AUTH_LOGOUT_EVENT])window.addEventListener(event,()=>readingCache.clear());
+if (typeof window !== 'undefined') {
+ let session = AgentAppsAuth.getSessionIdentity();
+ window.addEventListener(AUTH_LOGOUT_EVENT, () => readingCache.clear());
+ window.addEventListener(AUTH_USER_CHANGE_EVENT, () => {
+  const next = AgentAppsAuth.getSessionIdentity();
+  if (session !== next) readingCache.clear();
+  session = next;
+ });
+}
 function readCachedReading<T>(key:string):T|undefined{
  const entry=readingCache.get(key);
  if(!entry)return;
@@ -29,7 +37,7 @@ export function usePaperReaderResource<T extends {source_sha256:string}>(target:
  const identity=usePaperReaderSession();
  const key=`${identity}/${target.dataset}/${target.document}/${sourceKey}/${resource}/${language}`;
  const saved=initialExplanation?.source_sha256===sourceHash?initialExplanation:undefined;
- const [state,setState]=useState<{key:string;status:'idle'|'loading'|'ready'|'error'|'cancelled';data?:T;error?:string;sourceMismatch?:boolean}|undefined>(()=>saved?{key,status:'ready',data:saved}:undefined);
+ const [state,setState]=useState<{key:string;status:'idle'|'restoring'|'loading'|'ready'|'error'|'cancelled';data?:T;error?:string;sourceMismatch?:boolean}|undefined>(()=>saved?{key,status:'ready',data:saved}:undefined);
  const current=useRef<AbortController>();
  const onExplanationChangeRef=useRef(onExplanationChange);
  onExplanationChangeRef.current=onExplanationChange;
@@ -37,10 +45,18 @@ export function usePaperReaderResource<T extends {source_sha256:string}>(target:
   current.current?.abort();
   const cached=readCachedReading<T>(key);
   if(cached&&!force){setState({key,status:'ready',data:cached});onExplanationChangeRef.current?.(cached);return;}
-  const controller=new AbortController();current.current=controller;setState(previous=>({key,status:'loading',data:previous?.key===key?previous.data:cached}));
+  const controller=new AbortController();current.current=controller;setState(previous=>({key,status:force?'loading':'restoring',data:previous?.key===key?previous.data:cached}));
   try{
    const url=`${BASE_URL}/api/core/datasets/${encodeURIComponent(target.dataset)}/documents/${encodeURIComponent(target.document)}/pdf-ir/${resource}`;
-   const response=await axiosInstance.post<{data:T}>(url,{language,force,source_sha256:sourceHash},{signal:controller.signal,timeout:120000,silentError:true} as never);
+   const request = (cachedOnly: boolean) => axiosInstance.post<{data:T}>(url, {language,force,source_sha256:sourceHash}, {
+    signal:controller.signal, timeout:120000, silentError:true, params:cachedOnly ? {cached_only:true} : undefined,
+   } as never);
+   let response = await request(!force);
+   if (!force && response.status === 204) {
+    if (controller.signal.aborted || AgentAppsAuth.getSessionIdentity() !== identity) return;
+    setState({key,status:'loading'});
+    response = await request(false);
+   }
    if(controller.signal.aborted||AgentAppsAuth.getSessionIdentity()!==identity)return;
    if(response.data.data.source_sha256!==sourceHash){readingCache.delete(key);setState({key,status:'error',sourceMismatch:true});return;}
    cacheReading(key,response.data.data);

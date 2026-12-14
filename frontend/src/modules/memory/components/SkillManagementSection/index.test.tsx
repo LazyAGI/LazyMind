@@ -5,10 +5,12 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 const skillApiMocks = vi.hoisted(() => ({
   deleteSkillMarketItem: vi.fn(),
   getRunningSkillOrganizeTask: vi.fn(),
+  getLatestSkillOrganizeTask: vi.fn(),
+  getSkillOrganizeTask: vi.fn(),
   getSkillMarketItem: vi.fn(),
   installSkillFromMarket: vi.fn(),
   isSkillOrganizeTerminalStatus: (status: string) =>
-    ["completed", "done", "failed", "skipped"].includes(status),
+    ["completed", "done", "failed", "skipped", "cancelled"].includes(status),
   listBuiltinSkills: vi.fn(),
   listSkillMarketPage: vi.fn(),
   listSkillMarketTags: vi.fn(),
@@ -81,7 +83,8 @@ const refreshSkillAssets = vi.fn();
 describe("SkillManagementSection organize task recovery", () => {
   beforeEach(() => {
     vi.clearAllMocks();
-    skillApiMocks.getRunningSkillOrganizeTask.mockResolvedValue(null);
+    skillApiMocks.getRunningSkillOrganizeTask.mockReset().mockResolvedValue(null);
+    skillApiMocks.getLatestSkillOrganizeTask.mockResolvedValue(null);
     refreshSkillAssets.mockReset().mockResolvedValue(undefined);
     contextMocks.useMemoryManagementOutletContext.mockReturnValue({
       t: (key: string, options?: Record<string, unknown>) => options ? `${key}: ${JSON.stringify(options)}` : key,
@@ -330,6 +333,73 @@ describe("SkillManagementSection organize task recovery", () => {
     expect(refreshSkillAssets).toHaveBeenCalledWith({preserveChangeProposals: true});
   });
 
+  it("recovers the latest no-change outcome after re-entering the page", async () => {
+    skillApiMocks.getLatestSkillOrganizeTask.mockResolvedValue({
+      requestId: "no-result", status: "skipped", errorCode: "skill_organize_no_changes",
+    });
+    render(<MemoryRouter><SkillManagementSection /></MemoryRouter>);
+    await waitFor(() => expect(screen.getByTestId("organize-status")).toHaveTextContent("no_changes"));
+    expect(screen.getByTestId("organize-disabled")).toHaveTextContent("false");
+    expect(skillApiMocks.waitForSkillOrganize).not.toHaveBeenCalled();
+  });
+
+  it("follows the winning task when another window wins admission", async () => {
+    skillApiMocks.organizeSkills.mockRejectedValue({response: {status: 409, data: {
+      data: {code: "skill_maintenance_task_running"},
+    }}});
+    skillApiMocks.getRunningSkillOrganizeTask.mockResolvedValueOnce(null).mockResolvedValueOnce({
+      requestId: "winner", status: "organize_plan",
+    });
+    skillApiMocks.waitForSkillOrganize.mockReturnValue(new Promise(() => {}));
+    render(<MemoryRouter><SkillManagementSection /></MemoryRouter>);
+    await act(async () => {});
+    fireEvent.click(screen.getByRole("button", {name: "organize"}));
+    act(() => viewMocks.props.onOrganizeSelectionChange(["A", "B"].map(id => ({id, name: id, category: "internal"})), true));
+    await act(async () => { void viewMocks.props.onOrganizeSubmit("light"); });
+    expect(skillApiMocks.waitForSkillOrganize).toHaveBeenCalledWith("winner", expect.any(AbortSignal), expect.any(Function));
+    expect(screen.getByTestId("organize-status")).toHaveTextContent("running");
+  });
+
+  it("shows the exact competing run's terminal result if it finishes before recovery", async () => {
+    skillApiMocks.organizeSkills.mockRejectedValue({response: {status: 409, data: {data: {
+      code: "skill_maintenance_task_running",
+      blocking_task: { type: "skill_organize", request_id: "winner" },
+    }}}});
+    skillApiMocks.getSkillOrganizeTask.mockResolvedValue({
+      requestId: "winner", status: "skipped", errorCode: "skill_organize_no_changes",
+    });
+    render(<MemoryRouter><SkillManagementSection /></MemoryRouter>);
+    await act(async () => {});
+    fireEvent.click(screen.getByRole("button", {name: "organize"}));
+    act(() => viewMocks.props.onOrganizeSelectionChange(["A", "B"].map(id => ({id, name: id, category: "internal"})), true));
+    await act(async () => { await viewMocks.props.onOrganizeSubmit("light"); });
+    expect(skillApiMocks.getSkillOrganizeTask).toHaveBeenCalledWith("winner", expect.any(AbortSignal));
+    expect(screen.getByTestId("organize-status")).toHaveTextContent("no_changes");
+    expect(screen.getByTestId("organize-disabled")).toHaveTextContent("false");
+  });
+
+  it("can restart immediately after cancelling a locally submitted run with a pending poll", async () => {
+    skillApiMocks.organizeSkills.mockResolvedValueOnce({requestId: "first", taskId: "first-worker"})
+      .mockResolvedValueOnce({requestId: "second", taskId: "second-worker"});
+    let finishOld!: (task: unknown) => void;
+    skillApiMocks.waitForSkillOrganize.mockImplementationOnce(() => new Promise(resolve => { finishOld = resolve; }))
+      .mockReturnValueOnce(new Promise(() => {}));
+    skillApiMocks.cancelSkillOrganizeTask.mockResolvedValue({pendingReview: false});
+    render(<MemoryRouter><SkillManagementSection /></MemoryRouter>);
+    await act(async () => {});
+    const submit = async () => {
+      fireEvent.click(screen.getByRole("button", {name: "organize"}));
+      act(() => viewMocks.props.onOrganizeSelectionChange(["A", "B"].map(id => ({id, name: id, category: "internal"})), true));
+      await act(async () => { void viewMocks.props.onOrganizeSubmit("light"); });
+    };
+    await submit();
+    await act(async () => fireEvent.click(screen.getByRole("button", {name: "cancel-run"})));
+    await submit();
+    expect(skillApiMocks.waitForSkillOrganize).toHaveBeenLastCalledWith("second", expect.any(AbortSignal), expect.any(Function));
+    await act(async () => finishOld({status: "completed"}));
+    expect(screen.getByTestId("organize-status")).toHaveTextContent("running");
+  });
+
   it("cancels a recovered task and ignores late polling after a new task starts", async () => {
     let resolveOld!: (task: unknown) => void;
     let confirmCancel!: () => void;
@@ -455,7 +525,7 @@ describe("SkillManagementSection organize task recovery", () => {
     skillApiMocks.getRunningSkillOrganizeTask.mockResolvedValue({requestId: "old", status: "organize_draft"});
     skillApiMocks.waitForSkillOrganize.mockResolvedValue({status: "cancelled", pendingReview: false});
     render(<MemoryRouter><SkillManagementSection /></MemoryRouter>);
-    await waitFor(() => expect(screen.getByTestId("organize-status")).toHaveTextContent("skipped"));
+    await waitFor(() => expect(screen.getByTestId("organize-status")).toHaveTextContent("cancelled"));
     expect(screen.queryByText("admin.memorySkillOrganizeCancelledPendingReview")).not.toBeInTheDocument();
     expect(screen.getByTestId("organize-disabled")).toHaveTextContent("false");
   });
@@ -533,7 +603,7 @@ describe("SkillManagementSection organize task recovery", () => {
     expect(screen.getByText("organize-approval")).toBeVisible();
     expect(screen.queryByText("draft-review")).toBeNull();
     expect(viewMocks.approval.hiddenRequestId).toBe("");
-    expect(refreshSkillAssets).toHaveBeenCalledWith({ page: 1 });
+    expect(refreshSkillAssets).toHaveBeenCalledWith({ page: 1, background: true, preserveChangeProposals: false, signal: expect.any(AbortSignal) });
   });
 
   it("inherits all editable local rows for light and reports off-page removals for deep", async () => {

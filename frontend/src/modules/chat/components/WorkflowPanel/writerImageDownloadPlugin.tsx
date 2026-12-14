@@ -73,7 +73,15 @@ export const writerImageDownloadPlugin = realmPlugin<{ onDownload?: (source: str
   init(realm, params) {
     realm.pub(downloadImage$, params?.onDownload);
     const DefaultToolbar = realm.getValue(editImageToolbarComponent$);
-    const Toolbar: ImageToolbar = (props: ComponentProps<ImageToolbar>) => <div className='writer-markdown-editor__image-toolbar'>
+    const Toolbar: ImageToolbar = (props: ComponentProps<ImageToolbar>) => <div className='writer-markdown-editor__image-toolbar'
+      onClick={event => {
+        const toolbar = event.currentTarget;
+        const root = toolbar.closest<HTMLElement>('[contenteditable="true"]');
+        // Deleting an unselected image removes the focused button. Keep undo in this editor.
+        queueMicrotask(() => {
+          if (!toolbar.isConnected && document.activeElement === document.body) root?.focus({ preventScroll: true });
+        });
+      }}>
       <ImageDownloadButton source={props.initialImagePath ?? props.imageSource} preview={props.imageSource} nodeKey={props.nodeKey} />
       <DefaultToolbar {...props} />
     </div>;

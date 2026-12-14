@@ -91,7 +91,27 @@ export function startPresentationFrame() {
   // The run page is cross-origin. Open the picker in the native guest's
   // top-level wrapper, where a click can grant transient user activation.
   let cancelNativeSave: (() => void) | undefined
-  function nativeDownload(data: { requestId: string; action: string; filename: unknown; blob: unknown }) {
+  function nativeDownload(data: { requestId: string; action: string; filename: unknown; blob: unknown; locale?: unknown }) {
+    const english = typeof data.locale === 'string' && /^en(?:-|$)/i.test(data.locale)
+    const labels = english ? {
+      title: 'Save file',
+      choose: 'Choose save location',
+      cancel: 'Cancel',
+      unsupported: 'This Codex panel does not support the save dialog.',
+      invalid: 'The export file is invalid.',
+      busy: 'Finish the current save first.',
+      timeout: 'Timed out waiting for a save location.',
+      failed: 'Could not save the file. Try again.',
+    } : {
+      title: '保存文件',
+      choose: '选择保存位置',
+      cancel: '取消',
+      unsupported: '当前 Codex 面板不支持保存窗口。',
+      invalid: '无法保存无效的导出文件。',
+      busy: '请先完成当前保存。',
+      timeout: '等待选择保存位置超时。',
+      failed: '保存文件失败，请重试。',
+    }
     const respond = (result: object) => {
       if (!closed) frame.contentWindow?.postMessage({
         type: 'lazymind.workflow.download.result', bridgeId, requestId: data.requestId, ...result,
@@ -101,7 +121,7 @@ export function startPresentationFrame() {
       showSaveFilePicker?: (options: { suggestedName: string }) => Promise<FileSystemFileHandle>
     }).showSaveFilePicker
     if (typeof picker !== 'function') {
-      respond({ ok: false, error: '当前 Codex 面板不支持保存窗口。' })
+      respond({ ok: false, error: labels.unsupported })
       return
     }
     if (data.action === 'capabilities') { respond({ ok: true }); return }
@@ -109,20 +129,20 @@ export function startPresentationFrame() {
     if (data.action !== 'save' || !(blob instanceof Blob) || typeof filename !== 'string'
       || !filename || filename.length > 255 || filename === '.' || filename === '..'
       || /[\\/\x00-\x1f]/.test(filename) || blob.size === 0) {
-      respond({ ok: false, error: '无法保存无效的导出文件。' })
+      respond({ ok: false, error: labels.invalid })
       return
     }
-    if (cancelNativeSave) { respond({ ok: false, error: '请先完成当前保存。' }); return }
+    if (cancelNativeSave) { respond({ ok: false, error: labels.busy }); return }
     const dialog = document.createElement('dialog')
-    dialog.setAttribute('aria-label', '保存文件')
+    dialog.setAttribute('aria-label', labels.title)
     dialog.style.cssText = 'max-width:min(440px,85%);border:1px solid GrayText;border-radius:10px;padding:16px;font:14px system-ui'
     const description = document.createElement('p')
     description.style.overflowWrap = 'anywhere'
     description.textContent = filename
     const save = document.createElement('button')
-    save.textContent = '选择保存位置'
+    save.textContent = labels.choose
     const cancel = document.createElement('button')
-    cancel.textContent = '取消'
+    cancel.textContent = labels.cancel
     cancel.style.marginInlineStart = '8px'
     dialog.append(description, save, cancel)
     document.body.append(dialog)
@@ -136,7 +156,7 @@ export function startPresentationFrame() {
       dialog.remove()
       respond(result)
     }
-    const timeout = window.setTimeout(() => finish({ ok: false, error: '等待选择保存位置超时。' }), 305_000)
+    const timeout = window.setTimeout(() => finish({ ok: false, error: labels.timeout }), 305_000)
     cancelNativeSave = () => finish({ ok: false, cancelled: true })
     cancel.onclick = cancelNativeSave
     dialog.addEventListener('cancel', event => { event.preventDefault(); cancelNativeSave?.() })
@@ -159,7 +179,7 @@ export function startPresentationFrame() {
         finish({ ok: true })
       } catch (error) {
         if (error instanceof DOMException && error.name === 'AbortError') finish({ ok: false, cancelled: true })
-        else finish({ ok: false, error: '保存文件失败，请重试。' })
+        else finish({ ok: false, error: labels.failed })
       }
     }
     save.onclick = () => { void saveFile() }

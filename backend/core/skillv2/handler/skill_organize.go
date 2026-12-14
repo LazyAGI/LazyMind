@@ -70,7 +70,7 @@ func SubmitSkillOrganize(w http.ResponseWriter, r *http.Request) {
 	if normalized.Mode == "deep" {
 		normalized.Skills = filterInternalSkillOrganizePaths(normalized.Skills)
 	}
-	selectedSkills, skillIDs, err := resolveSkillOrganizeSelection(r.Context(), db, userID, normalized.Skills, normalized.Mode)
+	selectedSkills, skillIDs, baseline, err := resolveSkillOrganizeSelection(r.Context(), db, userID, normalized.Skills, normalized.Mode)
 	if err != nil {
 		replyServiceError(w, err)
 		return
@@ -101,7 +101,7 @@ func SubmitSkillOrganize(w http.ResponseWriter, r *http.Request) {
 		replyTaskGuardBlocked(w, decision)
 		return
 	}
-	reservation, err := createSkillOrganizeReservation(r.Context(), db, userID, normalized.RequestID)
+	reservation, err := createSkillOrganizeReservation(r.Context(), db, userID, normalized, skillIDs, baseline)
 	if err != nil {
 		latest, guardErr := taskguard.EvaluateSkillOperation(r.Context(), db, nil, taskguard.SkillOperationRequest{
 			UserID:        userID,
@@ -121,10 +121,15 @@ func SubmitSkillOrganize(w http.ResponseWriter, r *http.Request) {
 	}
 
 	resp, status, err := submitSkillOrganize(r.Context(), db, userID, normalized)
+	// An admitted run must settle even if its initiating window disconnected.
+	persistCtx, cancelPersist := context.WithTimeout(context.WithoutCancel(r.Context()), 5*time.Second)
+	defer cancelPersist()
 	accepted := err == nil && status == http.StatusOK && resp != nil && resp.Code == 0 && skillOrganizeResponseStatusAccepted(resp.Data.Status) &&
 		resp.Data.RequestID == normalized.RequestID && strings.TrimSpace(resp.Data.TaskID) != ""
+	var noteErr error
 	if accepted {
-		if noteErr := noteSkillOrganizeAccepted(r.Context(), db, reservation.ID, strings.TrimSpace(resp.Data.TaskID), normalized, skillIDs); noteErr != nil {
+		noteErr = noteSkillOrganizeAccepted(persistCtx, db, reservation.ID, strings.TrimSpace(resp.Data.TaskID))
+		if noteErr != nil && !errors.Is(noteErr, taskguard.ErrOrganizeNotRunning) {
 			replyError(w, "update skill organize reservation failed", http.StatusInternalServerError)
 			return
 		}
@@ -133,17 +138,44 @@ func SubmitSkillOrganize(w http.ResponseWriter, r *http.Request) {
 		if reservationErr == nil {
 			reservationErr = fmt.Errorf("skill organize returned unexpected response")
 		}
-		if finishErr := finishSkillOrganizeReservation(r.Context(), db, reservation.ID, orm.ResourceUpdateTaskStatusFailed, "", reservationErr); finishErr != nil {
+		if finishErr := finishSkillOrganizeReservation(persistCtx, db, reservation.ID, reservationErr); finishErr != nil {
 			replyError(w, "update skill organize reservation failed", http.StatusInternalServerError)
 			return
 		}
 	}
+	if !accepted || noteErr != nil {
+		// A worker may have accepted the run before losing its response, or
+		// another window may have cancelled before the acknowledgement arrived.
+		var current orm.ResourceUpdateTask
+		if readErr := db.WithContext(persistCtx).Where("id = ?", reservation.ID).Take(&current).Error; readErr != nil {
+			replyError(w, "update skill organize reservation failed", http.StatusInternalServerError)
+			return
+		}
+		if current.ErrorCode == "skill_organize_cancelled" {
+			resultID := current.ResultID
+			if resultID == "" {
+				resultID = current.ID
+			}
+			common.ReplyOK(w, skillOrganizeSubmitResponse{
+				Status: "cancelled", RequestID: normalized.RequestID, TaskID: resultID,
+			})
+			return
+		}
+		if current.ResultID != "" {
+			common.ReplyOK(w, skillOrganizeSubmitResponse{
+				Status: current.Status, RequestID: normalized.RequestID, TaskID: current.ResultID,
+			})
+			return
+		}
+	}
 	if err != nil {
-		replyError(w, fmt.Sprintf("skill organize call failed: %v", err), http.StatusBadGateway)
+		common.ReplyErrWithData(w, "skill organize call failed",
+			map[string]any{"code": "skill_organize_call_failed"}, http.StatusBadGateway)
 		return
 	}
-	if !accepted {
-		replyError(w, "skill organize returned unexpected response", http.StatusBadGateway)
+	if !accepted || noteErr != nil {
+		common.ReplyErrWithData(w, "skill organize returned unexpected response",
+			map[string]any{"code": "skill_organize_call_failed"}, http.StatusBadGateway)
 		return
 	}
 
@@ -154,77 +186,97 @@ func SubmitSkillOrganize(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-func createSkillOrganizeReservation(ctx context.Context, db *gorm.DB, userID, requestID string) (orm.ResourceUpdateTask, error) {
+func createSkillOrganizeReservation(ctx context.Context, db *gorm.DB, userID string, req skillOrganizeSubmitRequest, skillIDs []string, baseline map[string]organizeSkillBaseline) (orm.ResourceUpdateTask, error) {
 	now := time.Now().UTC()
-	requestJSON, err := json.Marshal(map[string]string{"requestid": strings.TrimSpace(requestID)})
+	requestJSON, err := json.Marshal(map[string]any{
+		"requestid": strings.TrimSpace(req.RequestID), "mode": req.Mode, "skills": req.Skills, "skill_ids": skillIDs,
+	})
 	if err != nil {
 		return orm.ResourceUpdateTask{}, err
 	}
-	lockedUntil := now.Add(5 * time.Minute)
+	result := map[string]any{"organize_rollback_version": 1}
+	if baseline != nil {
+		result["approval_baseline"] = baseline
+	}
+	resultJSON, err := json.Marshal(result)
+	if err != nil {
+		return orm.ResourceUpdateTask{}, err
+	}
+	// Allow the full batch (including bounded model retries and queue time).
+	lockedUntil := now.Add(time.Hour)
 	task := orm.ResourceUpdateTask{
 		ID:           common.GenerateID(),
 		TaskType:     orm.ResourceUpdateTaskTypeOrganizeSkill,
 		ResourceType: orm.ResourceUpdateResourceTypeSkill,
 		UserID:       strings.TrimSpace(userID),
 		TriggerType:  orm.ResourceUpdateTriggerTypeManual,
-		TriggerID:    "skill_organize:" + strings.TrimSpace(userID) + ":" + strings.TrimSpace(requestID),
+		TriggerID:    "skill_organize:" + strings.TrimSpace(userID) + ":" + strings.TrimSpace(req.RequestID),
 		Status:       orm.ResourceUpdateTaskStatusRunning,
 		RequestJSON:  requestJSON,
-		ResultJSON:   json.RawMessage(`{"organize_rollback_version":1}`),
+		ResultJSON:   resultJSON,
 		NextRunAt:    now,
-		LockedBy:     "skill-organize-admission",
+		LockedBy:     taskguard.StagedOrganizeOwner,
 		LockedUntil:  &lockedUntil,
 		StartedAt:    &now,
 		CreatedAt:    now,
 		UpdatedAt:    now,
 	}
-	return task, db.WithContext(ctx).Create(&task).Error
+	db = db.WithContext(ctx)
+	if db.Dialector.Name() != "sqlite" {
+		return task, db.Create(&task).Error
+	}
+	// Desktop SQLite schemas predate the server's partial unique index. Take
+	// SQLite's write lock before checking admission so distinct request IDs
+	// cannot both pass the check, including from different Core processes.
+	err = db.Transaction(func(tx *gorm.DB) error {
+		active := tx.Model(&orm.ResourceUpdateTask{}).Where(
+			"user_id = ? AND resource_type = ? AND task_type IN ? AND status IN ?", task.UserID,
+			orm.ResourceUpdateResourceTypeSkill,
+			[]string{orm.ResourceUpdateTaskTypeGenerateReview, orm.ResourceUpdateTaskTypeOrganizeSkill},
+			[]string{orm.ResourceUpdateTaskStatusPending, orm.ResourceUpdateTaskStatusRunning},
+		)
+		lock := active.Session(&gorm.Session{})
+		if err := lock.UpdateColumn("updated_at", gorm.Expr("updated_at")).Error; err != nil {
+			return err
+		}
+		var count int64
+		if err := active.Count(&count).Error; err != nil {
+			return err
+		}
+		if count != 0 {
+			return gorm.ErrDuplicatedKey
+		}
+		return tx.Create(&task).Error
+	})
+	return task, err
 }
 
-func noteSkillOrganizeAccepted(ctx context.Context, db *gorm.DB, taskID, resultID string, req skillOrganizeSubmitRequest, skillIDs []string) error {
-	requestJSON, err := json.Marshal(map[string]any{
-		"requestid": strings.TrimSpace(req.RequestID),
-		"mode":      strings.TrimSpace(req.Mode),
-		"skills":    req.Skills,
-		"skill_ids": append([]string(nil), skillIDs...),
-	})
-	if err != nil {
-		return err
-	}
-	result := db.WithContext(ctx).Model(&orm.ResourceUpdateTask{}).Where("id = ? AND status = ?", taskID, orm.ResourceUpdateTaskStatusRunning).Updates(map[string]any{
-		"result_id":    strings.TrimSpace(resultID),
-		"request_json": requestJSON,
-		"updated_at":   time.Now().UTC(),
-	})
-	if result.Error != nil {
+func noteSkillOrganizeAccepted(ctx context.Context, db *gorm.DB, taskID, resultID string) error {
+	result := db.WithContext(ctx).Model(&orm.ResourceUpdateTask{}).
+		Where("id = ? AND status = ? AND COALESCE(result_id, '') = ''", taskID, orm.ResourceUpdateTaskStatusRunning).
+		Updates(map[string]any{"result_id": resultID, "updated_at": time.Now().UTC()})
+	if result.Error != nil || result.RowsAffected == 1 {
 		return result.Error
 	}
-	if result.RowsAffected != 1 {
+	var task orm.ResourceUpdateTask
+	if err := db.WithContext(ctx).Where("id = ?", taskID).Take(&task).Error; err != nil {
+		return err
+	}
+	if task.ResultID != resultID || task.ErrorCode == "skill_organize_cancelled" {
 		return taskguard.ErrOrganizeNotRunning
 	}
 	return nil
 }
 
-func finishSkillOrganizeReservation(ctx context.Context, db *gorm.DB, taskID, status, resultID string, taskErr error) error {
+func finishSkillOrganizeReservation(ctx context.Context, db *gorm.DB, taskID string, taskErr error) error {
 	now := time.Now().UTC()
-	errorMessage := ""
-	errorCode := ""
-	if taskErr != nil {
-		errorMessage = taskErr.Error()
-	}
-	if status == orm.ResourceUpdateTaskStatusFailed {
-		errorCode = "skill_organize_call_failed"
-	}
-	return db.WithContext(ctx).Model(&orm.ResourceUpdateTask{}).Where("id = ? AND status = ?", taskID, orm.ResourceUpdateTaskStatusRunning).Updates(map[string]any{
-		"status":        status,
-		"result_id":     strings.TrimSpace(resultID),
-		"error_code":    errorCode,
-		"error_message": errorMessage,
-		"locked_by":     "",
-		"locked_until":  nil,
-		"finished_at":   now,
-		"updated_at":    now,
-	}).Error
+	return db.WithContext(ctx).Model(&orm.ResourceUpdateTask{}).
+		Where("id = ? AND status = ? AND COALESCE(result_id, '') = ''", taskID, orm.ResourceUpdateTaskStatusRunning).
+		Updates(map[string]any{
+			"status": orm.ResourceUpdateTaskStatusFailed, "error_code": "skill_organize_call_failed",
+			"error_message": taskErr.Error(), "locked_by": "", "locked_until": nil,
+			"finished_at": now, "updated_at": now,
+		}).Error
 }
 
 func skillOrganizeResponseStatusAccepted(status string) bool {
@@ -247,43 +299,39 @@ func filterInternalSkillOrganizePaths(skillPaths []string) []string {
 	return internal
 }
 
-func resolveSkillOrganizeSelection(ctx context.Context, db *gorm.DB, userID string, skillPaths []string, mode string) ([]string, []string, error) {
+func resolveSkillOrganizeSelection(ctx context.Context, db *gorm.DB, userID string, skillPaths []string, mode string) ([]string, []string, map[string]organizeSkillBaseline, error) {
 	relativeRoots := make([]string, 0, len(skillPaths))
 	for _, skillPath := range skillPaths {
 		relativeRoots = append(relativeRoots, strings.TrimPrefix(skillPath, skillOrganizeBaseDir+"/"))
 	}
-	type skillOrganizeRow struct {
-		ID                    string `gorm:"column:id"`
-		Category              string `gorm:"column:category"`
-		RelativeRoot          string `gorm:"column:relative_root"`
-		OriginBuiltinSkillUID string `gorm:"column:origin_builtin_skill_uid"`
-	}
-	var rows []skillOrganizeRow
+	var rows []orm.SkillV2Skill
 	if err := db.WithContext(ctx).Table("skills").
-		Select("id, category, relative_root, origin_builtin_skill_uid").
+		Select("id, category, relative_root, origin_builtin_skill_uid, head_revision_id, field, tags, aliases, keywords").
 		Where("owner_user_id = ? AND deleted_at IS NULL AND relative_root IN ?", strings.TrimSpace(userID), relativeRoots).
 		Where("NOT EXISTS (SELECT 1 FROM skill_market_items AS market_items WHERE market_items.source_skill_id = skills.id)").
 		Find(&rows).Error; err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
-	byRoot := make(map[string]skillOrganizeRow, len(rows))
+	byRoot := make(map[string]orm.SkillV2Skill, len(rows))
 	for _, row := range rows {
 		byRoot[row.RelativeRoot] = row
 	}
 	internalSkills := make([]string, 0, len(relativeRoots))
 	ids := make([]string, 0, len(relativeRoots))
+	baseline := make(map[string]organizeSkillBaseline, len(relativeRoots))
 	for _, relativeRoot := range relativeRoots {
 		row, ok := byRoot[relativeRoot]
 		if !ok {
-			return nil, nil, gorm.ErrRecordNotFound
+			return nil, nil, nil, gorm.ErrRecordNotFound
 		}
 		if mode == "deep" && (row.Category != skillOrganizeInternalCategory || strings.TrimSpace(row.OriginBuiltinSkillUID) != "") {
 			continue
 		}
 		internalSkills = append(internalSkills, skillOrganizeBaseDir+"/"+relativeRoot)
 		ids = append(ids, row.ID)
+		baseline[relativeRoot] = organizeBaselineForSkill(row)
 	}
-	return internalSkills, ids, nil
+	return internalSkills, ids, baseline, nil
 }
 
 func applySkillOrganizeLLM(ctx context.Context, db *gorm.DB, userID string, modelConfigs map[string]any) map[string]any {

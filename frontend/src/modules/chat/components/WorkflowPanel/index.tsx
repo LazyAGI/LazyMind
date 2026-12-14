@@ -28,7 +28,7 @@ import { useNavigate } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import { useAppVersion } from '@/runtime/useAppVersion';
 import WorkflowIcon from '@/modules/workflow/components/WorkflowIcon';
-import { message as antdMessage, Popconfirm, Popover, Tooltip, Dropdown, Collapse, Alert } from 'antd';
+import { message as antdMessage, Popconfirm, Popover, Tooltip, Dropdown, Collapse, Alert, Modal } from 'antd';
 import {
   ArrowLeftOutlined,
   ClockCircleOutlined,
@@ -2582,6 +2582,12 @@ export function WorkflowPanel({
                   { key: 'logs', label: t('chat.workflowLogsExport'),
                     icon: logExport.busy ? <LoadingOutlined /> : <DownloadOutlined />,
                     disabled: logExport.busy, onClick: () => void logExport.exportLogs() },
+                  { key: 'logs-with-conversation', label: t('chat.workflowLogsExportWithConversation'),
+                    disabled: logExport.busy, onClick: () => Modal.confirm({
+                      title: t('chat.workflowLogsExportWithConversation'),
+                      content: t('chat.workflowLogsConversationConfirmation'),
+                      onOk: () => logExport.exportLogs(true),
+                    }) },
                   { key: 'intent', label: t('chat.workflowIntentBtn'), icon: <InfoCircleOutlined />, onClick: () => setIntentOpen(true) },
                 ],
               }}>

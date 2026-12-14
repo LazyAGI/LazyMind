@@ -137,6 +137,25 @@ it.each([null, '', 'Original text '])('reorders images, retaining links, dimensi
   expect(methods.current!.getMarkdown()).toBe(unchanged);
 });
 
+it('uses only the image for a partially scrolled preview drag from the selected wrapper', async () => {
+  const onSave = vi.fn();
+  const view = render(<MarkdownArtifactEditor markdown="![Source](https://example.com/a.png)" sourceRevision={1} onSave={onSave} />);
+  const image = await view.findByAltText('Source');
+  fireEvent.click(image);
+  await waitFor(() => expect(image.parentElement).toHaveAttribute('draggable', 'true'));
+  vi.spyOn(image, 'getBoundingClientRect').mockReturnValue(new DOMRect(10, -80, 300, 600));
+  Object.defineProperty(image, 'naturalWidth', { value: 600 });
+  const drawImage = vi.fn();
+  vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue({ drawImage } as unknown as CanvasRenderingContext2D);
+  const setDragImage = vi.fn();
+  const drag = new MouseEvent('dragstart', { bubbles: true, clientX: 110, clientY: 40 });
+  Object.defineProperty(drag, 'dataTransfer', { value: { setDragImage } });
+  fireEvent(image.parentElement!, drag);
+  expect(drawImage).toHaveBeenCalledWith(image, 0, 0, 300, 600);
+  expect(setDragImage).toHaveBeenCalledWith(expect.any(HTMLCanvasElement), 100, 120);
+  expect(onSave).not.toHaveBeenCalled();
+});
+
 it('labels insertion and merge zones on a scrolled image and clears feedback on cancel', async () => {
   await i18n.changeLanguage('en-US');
   const markdown = '![Source](https://example.com/a.png)\n\nBody\n\n![Target](https://example.com/b.png)';
@@ -168,6 +187,20 @@ it('labels insertion and merge zones on a scrolled image and clears feedback on 
   expect(host).not.toHaveClass('writer-image-merge-host');
   expect(marker).not.toBeInTheDocument();
   expect(hint).not.toBeInTheDocument();
+});
+
+it('undoes a toolbar deletion without first selecting the image or refocusing the text', async () => {
+  await i18n.changeLanguage('en-US');
+  const markdown = 'Before\n\n![Coast](https://example.com/coast.png)\n\nAfter';
+  const view = renderMarkdownInEditMode(<MarkdownArtifactEditor markdown={markdown} sourceRevision={1} onSave={async () => 2} />);
+  const remove = await view.findByTitle('Delete image');
+  const editor = remove.closest('[contenteditable="true"]');
+  remove.focus();
+  fireEvent.click(remove);
+  await waitFor(() => expect(view.queryByAltText('Coast')).toBeNull());
+  await waitFor(() => expect(editor).toHaveFocus());
+  fireEvent.keyDown(document.activeElement!, { key: 'z', ctrlKey: true });
+  expect(await view.findByAltText('Coast')).toBeInTheDocument();
 });
 
 it('keeps the surviving images in their sliding gallery after deleting the middle image', async () => {

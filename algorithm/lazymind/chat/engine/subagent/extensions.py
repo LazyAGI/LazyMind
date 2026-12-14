@@ -26,6 +26,9 @@ def resolve_runtime_extension(agent_type: str = '', params: dict | None = None) 
     if agent_type == 'pptx_edit' or params.get('_pptx_edit_session_id'):
         from .pptx_edit import runtime_extension
         return runtime_extension()
+    if agent_type == 'ppt_html_color_edit':
+        from .ppt_html_edit import runtime_extension
+        return runtime_extension()
     if agent_type == 'workflow_step':
         if params.get('step_id') == 'peer_review' and (
             params.get('workflow_id') == 'paper-writing' or params.get('workflow_ref') == 'builtin:paper-writing'

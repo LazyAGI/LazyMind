@@ -64,14 +64,20 @@ func TestPaperReadingHTTPACLCacheAndSourceFreshness(t *testing.T) {
 		return `{"summary":"Contextual explanation","observations":[{"text":"Architecture","evidence_ids":["v"]}]}`, nil
 	}}}
 	block := "v"
+	url := "/"
 	call := func(user, body string) *httptest.ResponseRecorder {
-		r := httptest.NewRequest("POST", "/", strings.NewReader(body))
+		r := httptest.NewRequest("POST", url, strings.NewReader(body))
 		r.Header.Set("X-User-Id", user)
 		r = mux.SetURLVars(r, map[string]string{"dataset": "ds", "document": "doc", "block": block})
 		w := httptest.NewRecorder()
 		h.ServeHTTP(w, r)
 		return w
 	}
+	url = "/?cached_only=true"
+	if w := call("owner", `{}`); w.Code != 204 || modelLoads != 0 || calls != 0 {
+		t.Fatalf("cold lookup generated work: status %d loads %d calls %d", w.Code, modelLoads, calls)
+	}
+	url = "/"
 	for _, timeoutErr := range []error{context.DeadlineExceeded, &algo.StructuredTaskError{Code: "request_timeout"}} {
 		generationErr = timeoutErr
 		if w := call("owner", `{}`); w.Code != 504 || !strings.Contains(w.Body.String(), `"error_code":"request_timeout"`) {
@@ -120,6 +126,15 @@ func TestPaperReadingHTTPACLCacheAndSourceFreshness(t *testing.T) {
 	if authoritative.Data.SourceSHA256 != hash {
 		t.Fatal("response hash not authoritative")
 	}
+	url = "/?cached_only=true"
+	if w := call("owner", `{}`); w.Code != 200 || w.Header().Get("X-Paper-Cache") != "hit" || calls != 1 {
+		t.Fatalf("saved study was not restored: %d %s", w.Code, w.Body)
+	}
+	block = "v2"
+	if w := call("owner", `{}`); w.Code != 204 || calls != 1 {
+		t.Fatal("other block reused the saved study or started generation")
+	}
+	block, url = "v", "/"
 	filepath.WalkDir(filepath.Join(filepath.Dir(source), ".lazymind-artifacts", "paper-reading"), func(path string, entry os.DirEntry, err error) error {
 		if err == nil && !entry.IsDir() && strings.HasSuffix(path, ".json") {
 			raw, _ := os.ReadFile(path)

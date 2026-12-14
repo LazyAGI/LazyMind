@@ -244,10 +244,30 @@ function GroupControls() {
         }, { tag: HISTORY_PUSH_TAG });
       });
     };
+    const setPreviewDragImage = (event: DragEvent) => {
+      if (editor.isEditable() || !event.dataTransfer || !(event.target instanceof Element)) return;
+      // MDXEditor drags the selected wrapper. Its native snapshot can include the toolbar over a scrolled image.
+      const image = event.target.closest('[data-editor-block-type="image"]')?.querySelector('img');
+      if (!image?.naturalWidth) return;
+      const { left, top, width, height } = image.getBoundingClientRect();
+      const preview = document.createElement('canvas');
+      preview.width = Math.round(width);
+      preview.height = Math.round(height);
+      const context = preview.getContext('2d');
+      if (!context) return;
+      context.drawImage(image, 0, 0, preview.width, preview.height);
+      preview.style.position = 'fixed';
+      preview.style.left = `-${preview.width}px`;
+      document.body.append(preview);
+      event.dataTransfer.setDragImage(preview, event.clientX - left, event.clientY - top);
+      requestAnimationFrame(() => preview.remove());
+    };
     const unsubscribeRoot = editor.registerRootListener((root, previous) => {
       cancelDrag?.();
       previous?.removeEventListener('mousedown', startDrag);
+      previous?.removeEventListener('dragstart', setPreviewDragImage);
       root?.addEventListener('mousedown', startDrag);
+      root?.addEventListener('dragstart', setPreviewDragImage);
     });
     editor.update(() => $getRoot().markDirty());
     return () => { cancelDrag?.(); unsubscribe(); unsubscribeEditable(); unsubscribeRoot(); };

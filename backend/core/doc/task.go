@@ -2381,7 +2381,10 @@ func bindExternalBatchAddResults(datasetID string, baseTasks []orm.Task, baseDoc
 	}
 	created := make([]orm.Task, 0, len(matchedResults))
 	now := time.Now().UTC()
-	err = store.DB().Transaction(func(tx *gorm.DB) error {
+	db := store.DB()
+	err = common.ImmediateTransactionWithSQLiteBusyRetry(db.Statement.Context, db, func(tx *gorm.DB) error {
+		// Keep only results from the transaction attempt that commits.
+		created = created[:0]
 		for i, result := range matchedResults {
 			baseTask := baseTasks[i]
 			baseDoc := baseDocs[i]

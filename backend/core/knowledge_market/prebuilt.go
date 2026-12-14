@@ -43,6 +43,7 @@ var prebuiltVersionPattern = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9._-]{0,31
 var errPrebuiltRedirect = errors.New("prebuilt download redirected outside its configured origin")
 
 type prebuiltRelease struct {
+	Schema         int    `json:"schema_version,omitempty"`
 	URL            string `json:"url,omitempty"`
 	ItemID         string `json:"item_id"`
 	Version        string `json:"version"`
@@ -54,6 +55,10 @@ type prebuiltRelease struct {
 }
 
 type prebuiltManifest struct {
+	Parts []struct {
+		SHA256    string             `json:"sha256"`
+		Documents []prebuiltDocument `json:"documents"`
+	} `json:"parts"`
 	Schema         int                `json:"schema_version"`
 	ItemID         string             `json:"item_id"`
 	Version        string             `json:"version"`
@@ -63,6 +68,7 @@ type prebuiltManifest struct {
 }
 
 type prebuiltDocument struct {
+	pack             prebuiltPackLocation
 	ID               string `json:"id"`
 	Title            string `json:"title"`
 	SourcePath       string `json:"source_path"`
@@ -197,12 +203,22 @@ func readPrebuiltRelease(ctx context.Context, rawURL, itemID string) (*prebuiltR
 }
 
 func validPrebuiltRelease(release *prebuiltRelease, itemID string) bool {
+	manifestPath := "releases/" + release.Version + "/manifest.json"
+	maxDocs, maxChunks := 1000, 1000000
+	maxSize := int64(prebuiltTotalLimit)
+	if release.Schema == 2 {
+		manifestPath = "manifest-" + release.Version + ".json"
+		maxDocs, maxChunks = 32000, prebuiltPackedChunkLimit
+		maxSize = prebuiltPackedTotalLimit
+	} else if release.Schema != 0 && release.Schema != 1 {
+		return false
+	}
 	return release.ItemID == itemID && prebuiltVersionPattern.MatchString(release.Version) &&
-		release.ManifestPath == "releases/"+release.Version+"/manifest.json" &&
+		release.ManifestPath == manifestPath &&
 		validPrebuiltHash(release.ManifestSHA256) &&
-		release.DocumentCount >= 1 && release.DocumentCount <= 1000 &&
-		release.ChunkCount >= release.DocumentCount && release.ChunkCount <= 1000000 &&
-		release.Size >= 1 && release.Size <= prebuiltTotalLimit
+		release.DocumentCount >= 1 && release.DocumentCount <= maxDocs &&
+		release.ChunkCount >= release.DocumentCount && release.ChunkCount <= maxChunks &&
+		release.Size >= 1 && release.Size <= maxSize
 }
 
 func validPrebuiltHash(value string) bool {
@@ -215,8 +231,12 @@ func matchesPrebuiltHash(data []byte, want string) bool {
 }
 
 func readPrebuiltDocuments(ctx context.Context, base *url.URL, release *prebuiltRelease) ([]prebuiltDocument, error) {
+	limit := int64(prebuiltManifestLimit)
+	if release.Schema == 2 {
+		limit = 32 << 20
+	}
 	body, err := getPrebuilt(ctx, base.ResolveReference(&url.URL{Path: release.ManifestPath}),
-		prebuiltManifestLimit, release.ManifestSHA256)
+		limit, release.ManifestSHA256)
 	if err != nil {
 		return nil, err
 	}
@@ -227,7 +247,32 @@ func readPrebuiltDocuments(ctx context.Context, base *url.URL, release *prebuilt
 	if err := json.Unmarshal(body, &manifest); err != nil {
 		return nil, fmt.Errorf("invalid prebuilt manifest: %w", err)
 	}
-	if manifest.Schema != 1 || manifest.ItemID != release.ItemID || manifest.Version != release.Version ||
+	expectedSchema := 1
+	if release.Schema == 2 {
+		expectedSchema = 2
+		if len(manifest.Documents) != 0 || len(manifest.Parts) == 0 || len(manifest.Parts) > release.DocumentCount {
+			return nil, fmt.Errorf("invalid packed document manifest")
+		}
+		for _, part := range manifest.Parts {
+			if !validPrebuiltHash(part.SHA256) || len(part.Documents) == 0 || len(part.Documents) > 1000 {
+				return nil, fmt.Errorf("invalid prebuilt part")
+			}
+			var size int64
+			for _, d := range part.Documents {
+				if d.Size < 1 || d.Size > prebuiltObjectLimit-size {
+					return nil, fmt.Errorf("invalid prebuilt part size")
+				}
+				size += d.Size
+			}
+			var offset int64
+			for _, d := range part.Documents {
+				d.pack = prebuiltPackLocation{part.SHA256, offset, size}
+				offset += d.Size
+				manifest.Documents = append(manifest.Documents, d)
+			}
+		}
+	}
+	if manifest.Schema != expectedSchema || manifest.ItemID != release.ItemID || manifest.Version != release.Version ||
 		manifest.ChunkProfile != "general_algo" || strings.TrimSpace(manifest.SourceRevision) == "" ||
 		len(manifest.Documents) != release.DocumentCount {
 		return nil, fmt.Errorf("invalid prebuilt manifest identity, profile or document count")
@@ -262,9 +307,10 @@ func fetchPrebuiltFiles(ctx context.Context, release *prebuiltRelease, root stri
 		return nil, err
 	}
 	files := make([]doc.MarketImportFile, 0, len(documents))
+	cache := prebuiltPackCache{}
 	var decodedSize int64
 	for idx, document := range documents {
-		file, decoded, err := fetchPrebuiltFile(ctx, u, release, document, root, fmt.Sprint(idx), prebuiltTotalLimit-decodedSize)
+		file, decoded, err := cache.fetchPrebuiltFile(ctx, u, release, document, root, fmt.Sprint(idx), release.decodedLimit()-decodedSize)
 		if err != nil {
 			return nil, err
 		}
@@ -274,10 +320,9 @@ func fetchPrebuiltFiles(ctx context.Context, release *prebuiltRelease, root stri
 	return files, nil
 }
 
-func fetchPrebuiltFile(ctx context.Context, base *url.URL, release *prebuiltRelease, document prebuiltDocument,
+func (cache *prebuiltPackCache) fetchPrebuiltFile(ctx context.Context, base *url.URL, release *prebuiltRelease, document prebuiltDocument,
 	root, name string, decodedLimit int64) (doc.MarketImportFile, int64, error) {
-	compressed, err := getPrebuilt(ctx, base.ResolveReference(&url.URL{Path: document.ObjectPath}),
-		document.Size, document.ObjectSHA256)
+	compressed, err := cache.readObject(ctx, base, document)
 	if err != nil {
 		return doc.MarketImportFile{}, 0, err
 	}

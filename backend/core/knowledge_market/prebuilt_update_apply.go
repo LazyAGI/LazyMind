@@ -139,7 +139,8 @@ func handlePrebuiltUpdate(ctx context.Context, db *gorm.DB, job asyncjob.Job, re
 		staged    *doc.StagedPrebuiltMarketUpdate
 	}
 	updates := make([]documentUpdate, 0, len(changed))
-	remainingDecoded := int64(prebuiltTotalLimit)
+	cache := prebuiltPackCache{}
+	remainingDecoded := payload.PrebuiltTarget.decodedLimit()
 	for i, change := range changed {
 		document := change.document
 		update := documentUpdate{sourceID: document.ID, oldTaskID: tasks[document.ID]}
@@ -158,7 +159,7 @@ func handlePrebuiltUpdate(ctx context.Context, db *gorm.DB, job asyncjob.Job, re
 				update.current = current
 			}
 		}
-		file, decoded, err := fetchPrebuiltFile(ctx, base, payload.PrebuiltTarget, document, root, fmt.Sprint(i), remainingDecoded)
+		file, decoded, err := cache.fetchPrebuiltFile(ctx, base, payload.PrebuiltTarget, document, root, fmt.Sprint(i), remainingDecoded)
 		if err != nil {
 			var networkError *url.Error
 			if errors.As(err, &networkError) {
@@ -286,6 +287,7 @@ func changedPrebuiltDocuments(before, after []prebuiltDocument) ([]prebuiltDocum
 		previous, exists := byID[document.ID]
 		if exists && previous.ObjectSHA256 == document.ObjectSHA256 {
 			previous.SourceSHA256 = document.SourceSHA256
+			previous.pack = document.pack // Repacking does not change a document.
 			if previous != document {
 				return nil, errors.New("metadata changes to unchanged prebuilt objects are not supported")
 			}

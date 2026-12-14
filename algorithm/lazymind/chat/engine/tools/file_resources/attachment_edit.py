@@ -8,7 +8,9 @@ import uuid
 
 import lazyllm
 
-from lazymind.chat.engine.tools.conversation_workspace import chat_agent_workspace
+from lazymind.chat.engine.tools.conversation_workspace import (
+    chat_agent_workspace, pptx_storage_path, windows_path_too_long,
+)
 
 from lazymind.chat.engine.tools.chat_artifact import save_chat_file
 from lazymind.chat.engine.tools.text_edit import (
@@ -26,6 +28,7 @@ class AttachmentEditDraft:
     draft_path: str
     artifact_id: str
     filename: str
+    legacy_draft_path: str | None = None
 
     @classmethod
     def for_current_conversation(cls, source_path: str) -> 'AttachmentEditDraft':
@@ -42,13 +45,25 @@ class AttachmentEditDraft:
         identity = '\n'.join((user_id, conversation_id, source))
         draft_key = hashlib.sha256(identity.encode('utf-8')).hexdigest()
         workspace = chat_agent_workspace(user_id, conversation_id)
-        draft_path = os.path.join(workspace, 'attachment-edits', draft_key, filename)
+        drafts = os.path.join(workspace, 'attachment-edits')
+        root = os.path.join(drafts, draft_key)
+        draft_path = os.path.join(root, filename)
+        legacy_draft_path = None
+        if filename.lower().endswith('.pptx'):
+            draft_path = pptx_storage_path(root, filename)
+            # mkstemp appends eight random characters and the PPTX suffix.
+            if windows_path_too_long(os.path.join(root, '12345678.pptx')):
+                legacy_draft_path = draft_path
+                draft_path = pptx_storage_path(os.path.join(drafts, draft_key[:32]), filename)
         artifact_id = str(uuid.uuid5(uuid.NAMESPACE_URL, f'lazymind:attachment-edit:{identity}'))
-        return cls(source, draft_path, artifact_id, filename)
+        return cls(source, draft_path, artifact_id, filename, legacy_draft_path)
 
     @property
     def effective_path(self) -> str:
-        return self.draft_path if os.path.isfile(self.draft_path) else self.source_path
+        for path in (self.draft_path, self.legacy_draft_path):
+            if path and os.path.isfile(path):
+                return path
+        return self.source_path
 
     @property
     def root(self) -> str:
