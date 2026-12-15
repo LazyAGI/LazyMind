@@ -1,35 +1,47 @@
 // Select the public configuration for the source actually checked out by the installer.
 import { pathToFileURL } from "node:url";
 import path from "node:path";
+import { normalizeReleaseTag } from "./resolve-release-version.mjs";
 
-function branchConfigFromTemplate(templateJSON, platform, repo) {
+function configFromTemplate(templateJSON, platform, repo, track, release) {
   const template = JSON.parse(templateJSON);
   const policy = new URL(template.policyURL);
   if (!repo || policy.origin !== "https://modelscope.cn" || !policy.pathname.startsWith(`/datasets/${repo}/resolve/master/`)
     || policy.username || policy.password || policy.search || policy.hash || !template.trustDomain
     || !Array.isArray(template.allowedOrigins) || !template.allowedOrigins.includes(policy.origin)
     || !Object.keys(template.publicKeys || {}).length || template.updaterProtocol !== 2) {
-    throw new Error("Invalid public branch update template");
+    throw new Error("Invalid public update template");
   }
-  const policyURL = new URL("in-place/branch/policy.json", policy).href;
+  const tag = track === "tag";
+  if (tag && !release?.releaseTag) throw new Error("Missing matching protected release tag");
+  const version = tag ? normalizeReleaseTag(release.releaseTag).packageVersion : "";
+  const policyURL = new URL(`in-place/${track}/policy.json`, policy).href;
   const identity = { policyURL, publicKeys: template.publicKeys, allowedOrigins: template.allowedOrigins,
     signingIdentity: template.signingIdentity, updaterProtocol: 2, audience: template.audience };
   if (platform === "macos" && template.mode === "unsigned-test" && template.signingIdentity === "adhoc" &&
     template.audience !== "official" && template.channel === "personal-test") {
-    return { ...identity, mode: "unsigned-test", channel: "personal-test", trustDomain: `inplace-branch-${template.trustDomain}` };
+    const trustDomain = `inplace-${track}-${template.trustDomain}`;
+    if (!tag || !release.officialMac) return { ...identity, mode: "unsigned-test", channel: "personal-test", trustDomain };
+    if (!/^[A-Z0-9]{10}$/.test(release.teamId || "")) throw new Error("Missing or invalid Apple Team ID");
+    const channel = version.includes("-alpha.") ? "canary" : version.includes("-") ? "beta" : "stable";
+    if (channel !== "stable") identity.policyURL = new URL(`${channel}/policy.json`, policyURL).href;
+    return { ...identity, mode: "official", audience: "official", signingIdentity: release.teamId, trustDomain, channel };
   }
   if (platform === "windows" && ["official", "windows-policy"].includes(template.mode) && template.audience === "official") {
-    return { ...identity, mode: "windows-policy", channel: "stable", trustDomain: `branch-${template.trustDomain}` };
+    return { ...identity, mode: "windows-policy", channel: tag ? "tag" : "stable", trustDomain: `${track}-${template.trustDomain}` };
   }
-  throw new Error("Update template does not match the branch installer platform");
+  throw new Error("Update template does not match the installer platform");
 }
 
-export function selectInstallerUpdateConfig(isTag, tagJSON, branchJSON, templateJSON, platform, repo) {
+export function selectInstallerUpdateConfig(isTag, tagJSON, branchJSON, templateJSON, platform, repo, release) {
   if (!["true", "false"].includes(isTag)) throw new Error("Expected the checkout's tag result");
-  const tag = tagJSON ? JSON.parse(tagJSON) : undefined;
+  let tag = tagJSON ? JSON.parse(tagJSON) : undefined;
   let branch = branchJSON ? JSON.parse(branchJSON) : undefined;
   if (!branch && isTag === "false" && templateJSON) {
-    branch = branchConfigFromTemplate(templateJSON, platform, repo);
+    branch = configFromTemplate(templateJSON, platform, repo, "branch");
+  }
+  if (!tagJSON && isTag === "true" && templateJSON) {
+    tag = configFromTemplate(templateJSON, platform, repo, "tag", release);
   }
   const selected = isTag === "true" ? tag : branch;
   if (!selected?.trustDomain || !selected?.policyURL) throw new Error("Missing public update configuration for this checkout");
@@ -46,5 +58,8 @@ export function selectInstallerUpdateConfig(isTag, tagJSON, branchJSON, template
 
 if (process.argv[1] && pathToFileURL(path.resolve(process.argv[1])).href === import.meta.url) {
   const { IS_TAG, TAG_CONFIG, BRANCH_CONFIG, BRANCH_TEMPLATE, PLATFORM, UPDATE_REPO } = process.env;
-  console.log(JSON.stringify(selectInstallerUpdateConfig(IS_TAG, TAG_CONFIG, BRANCH_CONFIG, BRANCH_TEMPLATE, PLATFORM, UPDATE_REPO)));
+  const release = process.env.PROTECTED_TAG === "true" ? {
+    releaseTag: process.env.RELEASE_TAG, officialMac: process.env.OFFICIAL_MAC === "true", teamId: process.env.TEAM_ID,
+  } : undefined;
+  console.log(JSON.stringify(selectInstallerUpdateConfig(IS_TAG, TAG_CONFIG, BRANCH_CONFIG, BRANCH_TEMPLATE, PLATFORM, UPDATE_REPO, release)));
 }

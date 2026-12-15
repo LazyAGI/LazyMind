@@ -261,6 +261,47 @@ test("configured branch builds select only the branch key", () => {
   assert.equal(envValue(sign.env.WINDOWS_POLICY_UPDATE_PRIVATE_KEY, ctx), "branch fixture");
 });
 
+test("only matching protected Windows tag builds can seal a manifest with the existing template key", () => {
+  const job = windowsWorkflow.jobs[normalBuild];
+  const sign = job.steps.find(s => s.name === "Sign the final Windows installed manifest");
+  for (const event of ["push", "workflow_dispatch"]) {
+    const ctx = signerContext("Windows");
+    ctx.github.event_name = event;
+    ctx.github.sha = "a".repeat(40);
+    ctx.steps.checkout = { outputs: { commit: ctx.github.sha } };
+    ctx.steps.release.outputs.release_tag = ctx.github.ref_name;
+    ctx.inputs.git_ref = ctx.github.ref;
+    delete ctx.vars.LAZYMIND_WINDOWS_UPDATE_CONFIG_JSON;
+    ctx.vars.LAZYMIND_WINDOWS_TEST_UPDATE_CONFIG_JSON = policyConfiguration;
+    ctx.vars.LAZYMIND_WINDOWS_TEST_UPDATE_POLICY_KEY_ID = "shared-win";
+    ctx.secrets[branchTestKeyName] = branchTestKeyFixture;
+    function receivesSharedKey() {
+      for (const [k, v] of Object.entries(windowsWorkflow.env)) {
+        if (k.includes("SIGNER")) ctx.env[k] = String(envValue(v, ctx));
+      }
+      return enabled(sign, ctx) && envValue(sign.env.WINDOWS_POLICY_UPDATE_PRIVATE_KEY, ctx) === branchTestKeyFixture;
+    }
+    assert.equal(evaluate(job.environment, ctx), "desktop_updates_test");
+    assert.ok(receivesSharedKey());
+    assert.equal(envValue(sign.env.WINDOWS_POLICY_UPDATE_KEY_ID, ctx), "shared-win");
+    delete ctx.secrets[branchTestKeyName];
+    assert.equal(envValue(sign.env.WINDOWS_POLICY_UPDATE_PRIVATE_KEY, ctx) || "", "");
+    ctx.secrets[branchTestKeyName] = branchTestKeyFixture;
+    ctx.inputs.git_ref = "refs/tags/v9.9.9";
+    assert.notEqual(evaluate(job.environment, ctx), "desktop_updates_test");
+    assert.equal(receivesSharedKey(), false);
+    ctx.inputs.git_ref = ctx.github.ref;
+    ctx.github.ref_protected = false;
+    assert.notEqual(evaluate(job.environment, ctx), "desktop_updates_test");
+    assert.equal(receivesSharedKey(), false);
+    ctx.github.ref_protected = true;
+    ctx.vars.LAZYMIND_WINDOWS_UPDATE_CONFIG_JSON = policyConfiguration;
+    assert.equal(evaluate(job.environment, ctx), "desktop_windows_tag_build");
+    assert.equal(receivesSharedKey(), false);
+    assert.equal(envValue(sign.env.WINDOWS_POLICY_UPDATE_PRIVATE_KEY, ctx), releaseKeyFixture);
+  }
+});
+
 test("existing Windows test signer seals the dispatched commit in each configured repository", () => {
   const job = windowsWorkflow.jobs[normalBuild];
   const checkout = job.steps.find(s => s.name === "Checkout");

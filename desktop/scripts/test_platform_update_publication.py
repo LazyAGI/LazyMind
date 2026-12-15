@@ -15,6 +15,7 @@ import shutil
 import subprocess
 import tempfile
 import unittest
+from unittest.mock import patch
 import zipfile
 from urllib.error import HTTPError
 
@@ -156,6 +157,39 @@ class PerPlatformPublication(unittest.TestCase):
                 self.publish(self.prepare(family + '-A', a))
                 self.publish(self.prepare(family + '-B', b, a))
                 self.client_check(a, b)
+
+    def test_same_signing_key_cannot_mix_update_histories(self):
+        for family in ('windows', 'darwin'):
+            installed = {}
+            for track, minor in [('branch', 1), ('tag', 2)]:
+                url = BASE + f'updates/{family}/in-place/{track}/policy.json'
+                a, b = [self.build(f'1.{minor}.{n}', family, url) for n in (0, 1)]
+                for record in (a, b):
+                    record['config']['trustDomain'] = f'{track}-fixture'
+                    for item in record['release'].values():
+                        if isinstance(item, dict) and 'url' in item:
+                            item['url'] = item['url'].replace(BASE + 'updates/', url.removesuffix('policy.json'))
+                    WRITE(self.root / 'builds' / record['release']['releaseId'] / 'release.json', record)
+                expected = {k: v for k, v in a['config'].items() if k not in ('platform', 'arch', 'version', 'releaseId')}
+                with patch.dict(os.environ, LAZYMIND_EXPECTED_UPDATE_CONFIG_JSON=json.dumps(expected)):
+                    self.publish(self.prepare(family + track + '-A', a))
+                    self.publish(self.prepare(family + track + '-B', b, a))
+                for field, value in [('trustDomain', 'other'), ('policyURL', BASE + 'other/policy.json'),
+                                     ('publicKeys', {'fixture': base64.b64encode(b'x' * 32).decode()})]:
+                    altered = {**b, 'config': {**b['config'], field: value}}
+                    with self.assertRaisesRegex(PLAN.PlanError, 'Build identity differs'):
+                        PLAN.validate_publication_identity({'target': (altered, None, None)}, json.dumps(expected))
+                self.client_check(a, b)
+                installed[track] = a
+            for track, other in [('branch', 'tag'), ('tag', 'branch')]:
+                current = installed[track]
+                url = current['config']['policyURL']
+                original = self.remote[url]
+                self.remote[url] = self.remote[installed[other]['config']['policyURL']]
+                with self.assertRaises(subprocess.CalledProcessError) as refused:
+                    self.client_decision(current, current['formatProfile'])
+                self.assertEqual(json.loads(refused.exception.stdout)['reason'], 'policy_identity')
+                self.remote[url] = original
 
     def test_direct_update_keeps_distinct_signed_source_and_target_formats(self):
         for platform in ('windows', 'darwin'):

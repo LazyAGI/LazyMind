@@ -77,6 +77,10 @@ env:
   LAZYMIND_WINDOWS_EXISTING_BRANCH_SIGNER: >-
     ${{ github.event_name == 'workflow_dispatch' && github.ref_type == 'branch' && !vars.LAZYMIND_WINDOWS_BRANCH_UPDATE_CONFIG_JSON && vars.LAZYMIND_WINDOWS_TEST_UPDATE_CONFIG_JSON &&
         (!inputs.git_ref || inputs.git_ref == github.sha || inputs.git_ref == github.ref || inputs.git_ref == github.ref_name) }}
+  LAZYMIND_WINDOWS_EXISTING_TAG_SIGNER: >-
+    ${{ (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref_type == 'tag' && github.ref_protected &&
+        inputs.enable_updates && !inputs.artifact_only && !vars.LAZYMIND_WINDOWS_UPDATE_CONFIG_JSON && vars.LAZYMIND_WINDOWS_TEST_UPDATE_CONFIG_JSON &&
+        (!inputs.git_ref || inputs.git_ref == github.ref) }}
   LAZYMIND_WINDOWS_UPDATE_ENABLED: ${{ !inputs.artifact_only && (inputs.enable_updates || (github.event_name == 'workflow_dispatch' && github.ref_type == 'branch')) }}
   LAZYMIND_UPDATE_BUILD_CONFIG_JSON: ${{ inputs.enable_updates && vars.LAZYMIND_WINDOWS_UPDATE_CONFIG_JSON || '' }}
   LAZYMIND_UPDATE_MINIMUM_SYSTEM_VERSION: ${{ vars.LAZYMIND_WINDOWS_UPDATE_MINIMUM_SYSTEM_VERSION }}
@@ -93,7 +97,8 @@ jobs:
       actions: read
     environment: >-
       ${{ (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref_type == 'tag' && github.ref_protected &&
-          (!inputs.git_ref || inputs.git_ref == github.ref) && 'desktop_windows_tag_build' ||
+          (!inputs.git_ref || inputs.git_ref == github.ref) &&
+          (inputs.enable_updates && !inputs.artifact_only && !vars.LAZYMIND_WINDOWS_UPDATE_CONFIG_JSON && vars.LAZYMIND_WINDOWS_TEST_UPDATE_CONFIG_JSON && 'desktop_updates_test' || 'desktop_windows_tag_build') ||
           github.event_name == 'workflow_dispatch' && github.ref_type == 'branch' && !vars.LAZYMIND_WINDOWS_BRANCH_UPDATE_CONFIG_JSON && vars.LAZYMIND_WINDOWS_TEST_UPDATE_CONFIG_JSON &&
           (!inputs.git_ref || inputs.git_ref == github.sha || inputs.git_ref == github.ref || inputs.git_ref == github.ref_name) && 'desktop_updates_test' || 'desktop_windows_branch_build' }}
     outputs:
@@ -414,7 +419,10 @@ jobs:
           TAG_CONFIG: ${{ vars.LAZYMIND_WINDOWS_UPDATE_CONFIG_JSON }}
           BRANCH_CONFIG: ${{ vars.LAZYMIND_WINDOWS_BRANCH_UPDATE_CONFIG_JSON }}
           IS_TAG: ${{ steps.release.outputs.is_tag }}
-          PROTECTED_TAG: ${{ (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref_type == 'tag' && github.ref_protected }}
+          PROTECTED_TAG: >-
+            ${{ (github.event_name == 'push' || github.event_name == 'workflow_dispatch') &&
+                github.ref_type == 'tag' && github.ref_protected && github.ref_name == steps.release.outputs.release_tag &&
+                steps.checkout.outputs.commit == github.sha && (!inputs.git_ref || inputs.git_ref == github.ref) }}
           RELEASE_TAG: ${{ steps.release.outputs.release_tag }}
         run: |
           $config = node desktop/scripts/select-installer-update-config.mjs
@@ -469,8 +477,14 @@ jobs:
         if: *windows-policy-build
         shell: pwsh
         env:
-          WINDOWS_POLICY_UPDATE_PRIVATE_KEY: ${{ secrets[steps.release.outputs.is_tag == 'false' && env.LAZYMIND_WINDOWS_EXISTING_BRANCH_SIGNER == 'true' && 'WINDOWS_TEST_UPDATE_POLICY_PRIVATE_KEY' || steps.release.outputs.is_tag == 'false' && 'WINDOWS_BRANCH_UPDATE_POLICY_PRIVATE_KEY' || 'WINDOWS_POLICY_UPDATE_PRIVATE_KEY'] }}
-          WINDOWS_POLICY_UPDATE_KEY_ID: ${{ vars[steps.release.outputs.is_tag == 'false' && env.LAZYMIND_WINDOWS_EXISTING_BRANCH_SIGNER == 'true' && 'LAZYMIND_WINDOWS_TEST_UPDATE_POLICY_KEY_ID' || steps.release.outputs.is_tag == 'false' && 'LAZYMIND_WINDOWS_BRANCH_UPDATE_POLICY_KEY_ID' || 'LAZYMIND_WINDOWS_POLICY_UPDATE_KEY_ID'] }}
+          WINDOWS_POLICY_UPDATE_PRIVATE_KEY: >-
+            ${{ secrets[((steps.release.outputs.is_tag == 'false' && env.LAZYMIND_WINDOWS_EXISTING_BRANCH_SIGNER == 'true') ||
+                         (steps.release.outputs.is_tag == 'true' && env.LAZYMIND_WINDOWS_EXISTING_TAG_SIGNER == 'true')) && 'WINDOWS_TEST_UPDATE_POLICY_PRIVATE_KEY' ||
+                        steps.release.outputs.is_tag == 'false' && 'WINDOWS_BRANCH_UPDATE_POLICY_PRIVATE_KEY' || 'WINDOWS_POLICY_UPDATE_PRIVATE_KEY'] }}
+          WINDOWS_POLICY_UPDATE_KEY_ID: >-
+            ${{ vars[((steps.release.outputs.is_tag == 'false' && env.LAZYMIND_WINDOWS_EXISTING_BRANCH_SIGNER == 'true') ||
+                      (steps.release.outputs.is_tag == 'true' && env.LAZYMIND_WINDOWS_EXISTING_TAG_SIGNER == 'true')) && 'LAZYMIND_WINDOWS_TEST_UPDATE_POLICY_KEY_ID' ||
+                     steps.release.outputs.is_tag == 'false' && 'LAZYMIND_WINDOWS_BRANCH_UPDATE_POLICY_KEY_ID' || 'LAZYMIND_WINDOWS_POLICY_UPDATE_KEY_ID'] }}
           APP_ROOT: ${{ steps.windows_policy_stage.outputs.app_root }}
         run: |
           if (-not $env:WINDOWS_POLICY_UPDATE_PRIVATE_KEY) { throw 'Windows policy signing key is unavailable' }
@@ -736,7 +750,7 @@ jobs:
            needs.build-windows-installer.outputs.source_sha == github.sha && needs.test-windows-installer.result == 'success')) }}
     environment: &windows-ms-environment >-
       ${{ matrix.host == 'ms' && github.event_name == 'workflow_dispatch' && needs.build-windows-installer.outputs.source_sha == github.sha &&
-          (github.ref_type == 'tag' && 'desktop_updates' ||
+          (github.ref_type == 'tag' && (!vars.LAZYMIND_WINDOWS_UPDATE_CONFIG_JSON && vars.LAZYMIND_WINDOWS_TEST_UPDATE_CONFIG_JSON && 'desktop_updates_test' || 'desktop_updates') ||
            github.ref_type == 'branch' && (!inputs.git_ref || inputs.git_ref == github.sha || inputs.git_ref == github.ref || inputs.git_ref == github.ref_name) && 'desktop_updates_test') ||
           '' }}
     env: &windows-upload-env

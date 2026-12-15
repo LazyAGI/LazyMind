@@ -15,7 +15,8 @@ Developer ID 构建始终使用本次签名后的原生依赖重新生成 RAG ZI
 
 macOS / Windows Actions 都生成与当前安装包配套的 RAG ZIP。安装包镜像与 RAG 使用相同的上传凭据选择规则。
 
-- 同源分支（含 `artifact_only`）的 ModelScope 上传使用 `desktop_updates_test`，受保护 tag 手动发布使用 `desktop_updates`。在仓库 `Settings → Environments` 的这两个环境中，将 `MODELSCOPE_UPDATE_TOKEN` 设为同一个数据集写入令牌。仅当它为空时才回退到任务可见的 `MODELSCOPE_API_TOKEN`。只在 `mac_dev` 配置的令牌对这两个环境不可见。另选其他来源的任务不获取这两个环境的凭据。
+- 同源分支（含 `artifact_only`）和复用现有模板的受保护 tag 共用 `desktop_updates_test` 下的 `MODELSCOPE_UPDATE_TOKEN`。已单独配置对应平台 tag 的仓库仍从 `desktop_updates` 取令牌。安装包和 RAG 上传仅在首选令牌为空时回退到任务可见的 `MODELSCOPE_API_TOKEN`。另选其他来源的任务不获取这两个环境的凭据。
+- 共用配置时，`LAZYMIND_UPDATE_MODELSCOPE_REPO` 和 `LAZYMIND_MS_COMPONENT_REPO` 指向同一数据集。每个平台使用自己的更新签名密钥，分支与 tag 分别读取模板目录下 `in-place/branch/` 和 `in-place/tag/` 中的策略。主仓 macOS 正式签名和公证继续使用 `mac_dev`。Desktop Release 仅为受保护的 `v*` 标签打包，正式发布需手动勾选 `publish`。
 - ModelScope 目标由仓库变量 `LAZYMIND_MS_COMPONENT_REPO` 指定，默认 `CarlosShaoting/lazymind-cst`。发布后可在 RAG 任务日志中核对回读校验通过的目录及安装包镜像任务中的下载链接。
 - Hugging Face 镜像使用 secret `HF_TOKEN`，repository variable `LAZYMIND_HF_COMPONENT_REPO` 默认 `LazyAGI/LazyMind`。
 - 正式 tag 和要求发布配套组件的分支缺少 ModelScope 凭据时，RAG 发布失败。HF 镜像缺少 `HF_TOKEN` 时跳过。
