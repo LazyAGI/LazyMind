@@ -198,3 +198,22 @@ it("prevents competing turns while a reopened conversation is generating and can
   await screen.findByText("finished");
   expect(screen.getByRole("textbox",{name:"输入问题"})).not.toBeDisabled();
 });
+
+it("sends the displayed order after reselecting the first candidate", () => {
+  mount();
+  const first = screen.getByRole("checkbox", { name: "a.pdf" });
+  fireEvent.click(first);
+  fireEvent.click(first);
+  expect(screen.getAllByRole("checkbox").map(box => box.getAttribute("aria-label"))).toEqual(["a.pdf", "b.txt"]);
+  ask();
+  expect(JSON.parse(api.stream.mock.lastCall![1].payload).document_context.document_set).toEqual(selectedScope([pdf, txt]));
+});
+
+it("replaces a deselected candidate in place when adding a new version of the same document", () => {
+  mount([{ ...txt, file_name: "old.txt", source_sha256: "c".repeat(64) }, pdf]);
+  fireEvent.click(screen.getByRole("checkbox", { name: "old.txt" }));
+  click("添加材料");
+  expect(screen.getAllByRole("checkbox").map(box => box.getAttribute("aria-label"))).toEqual(["b.txt", "a.pdf"]);
+  ask();
+  expect(JSON.parse(api.stream.mock.lastCall![1].payload).document_context.document_set).toEqual(selectedScope([txt, pdf]));
+});

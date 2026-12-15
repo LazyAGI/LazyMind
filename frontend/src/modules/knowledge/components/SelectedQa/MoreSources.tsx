@@ -9,9 +9,8 @@ import { sourceKey, type SelectedSource } from "../../api/selectedQa";
 import { DocumentServiceApi } from "../../utils/request";
 import UIUtils from "../../utils/ui";
 import { decodePersistedLibrary, isPaperLibrary } from "../../paper/store";
-import { selectedPrimary } from "./sources";
 import { filterPapers, type PaperLibraryData } from "../../paper/model";
-import { sourceForDoc, sourceForPaper } from "./sources";
+import { arxivReference, primaryReference, selectedPrimary, sourceForDoc, sourceForPaper } from "./sources";
 import "./MoreSources.scss";
 
 interface Props {
@@ -25,11 +24,34 @@ type Folder = { id: string; name: string };
 type Row = { name: string; hint?: string; folder?: Folder; source?: SelectedSource };
 
 function paperBrowser(data: PaperLibraryData, dataset: string, datasetName: string, zh: boolean) {
-
+  // Resolve the primary once for this loaded snapshot. Filter before pagination
+  // so an old bibliography version cannot put another edition on the page.
+  const files = new Map<string, PaperLibraryData["attachments"]>();
+  for (const file of data.attachments) {
+    const group = files.get(file.paperId) ?? [];
+    group.push(file);
+    files.set(file.paperId, group);
+  }
+  const primary = new Map(data.papers.map(paper => [
+    paper.id, selectedPrimary({ attachments: files.get(paper.id) ?? [] }, paper),
+  ]));
   return (keyword: string, page: number) => {
-    const papers = filterPapers(data.papers, keyword);
+    const tokens = keyword.replace(/(arxiv|doi):\s+/gi, "$1:").split(/\s+/);
+    const versions: string[] = [];
+    const terms = tokens.filter(token => {
+      const ref = arxivReference(token);
+      if (ref?.version) versions.push(ref.base + ref.version);
+      else if (/^v[1-9]\d*$/i.test(token)) versions.push(token.toLowerCase());
+      else return true;
+      return false;
+    });
+    const matches = filterPapers(data.papers, versions.length ? terms.join(" ") : keyword);
+    const papers = versions.length ? matches.filter(paper => {
+      const edition = primaryReference(paper, primary.get(paper.id));
+      return edition && versions.every(v => /^v\d+$/.test(v) ? edition.endsWith(v) : edition === v);
+    }) : matches;
     const rows = papers.slice((page - 1) * size, page * size).map((paper): Row => {
-      const file = selectedPrimary(data, paper);
+      const file = primary.get(paper.id);
       const name = paper.metadata.title;
       const source = sourceForPaper(file, name, dataset, datasetName, zh);
       return source.unavailable ? { name, hint: source.unavailable } :

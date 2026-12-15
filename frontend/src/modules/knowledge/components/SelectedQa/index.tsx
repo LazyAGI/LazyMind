@@ -36,10 +36,12 @@ function distinct(items: SelectedSource[]) {
 export default function SelectedQa({ resume, sources, zh, current, onAccessFailure, close }: SelectedQaProps) {
   const t = (cn: string, en: string) => zh ? cn : en;
   const [candidates, setCandidates] = useState(() => distinct(sources));
-  const [chosen, setChosen] = useState(() => {
+  const [keys, setKeys] = useState(() => {
     const valid = candidates.filter(usable);
-    return valid.length <= limit ? valid : [];
+    return new Set(valid.length <= limit ? valid.map(sourceKey) : []);
   });
+  // Citation numbers follow the visible list, never the order of checkbox clicks.
+  const chosen = useMemo(() => candidates.filter(item => usable(item) && keys.has(sourceKey(item))), [candidates, keys]);
   const [page, setPage] = useState(1);
   const [conversation, setConversation] = useState(resume?.id ?? "");
   // Never use the composer's shared new-chat key. A private draft key also
@@ -58,7 +60,6 @@ export default function SelectedQa({ resume, sources, zh, current, onAccessFailu
   live.current = current;
   const transcript = useRef<HTMLDivElement>(null);
   const follow = useRef(true);
-  const keys = new Set(chosen.map(sourceKey));
   const excluded = useMemo(() => candidates.filter(item => !usable(item)).length, [candidates]);
   const fixed = !!conversation || history !== undefined || !!busy;
   const show = fixed ? chosen : candidates;
@@ -132,7 +133,9 @@ export default function SelectedQa({ resume, sources, zh, current, onAccessFailu
       const result = await readSelectedQa(id, chosen, signal);
       if (!valid()) return;
       setConversation(id);
-      setChosen(result.sources);
+      // readSelectedQa verified each position before returning these bindings.
+      const verified = new Map(result.sources.map(item => [sourceKey(item), item]));
+      setCandidates(old => old.map(item => usable(item) ? verified.get(sourceKey(item)) ?? item : item));
       setTurns(result.turns);
       setHistory(undefined);
       setDraft("");
@@ -174,11 +177,13 @@ export default function SelectedQa({ resume, sources, zh, current, onAccessFailu
     if (fixed || !current()) return;
     const additions = distinct(items).filter(item => usable(item) && !keys.has(sourceKey(item)));
     if (chosen.length + additions.length > limit) return;
-    setCandidates(old => distinct([...old, ...additions]));
-    setChosen(old => [...old, ...additions]);
+    const replacements = new Map(additions.map(item => [sourceKey(item), item]));
+    const updated = distinct([...candidates.map(item => replacements.get(sourceKey(item)) ?? item), ...additions]);
+    setCandidates(updated);
+    setKeys(new Set([...keys, ...replacements.keys()]));
     const last = additions[additions.length - 1];
     if (last) {
-      const position = distinct([...candidates, ...additions]).findIndex(item => sourceKey(item) === sourceKey(last));
+      const position = updated.findIndex(item => sourceKey(item) === sourceKey(last));
       setPage(Math.floor(position / pageSize) + 1);
     }
   }
@@ -202,7 +207,12 @@ export default function SelectedQa({ resume, sources, zh, current, onAccessFailu
             return <div className="qa-file" key={index + key}>
               {fixed ? <small>{index + 1}</small> : <Checkbox checked={active}
                 aria-label={item.title || item.file_name} disabled={!usable(item) || !active && chosen.length === limit}
-                onChange={() => setChosen(old => active ? old.filter(entry => sourceKey(entry) !== key) : [...old, item])}/>}
+                onChange={() => setKeys(old => {
+                  const next = new Set(old);
+                  if (active) next.delete(key);
+                  else next.add(key);
+                  return next;
+                })}/>}
               <div>
                 {item.title && <strong title={item.title}>{item.title}</strong>}
                 {href && usable(item) ? <a href={conversation ? boundOriginal(href, conversation) : href} target="_blank" rel="noopener noreferrer" title={item.file_name}>{item.file_name} ↗</a>

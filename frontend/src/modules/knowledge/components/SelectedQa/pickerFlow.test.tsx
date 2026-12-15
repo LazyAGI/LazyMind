@@ -73,3 +73,50 @@ it("uses the selected document from page two and the verified primary from anoth
   expect(api.search).toHaveBeenCalledTimes(2);
   expect(api.get).toHaveBeenCalledOnce();
 });
+
+it("uses the primary PDF version even when the record and an older attachment match another version", async () => {
+  const data = libraryFixture({ papers: [paperFixture({
+    metadata: { title: "Versioned study", identifiers: { arxiv: "2407.08608v1" } }, arxivVersion: "v1",
+  })] });
+  const primary = data.attachments[0];
+  Object.assign(primary, { contentRef: "pdf-v2", sourceProvider: "arxiv", sourceVersion: "v2", contentHash: "d".repeat(64) });
+  data.papers[0].attachmentIds.push("old");
+  data.attachments.push({ ...primary, id: "old", isPrimary: false, contentRef: "pdf-v1", sourceVersion: "v1" });
+  api.get.mockResolvedValue({ data: { data, can_write: false, active: false } });
+  await select("专题");
+  await screen.findByText("Versioned study");
+  const search = screen.getByPlaceholderText(/搜索标题/);
+  fireEvent.change(search, { target: { value: "2407.08608v1" } });
+  expect(await screen.findByText("没有匹配的材料")).toBeInTheDocument();
+  expect(screen.queryByText("Versioned study")).toBeNull();
+  fireEvent.change(search, { target: { value: "Versioned study v1" } });
+  await screen.findByText("没有匹配的材料");
+  fireEvent.change(search, { target: { value: "https://arxiv.org/pdf/2407.08608v2.pdf" } });
+  fireEvent.click(await screen.findByText("Versioned study"));
+  fireEvent.click(screen.getByText(/添加所选/));
+  await waitFor(() => expect(screen.getAllByRole("dialog")).toHaveLength(1));
+  fireEvent.change(screen.getByRole("textbox", { name: "输入问题" }), { target: { value: "总结" } });
+  fireEvent.click(screen.getByRole("button", { name: /发\s*送/ }));
+  expect(api.send.mock.lastCall![0].document_context.document_set[1]).toEqual({
+    dataset_id: "papers", document_id: "pdf-v2", source_sha256: "d".repeat(64),
+  });
+});
+
+it.each([
+  ["unknown version", { sourceVersion: undefined }],
+  ["conflicting URL", { sourceUrl: "https://arxiv.org/pdf/2407.08608v1.pdf" }],
+  ["other paper", { sourceUrl: "https://arxiv.org/abs/2307.08691v2" }],
+  ["implicit fallback", { isPrimary: false }],
+  ["filename only", { sourceVersion: undefined, name: "2407.08608v2.pdf" }],
+] as const)("excludes unverified editions on versioned search (%s)", async (_, changes) => {
+  const data = libraryFixture({ papers: [paperFixture({
+    metadata: { title: "Unverified study", identifiers: { arxiv: "2407.08608v2" } },
+  })] });
+  Object.assign(data.attachments[0], { contentRef: "doc", sourceVersion: "v2", sourceProvider: "arxiv" }, changes);
+  api.get.mockResolvedValue({ data: { data, can_write: false, active: false } });
+  await select("专题");
+  await screen.findByText("Unverified study");
+  fireEvent.change(screen.getByPlaceholderText(/搜索标题/), { target: { value: "2407.08608v2" } });
+  expect(await screen.findByText("没有匹配的材料")).toBeInTheDocument();
+  expect(api.send).not.toHaveBeenCalled();
+});
