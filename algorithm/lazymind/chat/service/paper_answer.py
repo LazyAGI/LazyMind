@@ -4,6 +4,7 @@ from __future__ import annotations
 import logging
 import math
 import re
+from collections import Counter, defaultdict
 import hashlib
 import json
 import tempfile
@@ -100,6 +101,48 @@ def _windows(text, page=None):
         if part:
             yield Passage(part, page)
         start = end
+
+
+def _evidence_document(state):
+    """Split only archive-proven prose for retrieval. Leave the reader's IR intact."""
+    document = state.get('document') or {}
+    regions = state.get('evidence_pages')
+    digest = document.get('source_sha256')
+    if (not isinstance(regions, list) or not regions or not digest or state.get('source_sha256') != digest
+            or state.get('status') != 'ready'):
+        return document
+    pages = {p['index'] for p in document.get('pages') or ()
+             if isinstance(p, dict) and type(p.get('index')) is int and p['index'] >= 0}
+    blocks = document.get('blocks') or []
+    ids = Counter(b.get('id') for b in blocks)
+    parts = defaultdict(list)
+    for region in regions:
+        if not isinstance(region, dict):
+            return document
+        parent = region.get('parent_block_id')
+        page, text = region.get('page'), region.get('text')
+        if (not isinstance(parent, str) or not parent or ids[parent] != 1 or type(page) is not int
+                or page not in pages or not isinstance(text, str) or not text.strip()):
+            return document
+        parts[parent].append((page, text))
+    projected = []
+    for block in blocks:
+        key = block.get('id')
+        if key not in parts:
+            projected.append(block)
+            continue
+        pieces = parts[key]
+        if (block.get('type') not in ('text', 'title', 'list', 'ref_text') or not block.get('text')
+                or any(block.get(k) for k in ('table', 'latex', 'image'))):
+            return document
+        for i, (page, text) in enumerate(pieces):
+            # Preserve the original identity on the leading piece for explicit
+            # table links. A later fragment must not inherit its parent's box.
+            fragment = {'type': block['type'], 'text': text, 'page': page, 'continuation': key}
+            if i == 0:
+                fragment['id'] = key
+            projected.append(fragment)
+    return {**document, 'blocks': projected}
 
 
 def _ir_passages(document, *, include_locators=True):

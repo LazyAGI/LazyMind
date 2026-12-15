@@ -20,9 +20,10 @@ def documents(monkeypatch):
         assert user_id == 'reader'
         assert path.startswith('/datasets/papers/documents/a/pdf-ir?')
         calls.append(path)
+        blocks = [dict(page=i, id=str(i), type='text', text=f'controlled trials {i+1}') for i in range(8)]
         return dict(status='ready', source_sha256='a'*64, document={
-            'source_sha256': 'a'*64, 'blocks': [{'page': i, 'text': f'controlled trials {i+1}'} for i in range(8)],
-        })
+            'source_sha256': 'a'*64, 'blocks': blocks, 'pages': [{'index': i} for i in range(8)],
+        }, evidence_pages=[dict(parent_block_id='0', page=0, text='controlled trials 1')])
 
     def download(dataset, doc, stream, *, user_id, max_bytes):
         assert (dataset, doc, user_id) == ('lab', 'note', 'reader')
@@ -122,3 +123,37 @@ def test_comparison_keeps_measured_result_among_setup_sections():
                  reader.Passage("Compared to baseline, 1.6× on average.", 9)]
     assert passages[-1] in reader._matches(passages, "baseline 平均吞吐提升", 3)
     assert reader._matches(passages, "baseline 平均吞吐提升 第 2 页", 1) == [passages[1]]
+
+
+@pytest.mark.parametrize('projection', ['verified', 'missing', 'invalid-page', 'wrong-digest'])
+def test_cross_page_result_links_to_physical_page(monkeypatch, projection):
+    import fitz
+
+    with fitz.open() as pdf:
+        for _ in range(15):
+            pdf.new_page()
+        pdf[13].insert_text((40, 40), 'System efficiency.')
+        pdf[14].insert_text((40, 40), 'DeepSpeed by 1.70x on average.')
+        raw = pdf.tobytes()
+    digest = hashlib.sha256(raw).hexdigest()
+    state = dict(status='ready', source_sha256=digest, document={
+        'source_sha256': digest, 'pages': [{'index': i} for i in range(15)],
+        'blocks': [dict(id='joined', type='text', page=13, text='System efficiency. DeepSpeed by 1.70x on average.')],
+    })
+    if projection != 'missing':
+        state['evidence_pages'] = [
+            dict(parent_block_id='joined', page=13, text='System efficiency.'),
+            dict(parent_block_id='joined', page=99 if projection == 'invalid-page' else 14,
+                 text='DeepSpeed by 1.70x on average.'),
+        ]
+    if projection == 'wrong-digest':
+        state['source_sha256'] = '0'*64
+
+    def download(dataset, doc, stream, **kwargs):
+        assert projection != 'verified'
+        stream.write(raw)
+
+    monkeypatch.setattr(reader, 'get_core_api', lambda *a, **kw: state)
+    monkeypatch.setattr(reader, 'download_document_file', download)
+    passages = reader._read(dict(PDF, source_sha256=digest), 'reader')
+    assert [p.page for p in passages if '1.70' in p.text] == [15]

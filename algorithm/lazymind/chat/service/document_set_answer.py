@@ -9,7 +9,7 @@ from dataclasses import dataclass
 from urllib.parse import quote
 
 from lazymind.chat.engine.tools.infra.core_api_client import CoreAPIError, download_document_file, get_core_api
-from lazymind.chat.service.paper_answer import Passage, _ir_passages, _rank, _windows
+from lazymind.chat.service.paper_answer import Passage, _evidence_document, _ir_passages, _rank, _windows
 from lazymind.chat.service.paper_citations import PaperAnswerTranslator
 
 SET_PROMPT = """Answer in the language of the current question. Only the numbered material in this
@@ -85,13 +85,16 @@ def _read(item, user):
         if exc.status_code != 404:
             raise
         state = {}
+    fallback = []
     if state.get('status') == 'ready':
-        document = state.get('document') or {}
+        document = _evidence_document(state)
         digest = item['source_sha256']
         if state.get('source_sha256') == digest and document.get('source_sha256') == digest:
-            passages = _ir_passages(document, include_locators=False)
-            if passages:
-                return passages
+            fallback = _ir_passages(document, include_locators=False)
+            if fallback and document is not state.get('document'):
+                return fallback
+    # Older IR can join prose across pages. Prefer physical PDF pages when
+    # Core supplies no verified split. For scans, mark only the block start.
     # A freshly saved PDF may not yet have a structured reading artifact.
     # Never substitute a search result, another edition or a stale parser cache.
     import fitz
@@ -104,7 +107,10 @@ def _read(item, user):
             windows.extend(_windows(page.get_text('text'), page.number + 1))
             if len(windows) > 8000:
                 raise ValueError('PDF needs a readable text index.')
-        return windows
+        if windows:
+            return windows
+        return [Passage('IR block starts on this page; text may continue on later pages.\n' + p.text, p.page)
+                for p in fallback]
 
 
 _COMPARISON = re.compile(
@@ -125,7 +131,7 @@ def _matches(passages, query, limit):
             start = end = 0
             parts = []
             for match in _MEASURE.finditer(passage.text):
-                left, right = max(0, match.start()-155), match.end()+155
+                left, right = max(0, match.start() - 155), match.end() + 155
                 if left > end:
                     parts.append(passage.text[start:end])
                     start = left
@@ -154,7 +160,7 @@ def _matches(passages, query, limit):
             claim = contexts[claims[0]]
             if limit == 1:
                 return [claim]
-            hits = _rank(passages, query, limit=limit-1)
+            hits = _rank(passages, query, limit=limit - 1)
             if claim not in hits:
                 return [*hits, claim]
     return _rank(passages, query, limit=limit)
