@@ -177,6 +177,16 @@ func TestMarketPrebuiltUpdatePreviewDifferencesAreReadOnly(t *testing.T) {
 	rawSourceChanged[1].SourceSHA256 = previewHash("only a link URL changed before text normalization")
 	sameObjectsRelease, sameObjectsManifest := previewRelease(t, "v4", rawSourceChanged)
 	removedOnlyRelease, removedOnlyManifest := previewRelease(t, "v5", []prebuiltDocument{oldDocuments[0], oldDocuments[2], oldDocuments[3]})
+	packedDocs := slices.Clone(oldDocuments)
+	packedDocs[1] = previewDocument("b", "v6", 120)
+	packedDocs[2] = previewDocument("c", "v6", 130)
+	packedRelease, _ := previewRelease(t, "v6", packedDocs)
+	packedManifest := previewJSON(t, map[string]any{"schema_version": 2, "item_id": previewItemID,
+		"version": "v6", "chunk_profile": "general_algo", "source_revision": "source-v6",
+		"parts": []any{map[string]any{"sha256": previewHash("part"), "documents": packedDocs}}})
+	packedRelease.Schema = 2
+	packedRelease.ManifestPath = "manifest-v6.json"
+	packedRelease.ManifestSHA256 = previewHash(string(packedManifest))
 	for _, scenario := range []struct {
 		name    string
 		pointer prebuiltRelease
@@ -186,6 +196,7 @@ func TestMarketPrebuiltUpdatePreviewDifferencesAreReadOnly(t *testing.T) {
 		removed []string
 		bytes   int64
 	}{
+		{"two changes in one packed download", packedRelease, packedManifest, []string{}, []string{"b", "c"}, []string{}, 460},
 		{"same pointer", oldRelease, oldManifest, []string{}, []string{}, []string{}, 0},
 		{"one changed document", newRelease, newManifest, []string{}, []string{"b"}, []string{}, 185},
 		{"replace one document", replacedRelease, replacedManifest, []string{"e"}, []string{}, []string{"b"}, 165},

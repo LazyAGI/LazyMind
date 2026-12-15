@@ -298,7 +298,7 @@ func startUninstall(opts commandOptions, stop func(string, string) ([]runningPro
 			return pending, err
 		}
 		if state.DataID != (installDirectoryID{}) {
-			if err := privateOwner(data, sid); err != nil {
+			if err := checkUninstallPurgeDataDirectory(data, session); err != nil {
 				return pending, err
 			}
 			if state.DataID.Volume != state.AppID.Volume {
@@ -470,6 +470,35 @@ func requireUninstallDirectory(path string, expected installDirectoryID, owner s
 	return privateOwner(path, owner)
 }
 
+func checkUninstallPurgeDataDirectory(name string, session installSession) error {
+	expected := session.Removal.DataID
+	if session.Removal.Modern {
+		return requireUninstallDirectory(name, expected, session.Owner)
+	}
+	if err := noReparsePath(name); err != nil {
+		return err
+	}
+	handle, err := windows.CreateFile(windows.StringToUTF16Ptr(name), windows.FILE_READ_ATTRIBUTES|windows.READ_CONTROL,
+		windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE, nil, windows.OPEN_EXISTING,
+		windows.FILE_FLAG_BACKUP_SEMANTICS|windows.FILE_FLAG_OPEN_REPARSE_POINT, 0)
+	if err != nil {
+		return err
+	}
+	defer windows.CloseHandle(handle)
+	id, dir, err := uninstallHandleIdentity(handle)
+	if err != nil {
+		return err
+	}
+	if !dir || id != expected {
+		return fmt.Errorf("uninstall directory was replaced: %s", name)
+	}
+	sd, err := windows.GetSecurityInfo(handle, windows.SE_FILE_OBJECT, windows.OWNER_SECURITY_INFORMATION|windows.DACL_SECURITY_INFORMATION)
+	if err != nil {
+		return err
+	}
+	return winfile.CheckLegacyUninstallDataACL(sd, name, session.Owner)
+}
+
 func scanUninstallTree(root string) ([]uninstallObject, error) {
 	return scanSelectedUninstallTree(root, nil)
 }
@@ -587,6 +616,9 @@ func moveUninstallObject(source, destination string, expected uninstallObject, p
 func continueUninstallPurge(pending pendingUninstall, session installSession, confirmed bool, removeQuarantine func(string) error) error {
 	state := session.Removal
 	target := filepath.Join(pending.Stage, "old-data")
+	checkQuarantine := func() error {
+		return checkUninstallPurgeDataDirectory(target, session)
+	}
 	sourceID, sourceErr := directoryIdentity(session.Data)
 	targetID, targetErr := directoryIdentity(target)
 	if sourceErr != nil && !errors.Is(sourceErr, fs.ErrNotExist) {
@@ -603,6 +635,11 @@ func continueUninstallPurge(pending pendingUninstall, session installSession, co
 		if state.Deleting || sourceID != state.DataID || targetErr == nil {
 			return errors.New("the original data path changed before purge")
 		}
+		if !state.Modern {
+			if err := checkUninstallPurgeDataDirectory(session.Data, session); err != nil {
+				return err
+			}
+		}
 		if _, err := verifyUninstallTree(session.Data, state.Data); err != nil {
 			return err
 		}
@@ -617,7 +654,7 @@ func continueUninstallPurge(pending pendingUninstall, session installSession, co
 		if targetErr == nil && targetID != state.DataID {
 			return errors.New("the quarantined data directory was replaced")
 		}
-		if err := requireUninstallDirectory(target, state.DataID, session.Owner); err != nil {
+		if err := checkQuarantine(); err != nil {
 			return err
 		}
 		if _, err := verifyUninstallTree(target, state.Data); err != nil {
@@ -633,7 +670,7 @@ func continueUninstallPurge(pending pendingUninstall, session installSession, co
 			if err := removeQuarantine(target); err != nil {
 				return err
 			}
-		} else if err := removeUninstallTree(target, state.DataID, session.Owner, state.Data); err != nil {
+		} else if err := removeUninstallTreeAfterCheck(target, state.DataID, state.Data, checkQuarantine); err != nil {
 			return err
 		}
 		if _, err := os.Lstat(target); !errors.Is(err, fs.ErrNotExist) {
@@ -676,17 +713,19 @@ func removeUninstalledDataLocator(expected string) error {
 }
 
 func removeUninstallTree(root string, id installDirectoryID, owner string, expected []uninstallObject) error {
-	return removeSelectedUninstallTree(root, id, owner, expected, nil)
+	return removeUninstallTreeAfterCheck(root, id, expected, func() error {
+		return requireUninstallDirectory(root, id, owner)
+	})
 }
 
-func removeSelectedUninstallTree(root string, id installDirectoryID, owner string, expected []uninstallObject, selected func(string, bool) bool) error {
-	if err := requireUninstallDirectory(root, id, owner); err != nil {
+func removeUninstallTreeAfterCheck(root string, id installDirectoryID, expected []uninstallObject, checkDirectory func() error) error {
+	if err := checkDirectory(); err != nil {
 		if errors.Is(err, fs.ErrNotExist) {
 			return nil
 		}
 		return err
 	}
-	objects, err := verifySelectedUninstallTree(root, expected, selected)
+	objects, err := verifyUninstallTree(root, expected)
 	if err != nil {
 		return err
 	}
@@ -695,7 +734,7 @@ func removeSelectedUninstallTree(root string, id installDirectoryID, owner strin
 			return err
 		}
 	}
-	return removeUninstallObject(root, uninstallObject{ID: id, Dir: true}, selected != nil)
+	return removeUninstallObject(root, uninstallObject{ID: id, Dir: true}, false)
 }
 
 func removeUninstallObject(path string, expected uninstallObject, keepNonEmpty bool) error {

@@ -3,10 +3,42 @@ package desktopsetup
 import (
 	"context"
 	"fmt"
+	"os"
 	"os/exec"
 	"strconv"
 	"strings"
 )
+
+func ListenerProcessMatches(ctx context.Context, executable string, pid, port int) bool {
+	processID := strconv.Itoa(pid)
+	output, err := exec.CommandContext(ctx, "/usr/sbin/lsof", "-nP", "-a", "-p", processID, "-i4TCP@127.0.0.1:"+strconv.Itoa(port), "-sTCP:LISTEN", "-t").Output()
+	if err != nil || strings.TrimSpace(string(output)) != processID {
+		return false
+	}
+	actual, err := os.Stat(processImage(ctx, processID))
+	if err != nil {
+		return false
+	}
+	expected, err := os.Stat(executable)
+	return err == nil && os.SameFile(actual, expected)
+}
+
+func LoopbackListenerExecutable(ctx context.Context, port int) string {
+	output, err := exec.CommandContext(ctx, "/usr/sbin/lsof", "-nP", "-i4TCP@127.0.0.1:"+strconv.Itoa(port), "-sTCP:LISTEN", "-t").Output()
+	pids := strings.Fields(string(output))
+	if err != nil || len(pids) != 1 {
+		return ""
+	}
+	return processImage(ctx, pids[0])
+}
+
+func processImage(ctx context.Context, pid string) string {
+	image, err := exec.CommandContext(ctx, "/bin/ps", "-p", pid, "-o", "comm=").Output()
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSpace(string(image))
+}
 
 func Running(ctx context.Context, application string) (bool, error) {
 	output, err := exec.CommandContext(ctx, "/usr/bin/osascript", "-l", "JavaScript", "-e", `ObjC.import('AppKit'); function run(args) {

@@ -16,8 +16,15 @@ const slideSource = readFileSync(
   'utf8',
 );
 
+it('stops vertical scroll chaining at the workflow body before it reaches chat', () => {
+  const bodyStart = styles.indexOf('&__body {');
+  const bodyRule = styles.slice(bodyStart, styles.indexOf('}', bodyStart));
+  expect(bodyStart).toBeGreaterThan(-1);
+  expect(bodyRule).toContain('overscroll-behavior-y: contain;');
+});
+
 describe('workflow panel compact layout', () => {
-  it('keeps no-tab GIF and image output independently scrollable', () => {
+  it('lets no-tab GIF and image output pass vertical scrolling to the panel at its edges', () => {
     const selector = '.workflow-panel__body > .workflow-panel__auto-grid,';
     const ruleStart = compactStyles.indexOf(selector);
     const ruleEnd = compactStyles.indexOf('}', ruleStart);
@@ -29,11 +36,11 @@ describe('workflow panel compact layout', () => {
     expect(rule).toContain('flex: 1 1 auto;');
     expect(rule).toContain('min-height: 0;');
     expect(rule).toContain('overflow-y: auto;');
-    expect(rule).toContain('overscroll-behavior: contain;');
+    expect(rule).toContain('overscroll-behavior: contain auto;');
     expect(rule).toContain('scrollbar-gutter: stable;');
   });
 
-  it('keeps tabbed non-paged composites independently scrollable', () => {
+  it('lets non-paged composites pass vertical scrolling to the panel at their edges', () => {
     const selector = ".workflow-panel__body > [role='tabpanel']:not([hidden]) > .composite-grid:not(.composite-grid--paged) {";
     const ruleStart = compactStyles.indexOf(selector);
     const ruleEnd = compactStyles.indexOf('}', ruleStart);
@@ -43,7 +50,7 @@ describe('workflow panel compact layout', () => {
     expect(rule).toContain('flex: 1 1 auto;');
     expect(rule).toContain('min-height: 0;');
     expect(rule).toContain('overflow-y: auto;');
-    expect(rule).toContain('overscroll-behavior: contain;');
+    expect(rule).toContain('overscroll-behavior: contain auto;');
   });
 
   it('keeps compact paged content from being flex-clipped', () => {
@@ -84,7 +91,7 @@ describe('workflow panel compact layout', () => {
 });
 
 describe('workflow panel expanded layout', () => {
-  it('keeps no-tab GIF and image output independently scrollable', () => {
+  it('lets no-tab GIF and image output pass vertical scrolling to the panel at its edges', () => {
     const selector = '.workflow-panel__body > .workflow-panel__auto-grid {';
     const ruleStart = expandedStyles.indexOf(selector);
     const ruleEnd = expandedStyles.indexOf('}', ruleStart);
@@ -96,7 +103,7 @@ describe('workflow panel expanded layout', () => {
     expect(rule).toContain('flex: 1 1 0;');
     expect(rule).toContain('min-height: 0;');
     expect(rule).toContain('overflow-y: auto;');
-    expect(rule).toContain('overscroll-behavior: contain;');
+    expect(rule).toContain('overscroll-behavior: contain auto;');
     expect(rule).toContain('scrollbar-gutter: stable;');
   });
 });

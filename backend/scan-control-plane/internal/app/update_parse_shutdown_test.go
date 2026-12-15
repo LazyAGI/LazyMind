@@ -42,7 +42,7 @@ func (s *updateClaimFailureStore) ClaimDueTask(ctx context.Context, _ string, _ 
 func (s *updateClaimFailureStore) GetSource(context.Context, string) (source.Source, error) {
 	return source.Source{}, errors.New("fixture source is unavailable")
 }
-func (s *updateClaimFailureStore) RetryOrDeadLetterTask(context.Context, string, string, time.Time, int64, time.Duration) (source.ParseTask, bool, error) {
+func (s *updateClaimFailureStore) RetryOrDeadLetterTask(context.Context, source.ParseTask, string, time.Time, int64, time.Duration) (source.ParseTask, bool, error) {
 	close(s.cleanup.entered)
 	<-s.cleanup.release
 	close(s.cleanup.finished)

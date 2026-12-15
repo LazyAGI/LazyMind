@@ -25,8 +25,8 @@ exit 1
 	if err != nil {
 		t.Fatal(err)
 	}
-	if ready, reason := runner.Availability(); !ready || reason != "" {
-		t.Fatalf("availability=(%v, %q)", ready, reason)
+	if status := runner.Availability(t.Context()); !status.Ready || status.Reason != "" {
+		t.Fatalf("availability=%+v", status)
 	}
 }
 
@@ -41,8 +41,8 @@ func TestCursorAgentAvailabilityExplainsLoginRequirement(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if ready, reason := runner.Availability(); ready || reason != "Cursor Agent CLI is not signed in; run `cursor-agent login`" {
-		t.Fatalf("availability=(%v, %q)", ready, reason)
+	if status := runner.Availability(t.Context()); status.Ready || status.TimedOut || status.Reason != "Cursor Agent CLI is not signed in; run `cursor-agent login`" {
+		t.Fatalf("availability=%+v", status)
 	}
 }
 
@@ -57,9 +57,9 @@ func TestCursorAgentAvailabilityDoesNotMisreportStatusFailureAsSignedOut(t *test
 	if err != nil {
 		t.Fatal(err)
 	}
-	ready, reason := runner.Availability()
-	if ready || reason != "Cursor Agent CLI status check failed; retry or run `cursor-agent status`" {
-		t.Fatalf("availability=(%v, %q)", ready, reason)
+	status := runner.Availability(t.Context())
+	if status.Ready || status.TimedOut || status.Reason != "Cursor Agent CLI status check failed; retry or run `cursor-agent status`" {
+		t.Fatalf("availability=%+v", status)
 	}
 }
 
@@ -78,8 +78,8 @@ exit 1
 	if err != nil {
 		t.Fatal(err)
 	}
-	if ready, reason := runner.Availability(); !ready || reason != "" {
-		t.Fatalf("availability=(%v, %q)", ready, reason)
+	if status := runner.Availability(t.Context()); !status.Ready || status.Reason != "" {
+		t.Fatalf("availability=%+v", status)
 	}
 }
 
@@ -102,8 +102,8 @@ exit 1
 	if err != nil {
 		t.Fatal(err)
 	}
-	if ready, reason := runner.Availability(); !ready || reason != "" {
-		t.Fatalf("availability=(%v, %q)", ready, reason)
+	if status := runner.Availability(t.Context()); !status.Ready || status.Reason != "" {
+		t.Fatalf("availability=%+v", status)
 	}
 }
 
@@ -118,8 +118,8 @@ func TestCursorAgentAvailabilityRecognizesSignedOutFailureOutput(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if ready, reason := runner.Availability(); ready || reason != "Cursor Agent CLI is not signed in; run `cursor-agent login`" {
-		t.Fatalf("availability=(%v, %q)", ready, reason)
+	if status := runner.Availability(t.Context()); status.Ready || status.TimedOut || status.Reason != "Cursor Agent CLI is not signed in; run `cursor-agent login`" {
+		t.Fatalf("availability=%+v", status)
 	}
 }
 

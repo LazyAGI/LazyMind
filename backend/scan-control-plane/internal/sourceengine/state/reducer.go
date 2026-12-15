@@ -117,50 +117,14 @@ func (r *DBStateReducer) mutateSeenState(ctx context.Context, input crawl.Reduce
 }
 
 func (r *DBStateReducer) nextSeenState(ctx context.Context, input crawl.ReduceSeenInput, object store.SourceObject, supported bool) (store.DocumentState, bool, error) {
-	now := input.DetectedAt
-	if now.IsZero() {
-		now = r.clock()
-	}
 	current, err := r.store.GetDocumentState(ctx, input.SourceID, input.BindingID, object.ObjectKey)
 	if err != nil {
 		if store.ErrorCodeOf(err) != store.ErrCodeNotFound {
 			return store.DocumentState{}, false, err
 		}
-		next := store.DocumentState{
-			SourceID:            input.SourceID,
-			BindingID:           input.BindingID,
-			BindingGeneration:   input.BindingGeneration,
-			ObjectKey:           object.ObjectKey,
-			SourceVersion:       object.SourceVersion,
-			DeletedAtSource:     object.DeletedAtSource,
-			SourceState:         stateForSeenObject("", object),
-			SyncState:           SyncStateIdle,
-			PendingAction:       pendingActionForSeenObject("", object),
-			DocumentListVisible: true,
-			Selectable:          true,
-			ParseQueueState:     ParseQueueStateNone,
-			LastDetectedAt:      &now,
-			CreatedAt:           now,
-			UpdatedAt:           now,
-		}
-		return applySupportDecision(next, object, supported), true, nil
+		return r.newSeenState(input, object, supported), true, nil
 	}
-	current.BindingGeneration = input.BindingGeneration
-	current.SourceVersion = object.SourceVersion
-	current.DeletedAtSource = object.DeletedAtSource
-	current.SourceState = stateForSeenObject(current.BaselineVersion, object)
-	current.PendingAction = pendingActionForSeenObject(current.BaselineVersion, object)
-	current.DocumentListVisible = true
-	current.Selectable = true
-	if current.SyncState == "" {
-		current.SyncState = SyncStateIdle
-	}
-	if current.PendingAction == "" {
-		current.ParseQueueState = ParseQueueStateNone
-	}
-	current.LastDetectedAt = &now
-	current.UpdatedAt = now
-	return applySupportDecision(current, object, supported), false, nil
+	return r.updateSeenState(input, object, current, supported), false, nil
 }
 
 func (r *DBStateReducer) newSeenState(input crawl.ReduceSeenInput, object store.SourceObject, supported bool) store.DocumentState {
@@ -188,6 +152,12 @@ func (r *DBStateReducer) newSeenState(input crawl.ReduceSeenInput, object store.
 }
 
 func (r *DBStateReducer) updateSeenState(input crawl.ReduceSeenInput, object store.SourceObject, current store.DocumentState, supported bool) store.DocumentState {
+	// A watcher may report the same deletion after a full scan already
+	// completed it. A live object at the same path must still be imported.
+	if object.DeletedAtSource != nil && current.BindingGeneration == input.BindingGeneration &&
+		current.SourceState == SourceStateDeleted && current.PendingAction == "" && current.LastSyncedAt != nil {
+		return current
+	}
 	now := input.DetectedAt
 	if now.IsZero() {
 		now = r.clock()
@@ -418,6 +388,9 @@ func (r *DBStateReducer) ApplyTaskFailure(ctx context.Context, input TaskFailure
 		document, err := r.store.GetDocument(ctx, input.Task.SourceID, input.Task.BindingID, input.Task.ObjectKey)
 		if err != nil {
 			return err
+		}
+		if input.Task.TaskAction == PendingActionCreate && input.Task.CoreDocumentID != "" {
+			document.CoreDocumentID = input.Task.CoreDocumentID
 		}
 		document.ParseStatus = documentFailureParseStatus(input.ErrorCode)
 		document.UpdatedAt = now

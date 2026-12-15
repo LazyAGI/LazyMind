@@ -1,4 +1,4 @@
-import {act, fireEvent, render, screen, waitFor} from '@testing-library/react';
+import {act, fireEvent, render, screen, waitFor, within} from '@testing-library/react';
 import {Link, MemoryRouter, Route, Routes} from 'react-router-dom';
 import {afterEach, expect, it, vi} from 'vitest';
 import {AxiosError} from 'axios';
@@ -320,13 +320,18 @@ it('opens full-document translation from the sidebar and preserves the selection
     : new Promise(()=>{});
   renderDocument();
   fireEvent.click(await screen.findByRole('button',{name:/^Translation$|^翻译$/}));
+  const modes=screen.getByRole('group',{name:/^Translation mode$|^翻译模式$/});
+  const selectionMode=within(modes).getByRole('button',{name:/划词翻译|Text selection/});
+  const documentMode=within(modes).getByRole('button',{name:/全文翻译|Full document/});
+  expect(selectionMode).toHaveAttribute('aria-pressed','true');
   fireEvent.change(screen.getByRole('textbox',{name:'输入要翻译的文字'}),{target:{value:'Keep my draft'}});
-  fireEvent.click(screen.getByText('全文翻译'));
+  fireEvent.click(documentMode);
+  expect(documentMode).toHaveAttribute('aria-pressed','true');
   expect(screen.queryByRole('textbox',{name:'输入要翻译的文字'})).toBeNull();
   fireEvent.click(screen.getByRole('button',{name:'开始全文翻译'}));
   expect(await screen.findByRole('dialog',{name:'翻译文档'})).toBeInTheDocument();
   fireEvent.click(screen.getByRole('button',{name:'取 消'}));
-  fireEvent.click(screen.getByText('划词翻译'));
+  fireEvent.click(selectionMode);
   expect(screen.getByRole('textbox',{name:'输入要翻译的文字'})).toHaveValue('Keep my draft');
 });
 

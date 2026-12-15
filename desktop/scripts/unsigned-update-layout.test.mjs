@@ -62,6 +62,30 @@ function section(text, start, end) {
   return text.slice(begin, finish);
 }
 
+test("Mac builds use the shared SDK when available and target macOS 14 even with a newer SDK", mac, () => {
+  const native = fs.readFileSync(path.join(root, "desktop/scripts/build-darwin-arm64.sh"), "utf8");
+  const flags = section(native, "GO_BUILD_FLAGS=(", "UNSIGNED_TEST_GO_FLAGS=()");
+  for (const sdk of ["15.4", "26.5"]) {
+    const result = spawnSync("/bin/bash", ["-euc", `
+      xcrun() {
+        case "$*" in
+          "--sdk macosx15.4 --show-sdk-path") [[ "$AVAILABLE" == 15.4 ]] || return 1 ;;
+          "--sdk macosx --show-sdk-path") echo "/SDKs/26.5"; return ;;
+          *) return 1 ;;
+        esac
+        echo "/SDKs/15.4"
+      }
+      ${flags}
+      /bin/bash -eu -c 'printf "%s\\n" "$MACOSX_DEPLOYMENT_TARGET" "$SDKROOT" "$CGO_CFLAGS" "$CGO_LDFLAGS"'
+    `], { encoding: "utf8", env: { PATH: process.env.PATH, AVAILABLE: sdk,
+      MACOSX_DEPLOYMENT_TARGET: "26.0", CGO_CFLAGS: "-DKEEP", CGO_LDFLAGS: "-lm" } });
+    assert.equal(result.status, 0, result.stderr);
+    assert.deepEqual(result.stdout.trim().split("\n").slice(-4), [
+      "14.0", `/SDKs/${sdk}`, "-DKEEP -mmacosx-version-min=14.0", "-lm -mmacosx-version-min=14.0",
+    ]);
+  }
+});
+
 function runMacBuild(t, unsigned) {
   const dir = stage(t);
   if (!unsigned) fs.unlinkSync(path.join(dir, "desktop/scripts/.unsigned-update-test.local.json"));

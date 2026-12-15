@@ -131,6 +131,7 @@ func previewPrebuiltUpdate(ctx context.Context, datasetID string, installed *pre
 	for _, document := range targetDocuments {
 		delete(current, document.ID)
 	}
+	lastPack := ""
 	for _, change := range changes {
 		document := change.document
 		if change.wasPublished {
@@ -139,7 +140,12 @@ func previewPrebuiltUpdate(ctx context.Context, datasetID string, installed *pre
 			preview.Added = append(preview.Added, document.ID)
 		}
 		preview.DocumentTitles[document.ID] = document.Title
-		preview.DownloadBytes += document.Size
+		if document.pack.hash == "" {
+			preview.DownloadBytes += document.Size
+		} else if document.pack.hash != lastPack {
+			preview.DownloadBytes += document.pack.size
+		}
+		lastPack = document.pack.hash
 	}
 	for id, document := range current {
 		preview.Removed = append(preview.Removed, id)

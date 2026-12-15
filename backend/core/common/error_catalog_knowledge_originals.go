@@ -37,6 +37,8 @@ func init() {
 	}
 	for _, source := range []string{
 		"document ownership backfill is not ready", "ownership backfill databases are unavailable",
+		"incomplete lazyllm document ownership schema", "waiting for lazyllm document ownership schema",
+		"missing lazyllm database during ownership backfill",
 		"original service requires database", "transaction and prepared original required",
 		"historical document has unknown owner", "historical document association crosses tenant boundary",
 	} {

@@ -15,6 +15,7 @@ import (
 	"lazymind/core/common/orm"
 	"lazymind/core/evolution"
 	skilldiff "lazymind/core/skillv2/diff"
+	"lazymind/core/skillv2/taskguard"
 	"lazymind/core/store"
 )
 
@@ -288,6 +289,11 @@ func buildSkillOrganizeTaskList(ctx context.Context, db *gorm.DB, userID, status
 }
 
 func buildSkillTaskList(ctx context.Context, db *gorm.DB, userID, taskType, status, requestID string, page, pageSize int) (skillReviewTaskListResponse, error) {
+	if taskType == orm.ResourceUpdateTaskTypeOrganizeSkill {
+		if err := taskguard.ReconcileExpiredSkillOrganize(ctx, db, userID); err != nil {
+			return skillReviewTaskListResponse{}, err
+		}
+	}
 	var tasks []orm.ResourceUpdateTask
 	if err := db.WithContext(ctx).
 		Where(
@@ -380,6 +386,11 @@ func buildSkillReviewTaskStatus(ctx context.Context, db *gorm.DB, userID string,
 	return resp, nil
 }
 
+type organizeResultItem struct {
+	ID   string `json:"id"`
+	Type string `json:"type"`
+}
+
 func applySkillOrganizeDetails(resp *skillReviewTaskStatusResponse, task orm.ResourceUpdateTask, summary string) {
 	if task.TaskType != orm.ResourceUpdateTaskTypeOrganizeSkill {
 		return
@@ -392,12 +403,16 @@ func applySkillOrganizeDetails(resp *skillReviewTaskStatusResponse, task orm.Res
 	resp.Mode = strings.TrimSpace(request.Mode)
 	resp.Skills = request.Skills
 	var parsed struct {
-		Error         string   `json:"error"`
-		ErrorCode     string   `json:"error_code"`
-		ErrorCategory string   `json:"error_category"`
-		FailedStage   string   `json:"failed_stage"`
-		Mode          string   `json:"mode"`
-		Skills        []string `json:"skills"`
+		Error         string               `json:"error"`
+		ErrorCode     string               `json:"error_code"`
+		ErrorCategory string               `json:"error_category"`
+		FailedStage   string               `json:"failed_stage"`
+		Mode          string               `json:"mode"`
+		Skills        []string             `json:"skills"`
+		ApprovalItems []organizeResultItem `json:"approval_items"`
+		FSApply       struct {
+			ApprovalItems []organizeResultItem `json:"approval_items"`
+		} `json:"fs_apply"`
 	}
 	if strings.TrimSpace(summary) != "" {
 		_ = json.Unmarshal([]byte(summary), &parsed)
@@ -417,6 +432,23 @@ func applySkillOrganizeDetails(resp *skillReviewTaskStatusResponse, task orm.Res
 		resp.ErrorCode = strings.TrimSpace(task.ErrorCode)
 	}
 	resp.ErrorCategory = strings.TrimSpace(parsed.ErrorCategory)
+	resp.ResultCount = 0
+	if resp.Status == orm.SkillReviewStatsStatusCompleted {
+		items := parsed.ApprovalItems
+		if parsed.FSApply.ApprovalItems != nil {
+			items = parsed.FSApply.ApprovalItems
+		}
+		for _, item := range items {
+			action := strings.TrimSpace(item.Type)
+			if strings.TrimSpace(item.ID) != "" && action != "" && action != "keep" {
+				resp.ResultCount++
+			}
+		}
+		if items != nil && resp.ResultCount == 0 {
+			resp.Status, resp.RunStatus = orm.SkillReviewStatsStatusSkipped, orm.SkillReviewStatsStatusSkipped
+			resp.ErrorCode = "skill_organize_no_changes"
+		}
+	}
 	var recovery struct {
 		PendingReview bool           `json:"pending_review"`
 		Details       map[string]any `json:"cancellation_details"`
@@ -428,6 +460,9 @@ func applySkillOrganizeDetails(resp *skillReviewTaskStatusResponse, task orm.Res
 	resp.CancellationDetails = recovery.Details
 	pending, _ := recovery.Details["pending_review"].(bool)
 	resp.PendingReview = recovery.PendingReview || pending
+	if task.Status == orm.ResourceUpdateTaskStatusFailed && orm.IsSkillReviewStatsActiveStatus(resp.Status) {
+		resp.Status, resp.RunStatus = orm.ResourceUpdateTaskStatusFailed, orm.ResourceUpdateTaskStatusFailed
+	}
 	if resp.ErrorCode == "skill_organize_cancelled" || task.ErrorCode == "skill_organize_cancelled" {
 		resp.Status, resp.RunStatus, resp.ErrorCategory = "cancelled", "cancelled", "cancelled"
 		resp.ErrorCode = "skill_organize_cancelled"

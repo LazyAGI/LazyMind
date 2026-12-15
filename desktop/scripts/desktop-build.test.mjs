@@ -143,6 +143,18 @@ test("desktop runtime manifest rejects a bundled remote Skill ZIP", () => {
   }
 });
 
+test("macOS pins the Process Compose version and disables its in-bundle update check", () => {
+  const source = readFileSync(darwinBuildScript, "utf8").replace(/\\\r?\n/g, " ");
+  const install = source.split(/\r?\n/).find(line => line.includes(" install ") && line.includes("process-compose@"));
+  assert.ok(install, "install Process Compose in the macOS runtime");
+  const flags = install.match(/-ldflags="([^"]+)"/)?.[1].split(/\s+-X\s+/) ?? [];
+  const config = "github.com/f1bonacc1/process-compose/src/config";
+  assert.ok(flags.includes(`${config}.CheckForUpdates=false`), "disable the supervisor's own release check");
+  // Without Version, upstream init() re-enables the check for go install builds.
+  const version = install.match(/process-compose@([^"\s]+)/)[1];
+  assert.ok(flags.includes(`${config}.Version=${version}`), "embed the installed module version");
+});
+
 test("macOS and Windows builds materialize locked catalogs before writing the runtime manifest", () => {
   const darwin = readFileSync(darwinBuildScript, "utf8");
   const windows = readFileSync(windowsBuildScript, "utf8");
@@ -312,6 +324,18 @@ test("Windows installer accepts development and release package versions", () =>
   }
   assert.doesNotMatch("v1.2.3", versionPattern);
   assert.doesNotMatch("1.2", versionPattern);
+});
+
+test("Windows installer builds and checks the maintenance helper as a GUI executable", () => {
+  const source = readFileSync(windowsBuildScript, "utf8");
+  const helper = source.split(/\r?\n/).find(line => line.includes("cmd\\installer-maintenance'"));
+  assert.match(helper ?? "", /Build-GoBinary .*'lazymind-installer-maintenance\.exe'.* -WindowsGUI\s*$/);
+
+  const packaging = source.split("function Invoke-WindowsPackagingWithRetry")[1].split("for ($attempt")[0];
+  assert.match(
+    packaging,
+    /if \(\$Target -eq 'nsis'\) \{\s*Assert-WindowsGUISubsystem \(Join-Path \$env:LAZYMIND_DESKTOP_INSTALLER_RESOURCES 'lazymind-installer-maintenance\.exe'\)/,
+  );
 });
 
 test("Windows installer force-stops LazyMind before invoking an old uninstaller", () => {

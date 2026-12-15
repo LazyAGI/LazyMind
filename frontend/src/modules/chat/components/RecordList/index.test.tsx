@@ -1471,6 +1471,49 @@ describe("RecordList conversation pinning", () => {
     expect(document.querySelector(".record .title")?.textContent).toBe("较新的会话");
   });
 
+  it.each([true, false])("loads past two grouped task pages without scrolling (ungrouped result: %s)", async (hasRecent) => {
+    sessionStorage.setItem(CHAT_CONVERSATION_MODE_KEY, "task");
+    const grouped = Array.from({ length: 100 }, (_, i) => ({
+      ...newerConversation, conversation_id: `grouped-${i}`, group_id: "collapsed", is_task_conv: true,
+    }));
+    mocks.listConversations.mockImplementation(async ({ pageToken }) => {
+      const offset = Number(pageToken);
+      return { data: {
+        conversations: offset < 100 ? grouped.slice(offset, offset + 50)
+          : [{ ...olderConversation, is_task_conv: true, group_id: hasRecent ? null : "collapsed" }],
+        next_page_token: offset < 100 ? String(offset + 50) : hasRecent ? "101" : "",
+      } };
+    });
+    const { container } = render(<MemoryRouter><RecordList compact hideHeader currentSessionId="" searchText=""
+      onSelected={vi.fn()} onRemove={vi.fn()} groupSection={() => <div>折叠组</div>} /></MemoryRouter>);
+    const sidebar = container.querySelector(".grouped-sidebar")!;
+    Object.defineProperties(sidebar, {
+      clientHeight: { value: 500 },
+      scrollHeight: { get: () => sidebar.querySelector(".record-list .record") ? 540 : 500 },
+    });
+    await waitFor(() => expect(mocks.listConversations).toHaveBeenCalledTimes(3));
+    expect(mocks.listConversations.mock.calls.map(([query, options]) => [query.pageToken, options.params.is_task_conv]))
+      .toEqual([["", "true"], ["50", "true"], ["100", "true"]]);
+    expect(screen.queryByText(newerConversation.display_name)).toBeNull();
+    if (hasRecent) expect(await screen.findByText(olderConversation.display_name)).toBeInTheDocument();
+    expect(sidebar.querySelector(".ant-spin")).toBeNull();
+  });
+
+  it("pauses automatic paging on failure and retries the same page on demand", async () => {
+    mocks.listConversations
+      .mockResolvedValueOnce({ data: { conversations: [{ ...newerConversation, group_id: "collapsed" }], next_page_token: "50" } })
+      .mockRejectedValueOnce(new Error("offline"))
+      .mockResolvedValueOnce({ data: { conversations: [olderConversation], next_page_token: "" } });
+    const { container } = render(<MemoryRouter><RecordList compact hideHeader currentSessionId=""
+      onSelected={vi.fn()} onRemove={vi.fn()} groupSection={() => <div>折叠组</div>} /></MemoryRouter>);
+    Object.defineProperty(container.querySelector(".grouped-sidebar")!, "clientHeight", { value: 500 });
+    const retry = await screen.findByRole("button", { name: "common.retry" });
+    expect(mocks.listConversations).toHaveBeenCalledTimes(2);
+    fireEvent.click(retry);
+    expect(await screen.findByText(olderConversation.display_name)).toBeInTheDocument();
+    expect(mocks.listConversations.mock.calls.map(([query]) => query.pageToken)).toEqual(["", "50", "50"]);
+  });
+
   it("preserves the loaded pages, scroll position and keyboard focus after sorting", async () => {
     let rows = Array.from({ length: 60 }, (_, index) => ({
       ...newerConversation, conversation_id: `page-${index}`, display_name: `分页会话 ${index}`,

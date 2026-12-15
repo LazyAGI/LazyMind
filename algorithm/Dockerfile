@@ -53,7 +53,7 @@ ARG PANDOC_SHA256_ARM64=56ed5566ec41d22ec9ee0704e6ac0b98ba102e92384efd5306173a22
 RUN set -eu; \
     apt-get update; \
     apt-get install -y --no-install-recommends \
-        curl ffmpeg fonts-noto-cjk fonts-wqy-zenhei nodejs \
+        curl ffmpeg fonts-noto-cjk fonts-wqy-zenhei nodejs libreoffice-impress \
         libgl1 libglib2.0-0 libsm6 libxext6 libxrender1 libxcb1 ripgrep libseccomp2; \
     arch="$(dpkg --print-architecture)"; \
     case "$arch" in \
@@ -69,6 +69,7 @@ RUN set -eu; \
         "pandoc-${PANDOC_VERSION}/bin/pandoc"; \
     chmod 0755 /usr/local/bin/pandoc; \
     test "$(pandoc --version | head -n 1)" = "pandoc ${PANDOC_VERSION}"; \
+    libreoffice --headless --version; \
     rm -f /tmp/pandoc.tar.gz; rm -rf /var/lib/apt/lists/*
 
 # Copy only the dependency manifest so this layer is invalidated only when

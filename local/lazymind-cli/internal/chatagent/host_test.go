@@ -3,14 +3,17 @@ package chatagent
 import (
 	"context"
 	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"lazymind/agentconnector/internal/coreapi"
+	"lazymind/agentconnector/internal/executorpolicy"
 )
 
 type retryingCoreClient struct {
@@ -24,13 +27,232 @@ type countingRunner struct{ calls int }
 
 type availableRunner struct{ countingRunner }
 
-func (*availableRunner) Availability() (bool, string) { return true, "" }
+func (*availableRunner) Availability(context.Context) Availability { return Availability{Ready: true} }
+
+type probingRunner struct {
+	countingRunner
+	probe func(context.Context) Availability
+}
+
+func (r *probingRunner) Availability(ctx context.Context) Availability {
+	return r.probe(ctx)
+}
+
+type idleCore struct {
+	lastSeen time.Time
+	reports  []map[string]any
+	maxGap   time.Duration
+	offerRun bool
+	terminal map[string]any
+}
+
+func (c *idleCore) DoJSON(ctx context.Context, _, path string, input, output any) error {
+	if path == "/external-chat/runs/job:event" {
+		c.terminal = input.(map[string]any)
+		return nil
+	}
+	if path != "/external-chat/hosts/cursor/claim" {
+		panic(path)
+	}
+	if !c.lastSeen.IsZero() {
+		c.maxGap = max(c.maxGap, time.Since(c.lastSeen))
+	}
+	c.lastSeen = time.Now()
+	c.reports = append(c.reports, input.(map[string]any))
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-time.After(10 * time.Second): // Core's idle long poll
+		if c.offerRun && len(c.reports) == 2 {
+			return json.Unmarshal([]byte(`{"run":{"run_id":"job","provider":"cursor","host_id":"host"}}`), output)
+		}
+		return nil
+	}
+}
+
+func enabledCursorPolicy(t *testing.T) *executorpolicy.Store {
+	t.Helper()
+	policy, err := executorpolicy.New(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := policy.SetEnabled("cursor", true); err != nil {
+		t.Fatal(err)
+	}
+	return policy
+}
+
+func TestIdleHostKeepsReportingDuringSlowProbe(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		core := &idleCore{}
+		probes := 0
+		policy := enabledCursorPolicy(t)
+		runner := &probingRunner{probe: func(ctx context.Context) Availability {
+			probes++
+			if probes > 1 {
+				select {
+				case <-ctx.Done():
+					return Availability{}
+				case <-time.After(6 * time.Second):
+				}
+			}
+			return Availability{Ready: true}
+		}}
+		host := &Host{api: core, provider: "cursor", id: "host", installed: true,
+			policy: policy, runner: runner}
+		ctx, cancel := context.WithTimeout(t.Context(), 40*time.Second)
+		defer cancel()
+		go func() {
+			// Policy refreshes during the same probe must share its wait budget.
+			time.Sleep(11800 * time.Millisecond)
+			policy.InvalidateProbe("codex")
+			time.Sleep(1800 * time.Millisecond)
+			policy.Recheck()
+		}()
+		_ = host.Run(ctx)
+		synctest.Wait()
+		if probes < 2 || len(core.reports) < 3 || core.maxGap >= 15*time.Second {
+			t.Fatalf("%d probes, %d reports, longest gap %s", probes, len(core.reports), core.maxGap)
+		}
+		for _, report := range core.reports {
+			if report["ready"] != true || report["report_version"] != hostReportVersion {
+				t.Fatalf("slow successful probe disrupted availability: %v", report)
+			}
+		}
+	})
+}
+
+func TestIdleHostDiscardsBufferedSuccessAfterBindingChange(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		policy := enabledCursorPolicy(t)
+		core := &idleCore{}
+		bindingChanged := false
+		runner := &probingRunner{probe: func(context.Context) Availability {
+			if bindingChanged {
+				return Availability{Reason: "new executable is signed out"}
+			}
+			time.Sleep(6 * time.Second)
+			return Availability{Ready: true}
+		}}
+		host := &Host{api: core, provider: "cursor", policy: policy, runner: runner, installed: true}
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		go host.Run(ctx)
+		time.Sleep(7 * time.Second)
+		synctest.Wait()
+		if len(core.reports) != 1 || core.reports[0]["ready"] != false {
+			t.Fatalf("unverified host: %v", core.reports)
+		}
+		bindingChanged = true
+		policy.InvalidateProbe("cursor")
+		synctest.Wait()
+		if len(core.reports) != 2 || core.reports[1]["ready"] != false || core.reports[1]["unavailable_reason"] != "new executable is signed out" {
+			t.Fatalf("stale probe after binding change: %v", core.reports)
+		}
+	})
+}
+
+func TestIdleHostChecksPendingProbeWhenClaimReturns(t *testing.T) {
+	for _, test := range []struct {
+		name       string
+		probeDelay time.Duration
+		wantCalls  int
+		wantEvent  string
+	}{
+		{"already signed out", 6 * time.Second, 0, "failed"},
+		{"still probing", time.Minute, 1, "completed"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				core := &idleCore{offerRun: true}
+				first := true
+				runner := &probingRunner{probe: func(ctx context.Context) Availability {
+					if first {
+						first = false
+						return Availability{Ready: true}
+					}
+					select {
+					case <-ctx.Done():
+						return Availability{}
+					case <-time.After(test.probeDelay):
+						return Availability{Reason: "not signed in"}
+					}
+				}}
+				host := &Host{api: core, provider: "cursor", id: "host", installed: true,
+					policy: newTogglePolicy(true), runner: runner}
+				ctx, cancel := context.WithTimeout(t.Context(), 25*time.Second)
+				defer cancel()
+				_ = host.Run(ctx)
+				if runner.calls != test.wantCalls || core.terminal["type"] != test.wantEvent {
+					t.Fatalf("calls=%d, terminal=%v", runner.calls, core.terminal)
+				}
+			})
+		})
+	}
+}
+
+func TestIdleHostOnlyToleratesOneTimeoutAfterSuccess(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		policy := newTogglePolicy(true)
+		var result Availability
+		runner := &probingRunner{probe: func(context.Context) Availability { return result }}
+		host := &Host{policy: policy, runner: runner, installed: true}
+		ready := Availability{Ready: true}
+		timeout := Availability{TimedOut: true, Reason: "status check failed"}
+		signedOut := Availability{Reason: "not signed in"}
+		for i, step := range []struct{ probe, want Availability }{
+			{timeout, timeout}, {ready, ready}, {timeout, ready}, {timeout, timeout},
+			{ready, ready}, {timeout, ready}, {signedOut, signedOut}, {timeout, timeout},
+		} {
+			result = step.probe
+			host.refreshAvailability(t.Context())
+			if host.ready != step.want.Ready || host.unavailableReason != step.want.Reason {
+				t.Fatalf("step %d: report=%v, want %+v", i, host.availabilityReport(), step.want)
+			}
+		}
+	})
+}
+
+func TestIdleHostBoundsStaleReadinessAndCancelsSlowProbeOnDisable(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		policy := newTogglePolicy(true)
+		probes := 0
+		canceled := false
+		runner := &probingRunner{probe: func(ctx context.Context) Availability {
+			probes++
+			if probes > 1 {
+				<-ctx.Done()
+				canceled = true
+			}
+			return Availability{Ready: true}
+		}}
+		core := &idleCore{}
+		host := &Host{api: core, provider: "cursor", policy: policy, runner: runner, installed: true}
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		go host.Run(ctx)
+		time.Sleep(75 * time.Second)
+		synctest.Wait()
+		last := core.reports[len(core.reports)-1]
+		if last["ready"] != false || last["unavailable_reason"] == "" || probes != 2 || core.maxGap >= 15*time.Second {
+			t.Fatalf("stuck probe: probes=%d gap=%s last=%v", probes, core.maxGap, last)
+		}
+		policy.setEnabled(false)
+		synctest.Wait()
+		last = core.reports[len(core.reports)-1]
+		if !canceled || last["ready"] != false || last["unavailable_reason"] != executionDisabledReason {
+			t.Fatalf("disabled: canceled=%v last=%v", canceled, last)
+		}
+	})
+}
 
 type togglePolicy struct {
 	mu      sync.Mutex
 	enabled bool
 	changed chan struct{}
 }
+
+func (*togglePolicy) ProbeRevision(string) uint64 { return 0 }
 
 func newTogglePolicy(enabled bool) *togglePolicy {
 	return &togglePolicy{enabled: enabled, changed: make(chan struct{})}
@@ -300,12 +522,12 @@ func TestHostBoundsBlockedCoreRequestByOperationTimeout(t *testing.T) {
 func TestHostPolicyOverridesProviderAvailability(t *testing.T) {
 	policy := newTogglePolicy(false)
 	host := &Host{runner: &availableRunner{}, provider: "codex", policy: policy}
-	host.refreshAvailability()
+	host.refreshAvailability(t.Context())
 	if host.ready || host.unavailableReason != executionDisabledReason {
 		t.Fatalf("disabled host ready=%v reason=%q", host.ready, host.unavailableReason)
 	}
 	policy.setEnabled(true)
-	host.refreshAvailability()
+	host.refreshAvailability(t.Context())
 	if !host.ready || host.unavailableReason != "" {
 		t.Fatalf("enabled host ready=%v reason=%q", host.ready, host.unavailableReason)
 	}
@@ -344,7 +566,7 @@ func TestHostObservesPolicyChangeBetweenSubscriptionAndClaim(t *testing.T) {
 	policy.setEnabled(false)
 	client := claimBlockingCoreClient{started: make(chan struct{})}
 	host := &Host{api: client, provider: "codex", policy: policy}
-	host.refreshAvailability()
+	host.refreshAvailability(t.Context())
 	err, changed := host.claim(context.Background(), changes, "/claim", map[string]any{}, &struct{}{})
 	if !changed || !errors.Is(err, context.Canceled) || host.ready {
 		t.Fatalf("claim err=%v changed=%v ready=%v", err, changed, host.ready)

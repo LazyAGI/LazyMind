@@ -1,5 +1,5 @@
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
-import { ConfigProvider } from 'antd';
+import { ConfigProvider, message } from 'antd';
 import { MemoryRouter } from 'react-router-dom';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { axiosInstance, BASE_URL } from '@/components/request';
@@ -23,9 +23,17 @@ const session: WorkflowSession = {
   }],
 };
 
+const pendingTimers: number[] = [];
 beforeEach(() => {
+  const setTimeout = window.setTimeout.bind(window);
+  vi.spyOn(window, 'setTimeout').mockImplementation((handler, timeout, ...args) => {
+    const timer = setTimeout(handler, timeout, ...args);
+    pendingTimers.push(timer);
+    return timer;
+  });
   vi.spyOn(axiosInstance, 'get').mockResolvedValue({ data: { formats: [{ id: 'editable-pptx', available: true }] } });
-  vi.spyOn(axiosInstance, 'post').mockResolvedValue({ data: new Blob(['pptx']) });
+  vi.spyOn(axiosInstance, 'post').mockResolvedValue({ data: new Blob(['pptx']),
+    headers: { 'x-lazymind-pptx-quality': 'passed' } });
   vi.stubGlobal('URL', Object.assign(class extends URL {}, {
     createObjectURL: vi.fn(() => 'blob:test'),
     revokeObjectURL: vi.fn(),
@@ -34,6 +42,8 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  message.destroy();
+  pendingTimers.splice(0).forEach(timer => window.clearTimeout(timer));
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
   vi.clearAllMocks();
@@ -64,7 +74,10 @@ it.each([true, false])('exports editable PPTX with font embedding set to %s', as
 });
 
 it.each([true, false])('delivers compact PPTX before asking and only paginates when approved (%s)', async paginate => {
-  vi.mocked(axiosInstance.post).mockResolvedValue({ data: new Blob(['pptx']), headers: { 'x-pptx-readability-choice': 'available' } });
+  vi.mocked(axiosInstance.post).mockRejectedValueOnce({ response: {
+    status: 422, data: new Blob(['retained-pptx']),
+    headers: { 'x-pptx-readability-choice': 'available', 'x-lazymind-pptx-quality': 'needs_revision' },
+  } });
   render(<ConfigProvider theme={{ token: { motion: false } }}><MemoryRouter>
     <PresentationExportAction action={action} tab={tab} session={{ ...session, approval_mode: 'dynamic' }} rows={[1]} />
   </MemoryRouter></ConfigProvider>);
@@ -72,6 +85,7 @@ it.each([true, false])('delivers compact PPTX before asking and only paginates w
   fireEvent.click(await screen.findByRole('button', { name: '可编辑 PPTX' }));
   await screen.findByRole('button', { name: '优化为清晰的续表分页' }, { timeout: 5000 });
   expect(HTMLAnchorElement.prototype.click).toHaveBeenCalledTimes(1);
+  expect(screen.getByText('文件已交付，但质量检查发现需要修改的问题。')).toBeVisible();
   expect(axiosInstance.post).toHaveBeenCalledTimes(1);
   expect(vi.mocked(axiosInstance.post).mock.calls[0][1]).toEqual(expect.objectContaining({ table_overflow: 'preserve' }));
   fireEvent.click(screen.getByRole('button', { name: paginate ? '优化为清晰的续表分页' : '保留当前小表，不修改' }));

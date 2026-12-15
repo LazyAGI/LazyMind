@@ -101,8 +101,12 @@ def test_stale_source_and_text_rejected(deck, tmp_path):
 def test_generated_deck_tool_publishes_selected_revision_with_cas(deck, tmp_path, monkeypatch, id_key, edit_kind):
     from lazymind.chat.engine.subagent import tools
     from lazymind.chat.engine.tools.file_resources.attachment_edit import AttachmentEditDraft
+    locator = {'path': str(deck)}
+    if id_key == 'artifact_id':
+        monkeypatch.setenv('LAZYMIND_UPLOAD_ROOT', str(tmp_path))
+        locator = {'url': f'/static-files/{deck.name}?sig=test'}
     target = {id_key: 'revision-5', 'revision': 5, 'draft_version': 2, 'slot': 'native_pptx',
-              'selected': True, 'validity': 'effective', 'value': {'path': str(deck)}}
+              'selected': True, 'validity': 'effective', 'value': locator}
     monkeypatch.setattr(tools, '_public_workflow_artifacts', lambda *_: [target])
     monkeypatch.setattr(AttachmentEditDraft, 'for_current_conversation', lambda _: SimpleNamespace(
         root=str(tmp_path), effective_path=str(deck), draft_path=str(tmp_path / 'draft.pptx')))
@@ -157,3 +161,27 @@ def test_sdk_passes_draft_version(monkeypatch):
     monkeypatch.setattr(client, '_decode', lambda r: r)
     client.patch_artifact('r1', 3, {'text': 'x'}, base_draft_version=2)
     assert transport.patch.call_args.kwargs['json']['base_draft_version'] == 2
+
+
+def test_slide_edits_keep_the_selected_deck_content(deck, tmp_path):
+    from pptx.dml.color import RGBColor
+    from pptx.enum.dml import MSO_COLOR_TYPE
+    from lazymind.chat.engine.tools.file_resources.pptx_slide_edit import edit_slides
+
+    baseline = Presentation(deck)
+    baseline.slides[0].shapes.title.text_frame.paragraphs[0].runs[0].font.color.rgb = RGBColor.from_string('007C78')
+    baseline.save(deck)
+    output = tmp_path / 'edited.pptx'
+    edit_slides(deck, output, inspect_content(deck)['sha256'], [
+        {'op': 'reorder', 'order': [2, 1]},
+        {'op': 'insert', 'page': 3, 'title': 'Added', 'body': 'New body', 'notes': 'New notes'},
+    ], None)
+    slides = Presentation(output).slides
+    assert [slide.shapes.title.text for slide in slides] == ['Results', '2026/11/30', 'Added']
+    assert slides[0].notes_slide.notes_text_frame.text == 'Existing notes'
+    assert slides[2].notes_slide.notes_text_frame.text == 'New notes'
+    assert slides[2].shapes.title.text_frame.paragraphs[0].runs[0].font.color.type != MSO_COLOR_TYPE.RGB
+    with ZipFile(deck) as before, ZipFile(output) as after:
+        for page in (1, 2):
+            part = f'ppt/slides/slide{page}.xml'
+            assert before.read(part) == after.read(part)

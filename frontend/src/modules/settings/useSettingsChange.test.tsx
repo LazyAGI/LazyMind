@@ -31,6 +31,16 @@ function Fixture({ saved = vi.fn(), setting = "skills_enabled", connect = vi.fn(
     <button onClick={() => change.requestChange(setting, true)}>enable</button>{change.dialog}</ConfigProvider>;
 }
 
+async function clickRetry() {
+  const retry = await screen.findByRole("button", { name: "settingsPage.retry" });
+  // Ant Design clears its internal loading state after the failure message renders.
+  await waitFor(() => {
+    expect(retry).toBeEnabled();
+    expect(retry).not.toHaveClass("ant-btn-loading");
+  });
+  fireEvent.click(retry);
+}
+
 describe("settings disable confirmation", () => {
   beforeEach(() => {
     vi.resetAllMocks();
@@ -124,7 +134,7 @@ describe("settings disable confirmation", () => {
     fireEvent.click(screen.getByText("settingsPage.confirmEnable"));
     await screen.findByText("settingsPage.developer.githubCheckFailed");
     expect(api.applySettingsChange).not.toHaveBeenCalled();
-    fireEvent.click(screen.getByText("settingsPage.retry"));
+    await clickRetry();
     await waitFor(() => expect(saved).toHaveBeenCalledTimes(1));
     expect(github.readLocalCapability).toHaveBeenCalledTimes(2);
   });
@@ -156,7 +166,7 @@ describe("settings disable confirmation", () => {
     await screen.findByText("settingsPage.developer.githubCheckFailed");
     expect(api.applySettingsChange).not.toHaveBeenCalled();
     expect(saved).not.toHaveBeenCalled();
-    fireEvent.click(screen.getByText("settingsPage.retry"));
+    await clickRetry();
     await waitFor(() => expect(saved).toHaveBeenCalledTimes(1));
     expect(github.listConnections).toHaveBeenCalledTimes(2);
   });
@@ -250,7 +260,7 @@ describe("settings disable confirmation", () => {
     await screen.findByText("settingsPage.change.taskCheckFailed");
     expect(api.applySettingsChange).not.toHaveBeenCalled();
     expect(saved).not.toHaveBeenCalled();
-    fireEvent.click(screen.getByText("settingsPage.retry"));
+    await clickRetry();
     await waitFor(() => expect(tasks.listTasks).toHaveBeenCalledTimes(2));
     await screen.findByText(total ? "settingsPage.change.developerConsequence" : "settingsPage.confirm.developerDisableContent");
     expect(api.applySettingsChange).not.toHaveBeenCalled();
@@ -281,7 +291,7 @@ describe("settings disable confirmation", () => {
     render(<Fixture saved={saved} setting="developer_mode_active" />);
     fireEvent.click(screen.getByText("disable"));
     await screen.findByText("settingsPage.change.taskCheckFailed");
-    fireEvent.click(screen.getByText("settingsPage.retry"));
+    await clickRetry();
     fireEvent.click(await screen.findByText("settingsPage.confirmDisable"));
     expect(api.applySettingsChange).toHaveBeenCalledTimes(1);
     expect(saved).not.toHaveBeenCalled();
@@ -307,7 +317,7 @@ describe("settings disable confirmation", () => {
     if (!enabled) fireEvent.click(await screen.findByText("settingsPage.confirmDisable"));
     await screen.findByText("settingsPage.change.saveFailed");
     expect(saved).not.toHaveBeenCalled();
-    fireEvent.click(screen.getByText("settingsPage.retry"));
+    await clickRetry();
     await waitFor(() => expect(saved).toHaveBeenCalledTimes(1));
     expect(api.applySettingsChange.mock.calls).toEqual([
       [{ key: "skills_enabled", enabled }], [{ key: "skills_enabled", enabled }],

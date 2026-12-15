@@ -469,7 +469,12 @@ func (p *DBTaskPlanner) restoreFailedTask(ctx context.Context, desired store.Par
 	task.LeaseUntil = nil
 	task.RetryCount = 0
 	task.NextRunAt = now
-	task.LastError = store.JSON{}
+	// Reset the retry budget without losing an ambiguous earlier submission.
+	if task.TaskAction == TaskActionCreate && task.CoreTaskID == "" && task.CoreDocumentID == "" {
+		task.LastError = store.JSON{"create_not_sent": task.LastError["create_not_sent"] == true}
+	} else {
+		task.LastError = store.JSON{}
+	}
 	task.UpdatedAt = now
 	if err := p.store.SaveParseTask(ctx, task); err != nil {
 		return store.ParseTask{}, false, mapStoreError(err)
@@ -770,6 +775,16 @@ func (p *DBTaskPlanner) taskForState(source store.Source, binding store.Binding,
 		UpdatedAt:            now,
 	}
 	parseTask.IdempotencyKey = IdempotencyKey(parseTask)
+	// Moving a file back can preserve its size and mtime. Reuse a failed
+	// CREATE only within the same lifetime, without changing the source version.
+	if action == TaskActionCreate && docState.BaselineVersion == "" && docState.LastSyncedAt != nil {
+		parseTask.IdempotencyKey += ":after-delete:" + docState.LastSyncedAt.UTC().Format(time.RFC3339Nano)
+	}
+	// A restored file can have the same baseline but a new Core document.
+	// Retries for the same document must still share one DELETE.
+	if action == TaskActionDelete && docState.BaselineVersion != "" && document.CoreDocumentID != "" {
+		parseTask.IdempotencyKey += ":core:" + document.CoreDocumentID
+	}
 	return parseTask
 }
 
@@ -827,6 +842,11 @@ func parseBatchLimitError(limit, actual int, countBy string) *ServiceError {
 
 func targetVersion(docState store.DocumentState, action string) string {
 	if action == TaskActionDelete {
+		// Failed imports have no baseline. Separate successive deletions of
+		// the same path while keeping retries of each deletion idempotent.
+		if docState.BaselineVersion == "" && docState.LastSyncedAt != nil {
+			return "after-delete:" + docState.LastSyncedAt.UTC().Format(time.RFC3339Nano)
+		}
 		return docState.BaselineVersion
 	}
 	return docState.SourceVersion

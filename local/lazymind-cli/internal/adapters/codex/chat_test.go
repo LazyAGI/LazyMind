@@ -56,8 +56,8 @@ esac
 				}
 				switch operation {
 				case "availability":
-					if ready, reason := runner.Availability(); !ready || reason != "" {
-						t.Fatalf("ready=%v reason=%q", ready, reason)
+					if status := runner.Availability(t.Context()); !status.Ready || status.Reason != "" {
+						t.Fatalf("availability=%+v", status)
 					}
 					body, err := os.ReadFile(eventLog)
 					if err != nil || !strings.Contains(string(body), want+" login status\n") {

@@ -2,16 +2,19 @@ package doc
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/gorilla/mux"
 	"lazymind/core/acl"
 	"lazymind/core/common/orm"
+	"lazymind/core/common/readonlyorm"
 )
 
 func TestKnowledgeStorageWithoutRAG(t *testing.T) {
@@ -151,5 +154,129 @@ func TestKnowledgeStorageWithoutRAG(t *testing.T) {
 	json.Unmarshal(tasks[0].Ext, &ext)
 	if ext.TaskState != string(TaskStateFailed) || ext.ErrorMessage == "" {
 		t.Fatalf("rejected task must persist terminal failure: %+v", ext)
+	}
+	if db.Dialector.Name() == "sqlite" {
+		t.Run("desktop restart before RAG installation", func(t *testing.T) {
+			t.Setenv("LAZYMIND_RUNTIME_MODE", "local")
+			lazy := orm.OpenTestDB(t)
+			previous := documentVisibility.Load()
+			t.Cleanup(func() { documentVisibility.Store(previous) })
+			if err := InitializeDocumentVisibility(t.Context(), db.DB, lazy.DB); err != nil {
+				t.Fatal(err)
+			}
+			var count int64
+			if err := db.Model(&orm.DocumentOwnershipBackfill{}).Count(&count).Error; err != nil || count != 0 {
+				t.Fatalf("premature checkpoints: %d %v", count, err)
+			}
+			if err := lazy.Raw("SELECT COUNT(*) FROM sqlite_master WHERE type='table'").Scan(&count).Error; err != nil || count != 0 {
+				t.Fatalf("optional database modified: %d %v", count, err)
+			}
+			refs := []DocumentVisibilityRef{{KnowledgeID: ds.KbID, DocumentID: "unknown"}}
+			svc := documentVisibility.Load()
+			if svc == nil {
+				t.Fatal("visibility service missing")
+			}
+			if allowed, _ := svc.Filter(t.Context(), DatasetCatalogCaller{UserID: "storage-user"}, refs); len(allowed) != 0 {
+				t.Fatal("unknown document visible")
+			}
+			t.Setenv("LAZYMIND_RAG_ENABLED", "1")
+			if err := lazy.AutoMigrate(&readonlyorm.LazyLLMKBDocRow{}, &readonlyorm.LazyLLMDocRow{}); err != nil {
+				t.Fatal(err)
+			}
+			now := time.Now().UTC()
+			if err := lazy.Create(&readonlyorm.LazyLLMDocRow{DocID: "legacy", Filename: "legacy.txt", Path: "/old/legacy.txt", CreatedAt: now, UpdatedAt: now}).Error; err != nil {
+				t.Fatal(err)
+			}
+			if err := lazy.Create(&readonlyorm.LazyLLMKBDocRow{KbID: "deferred-test", DocID: "legacy", CreatedAt: now, UpdatedAt: now}).Error; err != nil {
+				t.Fatal(err)
+			}
+			if err := InitializeDocumentVisibility(t.Context(), db.DB, lazy.DB); err != nil {
+				t.Fatal(err)
+			}
+			if err := db.Model(&orm.DocumentOwnershipBackfill{}).Where("dataset_id IN ? AND completed_at IS NOT NULL", []string{"storage-test", "deferred-test"}).Count(&count).Error; err != nil || count != 2 {
+				t.Fatalf("incomplete checkpoints: %d %v", count, err)
+			}
+			if err := db.Model(&orm.Document{}).Where("dataset_id=? AND lazyllm_doc_id=?", "deferred-test", "legacy").Count(&count).Error; err != nil || count != 1 {
+				t.Fatalf("backfilled rows: %d %v", count, err)
+			}
+		})
+	}
+}
+
+func TestDesktopVisibilitySchemaReadiness(t *testing.T) {
+	t.Setenv("TEST_DB_DRIVER", "sqlite")
+	t.Setenv("LAZYMIND_RUNTIME_MODE", "local")
+	t.Setenv("LAZYMIND_RAG_ENABLED", "0")
+	old := documentVisibility.Load()
+	t.Cleanup(func() { documentVisibility.Store(old) })
+	for _, kind := range []string{"partial", "missing originals", "unreadable", "non-local", "unfinished", "cancelled", "first enable"} {
+		t.Run(kind, func(t *testing.T) {
+			db := newDocumentTestDB(t)
+			seedDocumentServiceDatasetWithKBAndAlgo(t, db, "ds", "kb", "general_algo", "owner", time.Now().UTC())
+			lazy := orm.OpenTestDB(t)
+			ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+			defer cancel()
+			switch kind {
+			case "partial":
+				if err := lazy.AutoMigrate(&readonlyorm.LazyLLMDocRow{}); err != nil {
+					t.Fatal(err)
+				}
+			case "missing originals":
+				if err := lazy.AutoMigrate(&readonlyorm.LazyLLMKBDocRow{}); err != nil {
+					t.Fatal(err)
+				}
+			case "unreadable":
+				pool, err := lazy.DB.DB()
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := pool.Close(); err != nil {
+					t.Fatal(err)
+				}
+			case "non-local":
+				t.Setenv("LAZYMIND_RUNTIME_MODE", "")
+			case "unfinished":
+				row := orm.DocumentOwnershipBackfill{DatasetID: "ds", KbID: "kb", TenantID: resourceTenant(""), MaxAssociationID: 8, CreatedAt: time.Now().UTC()}
+				if err := db.Create(&row).Error; err != nil {
+					t.Fatal(err)
+				}
+			case "cancelled":
+				t.Setenv("LAZYMIND_RAG_ENABLED", "1")
+				ctx, cancelWait := context.WithTimeout(ctx, 120*time.Millisecond)
+				defer cancelWait()
+				err := InitializeDocumentVisibility(ctx, db.DB, lazy.DB)
+				if err == nil || ctx.Err() == nil {
+					t.Fatalf("did not wait for schema until cancellation: %v", err)
+				}
+				return
+			case "first enable":
+				t.Setenv("LAZYMIND_RAG_ENABLED", "1")
+				done := make(chan error, 1)
+				go func() { done <- InitializeDocumentVisibility(ctx, db.DB, lazy.DB) }()
+				select {
+				case err := <-done:
+					t.Fatalf("returned before migration: %v", err)
+				case <-time.After(150 * time.Millisecond):
+				}
+				if err := lazy.AutoMigrate(&readonlyorm.LazyLLMDocRow{}, &readonlyorm.LazyLLMKBDocRow{}); err != nil {
+					t.Fatal(err)
+				}
+				if err := <-done; err != nil {
+					t.Fatal(err)
+				}
+				var row orm.DocumentOwnershipBackfill
+				if err := db.First(&row, "dataset_id = ?", "ds").Error; err != nil || row.CompletedAt == nil {
+					t.Fatalf("missing completed checkpoint: %v", err)
+				}
+				return
+			}
+			if err := InitializeDocumentVisibility(ctx, db.DB, lazy.DB); err == nil {
+				t.Error("unexpectedly accepted missing ownership evidence")
+			}
+			var count int64
+			if err := db.Model(&orm.DocumentOwnershipBackfill{}).Where("completed_at IS NOT NULL").Count(&count).Error; err != nil || count != 0 {
+				t.Fatalf("wrote completion without ownership evidence: %d %v", count, err)
+			}
+		})
 	}
 }

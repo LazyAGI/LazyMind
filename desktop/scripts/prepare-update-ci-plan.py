@@ -146,6 +146,14 @@ def verified_edge(pair, source, target, report, baseline):
             'componentTransitions': {'rag': {'sourceClasses': classes, 'targetComponentsSHA256': target_sha}}}
 
 
+def verified_core_edge(pair, source, target, report, baseline):
+    proof = report[1].get('coreMigration') if report is not None else None
+    if (not isinstance(proof, dict) or proof.get('sourcePackageSHA256') != source['release']['package']['sha256']
+            or proof.get('targetPackageSHA256') != target['release']['package']['sha256']):
+        raise PlanError('Core migration evidence is required for the selected upgrade packages')
+    return verified_edge(pair, source, target, report, baseline)
+
+
 def validate_publication_identity(records, expected_config):
     expected = json.loads(expected_config)
     for entry, _, _ in records.values():
@@ -161,7 +169,7 @@ def validate_publication_identity(records, expected_config):
 
 
 def prepare(current, history, evidence, validator, output, *, repo=None, verify_source_only=False,
-            unsigned_test=False, validity_days=90, fetch=None, release_metadata=False):
+            unsigned_test=False, validity_days=90, fetch=None, release_metadata=False, core_forward=False):
     records = read_records(current)
     if not records:
         raise PlanError('Current build must provide update release records')
@@ -172,7 +180,7 @@ def prepare(current, history, evidence, validator, output, *, repo=None, verify_
         raise PlanError('Automatic publication requires v2 records in the selected release mode')
     policy_url = config['policyURL']
     trial_branch = mode == 'windows-policy' and policy_url == publisher.WINDOWS_TRIAL_BRANCH_POLICY_URL
-    metadata_only = (release_metadata or trial_branch) and evidence is None and not verify_source_only
+    metadata_only = (release_metadata or trial_branch) and (evidence is None or core_forward) and not verify_source_only
     if expected_config := os.environ.get('LAZYMIND_EXPECTED_UPDATE_CONFIG_JSON'):
         validate_publication_identity(records, expected_config)
     source = re.match(rf'^https://modelscope\.cn/datasets/({REPOSITORY})/resolve/master/', policy_url)
@@ -258,7 +266,7 @@ def prepare(current, history, evidence, validator, output, *, repo=None, verify_
                     if verify_source_only and (not baseline or not historical_records):
                         continue
                     loaded = historical_records.get(source_id)
-                    if loaded is None and metadata_only and not baseline:
+                    if loaded is None and metadata_only and not baseline and not (core_forward and trial_branch):
                         # The existing signed graph retains older compatibility routes.
                         continue
                     if loaded is None or loaded[0]['release'] != source:
@@ -266,6 +274,13 @@ def prepare(current, history, evidence, validator, output, *, repo=None, verify_
                     prior = loaded[0]
                     validate_record(prior, config)
                     if metadata_only and prior['formatProfile'] != target['formatProfile']:
+                        if core_forward:
+                            report = reports.pop((source_id, target_id), None)
+                            if report is None and not baseline and not trial_branch:
+                                continue  # Older releases can keep their existing signed routes.
+                            edges.append(verified_core_edge(pair, prior, target, report, baseline))
+                            selected[source_id] = loaded
+                            continue
                         if baseline:
                             raise PlanError('Cannot verify the latest source against the new data format')
                         continue
@@ -319,6 +334,7 @@ def main():
     parser.add_argument('--repo', help='Expected ModelScope publication repository (owner/name)')
     parser.add_argument('--verify-source-only', action='store_true')
     parser.add_argument('--release-metadata', action='store_true')
+    parser.add_argument('--core-forward', action='store_true')
     parser.add_argument('--unsigned-test', action='store_true')
     parser.add_argument('--validity-days', type=int, default=90)
     args = parser.parse_args()
@@ -327,7 +343,7 @@ def main():
     try:
         prepare(args.current, args.history, args.evidence, args.validator.resolve(), args.output_dir, repo=args.repo,
                 verify_source_only=args.verify_source_only, unsigned_test=args.unsigned_test, validity_days=args.validity_days,
-                release_metadata=args.release_metadata)
+                release_metadata=args.release_metadata, core_forward=args.core_forward)
     except PlanError as exc:
         raise SystemExit(f'Desktop update plan rejected: {exc}') from None
     except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError):

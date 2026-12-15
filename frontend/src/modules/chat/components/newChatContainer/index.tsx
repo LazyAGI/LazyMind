@@ -488,7 +488,7 @@ const ChatContainerComponent = forwardRef<ChatImperativeProps, ChatContainerProp
           activeConversationId &&
           !activeConversationId.startsWith("temp_")
         ) {
-          return followUps.enqueue(params, activeConversationId);
+          return params.workflowAskHistoryId ? Promise.resolve(false) : followUps.enqueue(params, activeConversationId);
         }
         return sendNow(params);
       },
@@ -744,7 +744,7 @@ const ChatContainerComponent = forwardRef<ChatImperativeProps, ChatContainerProp
               sideChatAction={props.sideChatAction}
               value={conversation.content}
               onChange={conversation.setContent}
-              onSend={sendMessage}
+              onSend={props.onComposerSend ?? sendMessage}
               followUpQueue={(
                 <FollowUpQueue
                   items={followUps.items}

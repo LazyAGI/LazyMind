@@ -199,7 +199,7 @@ const RecordList = forwardRef<RecordListImperativeProps, IRecordList>(
       ]));
     }, [historyList, statusWatcherId]);
     useEffect(() => () => useConversationRunningStore.getState().unwatch(statusWatcherId), [statusWatcherId]);
-    const [keyword, setKeyword] = useState("");
+    const [keyword, setKeyword] = useState(searchText?.trim() ?? "");
     const [pageToken, setPageToken] = useState("");
     const [historyRevision, setHistoryRevision] = useState(0);
     const [checkedList, setCheckedListState] = useState<string[]>([]);
@@ -217,6 +217,7 @@ const RecordList = forwardRef<RecordListImperativeProps, IRecordList>(
     const batchSelectionRequestRef = useRef(0);
     const selectingAllRef = useRef(false);
     const [isHistoryLoading, setIsHistoryLoading] = useState(true);
+    const [historyPageFailed, setHistoryPageFailed] = useState(false);
     const [batchArchiveIds, setBatchArchiveIds] = useState<string[] | null>(null);
     const [isBatchArchiving, setIsBatchArchiving] = useState(false);
     const batchArchiveGenerationRef = useRef(0);
@@ -308,6 +309,27 @@ const RecordList = forwardRef<RecordListImperativeProps, IRecordList>(
       return () => { ++batchSelectionRequestRef.current; ++batchArchiveGenerationRef.current; };
     }, [selectionScope]);
     const historyRefreshRequiredRef = useRef(false);
+    const groupedSidebar = Boolean(compact && groupSection);
+    useEffect(() => {
+      if (!groupedSidebar || !pageToken || isHistoryLoading || historyPageFailed || historyRefreshRequiredRef.current) return;
+      const sidebar = document.getElementById(scrollableTargetId);
+      if (!sidebar) return;
+
+      // Entire pages can disappear from Recent when their conversations belong to groups.
+      const requestId = historyRequestRef.current;
+      const fillSidebar = () => {
+        if (requestId !== historyRequestRef.current || sidebar.clientHeight === 0) return;
+        if (sidebar.scrollHeight <= sidebar.clientHeight) void getHistory({ isMore: true });
+      };
+      fillSidebar();
+      if (typeof ResizeObserver === "undefined") return;
+      const observer = new ResizeObserver(fillSidebar);
+      observer.observe(sidebar);
+      // Collapsing groups can remove overflow without resizing the sidebar itself.
+      for (const child of sidebar.children) observer.observe(child);
+      return () => observer.disconnect();
+    }, [groupedSidebar, scrollableTargetId, pageToken, isHistoryLoading, historyPageFailed]);
+
     const historyViewToRestore = useRef<{ scrollTop: number; focusId?: string } | null>(null);
     useLayoutEffect(() => {
       const view = historyViewToRestore.current;
@@ -688,10 +710,11 @@ const RecordList = forwardRef<RecordListImperativeProps, IRecordList>(
       };
     }, [keyword, scrollableTargetId]);
 
+    // The initial history request already uses the initial query. Only debounce changes.
+    const previousSearchText = useRef(searchText);
     useEffect(() => {
-      if (searchText === undefined) {
-        return;
-      }
+      if (searchText === undefined || searchText === previousSearchText.current) return;
+      previousSearchText.current = searchText;
       const timer = window.setTimeout(() => {
         setKeyword(searchText.trim());
         getHistory({ searchText: searchText.trim(), isFirst: true });
@@ -732,6 +755,7 @@ const RecordList = forwardRef<RecordListImperativeProps, IRecordList>(
         };
       };
       if (replaceHistory) historyRefreshRequiredRef.current = true;
+      setHistoryPageFailed(false);
       setIsHistoryLoading(true);
       try {
         let token = replaceHistory ? "" : pageToken;
@@ -753,6 +777,7 @@ const RecordList = forwardRef<RecordListImperativeProps, IRecordList>(
       } catch {
         if (!isCurrent()) return;
         rememberView();
+        setHistoryPageFailed(isMore);
         if (!silent) message.error(t("chat.fork.historyLoadFailed"));
         setHistoryRevision(revision => revision + 1);
       } finally {
@@ -1581,7 +1606,9 @@ const RecordList = forwardRef<RecordListImperativeProps, IRecordList>(
               dataLength={historyList?.length || 0}
               next={() => getHistory({ isMore: true })}
               hasMore={!!pageToken}
-              loader={<Spin />}
+              loader={historyPageFailed
+                ? <Button type="link" onClick={() => getHistory({ isMore: true })}>{t("common.retry")}</Button>
+                : isHistoryLoading ? <Spin /> : null}
               scrollableTarget={scrollableTargetId}
             >
               {showBatchExport ? (

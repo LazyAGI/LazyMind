@@ -790,6 +790,7 @@ func init() {
 		"marshal writerdocument artifact failed", "artifact save failed", "decrypt api key failed",
 		"encrypt api key failed", "failed to create waiting task", "save approval preference failed",
 		"query approval preference failed", "decode post-step check evidence",
+		"load bound image workflow routing", "read bound image workflow routing",
 		"copy failed",
 		"invalid workflow action response",
 		"unsupported model provider credential ciphertext", "decode sensitive-word check",

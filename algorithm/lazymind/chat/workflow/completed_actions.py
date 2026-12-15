@@ -38,7 +38,7 @@ def _bind_action(spec: dict, session_id: str, register: Callable) -> CompletedAc
 
 def load_completed_actions(toolkit: Any, session_id: str, policy: dict,
                            *, register: Callable) -> list[CompletedAction]:
-    """Bind declared SubAgent actions only to one effective selected artifact.
+    """Bind declared SubAgent actions to selected singleton or ordered artifacts.
 
     Business instructions, tools, output contracts and routing live in the package.
     Session scope is supplied by the host and never accepted from model arguments.
@@ -71,7 +71,8 @@ def load_completed_actions(toolkit: Any, session_id: str, policy: dict,
                    and row.get('slot') == spec['requires_slot']
                    and row.get('selected', True) and not row.get('deleted')
                    and row.get('validity', 'effective') == 'effective']
-        if len(matches) != 1:
+        indices = {row.get('list_index') for row in matches if type(row.get('list_index')) is int}
+        if not matches or (len(matches) > 1 and len(indices) != len(matches)):
             continue
         actions.append(_bind_action(spec, session_id, register))
         names.add(name)

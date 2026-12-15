@@ -1498,7 +1498,14 @@ func TestSubmittedAskSurvivesAutosaveAfterHistoryLoad(t *testing.T) {
 		map[string]any{"text": "Day?", "type": "single", "choices": []any{"Mon", "Wed"}, "custom_choices": []any{"Mon", "Wed"},
 			"answer": map[string]any{"type": "single", "value": "Wed"}},
 	}}
-	markLastAskPendingAnswered(context.Background(), db, []orm.ChatHistory{loaded}, submission)
+	if err := markLastAskPendingAnswered(context.Background(), db, []orm.ChatHistory{loaded}, submission); err != nil {
+		t.Fatal(err)
+	}
+	// A second request can have loaded the same unanswered snapshot before the first commit.
+	duplicate := markLastAskPendingAnswered(context.Background(), db, []orm.ChatHistory{loaded}, submission)
+	if duplicate == nil || duplicate.HTTPStatus != http.StatusConflict {
+		t.Fatalf("duplicate answer should fail to acquire the receipt: %#v", duplicate)
+	}
 	var updated orm.ChatHistory
 	if err := db.First(&updated, "id = ?", "ordinary").Error; err != nil {
 		t.Fatal(err)

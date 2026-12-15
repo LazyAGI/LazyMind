@@ -84,6 +84,7 @@ interface FileViewerProps {
   onPdfKindDetected?: (kind: "image_only" | "native_text" | "mixed") => void;
   onImportReferenceSelection?: (selection: PdfTextSelection) => void;
   referenceActions?: PdfReferenceAction[];
+  selectedFigureId?: string;
   onPdfSelection?: (selection: PdfTextSelection) => void;
   onPdfTranslateSelection?: (selection: PdfTextSelection) => void;
   onPdfRetranslateSelection?: (selection: PdfTextSelection) => void;
@@ -456,6 +457,7 @@ const FileViewer = forwardRef<FileViewerRef, FileViewerProps>((props, ref) => {
             fileData={pdfPreviewData}
             metadata={meta}
             content={content}
+            selectedFigureId={props.selectedFigureId}
             onAskSelection={props.onPdfSelection}
             onNoteSelection={props.onPdfNoteSelection}
             askSelectionLabel={t("knowledge.askPdfSelection")}
@@ -582,6 +584,7 @@ const FileViewer = forwardRef<FileViewerRef, FileViewerProps>((props, ref) => {
     props.renderMarkdown,
     props.onPreviewError,
     onPreviewError,
+    props.selectedFigureId,
     props.onPdfSelection,
     props.onPdfNoteSelection,
     props.onPdfKindDetected,

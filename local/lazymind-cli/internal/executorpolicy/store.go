@@ -33,9 +33,10 @@ type Status struct {
 }
 
 type Store struct {
-	directory string
-	mu        sync.Mutex
-	changed   chan struct{}
+	directory      string
+	mu             sync.Mutex
+	changed        chan struct{}
+	probeRevisions map[string]uint64
 }
 
 func New(home string) (*Store, error) {
@@ -48,8 +49,9 @@ func New(home string) (*Store, error) {
 		return nil, err
 	}
 	store := &Store{
-		directory: filepath.Join(absolute, "executor-policy"),
-		changed:   make(chan struct{}),
+		directory:      filepath.Join(absolute, "executor-policy"),
+		changed:        make(chan struct{}),
+		probeRevisions: make(map[string]uint64),
 	}
 	for _, provider := range providers {
 		if err := removeMarker(filepath.Join(store.directory, provider+".disabled")); err != nil {
@@ -97,13 +99,13 @@ func (s *Store) SetEnabled(provider string, enabled bool) (Status, error) {
 		if err := removeMarker(enabledPath); err != nil {
 			return Status{}, err
 		}
-		s.notify()
+		s.InvalidateProbe(provider)
 		return Status{Provider: provider}, nil
 	}
 	if err := localfile.Write(enabledPath, []byte(rand.Text()), 0o600); err != nil {
 		return Status{}, err
 	}
-	s.notify()
+	s.InvalidateProbe(provider)
 	return Status{Provider: provider, Enabled: true}, nil
 }
 
@@ -127,11 +129,22 @@ func (s *Store) Changes() <-chan struct{} {
 
 // Recheck wakes running Agent hosts without changing the user's execution policy.
 func (s *Store) Recheck() {
-	s.notify()
+	s.InvalidateProbe("")
 }
 
-func (s *Store) notify() {
+// ProbeRevision changes only for the affected provider. A status page
+// refresh wakes all hosts but must not discard their in-flight probes.
+func (s *Store) ProbeRevision(provider string) uint64 {
 	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.probeRevisions[provider]
+}
+
+func (s *Store) InvalidateProbe(provider string) {
+	s.mu.Lock()
+	if provider != "" {
+		s.probeRevisions[strings.ToLower(strings.TrimSpace(provider))]++
+	}
 	close(s.changed)
 	s.changed = make(chan struct{})
 	s.mu.Unlock()

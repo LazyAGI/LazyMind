@@ -121,7 +121,8 @@ def publish_pptx_edit(source_sha256: str,
                       style_edits: Optional[List[StyleEdit]] = None,
                       chart_edits: Optional[List[Dict[str, Any]]] = None,
                       layout_edits: Optional[List[LayoutEdit]] = None,
-                      structure_edits: Optional[List[Dict[str, Any]]] = None) -> Dict[str, Any]:
+                      structure_edits: Optional[List[Dict[str, Any]]] = None,
+                      slide_edits: Optional[List[Dict[str, Any]]] = None) -> Dict[str, Any]:
     """Publish sparse text edits and/or notes once, then finish the task.
 
     Use the inspected source_sha256. text_edits: [{id,expected_text,text}],
@@ -187,6 +188,7 @@ def publish_pptx_edit(source_sha256: str,
         chart_edits=chart_edits,
         layout_edits=layout_edits,
         structure_edits=structure_edits,
+        slide_edits=slide_edits,
     )
     if result.get('status') != 'ok' or not result.get('workflow_artifact'):
         raise ToolExecutionError('PPTX publication did not return a successful artifact revision')

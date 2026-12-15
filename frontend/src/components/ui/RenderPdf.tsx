@@ -20,7 +20,7 @@ import {authServiceApiUrl} from "@/runtime/apiBase";
 import {usePaperReaderSession,type VisualExplanation} from "@/modules/knowledge/api/paperReader";
 import {PdfVisualStudy} from "./PdfVisualStudy";
 import {PdfFigureLayer} from "./PdfFigureLayer";
-import { isPaperFigure,usePaperReaderLabels} from "./paperReaderLabels";
+import { isPaperFigure, paperVisualLabel, usePaperReaderLabels} from "./paperReaderLabels";
 import "./PdfPaperReader.css";
 import { useTranslation } from "react-i18next";
 import { message } from "antd";
@@ -34,7 +34,7 @@ import { createPdfCitationPreviewCache } from "./pdfCitationPreview";
 import { addCitationToPaperLibrary } from "@/modules/knowledge/api/academicReferences";
 import { getImportErrorMessage } from "@/modules/knowledge/utils/importError";
 import {PdfSelectionComposer, type PdfComposerAction} from "./PdfSelectionComposer";
-import {resolvePdfNoteHighlight,type PdfHighlightViewport,pdfNoteHighlightBackground,pdfNoteHighlightHitAreas,pdfNoteHighlightPaths,readPdfNoteHighlights,writePdfNoteHighlights,type PdfNoteColor,type PdfNoteHighlight} from "./pdfNoteHighlights";
+import {resolvePdfNoteHighlight,pdfHighlightPath,type PdfHighlightRect,type PdfHighlightViewport,pdfNoteHighlightBackground,pdfNoteHighlightHitAreas,pdfNoteHighlightPaths,readPdfNoteHighlights,writePdfNoteHighlights,type PdfNoteColor,type PdfNoteHighlight} from "./pdfNoteHighlights";
 import {MinusOutlined, PlusOutlined, LeftOutlined, RightOutlined} from "@ant-design/icons";
 import "react-pdf/dist/Page/AnnotationLayer.css";
 import "react-pdf/dist/Page/TextLayer.css";
@@ -93,6 +93,7 @@ interface RenderPdfProps {
   className?: string;
   style?: React.CSSProperties;
   gapBackground?: string;
+  selectedFigureId?: string;
   onAskSelection?: (selection: PdfTextSelection) => void;
   onNoteSelection?: (selection: PdfTextSelection, note: string, color: PdfNoteColor, id: string) => Promise<void>;
   askSelectionLabel?: string;
@@ -119,6 +120,7 @@ export interface PdfViewPosition {
 }
 
 export interface PdfTextSelection {
+  figure?: { preview: string; blockId?: string };
   question?: string;
   text: string;
   page: number;
@@ -133,7 +135,7 @@ interface SelectionAction {
   selection: PdfTextSelection;
   left: number;
   top: number;
-  highlightRects?: Array<[number,number,number,number]>;
+  highlightPaths?: ReadonlyMap<number, string>;
   referenceAction?: PdfReferenceAction;
   referenceHover?: boolean;
 }
@@ -185,6 +187,7 @@ export default function RenderPdf({
   loadingText = "正在加载PDF...",
   className,
   style,
+  selectedFigureId,
   onAskSelection,
   onNoteSelection,
   onTranslateSelection,
@@ -316,14 +319,36 @@ export default function RenderPdf({
   const [selectionAction, setSelectionAction] =
     useState<SelectionAction | null>(null);
   const [selectionComposerMode,setSelectionComposerMode]=useState<'ask'|'note'>('ask');
-  const [selectionHighlights, setSelectionHighlights] = useState<Array<{
-    left: number;
-    top: number;
-    width: number;
-    height: number;
-  }>>([]);
   const referenceHoverTimer = useRef<number | undefined>(undefined);
   const referenceHoverCloseTimer = useRef<number | undefined>(undefined);
+  const dismissSelection = useCallback((keepNativeRange = false) => {
+    window.clearTimeout(referenceHoverTimer.current);
+    window.clearTimeout(referenceHoverCloseTimer.current);
+    const selection = window.getSelection();
+    if (!keepNativeRange && selection?.anchorNode && containerRef.current?.contains(selection.anchorNode)) {
+      selection.removeAllRanges();
+    }
+    setSelectionAction(null);
+  }, []);
+  const hasTextSelectionAction = Boolean(selectionAction && !selectionAction.referenceHover);
+  useEffect(() => {
+    if (!hasTextSelectionAction) return;
+    const onSelectionChange = () => {
+      if (document.activeElement?.closest("[data-pdf-selection-toolbar]")) return;
+      if (window.getSelection()?.isCollapsed !== false) dismissSelection();
+    };
+    const onEscape = (event: KeyboardEvent) => {
+      const focused = document.activeElement;
+      if (event.defaultPrevented || event.key !== "Escape" || focused?.closest("[data-pdf-selection-toolbar]")) return;
+      if (focused === document.body || containerRef.current?.contains(focused)) dismissSelection();
+    };
+    document.addEventListener("selectionchange", onSelectionChange);
+    document.addEventListener("keydown", onEscape);
+    return () => {
+      document.removeEventListener("selectionchange", onSelectionChange);
+      document.removeEventListener("keydown", onEscape);
+    };
+  }, [hasTextSelectionAction, dismissSelection]);
   const citationTargets = useMemo(() => groupPdfCitationTargets(referenceActions), [referenceActions]);
   const citationDatasetId = pdfIRTarget?.dataset;
   const canAddCitationToLibrary = Boolean(citationDatasetId && pdfIRTarget?.document && pdfIRTarget.canWrite !== false);
@@ -385,6 +410,7 @@ export default function RenderPdf({
   useEffect(() => {
     lastPageNavigation.current = "";
     cancelStudyNavigation();
+    setSelectionAction(null);
     clearTimeout(positionIdleTimer.current);
     pendingPosition.current=undefined;
     reportedScrollPositions.current=new WeakSet<PdfViewPosition>();
@@ -412,10 +438,6 @@ export default function RenderPdf({
   const [pageSlotHeight, setPageSlotHeight] = useState(0);
 
   const [pendingHighlight, setPendingHighlight] = useState(false);
-
-  useEffect(() => {
-    if (!selectionAction) setSelectionHighlights([]);
-  }, [selectionAction]);
 
   const originBbox = useMemo(
     () => (metadata?.bbox as number[]) || [],
@@ -479,8 +501,8 @@ export default function RenderPdf({
     setScrollTop(liveTop);
     // Focusing or typing in the note editor can scroll its caret into view.
     // Keep the captured quote and draft while the user is editing the toolbar.
-    if (!containerRef.current.querySelector('[data-pdf-selection-toolbar]')?.contains(document.activeElement)) {
-      setSelectionAction(null);
+    if (selectionAction && !containerRef.current.querySelector('[data-pdf-selection-toolbar]')?.contains(document.activeElement)) {
+      dismissSelection();
     }
     if (reportPosition.current && pageTops.length) {
       const currentTop = containerRef.current.scrollTop;
@@ -502,77 +524,94 @@ export default function RenderPdf({
     }
   };
 
-  const updateSelectionAction = () => {
-    if (document.activeElement?.closest("[data-pdf-selection-toolbar]")) return;
+  const updateSelectionAction = (event: React.MouseEvent<HTMLDivElement>) => {
+    if (event.button !== 0 || document.activeElement?.closest("[data-pdf-selection-toolbar]")) return;
     // A hover timer may have been scheduled while the pointer was moving
     // during text selection. The explicit selection toolbar always wins.
     window.clearTimeout(referenceHoverTimer.current);
     window.clearTimeout(referenceHoverCloseTimer.current);
-    if ((!onAskSelection && !onNoteSelection && !onTranslateSelection && !onImportReferenceSelection && !onAddVocabularySelection && !onLearningSelection) || !containerRef.current) {
+    const container = containerRef.current;
+    if ((!onAskSelection && !onNoteSelection && !onTranslateSelection && !onImportReferenceSelection && !onAddVocabularySelection && !onLearningSelection) || !container) {
       return;
     }
     const selection = window.getSelection();
-    const rawText = selection?.toString().trim() || "";
-    const text = normalizePdfSelectionText(rawText);
-    if (!selection || selection.rangeCount === 0 || selection.isCollapsed || !text) {
+    if (!selection?.rangeCount || selection.isCollapsed) {
       setSelectionAction(null);
       return;
     }
     const range = selection.getRangeAt(0);
-    if (!containerRef.current.contains(range.commonAncestorContainer)) {
+    if (!container.contains(range.commonAncestorContainer)) {
       setSelectionAction(null);
       return;
     }
-    const selectionRect = range.getBoundingClientRect();
-    const startElement = range.startContainer instanceof Element
-      ? range.startContainer
-      : range.startContainer.parentElement;
-    const pageElement = startElement?.closest<HTMLElement>("[data-pdf-page-index]");
-    const selectedPageIndex = Number(pageElement?.dataset.pdfPageIndex ?? 0);
-    const pageRect = pageElement?.getBoundingClientRect();
-    const pageSize = pageSizesMap[selectedPageIndex];
-    let bbox: PdfTextSelection["bbox"];
-    if (pageRect && pageSize && pageRect.width > 0 && pageRect.height > 0) {
-      const scaleX = pageSize.width / pageRect.width;
-      const scaleY = pageSize.height / pageRect.height;
-      bbox = [
-        Math.max(0, selectionRect.left - pageRect.left) * scaleX,
-        Math.max(0, selectionRect.top - pageRect.top) * scaleY,
-        Math.min(pageRect.width, selectionRect.right - pageRect.left) * scaleX,
-        Math.min(pageRect.height, selectionRect.bottom - pageRect.top) * scaleY,
-      ];
+    const rawText = selection.toString().trim();
+    const text = normalizePdfSelectionText(rawText);
+    const pageForNode = (node: Node) => (node instanceof Element ? node : node.parentElement)?.closest<HTMLElement>("[data-pdf-page-index]");
+    const pageElement = pageForNode(range.startContainer);
+    if (!text || !pageElement) {
+      setSelectionAction(null);
+      return;
     }
-    const containerRect = containerRef.current.getBoundingClientRect();
-    const highlightRects:SelectionAction['highlightRects']=pageRect?.width && pageRect.height ? Array.from(range.getClientRects())
-      .filter(rect=>rect.width>0&&rect.height>0&&rect.right>pageRect.left&&rect.left<pageRect.right&&rect.bottom>pageRect.top&&rect.top<pageRect.bottom)
-      .slice(0,50)
-      .map(rect=>{
-        const clamp=(value:number)=>Math.max(0,Math.min(1,value));
-        return [clamp((rect.left-pageRect.left)/pageRect.width),clamp((rect.top-pageRect.top)/pageRect.height),clamp((rect.right-pageRect.left)/pageRect.width),clamp((rect.bottom-pageRect.top)/pageRect.height)];
-      }).filter(rect=>rect[0]<rect[2]&&rect[1]<rect[3]) as Array<[number,number,number,number]> : [];
-    setSelectionHighlights(Array.from(range.getClientRects())
-      .filter((rect) => rect.width > 0 && rect.height > 0)
-      .map((rect) => ({
-        left: containerRef.current!.scrollLeft + rect.left - containerRect.left,
-        top: containerRef.current!.scrollTop + rect.top - containerRect.top,
-        width: rect.width,
-        height: rect.height,
-      })));
+    const selectedPageIndex = Number(pageElement.dataset.pdfPageIndex);
+    const lastPageIndex = Number(pageForNode(range.endContainer)?.dataset.pdfPageIndex ?? selectedPageIndex);
+    const highlightPaths = new Map<number, string>();
+    const pageRect = pageElement.getBoundingClientRect();
+    let firstPageRects: PdfHighlightRect[] = [];
+    pageRefs.current.forEach((page, index) => {
+      if (!page || index < selectedPageIndex || index > lastPageIndex) return;
+      const bounds = page === pageElement ? pageRect : page.getBoundingClientRect();
+      if (!bounds.width || !bounds.height) return;
+
+      let pageRange = range;
+      if (selectedPageIndex !== lastPageIndex) {
+        const textLayer = page.querySelector(".textLayer");
+        if (!textLayer || !range.intersectsNode(textLayer)) return;
+        // A range across page wrappers also includes canvases and annotations.
+        pageRange = page.ownerDocument.createRange();
+        pageRange.selectNodeContents(textLayer);
+        if (textLayer.contains(range.startContainer)) pageRange.setStart(range.startContainer, range.startOffset);
+        if (textLayer.contains(range.endContainer)) pageRange.setEnd(range.endContainer, range.endOffset);
+      }
+      const rects: PdfHighlightRect[] = [];
+      for (const rect of pageRange.getClientRects()) {
+        const left = Math.max(0, (rect.left - bounds.left) / bounds.width);
+        const top = Math.max(0, (rect.top - bounds.top) / bounds.height);
+        const right = Math.min(1, (rect.right - bounds.left) / bounds.width);
+        const bottom = Math.min(1, (rect.bottom - bounds.top) / bounds.height);
+        if (left < right && top < bottom) rects.push([left, top, right, bottom]);
+      }
+      if (rects.length) highlightPaths.set(index, pdfHighlightPath(rects));
+      if (page === pageElement) firstPageRects = rects;
+    });
+
+    const firstPageBounds = firstPageRects.reduce<PdfHighlightRect | undefined>((bounds, rect) => bounds
+      ? [Math.min(bounds[0], rect[0]), Math.min(bounds[1], rect[1]), Math.max(bounds[2], rect[2]), Math.max(bounds[3], rect[3])]
+      : rect, undefined);
+    const selectionRect = firstPageBounds ? {
+      left: pageRect.left + pageRect.width * firstPageBounds[0],
+      top: pageRect.top + pageRect.height * firstPageBounds[1],
+      width: pageRect.width * (firstPageBounds[2] - firstPageBounds[0]),
+    } : range.getBoundingClientRect();
+    const pageSize = pageSizesMap[selectedPageIndex];
+    const bbox: PdfTextSelection["bbox"] = firstPageBounds && pageSize ? [
+      firstPageBounds[0] * pageSize.width, firstPageBounds[1] * pageSize.height,
+      firstPageBounds[2] * pageSize.width, firstPageBounds[3] * pageSize.height,
+    ] : undefined;
+    const containerRect = container.getBoundingClientRect();
     setSelectionAction({
       selection: {
         text,
         page: selectedPageIndex + 1,
-        context: normalizePdfSelectionText(extractPdfSelectionContext(pageElement?.innerText || "", rawText)),
+        context: normalizePdfSelectionText(extractPdfSelectionContext(pageElement.querySelector<HTMLElement>(".textLayer")?.innerText ?? pageElement.innerText ?? "", rawText)),
         bbox,
-        rects:highlightRects,
+        rects: firstPageRects.slice(0, 50),
       },
-      left: containerRef.current.scrollLeft + Math.min(
+      left: container.scrollLeft + Math.min(
         Math.max(selectionRect.left - containerRect.left + selectionRect.width / 2, 72),
         containerRect.width - 72,
       ),
-      top: containerRef.current.scrollTop
-        + Math.max(selectionRect.top - containerRect.top - 44, 8),
-      highlightRects,
+      top: container.scrollTop + Math.max(selectionRect.top - containerRect.top - 44, 8),
+      highlightPaths,
       referenceAction: (() => {
         const tagged = Array.from(pageElement?.querySelectorAll<HTMLElement>("[data-reference-id]") || [])
           .find((span) => range.intersectsNode(span));
@@ -583,7 +622,7 @@ export default function RenderPdf({
   };
 
   const handleReferenceHover = (event: React.MouseEvent<HTMLDivElement>) => {
-    if (!onImportReferenceSelection || !referenceActions.length || !containerRef.current || window.getSelection()?.isCollapsed === false) return;
+    if (event.buttons || !onImportReferenceSelection || !referenceActions.length || !containerRef.current || window.getSelection()?.isCollapsed === false) return;
     if (selectionAction && !selectionAction.referenceHover) return;
     window.clearTimeout(referenceHoverCloseTimer.current);
     const eventElement = event.target instanceof HTMLElement ? event.target : null;
@@ -1229,6 +1268,21 @@ export default function RenderPdf({
     const block=formulaDocument?.blocks.find(item=>item.id===id);if(!block)return;
     navigateStudyEvidence({id:block.id,text:block.text || block.latex || "",page:block.page,bbox:block.bbox});
   };
+  function askFigure(page: number, bbox: PdfTextSelection["bbox"], preview: string, block?: PdfIRBlock) {
+    const blocks = formulaDocument?.blocks || [];
+    const relatedIds = new Set(block?.image?.related_blocks?.map(item => item.block_id));
+    const captions = block?.image?.captions || [];
+    const related = blocks.filter(item => relatedIds.has(item.id)).map(item => item.text);
+    const nearby = blocks.filter(item => item.page === page && item.type === "text").map(item => item.text);
+    const context = [...new Set([...captions, ...related, ...nearby].filter(Boolean))].join("\n").slice(0, 4000)
+      || pageRefs.current[page]?.querySelector(".textLayer")?.textContent?.slice(0, 4000);
+    onAskSelection?.({
+      page: page + 1, bbox, context,
+      text: block ? paperVisualLabel(block, blocks, readerLabel) : readerLabel("imageRegion"),
+      figure: { preview, blockId: block?.id },
+    });
+  }
+
   const openVisualStudy = (block:PdfIRBlock) => {
     releasePinnedStudy();
     studyExplanationRef.current=undefined;
@@ -1274,11 +1328,13 @@ export default function RenderPdf({
     const pageHeightPx =
       pageHeightsPx[index] || Math.ceil((pageWidthPx * height) / width);
     const top = pageTops[index] ?? index * pageSlotHeight;
+    const selectionPath = selectionAction?.highlightPaths?.get(index);
 
     return (
       <div
         key={`page_${index + 1}`}
         data-pdf-page-index={index}
+        data-pdf-selection-committed={selectionPath ? "" : undefined}
         onPointerDownCapture={event => { studyPointer.current = {x:event.clientX,y:event.clientY}; }}
         onClickCapture={event => {
           if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
@@ -1343,6 +1399,9 @@ export default function RenderPdf({
           }}
         />
         </div>
+        {selectionPath && <svg className="pdf-selection-highlight" data-pdf-selection-highlight aria-hidden="true" viewBox="0 0 1 1" preserveAspectRatio="none">
+          <path d={selectionPath} fillRule="nonzero"/>
+        </svg>}
         {pdfNoteHighlightPaths([...noteHighlights,...resolvedSavedHighlights],index+1).map(({color,path})=><svg key={color} data-pdf-note-highlight={color} aria-hidden="true" viewBox="0 0 1 1" preserveAspectRatio="none" style={{position:'absolute',inset:0,width:'100%',height:'100%',mixBlendMode:'multiply',pointerEvents:'none',zIndex:5}}><path d={path} fill={pdfNoteHighlightBackground(color)} fillRule="nonzero"/></svg>)}
         {onNoteHighlightClick&&resolvedSavedHighlights.filter(note=>note.page===index+1&&note.rects.length>0).map(note=><button key={note.id} type="button" className="pdf-note-highlight-marker" aria-label={readerLanguage==='zh'?'打开笔记':'Open note'} onClick={event=>{event.stopPropagation();onNoteHighlightClick(note.id);}} style={{top:`${note.rects[0][1]*100}%`}}>✎</button>)}
         {studyHighlight?.page === index && <div className="pdf-study-highlight" style={(() => {
@@ -1352,7 +1411,12 @@ export default function RenderPdf({
         })()} />}
         {citationTargets.length > 0 && citationPreview?.source === fileData && <PdfCitationLayer targets={citationTargets} getDocument={getCitationDocument} previewCache={citationPreview.cache} onNavigate={navigateCitation} onAddToLibrary={canAddCitationToLibrary ? addCitation : undefined} sourceKey={fileData}/>}
         {formulaDocument && formulaPages.has(index) && <PdfFormulaLayer key={`${formulaDocument.source_sha256}:${formulaDocument.version}`} blocks={formulaPages.get(index)!} onExplain={explainFormula} />}
-        {formulaDocument && <PdfFigureLayer blocks={imageBlocks.filter(block=>block.page===index)} allBlocks={formulaDocument.blocks} onSelect={openVisualStudy}/> }
+        {formulaDocument && <PdfFigureLayer blocks={imageBlocks.filter(block=>block.page===index)} allBlocks={formulaDocument.blocks} onSelect={openVisualStudy}
+          selectedId={selectedFigureId} onAsk={pdfIRTarget && onAskSelection ? block => {
+            const preview = cropPdfBlockPreview(pageRefs.current[index], block.bbox);
+            if (preview) askFigure(index, block.bbox, preview, block);
+            else message.info(readerLanguage === "zh" ? "此页正在绘制，请稍后重试。" : "Page is rendering. Try again shortly.");
+          } : undefined}/> }
         {formulaDocument && tablePages.has(index) && <PdfTableLayer key={`tables:${studySourceKey}`} blocks={tablePages.get(index)!} onSelect={pdfIRTarget?openVisualStudy:openTableStudy} />}
       </div>
     );
@@ -1364,6 +1428,9 @@ export default function RenderPdf({
         <div className="pdf-reader-control-group"><button aria-label={readerLabel("zoomOut")} disabled={!pdfLoaded||zoom<=.5} onClick={()=>changeZoom(zoom-.1)}><MinusOutlined/></button><PdfZoomControl zoom={zoom} disabled={!pdfLoaded} onChange={changeZoom}/><button aria-label={readerLabel("zoomIn")} disabled={!pdfLoaded||zoom>=2} onClick={()=>changeZoom(zoom+.1)}><PlusOutlined/></button></div>
       </div>
   );
+  const captureLabel = pdfIRTarget && onAskSelection
+    ? (readerLanguage === "zh" ? "框选图片提问或钉住" : "Capture a region to ask or pin")
+    : readerLabel("captureRegion");
   const readerHeader = pdfToolbarMode === "none" ? null : (
     <nav className={`pdf-reader-modebar pdf-reader-header${pdfToolbarMode === "navigation" ? " pdf-reader-header--compact" : ""}`} aria-label={paperMode ? readerLabel("reading") : t("paperShell.document",{defaultValue:"Document"})}>
       <div className="pdf-reader-header-start">{pdfHeaderStart}</div>
@@ -1372,7 +1439,7 @@ export default function RenderPdf({
         {pdfToolbarMode === "navigation" ? <>{pdfHeaderEnd}{pageControls}</> : <>
         {pageControls}
         <button type="button" className="pdf-reader-hand-trigger" aria-label={readerLabel("panPaper")} title={readerLabel("panPaper")} aria-pressed={handPan.active} disabled={!pdfLoaded} onClick={toggleHandPan}><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M8 13.5V7a1.5 1.5 0 0 1 3 0v4.5-7a1.5 1.5 0 0 1 3 0v7-5a1.5 1.5 0 0 1 3 0v5-3a1.5 1.5 0 0 1 3 0V16a6 6 0 0 1-6 6h-1.5a6 6 0 0 1-5-2.7l-3.3-4.8a1.6 1.6 0 0 1 2.6-1.8L8 13.5Z"/></svg></button>
-        <button type="button" className="pdf-reader-pin-trigger" aria-label={readerLabel("captureRegion")} title={readerLabel("captureRegion")} aria-pressed={pinCaptureActive} disabled={!pdfLoaded||!pinBoardReady} onClick={()=>{handPan.disable();setPinCaptureActive(active=>!active);}}><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M6 3v12a3 3 0 0 0 3 3h12"/><path d="M18 21V9a3 3 0 0 0-3-3H3"/></svg></button>
+        <button type="button" className="pdf-reader-pin-trigger" aria-label={captureLabel} title={captureLabel} aria-pressed={pinCaptureActive} disabled={!pdfLoaded||!pinBoardReady} onClick={()=>{handPan.disable();setPinCaptureActive(active=>!active);}}><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M6 3v12a3 3 0 0 0 3 3h12"/><path d="M18 21V9a3 3 0 0 0-3-3H3"/></svg></button>
         {pdfIRTarget && <ReadingPreparationAction key={JSON.stringify([readerSession,pdfIRTarget.dataset,pdfIRTarget.document])} target={pdfIRTarget} structureSource={formulaDocument?.source_sha256} onPrepared={pdfIR.refresh}
           observe={!!onOpenStudyResults} resultsOpen={!!studyResultsHost} onStatusError={setStudyStatusError} onState={setReadingState} onRead={onOpenStudyResults} />}
         {pdfHeaderEnd}
@@ -1396,7 +1463,7 @@ export default function RenderPdf({
 
   const translationUnavailable=translateSelectionDisabled&&!isSingleEnglishWord(selectionAction?.selection.text||"");
   const commitNoteHighlight=(color:PdfNoteColor)=>{
-    const rects=selectionAction?.highlightRects;
+    const rects=selectionAction?.selection.rects;
     if(!rects?.length)return;
     const page=selectionAction?.selection.page;
     if(!page)return;
@@ -1407,10 +1474,7 @@ export default function RenderPdf({
   };
   function toggleHandPan(){
     setPinCaptureActive(false);
-    setSelectionAction(null);setSelectionHighlights([]);
-    window.clearTimeout(referenceHoverTimer.current);
-    window.clearTimeout(referenceHoverCloseTimer.current);
-    window.getSelection()?.removeAllRanges();
+    dismissSelection();
     handPan.toggle();
   }
   return (
@@ -1429,7 +1493,14 @@ export default function RenderPdf({
       ref={containerRef}
       onScroll={onScroll}
       onWheel={cancelStudyNavigation}
-      onPointerDownCapture={handPan.onPointerDown}
+      onPointerDownCapture={event => {
+        handPan.onPointerDown(event);
+        if (event.button === 0 && !(event.target as Element).closest("[data-pdf-selection-toolbar]")) {
+          // Drop the previous overlay before a click or a new drag changes the native range.
+          if (selectionAction) dismissSelection(event.shiftKey);
+          else window.clearTimeout(referenceHoverTimer.current);
+        }
+      }}
       onPointerMove={handPan.onPointerMove}
       onPointerUp={handPan.onPointerEnd}
       onPointerCancel={handPan.onPointerEnd}
@@ -1454,23 +1525,6 @@ export default function RenderPdf({
       }}
     >
 
-      {selectionHighlights.map((highlight, index) => (
-        <div
-          key={`${highlight.left}-${highlight.top}-${index}`}
-          data-pdf-selection-highlight
-          style={{
-            position: "absolute",
-            zIndex: 20,
-            left: highlight.left,
-            top: highlight.top,
-            width: highlight.width,
-            height: highlight.height,
-            background: "color-mix(in srgb, var(--color-primary, #006ae6) 22%, transparent)",
-            borderRadius: 1,
-            pointerEvents: "none",
-          }}
-        />
-      ))}
       {selectionAction ? (
         <div data-pdf-selection-toolbar
           onMouseDown={event=>event.stopPropagation()}
@@ -1485,7 +1539,7 @@ export default function RenderPdf({
             initialMode={selectionComposerMode}
             onModeChange={setSelectionComposerMode}
             onHighlight={onNoteSelection ? commitNoteHighlight : undefined}
-            onClose={()=>{window.getSelection()?.removeAllRanges();setSelectionAction(null);}}
+            onClose={()=>dismissSelection()}
             onTranslate={onTranslateSelection ? ()=>onTranslateSelection(selectionAction.selection) : undefined}
             translationDisabled={translationUnavailable}
             translationTitle={translationUnavailable ? translateSelectionDisabledTip : "翻译"}
@@ -1574,7 +1628,7 @@ export default function RenderPdf({
       {visualSelection&&pdfIRTarget&&<PdfVisualStudy key={`${studySourceKey}:${visualSelection.id}`} target={pdfIRTarget} document={formulaDocument} block={visualSelection} pdf={getCitationDocument()} sourcePreview={visualPreview} autoExplain={!hasRestoredVisualSnapshot} initialExplanation={activeStoredStudyPin?.kind===(visualSelection.type==='table'?'table':'image')&&activeStoredStudyPin.blockId===visualSelection.id?activeStoredStudyPin.explanation as VisualExplanation:undefined} onExplanationChange={data=>rememberStudyExplanation(visualSelection.type==='table'?'table':'image',visualSelection.id,data)} onNavigate={id=>{navigateSourceBlock(id);if(!studyPinned)setVisualSelection(undefined);}} onInspectTable={openTableStudy} onClose={closeStudy} onReturn={returnFromStudy} canReturn={!!studyReturn}/>}
     </PdfStudyDialog>}
     </div>
-    <PdfPinnedRegion stageRef={pinStageRef} viewportRef={containerRef} pageRefs={pageRefs} sourceKey={fileData} active={pinCaptureActive} onActiveChange={setPinCaptureActive} language={readerLanguage === "zh" ? "zh" : "en"} pins={pinBoard.records.filter((item):item is PdfRegionPinRecord=>item.kind==='region')} onAddPin={pin=>!isPersistablePdfPin(pin)?(readerLanguage==='zh'?'截图过大，无法钉住并保存。':'The capture is too large to pin and save.'):pinBoard.add(pin)} onUpdatePin={record=>pinBoard.update(record.id,{geometry:record.geometry})} onRemovePin={pinBoard.remove} onMinimizePin={id=>{pinBoard.update(id,{minimized:true});}}/>
+    <PdfPinnedRegion onAskRegion={pdfIRTarget && onAskSelection ? askFigure : undefined} stageRef={pinStageRef} viewportRef={containerRef} pageRefs={pageRefs} sourceKey={fileData} active={pinCaptureActive} onActiveChange={setPinCaptureActive} language={readerLanguage === "zh" ? "zh" : "en"} pins={pinBoard.records.filter((item):item is PdfRegionPinRecord=>item.kind==='region')} onAddPin={pin=>!isPersistablePdfPin(pin)?(readerLanguage==='zh'?'截图过大，无法钉住并保存。':'The capture is too large to pin and save.'):pinBoard.add(pin)} onUpdatePin={record=>pinBoard.update(record.id,{geometry:record.geometry})} onRemovePin={pinBoard.remove} onMinimizePin={id=>{pinBoard.update(id,{minimized:true});}}/>
     </div>
     {(!(studyOpen||tableStudyOpen||visualSelection)||studyPinned)&&<PdfPinDock items={pinBoard.records.filter(item=>item.minimized).map(item=>({id:item.id,title:item.title,kind:item.kind}))} onRestore={restorePin} storageKey={pinBoardKey} language={readerLanguage==='zh'?'zh':'en'}/>}
     </div>

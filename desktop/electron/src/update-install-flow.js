@@ -237,7 +237,13 @@ function createUpdateInstallFlow({ currentVersion, store, nativeInstaller, runti
           if (!alive(op)) return;
         }
         op.stopping = true;
-        await runtime.stop(op.epoch);
+        try { await runtime.stop(op.epoch); }
+        catch (error) {
+          // Only this call site knows that stage.install was never invoked.
+          // A later installer error may have the very same error code.
+          if (saved?.version === 2 && !error?.handoffStarted) op.failedStop = true;
+          throw error;
+        }
         if (disposed) return;
         const result = await stage.install();
         if (!result?.handoff) {
@@ -250,6 +256,21 @@ function createUpdateInstallFlow({ currentVersion, store, nativeInstaller, runti
     } catch (error) {
       if (error?.handoffStarted) op.handoff = true;
       if (alive(op)) {
+        if (op.failedStop) {
+          try {
+            await store.cancelFailedStop(saved.transactionId);
+            saved = undefined;
+            clearDownloadIntent();
+            publish({ ...invalidateOffer(), phase: "error", reason: reasonFor(error), updating: false,
+              pendingDownload: false, pendingUpdate: false, packageAvailable: false, secondsRemaining: undefined });
+          } catch {
+            // Refusal or a lost response leaves the native record authoritative.
+            // Never overwrite a worker's claim with a generic repair transition.
+            repairRequired = true;
+            publish({ phase: "repair", reason: "update_record_write", updating: false, pendingUpdate: false });
+          }
+          return;
+        }
         // A transport or write failure can follow a committed transition. An
         // installing reminder is recoverable only if Go still proves prepared.
         if (op.v1Writing && !op.stopping) {
@@ -291,7 +312,7 @@ function createUpdateInstallFlow({ currentVersion, store, nativeInstaller, runti
             // Do not lose the failed recovery when the operation is released.
             // Repeated Later/Install must not claim that admission reopened.
             repairRequired = true;
-            try { await write({ ...saved, phase: "repair" }); } catch { loadFailed = true; }
+            try { if (!op.failedStop) await write({ ...saved, phase: "repair" }); } catch { loadFailed = true; }
             publish({ phase: "repair", reason: "update_resume_failed", updating: false, pendingUpdate: false, secondsRemaining: undefined });
           }
         }
