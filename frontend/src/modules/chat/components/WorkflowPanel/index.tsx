@@ -169,17 +169,17 @@ function IntentPopover({
   const displayText = (text: string) => {
     if (!isPpt) return text;
     // PPT startup can append the questionnaire without an "Original workflow request" header.
-    const body = stripConfirmedParameters(text.replace(/\r\n/g, '\n'));
-    const end = body.indexOf('\n\nClarification answers:\n');
-    return end > 0 ? body.slice(0, end).replace(/^Original workflow request:\n/, '') : body;
+    const end = text.indexOf('\n\nClarification answers:\n');
+    return end > 0 ? text.slice(0, end).replace(/^Original workflow request:\n/, '') : text;
   };
-  const globalText = displayText(workflowIntentText(session.intent_context)
-    || stripConfirmedParameters(parseSelectedSlotText(session, 'user_intent_summary', true)));
+  const summaryText = parseSelectedSlotText(session, 'user_intent_summary', true);
+  const globalText = displayText(workflowIntentText(session.intent_context, isPpt)
+    || stripConfirmedParameters(isPpt ? summaryText.replace(/\r\n/g, '\n') : summaryText));
   const stepIntents = (session.steps ?? [])
     .map((s, idx) => ({
       idx: idx + 1,
       stepId: s.step_id,
-      text: displayText(workflowIntentText(s.intent_context)),
+      text: displayText(workflowIntentText(s.intent_context, isPpt)),
       tabLabel: tabs.find((t) => getTabStepId(t) === s.step_id)?.label ?? s.step_id,
     })).filter(s => s.text.trim() && s.text.trim() !== globalText.trim());
 
