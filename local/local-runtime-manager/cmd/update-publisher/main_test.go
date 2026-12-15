@@ -116,7 +116,7 @@ func TestV2SignsInitialBaselineAndBlocksAnEdgeWithoutNativeEvidence(t *testing.T
 	}
 }
 
-func TestWindowsForwardReleaseMetadataRequiresMatchingCoreEvidence(t *testing.T) {
+func TestWindowsForwardIndexReportRequiresMatchingPackages(t *testing.T) {
 	records, p, _ := publisherFixture(t)
 	sourceSHA, targetSHA := strings.Repeat("a", 64), strings.Repeat("b", 64)
 	class := update.ComponentSourceClass{Tag: sourceSHA, PythonABI: "cp311", BaseFingerprint: sourceSHA,
@@ -144,7 +144,7 @@ func TestWindowsForwardReleaseMetadataRequiresMatchingCoreEvidence(t *testing.T)
 		"fixtureSHA256": sourceSHA, "sourceClasses": []update.ComponentSourceClass{class}, "passed": true, "readOnly": true}
 	for _, candidate := range []string{"", sourceSHA, targetSHA} {
 		if candidate != "" {
-			evidence["coreMigration"] = map[string]string{"sourcePackageSHA256": sourceSHA, "targetPackageSHA256": candidate}
+			evidence["packagePair"] = map[string]string{"sourcePackageSHA256": sourceSHA, "targetPackageSHA256": candidate}
 		}
 		raw, err := json.Marshal(evidence)
 		if err != nil {
@@ -155,8 +155,8 @@ func TestWindowsForwardReleaseMetadataRequiresMatchingCoreEvidence(t *testing.T)
 		}
 		policy, _, err := assemble(p, records)
 		if candidate != targetSHA {
-			if err == nil || !strings.Contains(err.Error(), "Windows Core migration evidence") {
-				t.Fatalf("expected the Windows Core migration gate to reject the proof, got %v", err)
+			if err == nil || !strings.Contains(err.Error(), "Windows package pair") {
+				t.Fatalf("expected the Windows package binding to reject the proof, got %v", err)
 			}
 		} else if err != nil || len(policy.Edges) != 1 || policy.Edges[0].MigrationProfile != update.ForwardMigrationProfile {
 			t.Fatalf("expected verified Windows forward edge, got %+v, %v", policy.Edges, err)
@@ -170,7 +170,7 @@ func TestSignWindowsTrialEdgeFromReleaseMetadata(t *testing.T) {
 		name, url, wantError string
 	}{
 		{name: "verified history"},
-		{name: "verified Core migration history"},
+		{name: "verified index history"},
 		{name: "historical source can only bridge", wantError: "no direct route"},
 		{name: "missing history", wantError: "requires the signed publication history"},
 		{name: "invalid history signature", wantError: "policy_signature"},
@@ -180,7 +180,7 @@ func TestSignWindowsTrialEdgeFromReleaseMetadata(t *testing.T) {
 		{name: "ordinary plan", wantError: "format evidence"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			forward := tc.name == "verified Core migration history"
+			forward := tc.name == "verified index history"
 			records, p, key := publisherFixture(t)
 			url := trialURL
 			if tc.url != "" {
@@ -304,7 +304,7 @@ func TestSignWindowsTrialEdgeFromReleaseMetadata(t *testing.T) {
 						"sourceDataProfile": src.FormatProfile, "dataProfile": target.FormatProfile,
 						"targetComponentsSHA256": target.Release.Components.SHA256, "fixtureSHA256": hash,
 						"sourceClasses": []update.ComponentSourceClass{class}, "passed": true, "readOnly": true,
-						"coreMigration": proof,
+						"packagePair": proof,
 					}))
 				}
 			}

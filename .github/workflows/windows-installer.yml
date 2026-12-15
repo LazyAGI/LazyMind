@@ -704,7 +704,7 @@ jobs:
             --verify-source-only --current desktop/dist/update-publication --validator $validator --repo "$env:UPDATE_REPO" --output-dir $plan
           python -B desktop/scripts/verify-update-ci-pairs.py `
             --plan $plan --current desktop/dist/update-publication --platform windows --windows-trial-app "$env:APP_ROOT" `
-            --defer-windows-format-change --output verification
+            --core-forward --defer-windows-format-change --output verification
           if (Test-Path -LiteralPath 'verification/windows-target.json' -PathType Leaf) {
             'ready=true' >> $env:GITHUB_OUTPUT
           } else {
@@ -757,6 +757,7 @@ jobs:
       MS_UPLOAD_ENVIRONMENT: *windows-ms-environment
     runs-on: ubuntu-latest
     timeout-minutes: 45
+    continue-on-error: ${{ matrix.host == 'hf' }}
     strategy:
       fail-fast: false
       matrix:
@@ -808,6 +809,7 @@ jobs:
     if: *windows-upload-enabled
     environment: *windows-ms-environment
     env: *windows-upload-env
+    continue-on-error: ${{ matrix.host == 'hf' }}
     strategy:
       fail-fast: false
       matrix:

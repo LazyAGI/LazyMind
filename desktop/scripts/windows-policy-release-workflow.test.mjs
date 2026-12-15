@@ -90,7 +90,8 @@ test("Windows publication transfers sealed build metadata and keeps latest insta
   const upload = steps.find(step => step.id === "upload_publication_metadata");
   assert.match(metadata.run, /--windows-trial-app/);
   assert.match(metadata.run, /--defer-windows-format-change/);
-  assert.doesNotMatch(metadata.run, /--core-forward|go test/);
+  assert.match(metadata.run, /--core-forward/);
+  assert.doesNotMatch(metadata.run, /go test|verify-update-format\.py/);
   assert.ok(installer && steps.indexOf(installer) < steps.indexOf(metadata));
   assert.equal(metadata["continue-on-error"], true);
   assert.match(upload.if, /steps\.publication_metadata\.outputs\.ready == 'true'/);

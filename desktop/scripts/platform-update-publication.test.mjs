@@ -387,7 +387,7 @@ for (const platform of platforms) {
     } else {
       assert.match(metadata.run, /--windows-trial-app/);
       assert.match(metadata.run, /--defer-windows-format-change/);
-      assert.doesNotMatch(metadata.run, /--core-forward/);
+      assert.match(metadata.run, /--core-forward/);
     }
     assert.equal(upload.with["if-no-files-found"], "error");
     assert.equal(value(upload.with.name, ctx), `desktop-format-evidence-${platform}-${artifactRun}`);
@@ -881,6 +881,18 @@ for (const platform of platforms) for (const name of [`mirror-${platform}-instal
     return ctx;
   }
 
+  test(`${name} allows only HF jobs to fail on branch and tag`, () => {
+    assert.equal(job.strategy["fail-fast"], false);
+    for (const tag of [false, true]) {
+      for (const host of ["ms", "hf"]) {
+        const ctx = uploadContext({ host, tag });
+        assert.ok(ready(job, ctx) && enabled(upload, ctx));
+        assert.equal(value(job["continue-on-error"], ctx) ?? false, host === "hf");
+        assert.ok(!value(upload["continue-on-error"], ctx));
+      }
+    }
+  });
+
   test(`${name} scopes ModelScope credentials to the dispatched source and publication track`, () => {
     const { sha, ref, ref_name } = uploadContext().github;
     const checkout = job.steps.find(s => s.uses?.startsWith("actions/checkout@"));
@@ -949,7 +961,8 @@ for (const platform of platforms) for (const name of [`mirror-${platform}-instal
       const result = spawnSync("bash", ["-euc", run], { env, encoding: "utf8" });
       const output = result.stdout + result.stderr;
       if (expected === "error" || expected === "skip") {
-        assert.ok(!value(job["continue-on-error"], ctx) && !value(upload["continue-on-error"], ctx));
+        assert.equal(value(job["continue-on-error"], ctx) ?? false, host === "hf");
+        assert.ok(!value(upload["continue-on-error"], ctx));
         assert.equal(result.status, expected === "error" ? 1 : 0, output);
         assert.match(output, expected === "error" ? /::error::/ : /::warning::/);
         assert.doesNotMatch(output, /publisher /);

@@ -232,6 +232,56 @@ class PerPlatformPublication(unittest.TestCase):
                             self.sign(work / 'plan', output)
                         self.assertFalse((output / 'policy.json').exists())
 
+    def test_metadata_forward_publication_needs_no_database_migration_report(self):
+        for platform in ('windows', 'darwin'):
+            with self.subTest(platform=platform):
+                url = BASE + f'updates/{platform}/policy.json'
+                old = 'format-v2-cda9ed767532e675d6967317e9a543365e8faf968d462e54d03f3a638d5d19fa'
+                new = 'format-v2-091d08ced0f12378a8fb635b50f42767da111decb01bbdadf92f3b3de0d1ba51'
+                src = self.build('0.5.99', platform, url, profile=old)
+                dst = self.build('0.5.106', platform, url, profile=new)
+                for record in (src, dst):
+                    record['componentDescriptor']['id'] = 'rag'
+                    WRITE(self.root / 'builds' / record['release']['releaseId'] / 'release.json', record)
+                self.publish(self.prepare(platform + '-first', src))
+                work = self.root / platform
+                sid, tid = src['release']['releaseId'], dst['release']['releaseId']
+                shutil.copytree(self.root / 'builds' / tid, work / 'current' / tid)
+                source_record = work / 'records' / sid / 'release.json'
+                WRITE(source_record, src)
+                reports = None
+                if platform == 'darwin':
+                    reports = work / 'reports'
+                    WRITE(reports / 'index.json', dict(sourceReleaseId=sid, targetReleaseId=tid,
+                          passed=True, readOnly=True, fixtureSHA256='f' * 64, dataProfile=new, sourceDataProfile=old,
+                          sourceClasses=[{k: src['componentDescriptor'][k] for k in PLAN.RAG_CLASS_FIELDS}],
+                          targetComponentsSHA256=dst['release']['components']['sha256'],
+                          packagePair=dict(sourcePackageSHA256=src['release']['package']['sha256'],
+                                           targetPackageSHA256=dst['release']['package']['sha256'])))
+                def plan(name):
+                    PLAN.prepare(work / 'current', work / 'records', reports, self.validator, work / name,
+                                 fetch=self.fetch, release_metadata=True, core_forward=True)
+                bad = {**src, 'formatProfile': 'format-v2-' + '7' * 64}
+                WRITE(source_record, bad)
+                with self.assertRaises(PLAN.PlanError):
+                    plan('unknown-format')
+                WRITE(source_record, src)
+                plan('plan')
+                selected = work / 'plan/records' / sid / 'release.json'
+                WRITE(selected, bad)
+                with self.assertRaises(subprocess.CalledProcessError):
+                    self.sign(work / 'plan', work)
+                self.assertFalse((work / 'policy.json').exists())
+                WRITE(selected, src)
+                self.sign(work / 'plan', work)
+                self.publish(work)
+                decision = self.client_decision(src, old)
+                self.assertEqual((decision['status'], decision['next']['releaseId']), ('direct', tid))
+                self.assertEqual(decision['edge']['migrationProfile'], 'forward-v2')
+                self.assertEqual(decision['edge']['sourceDataProfiles'], [old])
+                self.assertEqual(decision['edge']['targetDataProfile'], new)
+                self.assertNotIn(self.client_decision(src, new)['status'], ('direct', 'bridge'))
+
     def test_approved_delta_is_uploaded_and_read_back_before_signed_policy(self):
         sidecar = runpy.run_path(str(HERE / 'desktop_delta_feed.py'))
         url = BASE + 'updates/darwin/policy.json'
@@ -258,6 +308,21 @@ class PerPlatformPublication(unittest.TestCase):
         WRITE(stage / 'evidence/macos' / (sid + '.json'), dict(passed=True, sourceReleaseId=sid, targetReleaseId=rid))
         current = self.root / 'current'
         shutil.copytree(directory, current / rid)
+        # A Mac cross-format delta still requires the index result bound to the exact packages.
+        forward = self.root / 'forward'
+        shutil.copytree(current, forward)
+        changed = {**target, 'formatProfile': 'format-v2-' + '8' * 64}
+        WRITE(forward / rid / 'release.json', changed)
+        packages = dict(sourcePackageSHA256=source['package']['sha256'], targetPackageSHA256=release['package']['sha256'])
+        report = dict(passed=True, sourceReleaseId=sid, targetReleaseId=rid,
+                      sourceDataProfile=old['formatProfile'], dataProfile=changed['formatProfile'], packagePair=packages)
+        for bad in [dict(passed=False), dict(packagePair={**packages, 'targetPackageSHA256': 'f' * 64})]:
+            WRITE(stage / 'evidence/macos' / (sid + '.json'), {**report, **bad})
+            with self.assertRaises(ValueError):
+                sidecar['finalize'](forward, stage, 'macos', mac_metadata={})
+        WRITE(stage / 'evidence/macos' / (sid + '.json'), report)
+        sidecar['finalize'](forward, stage, 'macos', mac_metadata={})
+        self.assertIn(sid, json.loads((stage / 'delta' / rid / 'feed.json').read_bytes())['fileDelta']['sources'])
         updated = sidecar['finalize'](current, stage, 'macos')
         WRITE(stage / 'macos-target.json', updated)
         sidecar['overlay'](current, stage, 'macos')

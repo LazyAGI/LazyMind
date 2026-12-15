@@ -146,11 +146,11 @@ def verified_edge(pair, source, target, report, baseline):
             'componentTransitions': {'rag': {'sourceClasses': classes, 'targetComponentsSHA256': target_sha}}}
 
 
-def verified_core_edge(pair, source, target, report, baseline):
-    proof = report[1].get('coreMigration') if report is not None else None
+def verified_index_edge(pair, source, target, report, baseline):
+    proof = report[1].get('packagePair') if report is not None else None
     if (not isinstance(proof, dict) or proof.get('sourcePackageSHA256') != source['release']['package']['sha256']
             or proof.get('targetPackageSHA256') != target['release']['package']['sha256']):
-        raise PlanError('Core migration evidence is required for the selected upgrade packages')
+        raise PlanError('Index report does not match the selected package pair')
     return verified_edge(pair, source, target, report, baseline)
 
 
@@ -181,6 +181,9 @@ def prepare(current, history, evidence, validator, output, *, repo=None, verify_
     policy_url = config['policyURL']
     trial_branch = mode == 'windows-policy' and policy_url == publisher.WINDOWS_TRIAL_BRANCH_POLICY_URL
     metadata_only = (release_metadata or trial_branch) and (evidence is None or core_forward) and not verify_source_only
+    windows_forward = None
+    if metadata_only and core_forward and mode == 'windows-policy':
+        windows_forward = runpy.run_path(str(Path(__file__).with_name('desktop_delta_feed.py')))['windows_core_change']
     if expected_config := os.environ.get('LAZYMIND_EXPECTED_UPDATE_CONFIG_JSON'):
         validate_publication_identity(records, expected_config)
     source = re.match(rf'^https://modelscope\.cn/datasets/({REPOSITORY})/resolve/master/', policy_url)
@@ -273,12 +276,15 @@ def prepare(current, history, evidence, validator, output, *, repo=None, verify_
                         raise PlanError('Source release record does not match published policy')
                     prior = loaded[0]
                     validate_record(prior, config)
-                    if metadata_only and prior['formatProfile'] != target['formatProfile']:
+                    # A supplied native index report still has to match both packages.
+                    windows_core_only = (windows_forward is not None and (source_id, target_id) not in reports
+                                         and windows_forward(prior['formatProfile'], target['formatProfile']))
+                    if metadata_only and prior['formatProfile'] != target['formatProfile'] and not windows_core_only:
                         if core_forward:
                             report = reports.pop((source_id, target_id), None)
                             if report is None and not baseline and not trial_branch:
                                 continue  # Older releases can keep their existing signed routes.
-                            edges.append(verified_core_edge(pair, prior, target, report, baseline))
+                            edges.append(verified_index_edge(pair, prior, target, report, baseline))
                             selected[source_id] = loaded
                             continue
                         if baseline:

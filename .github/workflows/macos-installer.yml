@@ -145,16 +145,13 @@ jobs:
         with:
           ref: ${{ github.sha }}
           sparse-checkout: |
-            backend/core
             desktop/scripts
             local/local-runtime-manager
           persist-credentials: false
       - uses: actions/setup-go@v6
         with:
           go-version: "1.26.5"
-          cache-dependency-path: |
-            backend/core/go.sum
-            local/local-runtime-manager/go.sum
+          cache-dependency-path: local/local-runtime-manager/go.sum
       - uses: astral-sh/setup-uv@v6
       - uses: actions/download-artifact@v8
         with:
@@ -1343,6 +1340,7 @@ jobs:
       MS_UPLOAD_ENVIRONMENT: *macos-ms-environment
     runs-on: ubuntu-latest
     timeout-minutes: 45
+    continue-on-error: ${{ matrix.host == 'hf' }}
     strategy:
       fail-fast: false
       matrix:
@@ -1388,6 +1386,7 @@ jobs:
     name: Publish verified macos RAG (independent of installation tests)
     needs: [installer_ready, build-macos-installer]
     if: *macos-upload-enabled
+    continue-on-error: ${{ matrix.host == 'hf' }}
     strategy:
       fail-fast: false
       matrix:
