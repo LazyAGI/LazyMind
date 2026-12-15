@@ -1,5 +1,6 @@
 """The v2 policy authenticates the bytes of feed.json, including its optional file deltas."""
 import argparse
+from functools import cache
 import hashlib
 import json
 from pathlib import Path
@@ -10,6 +11,19 @@ import zipfile
 MAX_FEED = 1 << 20
 ID = re.compile(r'[A-Za-z0-9][A-Za-z0-9._-]{0,127}\Z')
 HASH = re.compile(r'[0-9a-f]{64}\Z')
+
+
+@cache
+def windows_formats():
+    # Generated with update-format-v2.json. The offline signer embeds this same file.
+    path = Path(__file__).resolve().parents[2] / 'local/local-runtime-manager/cmd/update-publisher/windows-formats.json'
+    return json.loads(path.read_bytes())
+
+
+def windows_core_change(source, target):
+    formats = windows_formats()
+    other = formats.get(source, {}).get('nonCoreSHA256', '')
+    return bool(source != target and HASH.fullmatch(other) and other == formats.get(target, {}).get('nonCoreSHA256'))
 
 
 def file_digest(path):
@@ -127,17 +141,21 @@ def finalize(current, verification, platform, *, windows_trial_metadata=False, m
         if source['releaseId'] != sid:
             raise ValueError('Delta source differs from its verified release record')
         metadata_only = windows_trial_metadata or mac_metadata is not None
-        if not metadata_only or source_record['formatProfile'] != record['formatProfile']:
+        changed = source_record['formatProfile'] != record['formatProfile']
+        if windows_trial_metadata and changed:
+            if platform != 'windows' or not windows_core_change(source_record['formatProfile'], record['formatProfile']):
+                raise ValueError('Windows delta has an unsupported format change')
+        elif not metadata_only or changed:
             report = json.loads((verification / 'evidence' / platform / (sid + '.json')).read_bytes())
             if report['passed'] is not True or report['sourceReleaseId'] != sid or report['targetReleaseId'] != rid:
                 raise ValueError('Delta is outside an admitted native pair')
             if metadata_only:
-                proof = report.get('coreMigration', {})
+                proof = report.get('packagePair', {})
                 if (report.get('sourceDataProfile') != source_record['formatProfile']
                         or report.get('dataProfile') != record['formatProfile']
                         or proof.get('sourcePackageSHA256') != source['package']['sha256']
                         or proof.get('targetPackageSHA256') != release['package']['sha256']):
-                    raise ValueError('Delta is outside a verified Core migration pair')
+                    raise ValueError('Delta is outside the verified RAG package pair')
         sources[sid] = source['package']['sha256']
     proof = None
     if release['platform'] == 'windows':

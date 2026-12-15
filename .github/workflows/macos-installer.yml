@@ -30,6 +30,8 @@ on:
         required: false
       MODELSCOPE_UPDATE_TOKEN:
         required: false
+      LAZYMIND_UPDATE_POLICY_PRIVATE_KEY:
+        required: false
       MAC_CSC_LINK:
         required: false
       MAC_CSC_KEY_PASSWORD:
@@ -43,6 +45,8 @@ on:
     outputs:
       official_release:
         value: ${{ jobs.build-macos-installer.outputs.official_release }}
+      tag_config_sha256:
+        value: ${{ jobs.build-macos-installer.outputs.tag_config_sha256 }}
       installer_artifact_name:
         value: ${{ jobs.build-macos-installer.outputs.installer_artifact_name }}
       release_tag:
@@ -141,16 +145,13 @@ jobs:
         with:
           ref: ${{ github.sha }}
           sparse-checkout: |
-            backend/core
             desktop/scripts
             local/local-runtime-manager
           persist-credentials: false
       - uses: actions/setup-go@v6
         with:
           go-version: "1.26.5"
-          cache-dependency-path: |
-            backend/core/go.sum
-            local/local-runtime-manager/go.sum
+          cache-dependency-path: local/local-runtime-manager/go.sum
       - uses: astral-sh/setup-uv@v6
       - uses: actions/download-artifact@v8
         with:
@@ -219,6 +220,7 @@ jobs:
       release_tag: ${{ steps.release.outputs.tag }}
       source_sha: ${{ steps.checkout.outputs.commit }}
       update_config_result: ${{ steps.update_config.outcome }}
+      tag_config_sha256: ${{ steps.update_config.outputs.tag_config_sha256 }}
       official_release: ${{ steps.release.outputs.official_release }}
       verify_publication: ${{ steps.handoff.outputs.verify }}
 
@@ -517,11 +519,25 @@ jobs:
           TAG_CONFIG: ${{ vars.LAZYMIND_MAC_UPDATE_CONFIG_JSON }}
           BRANCH_CONFIG: ${{ vars.LAZYMIND_MAC_BRANCH_UPDATE_CONFIG_JSON }}
           IS_TAG: ${{ steps.release.outputs.is_tag }}
+          RELEASE_TAG: ${{ steps.release.outputs.tag }}
+          PROTECTED_TAG: >-
+            ${{ (github.event_name == 'push' || github.event_name == 'workflow_dispatch') &&
+                github.ref_type == 'tag' && github.ref_protected && github.ref_name == steps.release.outputs.tag &&
+                steps.checkout.outputs.commit == github.sha }}
+          OFFICIAL_MAC: ${{ github.repository == 'LazyAGI/LazyMind' || steps.release.outputs.official_release == 'true' }}
+          TEAM_ID: >-
+            ${{ !vars.LAZYMIND_MAC_UPDATE_CONFIG_JSON && steps.release.outputs.official_release == 'true' &&
+                github.ref_type == 'tag' && github.ref_protected && github.ref_name == steps.release.outputs.tag &&
+                steps.checkout.outputs.commit == github.sha && secrets.APPLE_TEAM_ID || '' }}
         run: |
           set -euo pipefail
           config="$(node desktop/scripts/select-installer-update-config.mjs)"
           base="$(jq -er '.policyURL | sub("[^/]+$"; "")' <<< "${config}")"
-          if [[ "${IS_TAG}" == false && -z "${LAZYMIND_UPDATE_MINIMUM_SYSTEM_VERSION}" ]]; then
+          if [[ "${IS_TAG}" == true && -z "${TAG_CONFIG}" ]]; then
+            # Bind publication to this build's public identity without exporting Apple credentials.
+            echo "tag_config_sha256=$(printf '%s' "${config}" | shasum -a 256 | cut -d ' ' -f 1)" >> "${GITHUB_OUTPUT}"
+          fi
+          if [[ -z "${LAZYMIND_UPDATE_MINIMUM_SYSTEM_VERSION}" && ( "${IS_TAG}" == false || -z "${TAG_CONFIG}" ) ]]; then
             LAZYMIND_UPDATE_MINIMUM_SYSTEM_VERSION="${BRANCH_MINIMUM}"
             echo "LAZYMIND_UPDATE_MINIMUM_SYSTEM_VERSION=${BRANCH_MINIMUM}" >> "${GITHUB_ENV}"
           fi
@@ -1309,13 +1325,22 @@ jobs:
   mirror-macos-installer:
     name: Mirror macos installer to ${{ matrix.host }} (non-blocking)
     needs: [installer_ready, build-macos-installer]
-    if: >-
+    if: &macos-upload-enabled >-
       ${{ !cancelled() && needs.installer_ready.outputs.installer_available == 'true' &&
           ((github.ref_type == 'branch' && !needs.installer_ready.outputs.release_tag) ||
-           (github.ref_type == 'tag' && github.ref_protected && inputs.publish_release && needs.build-macos-installer.result == 'success')) }}
-    environment: mac_dev
+           (github.event_name == 'workflow_dispatch' && github.ref_type == 'tag' && github.ref_protected && inputs.publish_release &&
+           github.ref == format('refs/tags/{0}', needs.installer_ready.outputs.release_tag) &&
+           needs.installer_ready.outputs.source_sha == github.sha && needs.build-macos-installer.result == 'success')) }}
+    environment: &macos-ms-environment >-
+      ${{ matrix.host == 'ms' && github.event_name == 'workflow_dispatch' && needs.installer_ready.outputs.source_sha == github.sha &&
+          (github.ref_type == 'tag' && (!vars.LAZYMIND_MAC_UPDATE_CONFIG_JSON && vars.LAZYMIND_MAC_UNSIGNED_UPDATE_TEST_CONFIG_JSON && 'desktop_updates_test' || 'desktop_updates') ||
+           github.ref_type == 'branch' && (!inputs.git_ref || inputs.git_ref == github.sha || inputs.git_ref == github.ref || inputs.git_ref == github.ref_name) && 'desktop_updates_test') ||
+          'mac_dev' }}
+    env: &macos-upload-env
+      MS_UPLOAD_ENVIRONMENT: *macos-ms-environment
     runs-on: ubuntu-latest
     timeout-minutes: 45
+    continue-on-error: ${{ matrix.host == 'hf' }}
     strategy:
       fail-fast: false
       matrix:
@@ -1323,7 +1348,7 @@ jobs:
     steps:
       - uses: actions/checkout@v6
         with:
-          ref: ${{ inputs.git_ref || github.ref }}
+          ref: ${{ github.sha }}
           persist-credentials: false
       - uses: actions/download-artifact@v8
         with:
@@ -1332,7 +1357,9 @@ jobs:
       - uses: astral-sh/setup-uv@v6
       - name: Upload installer to Realease
         env:
-          UPLOAD_TOKEN: ${{ secrets[matrix.host == 'ms' && 'MODELSCOPE_API_TOKEN' || 'HF_TOKEN'] }}
+          UPLOAD_TOKEN: &macos-mirror-token >-
+            ${{ (matrix.host == 'ms' && env.MS_UPLOAD_ENVIRONMENT != 'mac_dev' && secrets.MODELSCOPE_UPDATE_TOKEN) ||
+                secrets[matrix.host == 'ms' && 'MODELSCOPE_API_TOKEN' || 'HF_TOKEN'] || '' }}
           MIRROR_HOST: ${{ matrix.host }}
           MS_REPO: ${{ vars.LAZYMIND_MS_COMPONENT_REPO || 'CarlosShaoting/lazymind-cst' }}
           HF_REPO: ${{ vars.LAZYMIND_HF_COMPONENT_REPO || 'LazyAGI/LazyMind' }}
@@ -1358,15 +1385,14 @@ jobs:
   publish-macos-rag:
     name: Publish verified macos RAG (independent of installation tests)
     needs: [installer_ready, build-macos-installer]
-    if: >-
-      ${{ !cancelled() && needs.installer_ready.outputs.installer_available == 'true' &&
-          ((github.ref_type == 'branch' && !needs.installer_ready.outputs.release_tag) ||
-           (github.ref_type == 'tag' && github.ref_protected && inputs.publish_release && needs.build-macos-installer.result == 'success')) }}
+    if: *macos-upload-enabled
+    continue-on-error: ${{ matrix.host == 'hf' }}
     strategy:
       fail-fast: false
       matrix:
         host: [ms, hf]
-    environment: mac_dev
+    environment: *macos-ms-environment
+    env: *macos-upload-env
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
@@ -1383,7 +1409,7 @@ jobs:
       - uses: astral-sh/setup-uv@v6
       - name: Publish labelled macOS RAG and tag catalog
         env:
-          UPLOAD_TOKEN: ${{ secrets[matrix.host == 'ms' && 'MODELSCOPE_API_TOKEN' || 'HF_TOKEN'] }}
+          UPLOAD_TOKEN: *macos-mirror-token
           MIRROR_HOST: ${{ matrix.host }}
           HF_REPO: ${{ vars.LAZYMIND_HF_COMPONENT_REPO || 'LazyAGI/LazyMind' }}
           HF_HUB_DISABLE_XET: "1"
@@ -1398,7 +1424,7 @@ jobs:
           fi
           if [[ -z "${UPLOAD_TOKEN:-}" ]]; then
             if [[ ( "${OFFICIAL_RELEASE}" == "true" || "${REQUIRE_COMPONENTS}" == "true" ) && "${MIRROR_HOST}" == "ms" ]]; then
-              echo "::error::MODELSCOPE_API_TOKEN is required for signed RAG publication."
+              echo "::error::MODELSCOPE_UPDATE_TOKEN or MODELSCOPE_API_TOKEN is required for signed RAG publication."
               exit 1
             fi
             echo "::warning::No token for ${MIRROR_HOST}; skipping RAG upload."

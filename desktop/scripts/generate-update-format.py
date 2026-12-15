@@ -9,6 +9,7 @@ import hashlib
 import json
 from pathlib import Path
 import re
+import runpy
 import sqlite3
 
 
@@ -82,6 +83,21 @@ def shape_hash(db, core=False):
     return digest.hexdigest(), objects
 
 
+def record_windows_format(recipe_file, history_file):
+    """Map the sealed recipe file (either checkout line ending) to its client profile."""
+    raw = recipe_file.read_bytes().replace(b'\r\n', b'\n')
+    recipe = json.loads(raw)
+    profile = runpy.run_path(str(Path(__file__).with_name('verify-update-format.py')))['recipe_profile'](recipe)
+    recipe['families'].pop('core')
+    other = json.dumps(recipe, sort_keys=True, separators=(',', ':')).encode()
+    history = json.loads(history_file.read_bytes()) if history_file.exists() else {}
+    history[profile] = {
+        'nonCoreSHA256': hashlib.sha256(other).hexdigest(),
+        'fileSHA256': [hashlib.sha256(data).hexdigest() for data in (raw, raw.replace(b'\n', b'\r\n'))],
+    }
+    history_file.write_text(json.dumps(history, sort_keys=True, indent=2) + '\n', encoding='utf-8')
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--database-dir', type=Path, required=True)
@@ -107,6 +123,7 @@ def main():
     )
     root = Path(__file__).resolve().parents[2]
     if args.output.resolve() == root / 'local/local-runtime-manager/update-format-v2.json':
+        record_windows_format(args.output, root / 'local/local-runtime-manager/cmd/update-publisher/windows-formats.json')
         write_go_core_normalizers(root)
         for package, relative, owners in (
             ('main', 'backend/core/update_format_recipe.go', ('core', 'core-state')),

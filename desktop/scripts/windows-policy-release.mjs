@@ -100,10 +100,22 @@ async function checkAppRoot(appRoot, configuration) {
   }
 }
 
+function parseSigningKey(privateKey) {
+  try {
+    return createPrivateKey(privateKey);
+  } catch (error) {
+    if (typeof privateKey !== "string" || !privateKey.includes("\\n")) throw error;
+    // A PEM copied from a JSON string can retain escaped line breaks.
+    const pem = privateKey.replaceAll("\\r\\n", "\n").replaceAll("\\n", "\n");
+    if (pem.indexOf("-----BEGIN ") !== pem.lastIndexOf("-----BEGIN ")) throw error;
+    return createPrivateKey(pem);
+  }
+}
+
 export async function writeWindowsInstalledManifest({ appRoot, configuration, keyId, privateKey }) {
   const identity = manifestIdentity(configuration);
   await checkAppRoot(appRoot, configuration);
-  const key = createPrivateKey(privateKey);
+  const key = parseSigningKey(privateKey);
   const expected = configuration.publicKeys[keyId];
   const publicBytes = createPublicKey(key).export({ type: "spki", format: "der" });
   if (key.asymmetricKeyType !== "ed25519" || !expected ||

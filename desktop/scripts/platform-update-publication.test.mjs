@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import fs from "node:fs";
 import { createRequire } from "node:module";
 import os from "node:os";
@@ -7,6 +8,7 @@ import path from "node:path";
 import test from "node:test";
 import vm from "node:vm";
 import { fileURLToPath } from "node:url";
+import { prepareUpdateBuildConfig } from "./prepare-update-build-config.mjs";
 
 const root = fileURLToPath(new URL("../../", import.meta.url));
 const electron = createRequire(new URL("../electron/package.json", import.meta.url));
@@ -385,7 +387,7 @@ for (const platform of platforms) {
     } else {
       assert.match(metadata.run, /--windows-trial-app/);
       assert.match(metadata.run, /--defer-windows-format-change/);
-      assert.doesNotMatch(metadata.run, /--core-forward/);
+      assert.match(metadata.run, /--core-forward/);
     }
     assert.equal(upload.with["if-no-files-found"], "error");
     assert.equal(value(upload.with.name, ctx), `desktop-format-evidence-${platform}-${artifactRun}`);
@@ -422,7 +424,7 @@ function completedInstaller(platform, track, ref) {
   Object.assign(dispatch.steps, steps);
   const outputs = {};
   for (const [key, expr] of Object.entries(installer.jobs[build].outputs))
-    if (["release_tag", "is_release", "installer_available", "official_release", "update_track", "update_config_result", "publication_metadata"].includes(key))
+    if (["release_tag", "source_sha", "is_release", "installer_available", "official_release", "update_track", "update_config_result", "publication_metadata"].includes(key))
       outputs[key] = value(expr, { steps });
   dispatch.needs[build] = { result: "success", outputs };
   if (platform === "macos") {
@@ -848,30 +850,50 @@ for (const platform of platforms) {
   });
 }
 
-for (const name of ["mirror-windows-installer", "publish-windows-rag"]) {
-  const wf = workflow("windows-installer");
+for (const platform of platforms) for (const name of [`mirror-${platform}-installer`, `publish-${platform}-rag`]) {
+  const wf = workflow(platform + "-installer");
+  const mac = platform === "macos";
   const job = wf.jobs[name];
   const upload = job.steps.find(s => s.env?.UPLOAD_TOKEN);
-  const mirror = name === "mirror-windows-installer";
+  const mirror = name.startsWith("mirror-");
   const alternate = { ref: "refs/heads/other", commit: "b".repeat(40) };
 
   function uploadContext({ host = "ms", ref = "", artifactOnly = false, tag = false, branchConfig = false, commit } = {}) {
-    const ctx = tag ? manualTagRelease("windows", true) : completedInstaller("windows", "branch", "fix-1211");
-    ctx.inputs = tag ? calledInputs(wf, workflow("desktop-release").jobs.windows, ctx)
+    const ctx = tag ? manualTagRelease(platform, true) : completedInstaller(platform, "branch", "fix-1211");
+    ctx.inputs = tag ? calledInputs(wf, workflow("desktop-release").jobs[platform], ctx)
       : { git_ref: ref, artifact_only: artifactOnly };
     ctx.matrix.host = host;
-    ctx.vars.LAZYMIND_WINDOWS_TEST_UPDATE_CONFIG_JSON = '{"mode":"windows-policy"}';
-    ctx.vars.LAZYMIND_WINDOWS_BRANCH_UPDATE_CONFIG_JSON = branchConfig ? '{"mode":"windows-policy"}' : "";
+    ctx.vars[mac ? "LAZYMIND_MAC_UPDATE_CONFIG_JSON" : "LAZYMIND_WINDOWS_UPDATE_CONFIG_JSON"] = "";
+    ctx.vars[mac ? "LAZYMIND_MAC_UNSIGNED_UPDATE_TEST_CONFIG_JSON" : "LAZYMIND_WINDOWS_TEST_UPDATE_CONFIG_JSON"] =
+      mac ? '{"mode":"unsigned-test"}' : '{"mode":"windows-policy"}';
+    ctx.vars[mac ? "LAZYMIND_MAC_BRANCH_UPDATE_CONFIG_JSON" : "LAZYMIND_WINDOWS_BRANCH_UPDATE_CONFIG_JSON"] = branchConfig ? '{"mode":"windows-policy"}' : "";
     ctx.vars.LAZYMIND_MS_COMPONENT_REPO = "fixture/updates";
     if (commit) ctx.steps.checkout.outputs.commit = commit;
-    const outputs = ctx.needs["build-windows-installer"].outputs;
-    outputs.source_sha = value(wf.jobs["build-windows-installer"].outputs.source_sha, ctx);
-    outputs.update_enabled = String(value(wf.env.LAZYMIND_WINDOWS_UPDATE_ENABLED, ctx));
-    outputs.artifact_name = "fixture.exe";
+    const outputs = ctx.needs[mac ? "installer_ready" : "build-windows-installer"].outputs;
+    if (mac) {
+      outputs.source_sha = value(wf.jobs["build-macos-installer"].steps.find(s => s.id === "handoff").env.SOURCE_SHA, ctx);
+      if (artifactOnly) outputs.update_config_result = "skipped";
+    } else {
+      outputs.source_sha = value(wf.jobs["build-windows-installer"].outputs.source_sha, ctx);
+      outputs.update_enabled = String(value(wf.env.LAZYMIND_WINDOWS_UPDATE_ENABLED, ctx));
+      outputs.artifact_name = "fixture.exe";
+    }
     return ctx;
   }
 
-  test(`${name} restricts desktop_updates_test to the dispatched Windows source and MS host`, () => {
+  test(`${name} allows only HF jobs to fail on branch and tag`, () => {
+    assert.equal(job.strategy["fail-fast"], false);
+    for (const tag of [false, true]) {
+      for (const host of ["ms", "hf"]) {
+        const ctx = uploadContext({ host, tag });
+        assert.ok(ready(job, ctx) && enabled(upload, ctx));
+        assert.equal(value(job["continue-on-error"], ctx) ?? false, host === "hf");
+        assert.ok(!value(upload["continue-on-error"], ctx));
+      }
+    }
+  });
+
+  test(`${name} scopes ModelScope credentials to the dispatched source and publication track`, () => {
     const { sha, ref, ref_name } = uploadContext().github;
     const checkout = job.steps.find(s => s.uses?.startsWith("actions/checkout@"));
     for (const gitRef of ["", sha, ref, ref_name]) {
@@ -882,29 +904,54 @@ for (const name of ["mirror-windows-installer", "publish-windows-rag"]) {
       assert.equal(checkout.with["persist-credentials"], false);
     }
     const unconfigured = uploadContext();
-    unconfigured.vars.LAZYMIND_WINDOWS_TEST_UPDATE_CONFIG_JSON = "";
-    for (const ctx of [uploadContext({ branchConfig: true }), unconfigured, uploadContext({ tag: true }),
-      uploadContext({ host: "hf" }), uploadContext(alternate)]) {
+    unconfigured.vars[mac ? "LAZYMIND_MAC_UNSIGNED_UPDATE_TEST_CONFIG_JSON" : "LAZYMIND_WINDOWS_TEST_UPDATE_CONFIG_JSON"] = "";
+    for (const ctx of [uploadContext({ branchConfig: true }), unconfigured, uploadContext({ artifactOnly: true })]) {
+      assert.equal(value(job.environment, ctx), "desktop_updates_test");
+    }
+    const tag = uploadContext({ tag: true });
+    assert.equal(ready(job, tag), true);
+    assert.equal(value(job.environment, tag), "desktop_updates_test");
+    tag.vars[mac ? "LAZYMIND_MAC_UPDATE_CONFIG_JSON" : "LAZYMIND_WINDOWS_UPDATE_CONFIG_JSON"] = '{"trustDomain":"explicit"}';
+    assert.equal(value(job.environment, tag), "desktop_updates");
+    const unprotected = uploadContext({ tag: true });
+    unprotected.github.ref_protected = false;
+    assert.equal(ready(job, unprotected), false);
+    assert.equal(value(checkout.with.ref, tag), sha);
+    const otherTag = uploadContext({ tag: true });
+    otherTag.needs[mac ? "installer_ready" : "build-windows-installer"].outputs.release_tag = "v9.9.9";
+    for (const ctx of [otherTag, uploadContext({ tag: true, commit: alternate.commit })]) {
+      assert.equal(ready(job, ctx), false, "a different build cannot publish under this tag");
+    }
+    for (const ctx of [uploadContext({ host: "hf" }), uploadContext({ tag: true, host: "hf" }), uploadContext(alternate),
+      uploadContext({ ref: alternate.ref }), uploadContext({ commit: alternate.commit })]) {
       assert.equal(ready(job, ctx), true);
-      assert.ok(!value(job.environment, ctx), "unrelated uploads must not gain environment credentials");
-      assert.equal(value(checkout.with.ref, ctx), ctx.steps.checkout.outputs.commit);
+      assert.equal(value(job.environment, ctx), mac ? "mac_dev" : "");
+      assert.equal(value(checkout.with.ref, ctx), mac ? sha : ctx.steps.checkout.outputs.commit);
     }
   });
 
-  test(`${name} sends the right token to the publisher and fails a missing test MS upload`, () => {
+  test(`${name} passes the selected credential to its publisher and preserves missing-token behavior`, () => {
     const api = { MODELSCOPE_API_TOKEN: "api-fixture", MODELSCOPE_UPDATE_TOKEN: "update-fixture", HF_TOKEN: "hf-fixture" };
     const update = { MODELSCOPE_UPDATE_TOKEN: api.MODELSCOPE_UPDATE_TOKEN };
+    const fallback = { MODELSCOPE_API_TOKEN: api.MODELSCOPE_API_TOKEN };
+    const missing = mirror ? "skip" : "error";
     for (const [options, secrets, expected] of [
-      [{ branchConfig: true }, {}, mirror ? "skip" : "error"], [alternate, {}, "skip"],
-      [{ tag: true }, {}, mirror ? "skip" : "error"], [{ tag: true }, api, "api-fixture"],
-      [{ host: "hf" }, api, "hf-fixture"], [{ host: "hf" }, update, "skip"],
-      [{}, api, "api-fixture"], [{}, update, "update-fixture"], [{}, { HF_TOKEN: api.HF_TOKEN }, "error"],
-      [{ artifactOnly: true }, update, "update-fixture"], [{ artifactOnly: true }, {}, "error"],
+      [{ branchConfig: true }, {}, missing], [alternate, {}, mac ? missing : "skip"], [alternate, api, "api-fixture"],
+      [{ branchConfig: true }, api, "update-fixture"], [{ commit: alternate.commit }, api, "api-fixture"],
+      [alternate, update, mac ? missing : mirror ? "skip" : "update-fixture"],
+      [{ tag: true }, {}, missing], [{ tag: true }, api, "update-fixture"], [{ tag: true }, fallback, "api-fixture"],
+      [{ tag: true }, update, "update-fixture"], [{ tag: true, host: "hf" }, api, "hf-fixture"],
+      [{ host: "hf" }, api, "hf-fixture"], [{ host: "hf" }, update, "skip"], [{ host: "hf" }, fallback, "skip"],
+      [{}, api, "update-fixture"], [{}, update, "update-fixture"], [{}, fallback, "api-fixture"],
+      [{}, { HF_TOKEN: api.HF_TOKEN }, mac ? missing : "error"],
+      [{ artifactOnly: true }, api, "update-fixture"], [{ artifactOnly: true }, update, "update-fixture"],
+      [{ artifactOnly: true }, {}, mac ? "skip" : "error"],
     ]) {
       const ctx = uploadContext(options);
       const { host } = ctx.matrix;
       ctx.secrets = secrets;
       ctx.env = Object.fromEntries(Object.entries(wf.env).map(([k, v]) => [k, String(value(v, ctx) ?? "")]));
+      for (const [k, v] of Object.entries(job.env ?? {})) ctx.env[k] = String(value(v, ctx) ?? "");
       const env = { ...ctx.env, PATH: process.env.PATH, HOME: os.tmpdir(), GITHUB_STEP_SUMMARY: os.devNull };
       for (const [k, v] of Object.entries(upload.env)) env[k] = String(value(v, ctx) ?? "");
       assert.equal(ready(job, ctx) && enabled(upload, ctx), true);
@@ -914,7 +961,8 @@ for (const name of ["mirror-windows-installer", "publish-windows-rag"]) {
       const result = spawnSync("bash", ["-euc", run], { env, encoding: "utf8" });
       const output = result.stdout + result.stderr;
       if (expected === "error" || expected === "skip") {
-        assert.ok(!value(job["continue-on-error"], ctx) && !value(upload["continue-on-error"], ctx));
+        assert.equal(value(job["continue-on-error"], ctx) ?? false, host === "hf");
+        assert.ok(!value(upload["continue-on-error"], ctx));
         assert.equal(result.status, expected === "error" ? 1 : 0, output);
         assert.match(output, expected === "error" ? /::error::/ : /::warning::/);
         assert.doesNotMatch(output, /publisher /);
@@ -926,6 +974,18 @@ for (const name of ["mirror-windows-installer", "publish-windows-rag"]) {
       }
     }
   });
+}
+
+function existingTemplate(platform, updateRepo, legacyWindows = false) {
+  const mac = platform === "macos", keyId = mac ? "existing-mac" : "existing-win";
+  const seed = { mode: mac ? "unsigned-test" : "windows-policy", trustDomain: "prior", audience: mac ? "test" : "official",
+    channel: mac ? "personal-test" : "stable", signingIdentity: mac ? "adhoc" : "Windows QA", updaterProtocol: 2,
+    policyURL: `https://modelscope.cn/datasets/${updateRepo}/resolve/master/updates/${mac ? "unsigned-test" : "windows-test"}/existing/policy.json`,
+    allowedOrigins: ["https://modelscope.cn"], publicKeys: { [keyId]: Buffer.alloc(32, 1).toString("base64") } };
+  if (!mac && legacyWindows) Object.assign(seed, { mode: "official", channel: "canary" });
+  const name = mac ? "LAZYMIND_MAC_UNSIGNED_UPDATE_TEST_CONFIG_JSON" : "LAZYMIND_WINDOWS_TEST_UPDATE_CONFIG_JSON";
+  const id = mac ? "LAZYMIND_UPDATE_POLICY_KEY_ID" : "LAZYMIND_WINDOWS_TEST_UPDATE_POLICY_KEY_ID";
+  return { name, id, seed, vars: { [name]: JSON.stringify(seed), LAZYMIND_UPDATE_MODELSCOPE_REPO: updateRepo, [id]: keyId } };
 }
 
 test("legacy branch environment uses the existing signer, dataset and caller token without new variables", t => {
@@ -941,14 +1001,9 @@ test("legacy branch environment uses the existing signer, dataset and caller tok
   ]) {
     const ctx = completedInstaller(platform, "branch", "feature/desktop");
     Object.assign(ctx.github, { actor, triggering_actor: triggeringActor });
-    const mac = platform === "macos", name = mac ? "LAZYMIND_MAC_UNSIGNED_UPDATE_TEST_CONFIG_JSON" : "LAZYMIND_WINDOWS_TEST_UPDATE_CONFIG_JSON";
-    const keyId = mac ? "existing-mac" : "existing-win";
-    const seed = { mode: mac ? "unsigned-test" : "official", trustDomain: "prior", audience: mac ? "test" : "official",
-      channel: mac ? "personal-test" : "canary", signingIdentity: mac ? "adhoc" : "Windows QA", updaterProtocol: 2,
-      policyURL: `https://modelscope.cn/datasets/${updateRepo}/resolve/master/updates/${mac ? "unsigned-test" : "windows-test"}/existing/policy.json`,
-      allowedOrigins: ["https://modelscope.cn"], publicKeys: { [keyId]: Buffer.alloc(32, 1).toString("base64") } };
-    ctx.vars = { [name]: JSON.stringify(seed), LAZYMIND_UPDATE_MODELSCOPE_REPO: updateRepo,
-      [mac ? "LAZYMIND_UPDATE_POLICY_KEY_ID" : "LAZYMIND_WINDOWS_TEST_UPDATE_POLICY_KEY_ID"]: keyId };
+    const mac = platform === "macos";
+    const { name, seed, vars } = existingTemplate(platform, updateRepo, true);
+    ctx.vars = vars;
     ctx.secrets = { MODELSCOPE_API_TOKEN: "caller-token-fixture" };
     const installer = workflow(platform + "-installer");
     const caller = installer.jobs[mac ? "publish_macos_update" : "publish-windows-branch"];
@@ -982,3 +1037,105 @@ test("legacy branch environment uses the existing signer, dataset and caller tok
     assert.equal(enabled(step, ctx), false);
   }
 });
+
+for (const platform of platforms) {
+  test(platform + " protected tag reuses the installer template and signs only the matching policy", { skip: process.platform === "win32" }, t => {
+    const mac = platform === "macos", dir = fs.mkdtempSync(path.join(os.tmpdir(), "lm-tag-"));
+    t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+    fs.symlinkSync(path.join(root, "desktop"), path.join(dir, "desktop"));
+    const { id, seed, vars } = existingTemplate(platform, "fixture/updates");
+    const ctx = manualTagRelease(platform, true);
+    ctx.github.repository = "LazyAGI/LazyMind";
+    ctx.hashFiles = () => "fixture-hash";
+    ctx.vars = { ...vars, LAZYMIND_MAC_UNSIGNED_UPDATE_TEST_MINIMUM_SYSTEM_VERSION: "13.0.0", LAZYMIND_WINDOWS_UPDATE_MINIMUM_SYSTEM_VERSION: "10.0.22631" };
+    const release = workflow("desktop-release"), installer = workflow(platform + "-installer");
+    const buildName = "build-" + platform + "-installer", build = installer.jobs[buildName];
+    const config = build.steps.find(s => s.id === (mac ? "update_config" : "publication_config"));
+    const buildCtx = { ...ctx, inputs: calledInputs(installer, release.jobs[platform], ctx),
+      secrets: mac ? { APPLE_TEAM_ID: "ABCDEFGHIJ" } : {}, env: {} };
+    const resolve = (fields, scope) => Object.fromEntries(Object.entries(fields).map(([k, v]) => [k, String(value(v, scope) ?? "")]));
+    buildCtx.env = resolve(installer.env, buildCtx);
+    assert.ok(enabled(config, buildCtx));
+    const env = { PATH: process.env.PATH, NODE_OPTIONS: "--preserve-symlinks-main", GITHUB_OUTPUT: path.join(dir, "output"),
+      GITHUB_ENV: path.join(dir, "env"), LAZYMIND_UPDATE_MINIMUM_SYSTEM_VERSION: buildCtx.env.LAZYMIND_UPDATE_MINIMUM_SYSTEM_VERSION };
+    const read = file => Object.fromEntries(fs.readFileSync(file, "utf8").trim().split("\n").map(line => line.split(/=(.*)/s)));
+    const run = (step, scope, script = step.run) => spawnSync("bash", ["-euc", script], {
+      cwd: dir, encoding: "utf8", env: { ...env, ...resolve(step.env, scope) } });
+    // Exercise the same selector with the PowerShell step's real inputs on non-Windows runners.
+    assert.match(config.run, /node desktop\/scripts\/select-installer-update-config\.mjs/);
+    const built = run(config, buildCtx, mac ? config.run : "node desktop/scripts/select-installer-update-config.mjs");
+    assert.equal(built.status, 0, built.stderr);
+    const embedded = JSON.parse(mac ? read(env.GITHUB_ENV).LAZYMIND_UPDATE_BUILD_CONFIG_JSON : built.stdout);
+    assert.equal(embedded.policyURL, new URL("in-place/tag/policy.json", seed.policyURL).href);
+    assert.deepEqual(embedded.publicKeys, seed.publicKeys);
+    if (mac) {
+      assert.equal(build.environment, "mac_dev");
+      assert.equal(embedded.mode, "official");
+      assert.equal(embedded.signingIdentity, buildCtx.secrets.APPLE_TEAM_ID);
+      assert.equal(read(env.GITHUB_ENV).LAZYMIND_UPDATE_MINIMUM_SYSTEM_VERSION, "13.0.0");
+      ctx.steps.update_config.outputs = read(env.GITHUB_OUTPUT);
+      const outputs = { tag_config_sha256: value(build.outputs.tag_config_sha256, ctx) };
+      ctx.needs.macos.outputs.tag_config_sha256 = value(installer.on.workflow_call.outputs.tag_config_sha256.value, { jobs: { [buildName]: { outputs } } });
+      assert.equal(ctx.needs.macos.outputs.tag_config_sha256, createHash("sha256").update(JSON.stringify(embedded)).digest("hex"));
+      assert.notEqual(run(config, { ...buildCtx, secrets: {} }).status, 0);
+      assert.notEqual(run(config, { ...buildCtx, github: { ...ctx.github, ref_protected: false } }).status, 0);
+    }
+    const caller = release.jobs["publish_" + platform + "_update"], spec = workflow("desktop-update-publish");
+    assert.ok(ready(caller, ctx));
+    const key = mac ? "LAZYMIND_UPDATE_POLICY_PRIVATE_KEY" : "WINDOWS_TEST_UPDATE_POLICY_PRIVATE_KEY";
+    ctx.secrets = { [key]: "shared-" + platform, MODELSCOPE_UPDATE_TOKEN: "update-token", WINDOWS_POLICY_UPDATE_PRIVATE_KEY: "dedicated" };
+    assert.equal(value(caller.secrets[key], ctx), ctx.secrets[key]);
+    assert.equal(value(caller.secrets.MODELSCOPE_UPDATE_TOKEN, ctx), "update-token");
+    assert.doesNotMatch(JSON.stringify([caller, spec]), /APPLE_|MAC_CSC_/);
+    ctx.inputs = calledInputs(spec, caller, ctx);
+    const job = spec.jobs.publish;
+    assert.ok(enabled(job, ctx));
+    assert.equal(value(job.environment, ctx), "desktop_updates_test");
+    const identity = job.steps.find(s => s.run?.includes("select-installer-update-config.mjs") && enabled(s, ctx));
+    const sign = job.steps.find(s => s.run?.includes('update-publisher" sign'));
+    assert.ok(identity && job.steps.indexOf(identity) < job.steps.indexOf(sign) && !identity["continue-on-error"]);
+    const download = job.steps.find(s => s.with?.path && value(s.with.path, ctx) === "publication/current-" + platform);
+    if (mac) assert.ok(download && job.steps.indexOf(download) < job.steps.indexOf(identity));
+    const encoded = prepareUpdateBuildConfig({ configuration: embedded, packageVersion: "1.2.0",
+      platform: mac ? "darwin" : "windows", arch: mac ? "arm64" : "amd64", signingMode: mac ? "developer-id" : "none" });
+    const artifact = JSON.parse(Buffer.from(encoded, "base64").toString());
+    const current = path.join(dir, "publication/current-" + platform, artifact.releaseId);
+    fs.mkdirSync(current, { recursive: true });
+    const publish = config => {
+      fs.writeFileSync(path.join(current, "release.json"), JSON.stringify({ config }));
+      fs.writeFileSync(env.GITHUB_OUTPUT, "");
+      return run(identity, ctx);
+    };
+    const published = publish(artifact);
+    assert.equal(published.status, 0, published.stderr);
+    ctx.steps[identity.id] = { outputs: read(env.GITHUB_OUTPUT) };
+    const expected = ctx.steps[identity.id].outputs.config;
+    assert.deepEqual(JSON.parse(expected), embedded);
+    for (const change of [{ trustDomain: "other" }, { policyURL: new URL("in-place/branch/policy.json", seed.policyURL).href },
+      { publicKeys: { [vars[id]]: Buffer.alloc(32, 2).toString("base64") } }]) {
+      const altered = publish({ ...artifact, ...change });
+      if (altered.status === 0) assert.equal(read(env.GITHUB_OUTPUT).config, expected, "artifact must not redefine publishing trust");
+    }
+    for (const tool of ["prepare-update-ci-plan.py", "publish-desktop-update.py"]) {
+      const step = job.steps.find(s => s.run?.includes(tool));
+      assert.equal(value(step.env.EXISTING_BRANCH_PUBLIC_CONFIG, ctx), expected);
+    }
+    assert.ok(enabled(sign, ctx));
+    assert.equal(value(sign.env.UPDATE_PRIVATE_KEY, ctx), ctx.secrets[key]);
+    assert.equal(value(sign.env.UPDATE_KEY_ID, ctx), vars[id]);
+    delete ctx.secrets[key];
+    assert.equal(value(sign.env.UPDATE_PRIVATE_KEY, ctx) || "", "");
+    if (mac) {
+      assert.notEqual(publish({ ...artifact, signingIdentity: "JIHGFEDCBA" }).status, 0);
+      assert.notEqual(publish({ ...artifact, signingIdentity: "adhoc" }).status, 0);
+      const inputs = ctx.inputs;
+      ctx.inputs = { ...inputs, tag_config_sha256: "" };
+      assert.notEqual(publish(artifact).status, 0);
+      ctx.inputs = inputs;
+    }
+    ctx.vars[id] = "unknown";
+    assert.notEqual(publish(artifact).status, 0);
+    ctx.github.ref_protected = false;
+    assert.equal(enabled(job, ctx), false);
+  });
+}
