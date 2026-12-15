@@ -119,10 +119,14 @@ jobs:
       - name: Check built-in Workflow source provenance
         run: python3 scripts/generate_workflow_source_metadata.py --check
 
+      - name: Read pinned Go formatter version
+        id: gofmt-version
+        run: echo "version=$(sed -n 's/^GOFMT_VERSION ?= //p' Makefile)" >> "$GITHUB_OUTPUT"
+
       - name: Set up Go
         uses: actions/setup-go@v5
         with:
-          go-version: '1.25.11'
+          go-version: ${{ steps.gofmt-version.outputs.version }}
           cache-dependency-path: |
             backend/core/go.sum
             backend/scan-control-plane/go.sum
