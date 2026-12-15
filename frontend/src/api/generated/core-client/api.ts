@@ -45,6 +45,46 @@ export interface AbortUploadResponse {
     'upload_id'?: string;
     'upload_state'?: string;
 }
+/**
+ * Plain-text publication details for bibliography/bib only. At most 4096 characters combined, including type. No control characters, line/paragraph separators or bidi controls.
+ */
+export interface AcademicBibTeX {
+    'address'?: string;
+    'edition'?: string;
+    'editor'?: string;
+    'institution'?: string;
+    'isbn'?: string;
+    'issn'?: string;
+    'month'?: string;
+    'number'?: string;
+    'organization'?: string;
+    'pages'?: string;
+    'publisher'?: string;
+    'school'?: string;
+    'series'?: string;
+    'type': AcademicBibTeXTypeEnum;
+    'volume'?: string;
+}
+
+export const AcademicBibTeXTypeEnum = {
+    Article: 'article',
+    Inproceedings: 'inproceedings',
+    Conference: 'conference',
+    Incollection: 'incollection',
+    Book: 'book',
+    Inbook: 'inbook',
+    Proceedings: 'proceedings',
+    Phdthesis: 'phdthesis',
+    Mastersthesis: 'mastersthesis',
+    Techreport: 'techreport',
+    Misc: 'misc',
+    Unpublished: 'unpublished',
+    Manual: 'manual',
+    Booklet: 'booklet'
+} as const;
+
+export type AcademicBibTeXTypeEnum = typeof AcademicBibTeXTypeEnum[keyof typeof AcademicBibTeXTypeEnum];
+
 export interface AcademicChatContext {
     'completion'?: AcademicResearchCompletion;
     'coverage_gaps'?: Array<AcademicCoverageGap>;
@@ -547,6 +587,7 @@ export interface AcademicImportCandidate {
     'version'?: string;
 }
 export interface AcademicImportCreate {
+    'bibliography_mode'?: AcademicImportCreateBibliographyModeEnum;
     'entry_type'?: AcademicImportCreateEntryTypeEnum;
     'file_name'?: string;
     'folder_id'?: string;
@@ -560,6 +601,11 @@ export interface AcademicImportCreate {
     'target_pid'?: string;
 }
 
+export const AcademicImportCreateBibliographyModeEnum = {
+    SaveOnly: 'save_only'
+} as const;
+
+export type AcademicImportCreateBibliographyModeEnum = typeof AcademicImportCreateBibliographyModeEnum[keyof typeof AcademicImportCreateBibliographyModeEnum];
 export const AcademicImportCreateEntryTypeEnum = {
     SingleReference: 'single_reference',
     PaperReferences: 'paper_references',
@@ -579,7 +625,9 @@ export const AcademicImportCreateFormatEnum = {
 export type AcademicImportCreateFormatEnum = typeof AcademicImportCreateFormatEnum[keyof typeof AcademicImportCreateFormatEnum];
 
 export interface AcademicImportItem {
+    'bibtex'?: AcademicBibTeX;
     'candidate'?: AcademicImportCandidate;
+    'citation_key'?: string;
     'confirmed'?: boolean;
     'document_id'?: string;
     'paper'?: PaperLibraryPaper;
@@ -1547,6 +1595,14 @@ export interface ApiCoreAcademicLibraryFoldersPostRequest {
     'name': string;
     'parent_id'?: string;
 }
+export interface ApiCoreAcademicLibraryPapersLibraryPaperIdAcquirePdfPost200Response {
+    'batch_id': string;
+    'status': string;
+}
+export interface ApiCoreAcademicLibraryPapersLibraryPaperIdAcquirePdfPostRequest {
+    'idempotency_key': string;
+    'revision': number;
+}
 export interface ApiCoreAcademicLibraryPapersLibraryPaperIdNotesPostRequest {
     'content': string;
     'id': string;
@@ -1577,6 +1633,48 @@ export interface ApiCoreAcademicLibraryPapersMovePostRequest {
 }
 export interface ApiCoreAcademicLibraryPapersRemovePostRequest {
     'items': Array<PaperLibraryTarget>;
+}
+export interface ApiCoreAcademicLibraryPdfTargetsGet200Response {
+    'items'?: Array<ApiCoreAcademicLibraryPdfTargetsGet200ResponseItemsInner>;
+}
+export interface ApiCoreAcademicLibraryPdfTargetsGet200ResponseItemsInner {
+    'creator'?: string;
+    'dataset_id'?: string;
+    'display_name'?: string;
+    'is_owner'?: boolean;
+    'share_type'?: string;
+}
+export interface ApiCoreAcademicLibraryPdfsImportPost200Response {
+    'batch_id'?: string;
+    'document_id'?: string;
+    'matched_title'?: string;
+    'message': string;
+    'name': string;
+    'paper_id'?: string;
+    'size': number;
+    'source_sha256': string;
+    'source_version': string;
+    'status': string;
+}
+export interface ApiCoreAcademicLibraryPdfsImportPostRequest {
+    'allow_variant'?: boolean;
+    'confirmed': boolean;
+    'document_id': string;
+    'idempotency_key': string;
+    'source_dataset_id': string;
+    'source_sha256': string;
+    'source_version': string;
+    'target_dataset_id': string;
+}
+export interface ApiCoreAcademicLibraryPdfsPreviewPostRequest {
+    'allow_variant'?: boolean;
+    'confirmed'?: boolean;
+    'document_id': string;
+    'idempotency_key'?: string;
+    'source_dataset_id': string;
+    'source_sha256'?: string;
+    'source_version'?: string;
+    'target_dataset_id': string;
 }
 export interface ApiCoreAcademicLibraryTagsDeletePostRequest {
     'tag': string;
@@ -7724,7 +7822,9 @@ export interface PaperLibraryFolder {
 export interface PaperLibraryMetadata {
     'abstract'?: string;
     'authors': Array<string>;
+    'bibtex'?: AcademicBibTeX;
     'citationCount'?: number;
+    'citationKeys'?: Array<string>;
     'identifiers': PaperLibraryMetadataIdentifiers;
     'title': string;
     'venue': string;
@@ -11825,6 +11925,52 @@ export const AcademicWorkflowsApiAxiosParamCreator = function (configuration?: C
         },
         /**
          *
+         * @summary Find a PDF for a current library entry without restoring deleted papers
+         * @param {string} targetDatasetId
+         * @param {string} libraryPaperId
+         * @param {ApiCoreAcademicLibraryPapersLibraryPaperIdAcquirePdfPostRequest} apiCoreAcademicLibraryPapersLibraryPaperIdAcquirePdfPostRequest
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        apiCoreAcademicLibraryPapersLibraryPaperIdAcquirePdfPost: async (targetDatasetId: string, libraryPaperId: string, apiCoreAcademicLibraryPapersLibraryPaperIdAcquirePdfPostRequest: ApiCoreAcademicLibraryPapersLibraryPaperIdAcquirePdfPostRequest, options: RawAxiosRequestConfig = {}): Promise<RequestArgs> => {
+            // verify required parameter 'targetDatasetId' is not null or undefined
+            assertParamExists('apiCoreAcademicLibraryPapersLibraryPaperIdAcquirePdfPost', 'targetDatasetId', targetDatasetId)
+            // verify required parameter 'libraryPaperId' is not null or undefined
+            assertParamExists('apiCoreAcademicLibraryPapersLibraryPaperIdAcquirePdfPost', 'libraryPaperId', libraryPaperId)
+            // verify required parameter 'apiCoreAcademicLibraryPapersLibraryPaperIdAcquirePdfPostRequest' is not null or undefined
+            assertParamExists('apiCoreAcademicLibraryPapersLibraryPaperIdAcquirePdfPost', 'apiCoreAcademicLibraryPapersLibraryPaperIdAcquirePdfPostRequest', apiCoreAcademicLibraryPapersLibraryPaperIdAcquirePdfPostRequest)
+            const localVarPath = `/api/core/academic/library/papers/{library_paper_id}/acquire-pdf`
+                .replace(`{${"library_paper_id"}}`, encodeURIComponent(String(libraryPaperId)));
+            // use dummy base URL string because the URL constructor only accepts absolute URLs.
+            const localVarUrlObj = new URL(localVarPath, DUMMY_BASE_URL);
+            let baseOptions;
+            if (configuration) {
+                baseOptions = configuration.baseOptions;
+            }
+
+            const localVarRequestOptions = { method: 'POST', ...baseOptions, ...options};
+            const localVarHeaderParameter = {} as any;
+            const localVarQueryParameter = {} as any;
+
+            if (targetDatasetId !== undefined) {
+                localVarQueryParameter['target_dataset_id'] = targetDatasetId;
+            }
+
+            localVarHeaderParameter['Content-Type'] = 'application/json';
+            localVarHeaderParameter['Accept'] = 'application/json';
+
+            setSearchParams(localVarUrlObj, localVarQueryParameter);
+            let headersFromBaseOptions = baseOptions && baseOptions.headers ? baseOptions.headers : {};
+            localVarRequestOptions.headers = {...localVarHeaderParameter, ...headersFromBaseOptions, ...options.headers};
+            localVarRequestOptions.data = serializeDataIfNeeded(apiCoreAcademicLibraryPapersLibraryPaperIdAcquirePdfPostRequest, localVarRequestOptions, configuration)
+
+            return {
+                url: toPathString(localVarUrlObj),
+                options: localVarRequestOptions,
+            };
+        },
+        /**
+         *
          * @summary Detach a material without deleting its original or scholarly file facts
          * @param {string} targetDatasetId
          * @param {string} libraryPaperId
@@ -12091,6 +12237,106 @@ export const AcademicWorkflowsApiAxiosParamCreator = function (configuration?: C
             let headersFromBaseOptions = baseOptions && baseOptions.headers ? baseOptions.headers : {};
             localVarRequestOptions.headers = {...localVarHeaderParameter, ...headersFromBaseOptions, ...options.headers};
             localVarRequestOptions.data = serializeDataIfNeeded(apiCoreAcademicLibraryPapersRemovePostRequest, localVarRequestOptions, configuration)
+
+            return {
+                url: toPathString(localVarUrlObj),
+                options: localVarRequestOptions,
+            };
+        },
+        /**
+         *
+         * @summary List writable paper collections
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        apiCoreAcademicLibraryPdfTargetsGet: async (options: RawAxiosRequestConfig = {}): Promise<RequestArgs> => {
+            const localVarPath = `/api/core/academic/library-pdf-targets`;
+            // use dummy base URL string because the URL constructor only accepts absolute URLs.
+            const localVarUrlObj = new URL(localVarPath, DUMMY_BASE_URL);
+            let baseOptions;
+            if (configuration) {
+                baseOptions = configuration.baseOptions;
+            }
+
+            const localVarRequestOptions = { method: 'GET', ...baseOptions, ...options};
+            const localVarHeaderParameter = {} as any;
+            const localVarQueryParameter = {} as any;
+
+            localVarHeaderParameter['Accept'] = 'application/json';
+
+            setSearchParams(localVarUrlObj, localVarQueryParameter);
+            let headersFromBaseOptions = baseOptions && baseOptions.headers ? baseOptions.headers : {};
+            localVarRequestOptions.headers = {...localVarHeaderParameter, ...headersFromBaseOptions, ...options.headers};
+
+            return {
+                url: toPathString(localVarUrlObj),
+                options: localVarRequestOptions,
+            };
+        },
+        /**
+         *
+         * @summary Copy a reviewed PDF to a paper collection
+         * @param {ApiCoreAcademicLibraryPdfsImportPostRequest} apiCoreAcademicLibraryPdfsImportPostRequest
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        apiCoreAcademicLibraryPdfsImportPost: async (apiCoreAcademicLibraryPdfsImportPostRequest: ApiCoreAcademicLibraryPdfsImportPostRequest, options: RawAxiosRequestConfig = {}): Promise<RequestArgs> => {
+            // verify required parameter 'apiCoreAcademicLibraryPdfsImportPostRequest' is not null or undefined
+            assertParamExists('apiCoreAcademicLibraryPdfsImportPost', 'apiCoreAcademicLibraryPdfsImportPostRequest', apiCoreAcademicLibraryPdfsImportPostRequest)
+            const localVarPath = `/api/core/academic/library-pdfs:import`;
+            // use dummy base URL string because the URL constructor only accepts absolute URLs.
+            const localVarUrlObj = new URL(localVarPath, DUMMY_BASE_URL);
+            let baseOptions;
+            if (configuration) {
+                baseOptions = configuration.baseOptions;
+            }
+
+            const localVarRequestOptions = { method: 'POST', ...baseOptions, ...options};
+            const localVarHeaderParameter = {} as any;
+            const localVarQueryParameter = {} as any;
+
+            localVarHeaderParameter['Content-Type'] = 'application/json';
+            localVarHeaderParameter['Accept'] = 'application/json';
+
+            setSearchParams(localVarUrlObj, localVarQueryParameter);
+            let headersFromBaseOptions = baseOptions && baseOptions.headers ? baseOptions.headers : {};
+            localVarRequestOptions.headers = {...localVarHeaderParameter, ...headersFromBaseOptions, ...options.headers};
+            localVarRequestOptions.data = serializeDataIfNeeded(apiCoreAcademicLibraryPdfsImportPostRequest, localVarRequestOptions, configuration)
+
+            return {
+                url: toPathString(localVarUrlObj),
+                options: localVarRequestOptions,
+            };
+        },
+        /**
+         *
+         * @summary Check source PDF and duplicates without copying
+         * @param {ApiCoreAcademicLibraryPdfsPreviewPostRequest} apiCoreAcademicLibraryPdfsPreviewPostRequest
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        apiCoreAcademicLibraryPdfsPreviewPost: async (apiCoreAcademicLibraryPdfsPreviewPostRequest: ApiCoreAcademicLibraryPdfsPreviewPostRequest, options: RawAxiosRequestConfig = {}): Promise<RequestArgs> => {
+            // verify required parameter 'apiCoreAcademicLibraryPdfsPreviewPostRequest' is not null or undefined
+            assertParamExists('apiCoreAcademicLibraryPdfsPreviewPost', 'apiCoreAcademicLibraryPdfsPreviewPostRequest', apiCoreAcademicLibraryPdfsPreviewPostRequest)
+            const localVarPath = `/api/core/academic/library-pdfs:preview`;
+            // use dummy base URL string because the URL constructor only accepts absolute URLs.
+            const localVarUrlObj = new URL(localVarPath, DUMMY_BASE_URL);
+            let baseOptions;
+            if (configuration) {
+                baseOptions = configuration.baseOptions;
+            }
+
+            const localVarRequestOptions = { method: 'POST', ...baseOptions, ...options};
+            const localVarHeaderParameter = {} as any;
+            const localVarQueryParameter = {} as any;
+
+            localVarHeaderParameter['Content-Type'] = 'application/json';
+            localVarHeaderParameter['Accept'] = 'application/json';
+
+            setSearchParams(localVarUrlObj, localVarQueryParameter);
+            let headersFromBaseOptions = baseOptions && baseOptions.headers ? baseOptions.headers : {};
+            localVarRequestOptions.headers = {...localVarHeaderParameter, ...headersFromBaseOptions, ...options.headers};
+            localVarRequestOptions.data = serializeDataIfNeeded(apiCoreAcademicLibraryPdfsPreviewPostRequest, localVarRequestOptions, configuration)
 
             return {
                 url: toPathString(localVarUrlObj),
@@ -12839,6 +13085,21 @@ export const AcademicWorkflowsApiFp = function(configuration?: Configuration) {
         },
         /**
          *
+         * @summary Find a PDF for a current library entry without restoring deleted papers
+         * @param {string} targetDatasetId
+         * @param {string} libraryPaperId
+         * @param {ApiCoreAcademicLibraryPapersLibraryPaperIdAcquirePdfPostRequest} apiCoreAcademicLibraryPapersLibraryPaperIdAcquirePdfPostRequest
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        async apiCoreAcademicLibraryPapersLibraryPaperIdAcquirePdfPost(targetDatasetId: string, libraryPaperId: string, apiCoreAcademicLibraryPapersLibraryPaperIdAcquirePdfPostRequest: ApiCoreAcademicLibraryPapersLibraryPaperIdAcquirePdfPostRequest, options?: RawAxiosRequestConfig): Promise<(axios?: AxiosInstance, basePath?: string) => AxiosPromise<ApiCoreAcademicLibraryPapersLibraryPaperIdAcquirePdfPost200Response>> {
+            const localVarAxiosArgs = await localVarAxiosParamCreator.apiCoreAcademicLibraryPapersLibraryPaperIdAcquirePdfPost(targetDatasetId, libraryPaperId, apiCoreAcademicLibraryPapersLibraryPaperIdAcquirePdfPostRequest, options);
+            const localVarOperationServerIndex = configuration?.serverIndex ?? 0;
+            const localVarOperationServerBasePath = operationServerMap['AcademicWorkflowsApi.apiCoreAcademicLibraryPapersLibraryPaperIdAcquirePdfPost']?.[localVarOperationServerIndex]?.url;
+            return (axios, basePath) => createRequestFunction(localVarAxiosArgs, globalAxios, BASE_PATH, configuration)(axios, localVarOperationServerBasePath || basePath);
+        },
+        /**
+         *
          * @summary Detach a material without deleting its original or scholarly file facts
          * @param {string} targetDatasetId
          * @param {string} libraryPaperId
@@ -12925,6 +13186,44 @@ export const AcademicWorkflowsApiFp = function(configuration?: Configuration) {
             const localVarAxiosArgs = await localVarAxiosParamCreator.apiCoreAcademicLibraryPapersRemovePost(targetDatasetId, apiCoreAcademicLibraryPapersRemovePostRequest, options);
             const localVarOperationServerIndex = configuration?.serverIndex ?? 0;
             const localVarOperationServerBasePath = operationServerMap['AcademicWorkflowsApi.apiCoreAcademicLibraryPapersRemovePost']?.[localVarOperationServerIndex]?.url;
+            return (axios, basePath) => createRequestFunction(localVarAxiosArgs, globalAxios, BASE_PATH, configuration)(axios, localVarOperationServerBasePath || basePath);
+        },
+        /**
+         *
+         * @summary List writable paper collections
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        async apiCoreAcademicLibraryPdfTargetsGet(options?: RawAxiosRequestConfig): Promise<(axios?: AxiosInstance, basePath?: string) => AxiosPromise<ApiCoreAcademicLibraryPdfTargetsGet200Response>> {
+            const localVarAxiosArgs = await localVarAxiosParamCreator.apiCoreAcademicLibraryPdfTargetsGet(options);
+            const localVarOperationServerIndex = configuration?.serverIndex ?? 0;
+            const localVarOperationServerBasePath = operationServerMap['AcademicWorkflowsApi.apiCoreAcademicLibraryPdfTargetsGet']?.[localVarOperationServerIndex]?.url;
+            return (axios, basePath) => createRequestFunction(localVarAxiosArgs, globalAxios, BASE_PATH, configuration)(axios, localVarOperationServerBasePath || basePath);
+        },
+        /**
+         *
+         * @summary Copy a reviewed PDF to a paper collection
+         * @param {ApiCoreAcademicLibraryPdfsImportPostRequest} apiCoreAcademicLibraryPdfsImportPostRequest
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        async apiCoreAcademicLibraryPdfsImportPost(apiCoreAcademicLibraryPdfsImportPostRequest: ApiCoreAcademicLibraryPdfsImportPostRequest, options?: RawAxiosRequestConfig): Promise<(axios?: AxiosInstance, basePath?: string) => AxiosPromise<ApiCoreAcademicLibraryPdfsImportPost200Response>> {
+            const localVarAxiosArgs = await localVarAxiosParamCreator.apiCoreAcademicLibraryPdfsImportPost(apiCoreAcademicLibraryPdfsImportPostRequest, options);
+            const localVarOperationServerIndex = configuration?.serverIndex ?? 0;
+            const localVarOperationServerBasePath = operationServerMap['AcademicWorkflowsApi.apiCoreAcademicLibraryPdfsImportPost']?.[localVarOperationServerIndex]?.url;
+            return (axios, basePath) => createRequestFunction(localVarAxiosArgs, globalAxios, BASE_PATH, configuration)(axios, localVarOperationServerBasePath || basePath);
+        },
+        /**
+         *
+         * @summary Check source PDF and duplicates without copying
+         * @param {ApiCoreAcademicLibraryPdfsPreviewPostRequest} apiCoreAcademicLibraryPdfsPreviewPostRequest
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        async apiCoreAcademicLibraryPdfsPreviewPost(apiCoreAcademicLibraryPdfsPreviewPostRequest: ApiCoreAcademicLibraryPdfsPreviewPostRequest, options?: RawAxiosRequestConfig): Promise<(axios?: AxiosInstance, basePath?: string) => AxiosPromise<ApiCoreAcademicLibraryPdfsImportPost200Response>> {
+            const localVarAxiosArgs = await localVarAxiosParamCreator.apiCoreAcademicLibraryPdfsPreviewPost(apiCoreAcademicLibraryPdfsPreviewPostRequest, options);
+            const localVarOperationServerIndex = configuration?.serverIndex ?? 0;
+            const localVarOperationServerBasePath = operationServerMap['AcademicWorkflowsApi.apiCoreAcademicLibraryPdfsPreviewPost']?.[localVarOperationServerIndex]?.url;
             return (axios, basePath) => createRequestFunction(localVarAxiosArgs, globalAxios, BASE_PATH, configuration)(axios, localVarOperationServerBasePath || basePath);
         },
         /**
@@ -13289,6 +13588,16 @@ export const AcademicWorkflowsApiFactory = function (configuration?: Configurati
         },
         /**
          *
+         * @summary Find a PDF for a current library entry without restoring deleted papers
+         * @param {AcademicWorkflowsApiApiCoreAcademicLibraryPapersLibraryPaperIdAcquirePdfPostRequest} requestParameters Request parameters.
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        apiCoreAcademicLibraryPapersLibraryPaperIdAcquirePdfPost(requestParameters: AcademicWorkflowsApiApiCoreAcademicLibraryPapersLibraryPaperIdAcquirePdfPostRequest, options?: RawAxiosRequestConfig): AxiosPromise<ApiCoreAcademicLibraryPapersLibraryPaperIdAcquirePdfPost200Response> {
+            return localVarFp.apiCoreAcademicLibraryPapersLibraryPaperIdAcquirePdfPost(requestParameters.targetDatasetId, requestParameters.libraryPaperId, requestParameters.apiCoreAcademicLibraryPapersLibraryPaperIdAcquirePdfPostRequest, options).then((request) => request(axios, basePath));
+        },
+        /**
+         *
          * @summary Detach a material without deleting its original or scholarly file facts
          * @param {AcademicWorkflowsApiApiCoreAcademicLibraryPapersLibraryPaperIdAttachmentsAttachmentIdDetachPostRequest} requestParameters Request parameters.
          * @param {*} [options] Override http request option.
@@ -13346,6 +13655,35 @@ export const AcademicWorkflowsApiFactory = function (configuration?: Configurati
          */
         apiCoreAcademicLibraryPapersRemovePost(requestParameters: AcademicWorkflowsApiApiCoreAcademicLibraryPapersRemovePostRequest, options?: RawAxiosRequestConfig): AxiosPromise<PaperLibraryChanges> {
             return localVarFp.apiCoreAcademicLibraryPapersRemovePost(requestParameters.targetDatasetId, requestParameters.apiCoreAcademicLibraryPapersRemovePostRequest, options).then((request) => request(axios, basePath));
+        },
+        /**
+         *
+         * @summary List writable paper collections
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        apiCoreAcademicLibraryPdfTargetsGet(options?: RawAxiosRequestConfig): AxiosPromise<ApiCoreAcademicLibraryPdfTargetsGet200Response> {
+            return localVarFp.apiCoreAcademicLibraryPdfTargetsGet(options).then((request) => request(axios, basePath));
+        },
+        /**
+         *
+         * @summary Copy a reviewed PDF to a paper collection
+         * @param {AcademicWorkflowsApiApiCoreAcademicLibraryPdfsImportPostRequest} requestParameters Request parameters.
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        apiCoreAcademicLibraryPdfsImportPost(requestParameters: AcademicWorkflowsApiApiCoreAcademicLibraryPdfsImportPostRequest, options?: RawAxiosRequestConfig): AxiosPromise<ApiCoreAcademicLibraryPdfsImportPost200Response> {
+            return localVarFp.apiCoreAcademicLibraryPdfsImportPost(requestParameters.apiCoreAcademicLibraryPdfsImportPostRequest, options).then((request) => request(axios, basePath));
+        },
+        /**
+         *
+         * @summary Check source PDF and duplicates without copying
+         * @param {AcademicWorkflowsApiApiCoreAcademicLibraryPdfsPreviewPostRequest} requestParameters Request parameters.
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        apiCoreAcademicLibraryPdfsPreviewPost(requestParameters: AcademicWorkflowsApiApiCoreAcademicLibraryPdfsPreviewPostRequest, options?: RawAxiosRequestConfig): AxiosPromise<ApiCoreAcademicLibraryPdfsImportPost200Response> {
+            return localVarFp.apiCoreAcademicLibraryPdfsPreviewPost(requestParameters.apiCoreAcademicLibraryPdfsPreviewPostRequest, options).then((request) => request(axios, basePath));
         },
         /**
          *
@@ -13653,6 +13991,17 @@ export interface AcademicWorkflowsApiApiCoreAcademicLibraryGetRequest {
 }
 
 /**
+ * Request parameters for apiCoreAcademicLibraryPapersLibraryPaperIdAcquirePdfPost operation in AcademicWorkflowsApi.
+ */
+export interface AcademicWorkflowsApiApiCoreAcademicLibraryPapersLibraryPaperIdAcquirePdfPostRequest {
+    readonly targetDatasetId: string
+
+    readonly libraryPaperId: string
+
+    readonly apiCoreAcademicLibraryPapersLibraryPaperIdAcquirePdfPostRequest: ApiCoreAcademicLibraryPapersLibraryPaperIdAcquirePdfPostRequest
+}
+
+/**
  * Request parameters for apiCoreAcademicLibraryPapersLibraryPaperIdAttachmentsAttachmentIdDetachPost operation in AcademicWorkflowsApi.
  */
 export interface AcademicWorkflowsApiApiCoreAcademicLibraryPapersLibraryPaperIdAttachmentsAttachmentIdDetachPostRequest {
@@ -13716,6 +14065,20 @@ export interface AcademicWorkflowsApiApiCoreAcademicLibraryPapersRemovePostReque
     readonly targetDatasetId: string
 
     readonly apiCoreAcademicLibraryPapersRemovePostRequest: ApiCoreAcademicLibraryPapersRemovePostRequest
+}
+
+/**
+ * Request parameters for apiCoreAcademicLibraryPdfsImportPost operation in AcademicWorkflowsApi.
+ */
+export interface AcademicWorkflowsApiApiCoreAcademicLibraryPdfsImportPostRequest {
+    readonly apiCoreAcademicLibraryPdfsImportPostRequest: ApiCoreAcademicLibraryPdfsImportPostRequest
+}
+
+/**
+ * Request parameters for apiCoreAcademicLibraryPdfsPreviewPost operation in AcademicWorkflowsApi.
+ */
+export interface AcademicWorkflowsApiApiCoreAcademicLibraryPdfsPreviewPostRequest {
+    readonly apiCoreAcademicLibraryPdfsPreviewPostRequest: ApiCoreAcademicLibraryPdfsPreviewPostRequest
 }
 
 /**
@@ -14013,6 +14376,17 @@ export class AcademicWorkflowsApi extends BaseAPI {
 
     /**
      *
+     * @summary Find a PDF for a current library entry without restoring deleted papers
+     * @param {AcademicWorkflowsApiApiCoreAcademicLibraryPapersLibraryPaperIdAcquirePdfPostRequest} requestParameters Request parameters.
+     * @param {*} [options] Override http request option.
+     * @throws {RequiredError}
+     */
+    public apiCoreAcademicLibraryPapersLibraryPaperIdAcquirePdfPost(requestParameters: AcademicWorkflowsApiApiCoreAcademicLibraryPapersLibraryPaperIdAcquirePdfPostRequest, options?: RawAxiosRequestConfig) {
+        return AcademicWorkflowsApiFp(this.configuration).apiCoreAcademicLibraryPapersLibraryPaperIdAcquirePdfPost(requestParameters.targetDatasetId, requestParameters.libraryPaperId, requestParameters.apiCoreAcademicLibraryPapersLibraryPaperIdAcquirePdfPostRequest, options).then((request) => request(this.axios, this.basePath));
+    }
+
+    /**
+     *
      * @summary Detach a material without deleting its original or scholarly file facts
      * @param {AcademicWorkflowsApiApiCoreAcademicLibraryPapersLibraryPaperIdAttachmentsAttachmentIdDetachPostRequest} requestParameters Request parameters.
      * @param {*} [options] Override http request option.
@@ -14075,6 +14449,38 @@ export class AcademicWorkflowsApi extends BaseAPI {
      */
     public apiCoreAcademicLibraryPapersRemovePost(requestParameters: AcademicWorkflowsApiApiCoreAcademicLibraryPapersRemovePostRequest, options?: RawAxiosRequestConfig) {
         return AcademicWorkflowsApiFp(this.configuration).apiCoreAcademicLibraryPapersRemovePost(requestParameters.targetDatasetId, requestParameters.apiCoreAcademicLibraryPapersRemovePostRequest, options).then((request) => request(this.axios, this.basePath));
+    }
+
+    /**
+     *
+     * @summary List writable paper collections
+     * @param {*} [options] Override http request option.
+     * @throws {RequiredError}
+     */
+    public apiCoreAcademicLibraryPdfTargetsGet(options?: RawAxiosRequestConfig) {
+        return AcademicWorkflowsApiFp(this.configuration).apiCoreAcademicLibraryPdfTargetsGet(options).then((request) => request(this.axios, this.basePath));
+    }
+
+    /**
+     *
+     * @summary Copy a reviewed PDF to a paper collection
+     * @param {AcademicWorkflowsApiApiCoreAcademicLibraryPdfsImportPostRequest} requestParameters Request parameters.
+     * @param {*} [options] Override http request option.
+     * @throws {RequiredError}
+     */
+    public apiCoreAcademicLibraryPdfsImportPost(requestParameters: AcademicWorkflowsApiApiCoreAcademicLibraryPdfsImportPostRequest, options?: RawAxiosRequestConfig) {
+        return AcademicWorkflowsApiFp(this.configuration).apiCoreAcademicLibraryPdfsImportPost(requestParameters.apiCoreAcademicLibraryPdfsImportPostRequest, options).then((request) => request(this.axios, this.basePath));
+    }
+
+    /**
+     *
+     * @summary Check source PDF and duplicates without copying
+     * @param {AcademicWorkflowsApiApiCoreAcademicLibraryPdfsPreviewPostRequest} requestParameters Request parameters.
+     * @param {*} [options] Override http request option.
+     * @throws {RequiredError}
+     */
+    public apiCoreAcademicLibraryPdfsPreviewPost(requestParameters: AcademicWorkflowsApiApiCoreAcademicLibraryPdfsPreviewPostRequest, options?: RawAxiosRequestConfig) {
+        return AcademicWorkflowsApiFp(this.configuration).apiCoreAcademicLibraryPdfsPreviewPost(requestParameters.apiCoreAcademicLibraryPdfsPreviewPostRequest, options).then((request) => request(this.axios, this.basePath));
     }
 
     /**
