@@ -2497,10 +2497,7 @@
     flex-direction: column;
 
     // Hover on the wrapper reveals overlay buttons inside the card
-    &:hover .workflow-slot__delete-btn--overlay,
-    &:hover .workflow-slot__top-right-actions,
     &:hover .workflow-slot__ref-btn--overlay,
-    &:hover .workflow-slot__download-btn--overlay,
     &:hover .workflow-slot__drag-handle--overlay {
       opacity: 1;
     }
@@ -2530,10 +2527,7 @@
     max-width: 100%;
     position: relative;
 
-    &:hover .workflow-slot__delete-btn--overlay,
-    &:hover .workflow-slot__top-right-actions,
     &:hover .workflow-slot__ref-btn--overlay,
-    &:hover .workflow-slot__download-btn--overlay,
     &:hover .workflow-slot__drag-handle--overlay {
       opacity: 1;
     }
@@ -2549,38 +2543,29 @@
     }
   }
 
-  // Top-right action group (upload + delete buttons)
-  &__top-right-actions {
-    position: absolute;
-    top: 6px;
-    right: 6px;
-    display: flex;
-    align-items: center;
-    gap: 4px;
+  &--image-card > .image-action-toolbar,
+  &--image > .image-action-toolbar {
     z-index: 4;
-    opacity: 0;
-    transition: opacity 0.15s;
+
+    @media (hover: hover) {
+      opacity: 0;
+      transition: opacity 0.15s;
+    }
   }
 
-  // Upload overlay button (+ icon beside delete)
-  &__upload-overlay-btn {
-    width: 24px;
-    height: 24px;
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    font-size: 16px;
-    font-weight: 400;
-    line-height: 1;
-    color: #fff;
-    background: rgba(0, 0, 0, 0.55);
-    border: none;
-    border-radius: 50%;
-    cursor: pointer;
-    transition: background 0.15s;
+  &--image-card-wrap:hover .image-action-toolbar,
+  &--image:hover > .image-action-toolbar,
+  &--image-card > .image-action-toolbar:focus-within,
+  &--image > .image-action-toolbar:focus-within {
+    opacity: 1;
+  }
 
-    &:hover:not(:disabled) { background: rgba(37, 99, 235, 0.85); }
-    &:disabled { opacity: 0.5; cursor: default; }
+  // Leave room for the toolbar and confirmation even on very wide, short images.
+  &--image-card:has(> input[type='file']) > .workflow-slot__image-preview,
+  &--image:has(> input[type='file']) > .workflow-slot__image-preview {
+    min-height: 96px;
+    display: grid;
+    align-items: center;
   }
 
   &__download-btn--overlay {
@@ -2603,33 +2588,13 @@
     &:hover { color: #fff; background: rgba(37, 99, 235, 0.85); }
   }
 
-  // Delete button — used inside __top-right-actions flex container
-  &__delete-btn--overlay {
-    width: 24px;
-    height: 24px;
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    font-size: 15px;
-    font-weight: 400;
-    line-height: 1;
-    color: #fff;
-    background: rgba(0, 0, 0, 0.55);
-    border: none;
-    border-radius: 50%;
-    cursor: pointer;
-    opacity: 0;
-    transition: opacity 0.15s, background 0.15s;
-    z-index: 4;
-
-    &:hover { background: rgba(220, 38, 38, 0.85); }
-  }
-
-  // Delete confirm — top-right, always visible once triggered
+  // Keep the source and download controls accessible above the confirmation.
   &__delete-confirm--overlay {
     position: absolute;
-    top: 6px;
+    top: 40px;
     right: 6px;
+    max-width: calc(100% - 12px);
+    box-sizing: border-box;
     display: inline-flex;
     align-items: center;
     gap: 4px;
@@ -2638,7 +2603,13 @@
     padding: 4px 6px;
     z-index: 4;
     font-size: 11px;
+    color: #fff;
     backdrop-filter: blur(4px);
+
+    button {
+      flex-shrink: 0;
+      cursor: pointer;
+    }
   }
 
   // Version badge overlay — bottom-left corner, always visible
