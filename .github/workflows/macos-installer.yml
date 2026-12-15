@@ -1309,11 +1309,19 @@ jobs:
   mirror-macos-installer:
     name: Mirror macos installer to ${{ matrix.host }} (non-blocking)
     needs: [installer_ready, build-macos-installer]
-    if: >-
+    if: &macos-upload-enabled >-
       ${{ !cancelled() && needs.installer_ready.outputs.installer_available == 'true' &&
           ((github.ref_type == 'branch' && !needs.installer_ready.outputs.release_tag) ||
-           (github.ref_type == 'tag' && github.ref_protected && inputs.publish_release && needs.build-macos-installer.result == 'success')) }}
-    environment: mac_dev
+           (github.event_name == 'workflow_dispatch' && github.ref_type == 'tag' && github.ref_protected && inputs.publish_release &&
+           github.ref == format('refs/tags/{0}', needs.installer_ready.outputs.release_tag) &&
+           needs.installer_ready.outputs.source_sha == github.sha && needs.build-macos-installer.result == 'success')) }}
+    environment: &macos-ms-environment >-
+      ${{ matrix.host == 'ms' && github.event_name == 'workflow_dispatch' && needs.installer_ready.outputs.source_sha == github.sha &&
+          (github.ref_type == 'tag' && 'desktop_updates' ||
+           github.ref_type == 'branch' && (!inputs.git_ref || inputs.git_ref == github.sha || inputs.git_ref == github.ref || inputs.git_ref == github.ref_name) && 'desktop_updates_test') ||
+          'mac_dev' }}
+    env: &macos-upload-env
+      MS_UPLOAD_ENVIRONMENT: *macos-ms-environment
     runs-on: ubuntu-latest
     timeout-minutes: 45
     strategy:
@@ -1323,7 +1331,7 @@ jobs:
     steps:
       - uses: actions/checkout@v6
         with:
-          ref: ${{ inputs.git_ref || github.ref }}
+          ref: ${{ github.sha }}
           persist-credentials: false
       - uses: actions/download-artifact@v8
         with:
@@ -1332,7 +1340,9 @@ jobs:
       - uses: astral-sh/setup-uv@v6
       - name: Upload installer to Realease
         env:
-          UPLOAD_TOKEN: ${{ secrets[matrix.host == 'ms' && 'MODELSCOPE_API_TOKEN' || 'HF_TOKEN'] }}
+          UPLOAD_TOKEN: &macos-mirror-token >-
+            ${{ (matrix.host == 'ms' && env.MS_UPLOAD_ENVIRONMENT != 'mac_dev' && secrets.MODELSCOPE_UPDATE_TOKEN) ||
+                secrets[matrix.host == 'ms' && 'MODELSCOPE_API_TOKEN' || 'HF_TOKEN'] || '' }}
           MIRROR_HOST: ${{ matrix.host }}
           MS_REPO: ${{ vars.LAZYMIND_MS_COMPONENT_REPO || 'CarlosShaoting/lazymind-cst' }}
           HF_REPO: ${{ vars.LAZYMIND_HF_COMPONENT_REPO || 'LazyAGI/LazyMind' }}
@@ -1358,15 +1368,13 @@ jobs:
   publish-macos-rag:
     name: Publish verified macos RAG (independent of installation tests)
     needs: [installer_ready, build-macos-installer]
-    if: >-
-      ${{ !cancelled() && needs.installer_ready.outputs.installer_available == 'true' &&
-          ((github.ref_type == 'branch' && !needs.installer_ready.outputs.release_tag) ||
-           (github.ref_type == 'tag' && github.ref_protected && inputs.publish_release && needs.build-macos-installer.result == 'success')) }}
+    if: *macos-upload-enabled
     strategy:
       fail-fast: false
       matrix:
         host: [ms, hf]
-    environment: mac_dev
+    environment: *macos-ms-environment
+    env: *macos-upload-env
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
@@ -1383,7 +1391,7 @@ jobs:
       - uses: astral-sh/setup-uv@v6
       - name: Publish labelled macOS RAG and tag catalog
         env:
-          UPLOAD_TOKEN: ${{ secrets[matrix.host == 'ms' && 'MODELSCOPE_API_TOKEN' || 'HF_TOKEN'] }}
+          UPLOAD_TOKEN: *macos-mirror-token
           MIRROR_HOST: ${{ matrix.host }}
           HF_REPO: ${{ vars.LAZYMIND_HF_COMPONENT_REPO || 'LazyAGI/LazyMind' }}
           HF_HUB_DISABLE_XET: "1"
@@ -1398,7 +1406,7 @@ jobs:
           fi
           if [[ -z "${UPLOAD_TOKEN:-}" ]]; then
             if [[ ( "${OFFICIAL_RELEASE}" == "true" || "${REQUIRE_COMPONENTS}" == "true" ) && "${MIRROR_HOST}" == "ms" ]]; then
-              echo "::error::MODELSCOPE_API_TOKEN is required for signed RAG publication."
+              echo "::error::MODELSCOPE_UPDATE_TOKEN or MODELSCOPE_API_TOKEN is required for signed RAG publication."
               exit 1
             fi
             echo "::warning::No token for ${MIRROR_HOST}; skipping RAG upload."

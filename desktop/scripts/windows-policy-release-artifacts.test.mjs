@@ -256,6 +256,23 @@ test("the final Windows installed manifest binds the staged executable, Python a
   }
 });
 
+test("Windows manifest accepts PEM line endings from multiline and JSON secrets", async t => {
+  for (const [name, encode] of [
+    ["CRLF", key => key.replaceAll("\n", "\r\n")],
+    ["escaped LF", key => key.replaceAll("\n", "\\n")],
+    ["escaped CRLF", key => key.replaceAll("\n", "\\r\\n")],
+    ["mixed", key => key.replace("\n", "\\n")],
+    ["trailing escape", key => key + "\\n"],
+  ]) {
+    await t.test(name, async t => {
+      const f = fixture(t);
+      await writeInstalledManifest(f, encode(f.privateKey));
+      const envelope = JSON.parse(fs.readFileSync(path.join(f.appRoot, manifestFile)));
+      assert.ok(verify(null, Buffer.from(envelope.payload, "base64"), f.keys.publicKey, Buffer.from(envelope.signature, "base64")));
+    });
+  }
+});
+
 test("manifest generation rejects the wrong Ed25519 key and missing Python archive", async t => {
   const f = fixture(t);
   const wrongKey = generateKeyPairSync("ed25519").privateKey.export({ type: "pkcs8", format: "pem" });
@@ -263,6 +280,8 @@ test("manifest generation rejects the wrong Ed25519 key and missing Python archi
   const { writeWindowsInstalledManifest } = await import("./windows-policy-release.mjs");
   const options = { appRoot: f.appRoot, configuration: f.configuration, keyId, privateKey: f.privateKey };
   await assert.rejects(async () => writeWindowsInstalledManifest({ ...options, privateKey: wrongKey }));
+  await assert.rejects(writeInstalledManifest(f, wrongKey.replaceAll("\n", "\\n")), /does not match/);
+  await assert.rejects(writeInstalledManifest(f, f.privateKey.replace("\n", "\\t")));
   assert.equal(fs.existsSync(path.join(f.appRoot, manifestFile)), false);
   fs.rmSync(path.join(f.appRoot, pythonArchive));
   await assert.rejects(async () => writeWindowsInstalledManifest(options));

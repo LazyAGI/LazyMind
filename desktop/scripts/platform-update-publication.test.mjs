@@ -422,7 +422,7 @@ function completedInstaller(platform, track, ref) {
   Object.assign(dispatch.steps, steps);
   const outputs = {};
   for (const [key, expr] of Object.entries(installer.jobs[build].outputs))
-    if (["release_tag", "is_release", "installer_available", "official_release", "update_track", "update_config_result", "publication_metadata"].includes(key))
+    if (["release_tag", "source_sha", "is_release", "installer_available", "official_release", "update_track", "update_config_result", "publication_metadata"].includes(key))
       outputs[key] = value(expr, { steps });
   dispatch.needs[build] = { result: "success", outputs };
   if (platform === "macos") {
@@ -848,30 +848,37 @@ for (const platform of platforms) {
   });
 }
 
-for (const name of ["mirror-windows-installer", "publish-windows-rag"]) {
-  const wf = workflow("windows-installer");
+for (const platform of platforms) for (const name of [`mirror-${platform}-installer`, `publish-${platform}-rag`]) {
+  const wf = workflow(platform + "-installer");
+  const mac = platform === "macos";
   const job = wf.jobs[name];
   const upload = job.steps.find(s => s.env?.UPLOAD_TOKEN);
-  const mirror = name === "mirror-windows-installer";
+  const mirror = name.startsWith("mirror-");
   const alternate = { ref: "refs/heads/other", commit: "b".repeat(40) };
 
   function uploadContext({ host = "ms", ref = "", artifactOnly = false, tag = false, branchConfig = false, commit } = {}) {
-    const ctx = tag ? manualTagRelease("windows", true) : completedInstaller("windows", "branch", "fix-1211");
-    ctx.inputs = tag ? calledInputs(wf, workflow("desktop-release").jobs.windows, ctx)
+    const ctx = tag ? manualTagRelease(platform, true) : completedInstaller(platform, "branch", "fix-1211");
+    ctx.inputs = tag ? calledInputs(wf, workflow("desktop-release").jobs[platform], ctx)
       : { git_ref: ref, artifact_only: artifactOnly };
     ctx.matrix.host = host;
-    ctx.vars.LAZYMIND_WINDOWS_TEST_UPDATE_CONFIG_JSON = '{"mode":"windows-policy"}';
-    ctx.vars.LAZYMIND_WINDOWS_BRANCH_UPDATE_CONFIG_JSON = branchConfig ? '{"mode":"windows-policy"}' : "";
+    ctx.vars[mac ? "LAZYMIND_MAC_UNSIGNED_UPDATE_TEST_CONFIG_JSON" : "LAZYMIND_WINDOWS_TEST_UPDATE_CONFIG_JSON"] =
+      mac ? '{"mode":"unsigned-test"}' : '{"mode":"windows-policy"}';
+    ctx.vars[mac ? "LAZYMIND_MAC_BRANCH_UPDATE_CONFIG_JSON" : "LAZYMIND_WINDOWS_BRANCH_UPDATE_CONFIG_JSON"] = branchConfig ? '{"mode":"windows-policy"}' : "";
     ctx.vars.LAZYMIND_MS_COMPONENT_REPO = "fixture/updates";
     if (commit) ctx.steps.checkout.outputs.commit = commit;
-    const outputs = ctx.needs["build-windows-installer"].outputs;
-    outputs.source_sha = value(wf.jobs["build-windows-installer"].outputs.source_sha, ctx);
-    outputs.update_enabled = String(value(wf.env.LAZYMIND_WINDOWS_UPDATE_ENABLED, ctx));
-    outputs.artifact_name = "fixture.exe";
+    const outputs = ctx.needs[mac ? "installer_ready" : "build-windows-installer"].outputs;
+    if (mac) {
+      outputs.source_sha = value(wf.jobs["build-macos-installer"].steps.find(s => s.id === "handoff").env.SOURCE_SHA, ctx);
+      if (artifactOnly) outputs.update_config_result = "skipped";
+    } else {
+      outputs.source_sha = value(wf.jobs["build-windows-installer"].outputs.source_sha, ctx);
+      outputs.update_enabled = String(value(wf.env.LAZYMIND_WINDOWS_UPDATE_ENABLED, ctx));
+      outputs.artifact_name = "fixture.exe";
+    }
     return ctx;
   }
 
-  test(`${name} restricts desktop_updates_test to the dispatched Windows source and MS host`, () => {
+  test(`${name} scopes ModelScope credentials to the dispatched source and publication track`, () => {
     const { sha, ref, ref_name } = uploadContext().github;
     const checkout = job.steps.find(s => s.uses?.startsWith("actions/checkout@"));
     for (const gitRef of ["", sha, ref, ref_name]) {
@@ -882,29 +889,49 @@ for (const name of ["mirror-windows-installer", "publish-windows-rag"]) {
       assert.equal(checkout.with["persist-credentials"], false);
     }
     const unconfigured = uploadContext();
-    unconfigured.vars.LAZYMIND_WINDOWS_TEST_UPDATE_CONFIG_JSON = "";
-    for (const ctx of [uploadContext({ branchConfig: true }), unconfigured, uploadContext({ tag: true }),
-      uploadContext({ host: "hf" }), uploadContext(alternate)]) {
+    unconfigured.vars[mac ? "LAZYMIND_MAC_UNSIGNED_UPDATE_TEST_CONFIG_JSON" : "LAZYMIND_WINDOWS_TEST_UPDATE_CONFIG_JSON"] = "";
+    for (const ctx of [uploadContext({ branchConfig: true }), unconfigured, uploadContext({ artifactOnly: true })]) {
+      assert.equal(value(job.environment, ctx), "desktop_updates_test");
+    }
+    const tag = uploadContext({ tag: true });
+    assert.equal(ready(job, tag), true);
+    assert.equal(value(job.environment, tag), "desktop_updates");
+    assert.equal(value(checkout.with.ref, tag), sha);
+    const otherTag = uploadContext({ tag: true });
+    otherTag.needs[mac ? "installer_ready" : "build-windows-installer"].outputs.release_tag = "v9.9.9";
+    for (const ctx of [otherTag, uploadContext({ tag: true, commit: alternate.commit })]) {
+      assert.equal(ready(job, ctx), false, "a different build cannot publish under this tag");
+    }
+    for (const ctx of [uploadContext({ host: "hf" }), uploadContext({ tag: true, host: "hf" }), uploadContext(alternate),
+      uploadContext({ ref: alternate.ref }), uploadContext({ commit: alternate.commit })]) {
       assert.equal(ready(job, ctx), true);
-      assert.ok(!value(job.environment, ctx), "unrelated uploads must not gain environment credentials");
-      assert.equal(value(checkout.with.ref, ctx), ctx.steps.checkout.outputs.commit);
+      assert.equal(value(job.environment, ctx), mac ? "mac_dev" : "");
+      assert.equal(value(checkout.with.ref, ctx), mac ? sha : ctx.steps.checkout.outputs.commit);
     }
   });
 
-  test(`${name} sends the right token to the publisher and fails a missing test MS upload`, () => {
+  test(`${name} passes the selected credential to its publisher and preserves missing-token behavior`, () => {
     const api = { MODELSCOPE_API_TOKEN: "api-fixture", MODELSCOPE_UPDATE_TOKEN: "update-fixture", HF_TOKEN: "hf-fixture" };
     const update = { MODELSCOPE_UPDATE_TOKEN: api.MODELSCOPE_UPDATE_TOKEN };
+    const fallback = { MODELSCOPE_API_TOKEN: api.MODELSCOPE_API_TOKEN };
+    const missing = mirror ? "skip" : "error";
     for (const [options, secrets, expected] of [
-      [{ branchConfig: true }, {}, mirror ? "skip" : "error"], [alternate, {}, "skip"],
-      [{ tag: true }, {}, mirror ? "skip" : "error"], [{ tag: true }, api, "api-fixture"],
-      [{ host: "hf" }, api, "hf-fixture"], [{ host: "hf" }, update, "skip"],
-      [{}, api, "api-fixture"], [{}, update, "update-fixture"], [{}, { HF_TOKEN: api.HF_TOKEN }, "error"],
-      [{ artifactOnly: true }, update, "update-fixture"], [{ artifactOnly: true }, {}, "error"],
+      [{ branchConfig: true }, {}, missing], [alternate, {}, mac ? missing : "skip"], [alternate, api, "api-fixture"],
+      [{ branchConfig: true }, api, "update-fixture"], [{ commit: alternate.commit }, api, "api-fixture"],
+      [alternate, update, mac ? missing : mirror ? "skip" : "update-fixture"],
+      [{ tag: true }, {}, missing], [{ tag: true }, api, "update-fixture"], [{ tag: true }, fallback, "api-fixture"],
+      [{ tag: true }, update, "update-fixture"], [{ tag: true, host: "hf" }, api, "hf-fixture"],
+      [{ host: "hf" }, api, "hf-fixture"], [{ host: "hf" }, update, "skip"], [{ host: "hf" }, fallback, "skip"],
+      [{}, api, "update-fixture"], [{}, update, "update-fixture"], [{}, fallback, "api-fixture"],
+      [{}, { HF_TOKEN: api.HF_TOKEN }, mac ? missing : "error"],
+      [{ artifactOnly: true }, api, "update-fixture"], [{ artifactOnly: true }, update, "update-fixture"],
+      [{ artifactOnly: true }, {}, mac ? "skip" : "error"],
     ]) {
       const ctx = uploadContext(options);
       const { host } = ctx.matrix;
       ctx.secrets = secrets;
       ctx.env = Object.fromEntries(Object.entries(wf.env).map(([k, v]) => [k, String(value(v, ctx) ?? "")]));
+      for (const [k, v] of Object.entries(job.env ?? {})) ctx.env[k] = String(value(v, ctx) ?? "");
       const env = { ...ctx.env, PATH: process.env.PATH, HOME: os.tmpdir(), GITHUB_STEP_SUMMARY: os.devNull };
       for (const [k, v] of Object.entries(upload.env)) env[k] = String(value(v, ctx) ?? "");
       assert.equal(ready(job, ctx) && enabled(upload, ctx), true);

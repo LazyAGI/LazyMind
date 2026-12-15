@@ -539,10 +539,49 @@ func TestSignCommandProducesClientAcceptedPolicyAndRefusesOverwrite(t *testing.T
 	}
 	write("plan.json", p)
 	encoded, _ := x509.MarshalPKCS8PrivateKey(key)
-	if err := os.WriteFile(filepath.Join(root, "key.pem"), pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: encoded}), 0600); err != nil {
-		t.Fatal(err)
+	signArgs := func(t *testing.T, dir, secret string) []string {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(dir, "key.pem"), []byte(secret), 0600); err != nil {
+			t.Fatal(err)
+		}
+		return []string{"sign", "--records", root, "--plan", filepath.Join(root, "plan.json"), "--key-id", "fixture", "--key-file", filepath.Join(dir, "key.pem"), "--output", filepath.Join(dir, "policy.json"), "--config-output", filepath.Join(dir, "config.json")}
 	}
-	args := []string{"sign", "--records", root, "--plan", filepath.Join(root, "plan.json"), "--key-id", "fixture", "--key-file", filepath.Join(root, "key.pem"), "--output", filepath.Join(root, "policy.json"), "--config-output", filepath.Join(root, "config.json")}
+	keyPEM := string(pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: encoded}))
+	args := signArgs(t, root, keyPEM)
+	_, _, wrongKey := publisherFixture(t)
+	wrongDER, _ := x509.MarshalPKCS8PrivateKey(wrongKey)
+	wrongPEM := string(pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: wrongDER}))
+	for _, tc := range []struct {
+		name, secret string
+		reject       bool
+	}{
+		{"CRLF", strings.ReplaceAll(keyPEM, "\n", "\r\n"), false},
+		{"escaped LF", strings.ReplaceAll(keyPEM, "\n", `\n`), false},
+		{"escaped CRLF", strings.ReplaceAll(keyPEM, "\n", `\r\n`), false},
+		{"mixed", strings.Replace(keyPEM, "\n", `\n`, 1), false},
+		{"trailing escape", keyPEM + `\n`, false},
+		{"wrong key", strings.ReplaceAll(wrongPEM, "\n", `\n`), true},
+		{"invalid escape", strings.Replace(keyPEM, "\n", `\t`, 1), true},
+		{"two keys", strings.ReplaceAll(keyPEM+keyPEM, "\n", `\n`), true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			err := run(signArgs(t, dir, tc.secret))
+			raw, readErr := os.ReadFile(filepath.Join(dir, "policy.json"))
+			if tc.reject {
+				if err == nil || !os.IsNotExist(readErr) {
+					t.Fatal("invalid signing key was accepted or produced a policy")
+				}
+				return
+			}
+			if err != nil || readErr != nil {
+				t.Fatalf("sign: %v, read: %v", err, readErr)
+			}
+			if _, err := update.ValidatePublication(raw, records["r1"].Config, time.Now().UTC()); err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
 	if err := run(args); err != nil {
 		t.Fatal(err)
 	}

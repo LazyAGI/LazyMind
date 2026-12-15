@@ -16,7 +16,6 @@ import (
 	"path/filepath"
 	"reflect"
 	"slices"
-	"strings"
 	"time"
 
 	update "github.com/mesotron7x/LazyMind/local/local-runtime-manager/internal/desktopupdate"
@@ -513,7 +512,13 @@ func run(args []string) error {
 		return errors.New("cannot read signing key")
 	}
 	block, rest := pem.Decode(keyRaw)
-	if block == nil || len(strings.TrimSpace(string(rest))) != 0 {
+	if (block == nil || len(bytes.TrimSpace(rest)) != 0) && bytes.Contains(keyRaw, []byte(`\n`)) {
+		// A PEM copied from a JSON string can retain escaped line breaks.
+		keyRaw = bytes.ReplaceAll(keyRaw, []byte(`\r\n`), []byte("\n"))
+		keyRaw = bytes.ReplaceAll(keyRaw, []byte(`\n`), []byte("\n"))
+		block, rest = pem.Decode(keyRaw)
+	}
+	if block == nil || len(bytes.TrimSpace(rest)) != 0 {
 		return errors.New("expected one PKCS8 Ed25519 private key")
 	}
 	parsed, err := x509.ParsePKCS8PrivateKey(block.Bytes)

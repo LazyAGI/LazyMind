@@ -30,7 +30,7 @@ Release history samples remain separate ModelScope ZIP assets, described by `des
 
 To verify a slim Python environment and its downloaded RAG bundle without building an installer, run `scripts/verify-python-components.py` with the staged algorithm Python. It checks base imports, ZIP integrity, overlay imports, and Milvus persistence across a restart using temporary data. See [Mac component verification](INSTALL.zh-CN.md#4-上传前验证本地组件) and [Windows build and verification](INSTALL.zh-CN.md#windows-本地构建与复测) for commands.
 
-Release RAG publication uses ModelScope tag catalogs: Mac Developer ID builds sign native components with the bundled Python's Team ID before creating the ZIP. CI requires `MODELSCOPE_API_TOKEN` (dataset write access); `LAZYMIND_MS_COMPONENT_REPO` defaults to `CarlosShaoting/lazymind-cst`. ZIP and checksums upload before the online JSON, followed by a real download verification. Clients resolve the tag catalog at installation time and retain SHA/size/compatibility checks and offline restart receipts. See [RAG release instructions](INSTALL.zh-CN.md#actions-自动发布-rag).
+Release RAG publication uses ModelScope tag catalogs. Mac Developer ID builds sign native components with the bundled Python's Team ID before creating the ZIP. CI requires write access to the dataset selected by `LAZYMIND_MS_COMPONENT_REPO` (default `CarlosShaoting/lazymind-cst`). ZIP and checksums upload before the online JSON, followed by a real download verification. Clients resolve the tag catalog at installation time and retain SHA/size/compatibility checks and offline restart receipts. See [RAG release instructions](INSTALL.zh-CN.md#actions-自动发布-rag).
 
 Installer GitHub Artifacts become downloadable before independent MS/HF mirror jobs. Only installers go into `Realease/` (intentional spelling); existing RAG paths are unchanged. Configure `HF_TOKEN` and optionally `LAZYMIND_HF_COMPONENT_REPO` (default `LazyAGI/LazyMind`) for the HF installer mirror. Installation tests use paired build artifacts, not pending cloud uploads; first-time online RAG installation still requires successful RAG publication.
 
@@ -119,10 +119,19 @@ its existing unsigned-update template. Windows uses the existing test template's
 public Ed25519 key for the branch policy. Both builders and the publisher derive
 the same fixed branch URL, independently of the build artifact.
 
-In that setup the CI uses the original test environment for its signer and
-ModelScope upload token. Windows keeps the existing fork, source SHA and owner
-restrictions on those credentials. Repository secrets named `MODELSCOPE_UPDATE_TOKEN`
-or `MODELSCOPE_API_TOKEN` are passed explicitly to the reusable publisher.
+For both platforms, ModelScope installer and RAG uploads use `desktop_updates_test`
+for the dispatched branch commit (including `artifact_only`) and `desktop_updates`
+for an explicitly published protected tag. Set `MODELSCOPE_UPDATE_TOKEN` to the
+same dataset write token in both environments. These jobs fall back to an
+available `MODELSCOPE_API_TOKEN` only when the preferred secret is empty.
+Alternate source uploads and Hugging Face mirrors do not gain either environment.
+
+The reusable policy publisher keeps its own environment selection. The existing
+branch template uses `desktop_updates_test`. If using a dedicated branch policy,
+set the same upload token in `desktop_updates_branch` for that dataset.
+Keep the signing identities and policy directories separate. The Windows manifest
+and both policy signers accept multiline Ed25519 PKCS#8 PEM or PEM with literal
+`\n` or `\r\n` line endings.
 The settings below continue to support installations with dedicated identities.
 
 | Configure once | Value |
