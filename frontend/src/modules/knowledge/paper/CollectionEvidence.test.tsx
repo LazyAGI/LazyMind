@@ -68,3 +68,27 @@ it("blocks selection if a hit changes before returning to the library",async()=>
   expect(api.select).not.toHaveBeenCalled();
   expect(api.close).not.toHaveBeenCalled();
 });
+
+it("locks all choices during a delayed final check and ignores a stopped check", async () => {
+  let finish!: (value: ReturnType<typeof response>) => void;
+  api.post.mockResolvedValueOnce({data:{dataset_id:"ds", results:[
+    ...response("a").data.results, ...response("b").data.results,
+  ]}}).mockReturnValueOnce(new Promise(resolve => {finish = resolve;}))
+    .mockResolvedValueOnce(response("b"));
+  api.select.mockReturnValue(true);
+  mount(2);
+  const [first,second] = await screen.findAllByRole("checkbox");
+  fireEvent.click(first);
+  fireEvent.click(screen.getByRole("button",{name:/在论文列表中选中/}));
+  expect(first).toBeDisabled();
+  expect(second).toBeDisabled();
+  fireEvent.click(screen.getByRole("button",{name:/停\s*止/}));
+  fireEvent.click(first);
+  fireEvent.click(second);
+  await act(async()=>finish(response("a")));
+  expect(api.select).not.toHaveBeenCalled();
+  expect(api.close).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole("button",{name:/在论文列表中选中/}));
+  await waitFor(()=>expect(api.select).toHaveBeenCalledWith([expect.objectContaining({document_id:"b",source_sha256:digest})]));
+  expect(api.select).toHaveBeenCalledTimes(1);
+});

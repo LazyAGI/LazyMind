@@ -132,7 +132,8 @@ export default function CollectionEvidence({dataset, sources, initial, current, 
   const [results,setResults] = useState<Result[]>([]);
   const [chosen,setChosen] = useState<EvidenceSource[]>([]);
   const [changed,setChanged] = useState(false);
-  const [busy,setBusy] = useState(false);
+  const [operation,setOperation] = useState<"search" | "verify">();
+  const busy = operation !== undefined;
   const [error,setError] = useState(false);
   const [page,setPage] = useState(1);
   const [skips,setSkips] = useState(false);
@@ -143,7 +144,7 @@ export default function CollectionEvidence({dataset, sources, initial, current, 
   useEffect(() => () => job.current?.abort(),[]);
   function stop() {
     job.current?.abort();
-    setBusy(false);
+    setOperation(undefined);
   }
   function deny() {
     stop();
@@ -157,7 +158,7 @@ export default function CollectionEvidence({dataset, sources, initial, current, 
     job.current?.abort();
     const run = new AbortController();
     job.current = run;
-    setBusy(true);
+    setOperation("search");
     setError(false);
     setSubmitted(term);
     if (!resume) { setResults([]); setChosen([]); setChanged(false); setPage(1); setSkips(false); }
@@ -173,7 +174,7 @@ export default function CollectionEvidence({dataset, sources, initial, current, 
       if (needsAccessCheck(e) || !current()) { deny(); return; }
       setError(true);
     } finally {
-      if (!run.signal.aborted) setBusy(false);
+      if (!run.signal.aborted) setOperation(undefined);
     }
   }
 
@@ -182,7 +183,7 @@ export default function CollectionEvidence({dataset, sources, initial, current, 
     stop();
     const run = new AbortController();
     job.current = run;
-    setBusy(true);
+    setOperation("verify");
     try {
       const rows = await requestEvidence(dataset, chosen, submitted, run.signal);
       if (run.signal.aborted) return;
@@ -195,7 +196,7 @@ export default function CollectionEvidence({dataset, sources, initial, current, 
         else setChanged(true);
       }
     } finally {
-      if (!run.signal.aborted) setBusy(false);
+      if (!run.signal.aborted) setOperation(undefined);
     }
   }
   const matches: {file:EvidenceSource; result:Result}[] = [];
@@ -236,7 +237,7 @@ export default function CollectionEvidence({dataset, sources, initial, current, 
           matches.slice(start,start+pageSize).map(({file,result})=>{
             const selected=chosen.some(item=>item.document_id===file.document_id);
             return <section key={file.document_id}>
-              <Checkbox checked={selected} disabled={!!file.unavailable || (!selected && chosen.length>=12)}
+              <Checkbox checked={selected} disabled={operation === "verify" || !!file.unavailable || (!selected && chosen.length>=12)}
                 onChange={()=>setChosen(prev=>selected?prev.filter(item=>item.document_id!==file.document_id):[...prev,file])}>
                 <strong>{file.title || file.file_name}</strong></Checkbox>
               <small>{file.file_name} · {result.count} 处匹配{result.count>3?"，展示前 3 处":""}{file.unavailable && " · "+file.unavailable}</small>

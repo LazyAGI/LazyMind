@@ -1329,7 +1329,8 @@ it('keeps PDF identifiers outside the title and author confirmation form', async
     expect(within(dialog).queryByRole('textbox', { name: 'DOI' })).not.toBeInTheDocument();
 });
 
-it('selects a verified original in the paper list even when the search term hid its title', async () => {
+it.each(['document', 'hash', 'unverified'])('selects a verified original despite a hidden title and clears it on a %s change', async change => {
+    const warning = vi.spyOn(message, 'warning');
     const {axiosInstance} = await import('@/components/request');
     const post = vi.spyOn(axiosInstance, 'post').mockResolvedValue({data:{
         dataset_id:datasetId, results:[{document_id:'stored-pdf-a', status:'ready', count:1,
@@ -1340,12 +1341,36 @@ it('selects a verified original in the paper list even when the search term hid 
         fireEvent.click(libraryTools().getByRole('button', {name:'搜索'}));
         fireEvent.change(await screen.findByRole('textbox', {name:'搜索文献'}), {target:{value:'baseline'}});
         expect(screen.queryByRole('heading', {name:'Folder paper'})).toBeNull();
-        fireEvent.click(libraryTools().getByRole('button', {name:'查找原文'}));
+        const shortcut = libraryTools().getByRole('button', {name:'查找原文'});
+        fireEvent.mouseDown(shortcut);
+        expect(screen.getByRole('textbox', {name:'搜索文献'})).toHaveValue('baseline');
+        fireEvent.mouseUp(shortcut);
+        fireEvent.click(shortcut);
+        expect(screen.queryByRole('textbox', {name:'搜索文献'})).toBeNull();
         const panel = within(await screen.findByRole('dialog', {name:'查找论文原文'}));
+        expect(panel.getByRole('textbox', {name:'原文关键词'})).toHaveValue('baseline');
         fireEvent.click(panel.getByRole('button', {name:/^查\s*找$/}));
         fireEvent.click(await panel.findByRole('checkbox'));
         fireEvent.click(panel.getByRole('button', {name:/在论文列表中选中/}));
         await waitFor(()=>expect(screen.getByRole('checkbox', {name:'选择 Folder paper'})).toBeChecked());
+        await waitFor(()=>expect(screen.queryByRole("dialog", {name:"查找论文原文"})).toBeNull());
         expect(screen.getByRole('region', {name:'已选论文'})).toBeInTheDocument();
+        fireEvent.click(screen.getByRole('checkbox', {name:'选择 Other favorite'}));
+        const next = readLibrary(datasetId);
+        next.attachments[0].contentHash = 'c'.repeat(64);
+        writeLibrary(datasetId, next);
+        await act(async () => {fireEvent(window, new Event('online'));});
+        expect(screen.getByRole('checkbox', {name:'选择 Folder paper'})).toBeChecked();
+        expect(warning).not.toHaveBeenCalled();
+        if (change === 'document') next.attachments[0].contentRef = 'replacement';
+        if (change === 'hash') next.attachments[0].contentHash = 'd'.repeat(64);
+        if (change === 'unverified') delete next.attachments[0].contentHash;
+        writeLibrary(datasetId, next);
+        await act(async () => {fireEvent(window, new Event('online'));});
+        expect(screen.getByRole('checkbox', {name:'选择 Folder paper'})).not.toBeChecked();
+        expect(screen.getByRole('checkbox', {name:'选择 Other favorite'})).toBeChecked();
+        expect(warning).toHaveBeenCalledWith(expect.stringContaining('已取消对应选择'));
+        fireEvent.click(screen.getByRole('checkbox', {name:'选择 Folder paper'}));
+        expect(screen.getByRole('checkbox', {name:'选择 Folder paper'})).toBeChecked();
     } finally { post.mockRestore(); }
 });
