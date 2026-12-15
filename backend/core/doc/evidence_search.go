@@ -308,18 +308,18 @@ func findOriginalEvidence(w http.ResponseWriter, r *http.Request) {
 	decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 32<<10))
 	decoder.DisallowUnknownFields()
 	if decoder.Decode(&req) != nil || decoder.Decode(new(any)) != io.EOF || len(req.Sources) < 1 || len(req.Sources) > 12 || utf8.RuneCountInString(req.Query) > 240 {
-		common.ReplyErr(w, "invalid search", 400)
+		common.ReplyErr(w, "invalid paper evidence search", 400)
 		return
 	}
 	terms := searchTerms(req.Query)
 	if len(terms) == 0 || len(terms) > 8 {
-		common.ReplyErr(w, "invalid query", 400)
+		common.ReplyErr(w, "invalid paper evidence query", 400)
 		return
 	}
 	seen := map[string]bool{}
 	for _, item := range req.Sources {
 		if item.ID == "" || len(item.ID) > 255 || seen[item.ID] || item.SHA != "" && !evidenceHash.MatchString(item.SHA) {
-			common.ReplyErr(w, "invalid document selection", 400)
+			common.ReplyErr(w, "invalid paper evidence document selection", 400)
 			return
 		}
 		seen[item.ID] = true
@@ -364,7 +364,7 @@ func findOriginalEvidence(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := recheckEvidenceSources(r.Context(), dataset, snapshots, results); err != nil {
-		common.ReplyErr(w, "could not verify source documents", http.StatusServiceUnavailable)
+		common.ReplyErr(w, "could not verify paper evidence documents", http.StatusServiceUnavailable)
 		return
 	}
 	common.ReplyJSON(w, OriginalEvidenceResponse{Dataset: dataset, Results: results})

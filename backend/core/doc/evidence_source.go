@@ -33,7 +33,7 @@ func confirmEvidenceIdentity(w http.ResponseWriter, r *http.Request) bool {
 		Data *common.CurrentIdentity `json:"data"`
 	}
 	if err := common.ApiPost(r.Context(), common.AuthServiceBaseURL()+"/auth/validate", nil, map[string]string{"Authorization": token}, &reply, 5*time.Second); err != nil {
-		common.ReplyErr(w, "account verification unavailable", http.StatusServiceUnavailable)
+		common.ReplyErr(w, "paper evidence account verification unavailable", http.StatusServiceUnavailable)
 		return false
 	}
 	id := reply.CurrentIdentity
