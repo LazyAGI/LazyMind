@@ -2618,6 +2618,7 @@ export function WorkflowPanel({
                     icon: logExport.busy ? <LoadingOutlined /> : <DownloadOutlined />,
                     disabled: logExport.busy, onClick: () => void logExport.exportLogs() },
                   { key: 'logs-with-conversation', label: t('chat.workflowLogsExportWithConversation'),
+                    icon: <DownloadOutlined />,
                     disabled: logExport.busy, onClick: () => Modal.confirm({
                       title: t('chat.workflowLogsExportWithConversation'),
                       content: t('chat.workflowLogsConversationConfirmation'),

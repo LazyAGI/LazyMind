@@ -1143,6 +1143,10 @@ describe('shared workflow compact layout', () => {
     fireEvent.click(trigger);
     const intentItem = await screen.findByRole('menuitem', { name: /用户意图/ });
     const exportItem = screen.getByRole('menuitem', { name: /导出日志$/ });
+    const conversationExport = screen.getByRole('menuitem', { name: /导出日志（含对话内容）/ });
+    for (const item of [exportItem, conversationExport]) {
+      expect(within(item).getByRole('img', { name: 'download' })).toBeInTheDocument();
+    }
     expect(exportItem.compareDocumentPosition(intentItem) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     expect(screen.queryByRole('button', { name: '导出日志' })).not.toBeInTheDocument();
     fireEvent.click(intentItem);
