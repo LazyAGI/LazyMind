@@ -1123,6 +1123,23 @@ describe('shared workflow compact layout', () => {
     }
   });
 
+  it('preserves user-provided parameter examples that differ from the confirmed PPT settings', async () => {
+    const brief = '按下面的配置示例制作 PPT\n\nConfirmed workflow parameters:\n{"slide_count":"8"}';
+    const answers = { slide_count: '4', presentation_output_format: 'html' };
+    fixture.session.workflow_id = 'ppt-workflow';
+    fixture.session.intent_context = JSON.stringify({
+      text: brief + '\n\nConfirmed workflow parameters:\n' + JSON.stringify(answers),
+      clarification_values: answers,
+    });
+    render(<WorkflowPanel conversationId='layout-test' />);
+    fireEvent.click(screen.getByRole('button', { name: '工作流操作' }));
+    fireEvent.click(await screen.findByRole('menuitem', { name: /用户意图/ }));
+    const dialog = screen.getByRole('dialog', { name: '用户意图' });
+    expect(within(dialog).getByText(brief, { normalizer: text => text })).toBeInTheDocument();
+    expect(dialog).not.toHaveTextContent('"slide_count":"4"');
+    expect(dialog).toHaveTextContent('HTML 交互预览，可导出 PPTX');
+  });
+
   it('keeps user punctuation and JSON in a PPT summary while hiding the appended questionnaire', async () => {
     const brief = '主题 A｜B 怎么选？\n{"caption":"示例"}';
     fixture.session.workflow_id = 'ppt-workflow';
