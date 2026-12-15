@@ -30,51 +30,83 @@ func (d *Data) UnmarshalJSON(raw []byte) error {
 // removed normalized entities are never resurrected by the archived graph.
 func (d Data) MarshalJSON() ([]byte, error) {
 	type plain Data
-	canonical, err := json.Marshal(plain(d))
-	if err != nil {
-		return nil, err
-	}
-	var out, extras map[string]json.RawMessage
-	if err = json.Unmarshal(canonical, &out); err != nil {
-		return nil, err
-	}
+	var extras map[string]json.RawMessage
 	if len(d.Extra) > 0 {
-		if err = json.Unmarshal(d.Extra, &extras); err != nil {
+		if err := json.Unmarshal(d.Extra, &extras); err != nil {
 			return nil, err
 		}
 	}
+	// Preserve the array contract even for zero-value or partial mutations.
+	if d.Folders == nil {
+		d.Folders = []Folder{}
+	}
+	if d.Papers == nil {
+		d.Papers = []Paper{}
+	}
+	if d.Attachments == nil {
+		d.Attachments = []Attachment{}
+	}
+	if d.Notes == nil {
+		d.Notes = []Note{}
+	}
+	if len(extras) == 0 {
+		return json.Marshal(plain(d))
+	}
+
+	// Top-level extensions (e.g. annotations) do not require decoding every
+	// paper, attachment and note into a map. Merge only the arrays that carry
+	// per-entity extension fields, leaving all other typed slices untouched.
+	out := make(map[string]any, len(extras)+5)
 	for key, value := range extras {
-		if key != "legacy" && key != "folders" && key != "papers" && key != "attachments" && key != "notes" {
+		if key != "legacy" {
 			out[key] = value
 		}
 	}
-	for key, typ := range map[string]reflect.Type{"folders": reflect.TypeOf(Folder{}), "papers": reflect.TypeOf(Paper{}), "attachments": reflect.TypeOf(Attachment{}), "notes": reflect.TypeOf(Note{})} {
-		var current, old []map[string]json.RawMessage
-		if err = json.Unmarshal(out[key], &current); err != nil {
-			return nil, err
-		}
+	if len(d.Legacy) > 0 {
+		out["legacy"] = d.Legacy
+	}
+	for _, collection := range []struct {
+		key  string
+		rows any
+	}{
+		{"folders", d.Folders}, {"papers", d.Papers}, {"attachments", d.Attachments}, {"notes", d.Notes},
+	} {
+		key := collection.key
+		var old []map[string]json.RawMessage
 		if len(extras[key]) > 0 {
-			if err = json.Unmarshal(extras[key], &old); err != nil {
+			if err := json.Unmarshal(extras[key], &old); err != nil {
 				return nil, err
 			}
 		}
-		byID := map[string]map[string]json.RawMessage{}
-		for _, entity := range old {
-			byID[string(entity["id"])] = entity
+		if len(old) == 0 {
+			out[key] = collection.rows
+			continue
 		}
-		for i, entity := range current {
-			current[i] = projectEntity(byID[string(entity["id"])], entity, typ)
-		}
-		if current == nil {
-			current = []map[string]json.RawMessage{}
-		}
-		out[key], err = json.Marshal(current)
+		raw, err := json.Marshal(collection.rows)
 		if err != nil {
 			return nil, err
 		}
+		var current []map[string]json.RawMessage
+		if err = json.Unmarshal(raw, &current); err != nil {
+			return nil, err
+		}
+		byID := make(map[string]map[string]json.RawMessage, len(old))
+		for _, entity := range old {
+			// IDs may be HTML-escaped by encoding/json or escaped differently
+			// in a restored snapshot. Missing and malformed IDs never match.
+			if id := textField(entity, "id"); strings.TrimSpace(id) != "" {
+				byID[id] = entity
+			}
+		}
+		typ := reflect.TypeOf(collection.rows).Elem()
+		for i, entity := range current {
+			current[i] = projectEntity(byID[textField(entity, "id")], entity, typ)
+		}
+		out[key] = current
 	}
 	return json.Marshal(out)
 }
+
 func projectEntity(extra, current map[string]json.RawMessage, typ reflect.Type) map[string]json.RawMessage {
 	result := map[string]json.RawMessage{}
 	for k, v := range extra {
@@ -101,10 +133,23 @@ func projectEntity(extra, current map[string]json.RawMessage, typ reflect.Type) 
 	}
 	return result
 }
-func loadAuxiliary(ctx context.Context, db *gorm.DB, dataset string, data *Data) error {
+func loadAuxiliary(ctx context.Context, db *gorm.DB, dataset string, data *Data, omitArchive, summary bool) error {
 	if db.Migrator().HasTable(&orm.PaperLibraryLegacyState{}) {
 		var state orm.PaperLibraryLegacyState
-		err := db.WithContext(ctx).Where("dataset_id=?", dataset).Take(&state).Error
+		query := db.WithContext(ctx).Where("dataset_id=?", dataset)
+		if summary {
+			// Drop the live annotation graph and historical copies of note
+			// bodies before transferring the JSON column to the application.
+			// Keep extension numbers as JSON, never as floating-point values.
+			switch db.Dialector.Name() {
+			case "sqlite":
+				query = query.Select(`CAST(json_remove(CAST(extras_json AS TEXT), '$.notes', '$.annotations') AS BLOB) AS extras_json`)
+			case "postgres":
+				query = query.Select(`(SELECT COALESCE(json_object_agg(e.key,e.value), '{}'::json)
+					FROM json_each(extras_json::json) e WHERE e.key NOT IN ('notes','annotations')) AS extras_json`)
+			}
+		}
+		err := query.Take(&state).Error
 		if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
 			return err
 		}
@@ -112,7 +157,7 @@ func loadAuxiliary(ctx context.Context, db *gorm.DB, dataset string, data *Data)
 			data.Extra = state.ExtrasJSON
 		}
 	}
-	if db.Migrator().HasTable(&orm.PaperLibrary{}) {
+	if !omitArchive && db.Migrator().HasTable(&orm.PaperLibrary{}) {
 		var archive orm.PaperLibrary
 		err := db.WithContext(ctx).Where("dataset_id=?", dataset).Take(&archive).Error
 		if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
@@ -286,13 +331,24 @@ func RemoveFolderExtras(ctx context.Context, tx *gorm.DB, dataset string, ids []
 			}
 			members, _ := m["collectionIds"].([]any)
 			kept := []any{}
+			affected, hasParent := false, false
 			for _, member := range members {
 				id, _ := member.(string)
-				if !removed[id] {
-					kept = append(kept, member)
+				if removed[id] {
+					affected = true
+					continue
 				}
+				hasParent = hasParent || id == parent
+				kept = append(kept, member)
 			}
-			m["collectionIds"] = kept
+			// Promote every removed branch to the surviving parent, including
+			// secondary memberships whose primary folder was outside the tree.
+			if affected {
+				if parent != "" && !hasParent {
+					kept = append(kept, parent)
+				}
+				m["collectionIds"] = kept
+			}
 			if folder, _ := m["folderId"].(string); removed[folder] {
 				if parent == "" {
 					m["folderId"] = nil

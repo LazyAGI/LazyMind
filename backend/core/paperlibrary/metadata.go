@@ -20,19 +20,53 @@ func EffectiveMetadata(db *gorm.DB, entry orm.PaperLibraryEntry, work orm.Academ
 	return mergeMetadata(entry, work, source)
 }
 
+func bibliographyPDFs(db *gorm.DB, entry orm.PaperLibraryEntry, attachmentID string) *gorm.DB {
+	q := db.Table("paper_library_attachments a").
+		Joins("JOIN documents d ON d.id=a.document_id AND d.dataset_id=a.dataset_id AND d.deleted_at IS NULL").
+		Where("a.dataset_id=? AND a.paper_id=? AND a.detached_at IS NULL AND a.kind='pdf'", entry.DatasetID, entry.ID).
+		Order("a.created_at,a.id")
+	if attachmentID != "" {
+		return q.Where("a.id=?", attachmentID)
+	}
+	// Resolve the designation independently of the live-document join. A
+	// missing original must not cause a supplement to supply the bibliography.
+	primary := db.Table("paper_library_attachments").Select("id").
+		Where("dataset_id=? AND paper_id=? AND kind='pdf' AND detached_at IS NULL AND is_primary", entry.DatasetID, entry.ID).
+		Order("created_at,id").Limit(1)
+	return q.Where("a.id = COALESCE((?), a.id)", primary)
+}
+
+// ReadablePrimaryDocument follows the reader's fallback order for old entries
+// with no designated PDF. An unavailable designation has no readable fallback.
+func ReadablePrimaryDocument(db *gorm.DB, entry orm.PaperLibraryEntry) (string, error) {
+	var originals []orm.Document
+	if err := bibliographyPDFs(db, entry, "").Select("d.id,d.ext").Scan(&originals).Error; err != nil {
+		return "", err
+	}
+	for _, original := range originals {
+		if OriginalAvailable(original) {
+			return original.ID, nil
+		}
+	}
+	return "", nil
+}
+
+// BibliographyDocument returns the same PDF that supplies EffectiveMetadata,
+// or the empty string when no live document is attached.
+func BibliographyDocument(db *gorm.DB, entry orm.PaperLibraryEntry) (string, error) {
+	var row struct{ DocumentID string }
+	err := bibliographyPDFs(db, entry, "").Select("a.document_id").Limit(1).Scan(&row).Error
+	return row.DocumentID, err
+}
+
 // AttachmentBibliography reads the verified automatic fields for one attachment,
 // or for the effective primary when attachmentID is empty. Local edits stay separate.
 func AttachmentBibliography(db *gorm.DB, entry orm.PaperLibraryEntry, attachmentID string) (json.RawMessage, error) {
 	var documents []documentSource
-	q := db.Table("paper_library_attachments a").Select("a.paper_id,a.document_id,l.academic_work_id AS linked_work_id,s.paper_id AS state_work_id,s.kind,s.status,s.metadata_json,l.source_provider,l.source_version").
-		Joins("JOIN documents d ON d.id=a.document_id AND d.dataset_id=a.dataset_id AND d.deleted_at IS NULL").
+	q := bibliographyPDFs(db, entry, attachmentID).Select("a.paper_id,a.document_id,l.academic_work_id AS linked_work_id,s.paper_id AS state_work_id,s.kind,s.status,s.metadata_json,l.source_provider,l.source_version").
 		Joins("LEFT JOIN academic_work_documents l ON l.document_id=a.document_id AND l.dataset_id=a.dataset_id").
-		Joins("LEFT JOIN academic_document_states s ON s.document_id=a.document_id AND s.dataset_id=a.dataset_id").
-		Where("a.dataset_id=? AND a.paper_id=? AND a.detached_at IS NULL AND a.kind='pdf'", entry.DatasetID, entry.ID)
-	if attachmentID != "" {
-		q = q.Where("a.id=?", attachmentID)
-	}
-	if err := q.Order("a.is_primary DESC,a.created_at,a.id").Scan(&documents).Error; err != nil {
+		Joins("LEFT JOIN academic_document_states s ON s.document_id=a.document_id AND s.dataset_id=a.dataset_id")
+	if err := q.Limit(1).Scan(&documents).Error; err != nil {
 		return nil, err
 	}
 	sources, err := metadataFromSources(db, entry.DatasetID, []orm.PaperLibraryEntry{entry}, documents)
@@ -42,12 +76,12 @@ func AttachmentBibliography(db *gorm.DB, entry orm.PaperLibraryEntry, attachment
 func metadataFromSources(db *gorm.DB, dataset string, entries []orm.PaperLibraryEntry, documents []documentSource) (map[string]json.RawMessage, error) {
 	result := map[string]json.RawMessage{}
 	ids := make([]string, 0, len(entries))
-	workIDs := map[string]string{}
+	workIDs := make(map[string]string, len(entries))
 	for _, entry := range entries {
 		ids = append(ids, entry.ID)
 		workIDs[entry.ID] = entry.AcademicWorkID
 	}
-	primary := map[string]documentSource{}
+	primary := make(map[string]documentSource, len(documents))
 	for _, source := range documents {
 		if _, exists := primary[source.PaperID]; exists {
 			continue
@@ -68,7 +102,7 @@ func metadataFromSources(db *gorm.DB, dataset string, entries []orm.PaperLibrary
 			result[source.PaperID] = json.RawMessage(source.MetadataJSON)
 		}
 	}
-	missing := []string{}
+	missing := make([]string, 0, len(ids))
 	for _, id := range ids {
 		if len(result[id]) == 0 {
 			missing = append(missing, id)
@@ -78,7 +112,7 @@ func metadataFromSources(db *gorm.DB, dataset string, entries []orm.PaperLibrary
 		return result, nil
 	}
 	var items []orm.PaperImportItem
-	if err := db.Table("paper_import_items i").Select("i.*").Joins("JOIN paper_import_batches b ON b.id=i.batch_id").Where("b.target_dataset_id=? AND i.library_paper_id IN ? AND i.status IN ?", dataset, missing, []string{"succeeded", "skipped"}).Order("i.created_at DESC,i.id DESC").Scan(&items).Error; err != nil {
+	if err := db.Table("paper_import_items i").Select("i.library_paper_id,i.academic_work_id,i.document_id,i.selected_candidate_json").Joins("JOIN paper_import_batches b ON b.id=i.batch_id").Where("b.target_dataset_id=? AND i.library_paper_id IN ? AND i.status IN ?", dataset, orm.StringIDSet(db, missing), []string{"succeeded", "skipped"}).Order("i.created_at DESC,i.id DESC").Scan(&items).Error; err != nil {
 		return nil, err
 	}
 	for _, item := range items {

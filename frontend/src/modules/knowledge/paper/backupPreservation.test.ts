@@ -1,4 +1,5 @@
-import { expect, it } from 'vitest';
+import { expect, it, vi } from 'vitest';
+import { message } from 'antd';
 import * as exports from './exportLibrary';
 import { libraryFixture } from './__tests__/fixtures';
 
@@ -40,4 +41,42 @@ it('restores same-library PDF references when explicitly included', () => {
   const data = { ...libraryFixture(), backupDatasetId: 'same' };
   data.attachments[0].contentRef = 'same-document';
   expect(exports.prepareLibraryRestore(data, 'same', true, 'restore-key').attachments).toEqual(data.attachments);
+});
+
+it('switches to compact JSON at the UTF-8 threshold without dropping archive or future fields', () => {
+  const data = { ...libraryFixture(), legacy: { source: '研'.repeat(7 * 1024 * 1024) }, future: { keep: true } };
+  const backup = exports.serializeLibraryBackup(data, 'same');
+  expect(backup.includes('\n')).toBe(false);
+  const parsed = exports.parseLibraryBackup(backup);
+  expect((parsed.legacy as typeof data.legacy).source === data.legacy.source).toBe(true);
+  expect(parsed).toHaveProperty('future.keep', true);
+  expect(parsed.backupDatasetId).toBe('same');
+});
+
+it('checks the exact 48 MiB JSON envelope including the duplicated snapshot and request key', () => {
+  const data = { ...libraryFixture(), legacy: '', backupDatasetId: 'same' };
+  const restore = (key: string) => exports.prepareLibraryRestore(data, 'same', true, key);
+  const bytes = (key: string) => new Blob([JSON.stringify({ data: restore(key), source_id: 'library-backup', idempotency_key: key })]).size;
+  const remaining = 48 * 1024 * 1024 - bytes('k');
+  // The archive appears once as live data and once as backup history.
+  data.legacy = 'a'.repeat(Math.floor(remaining / 2));
+  expect(bytes('k')).toBe(48 * 1024 * 1024 - remaining % 2);
+  expect(() => restore('kk')).toThrow('超过 48 MiB');
+});
+
+it('still downloads the complete archive when restoring it would exceed the request limit', () => {
+  const warn = vi.spyOn(message, 'warning').mockReturnValue(undefined as never);
+  const click = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {});
+  const createObjectURL = vi.fn((_file: Blob) => 'blob:backup');
+  vi.stubGlobal('URL', { createObjectURL, revokeObjectURL: vi.fn() });
+  try {
+    exports.downloadLibraryJson({ ...libraryFixture(), legacy: 'a'.repeat(24 * 1024 * 1024) }, 'large', true, 'ds');
+    expect(createObjectURL.mock.calls[0][0].size).toBeGreaterThan(24 * 1024 * 1024);
+    expect(click).toHaveBeenCalledOnce();
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining('无法直接恢复'), 10);
+  } finally {
+    vi.unstubAllGlobals();
+    warn.mockRestore();
+    click.mockRestore();
+  }
 });

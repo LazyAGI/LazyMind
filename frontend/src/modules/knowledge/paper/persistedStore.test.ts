@@ -31,9 +31,111 @@ it('migrates a browser-only legacy graph through the server without erasing its 
     localStorage.setItem('lazymind.paper-library.data.v3.shared', raw);
     api.get.mockResolvedValue({ data: { data: emptyLibrary(), can_write: true, paper_count: 0, pdf_attachment_count: 0, active: false } });
     api.post.mockImplementation(async (_url, input) => ({ data: { data: { ...input.data, papers: input.data.papers.map((paper: object) => ({ ...paper, revision: 1 })) }, can_write: true, paper_count: 1, pdf_attachment_count: 0, active: false } }));
-    const result = await loadPersistedPaperLibrary('shared');
+    const preview = await loadPersistedPaperLibrary('shared');
+    expect(api.post).not.toHaveBeenCalled();
+    const id = preview.browserMigration!.id;
+    await expect(loadPersistedPaperLibrary('shared', {id, stillCurrent: () => false})).rejects.toThrow('重新确认');
+    await expect(loadPersistedPaperLibrary('shared', {id: 'stale', stillCurrent: () => true})).rejects.toThrow('重新确认');
+    expect(api.post).not.toHaveBeenCalled();
+    const result = await loadPersistedPaperLibrary('shared', {id, stillCurrent: () => true});
     expect(result.data.papers[0]?.metadata.title).toBe('Browser record');
     expect(result.data.annotations).toEqual(legacy.annotations);
     expect(api.post).toHaveBeenCalledOnce();
     expect(localStorage.getItem('lazymind.paper-library.data.v3.shared')).toBe(raw);
+});
+
+it('requests the archive only for complete backups and never falls back to a stale view', async () => {
+    const { readLibraryBackup, readSavedPaperLibrary } = await import('./store');
+    const data = libraryFixture();
+    const saved = { data, can_write: false, paper_count: 1, pdf_attachment_count: 0, active: false };
+    api.get.mockResolvedValue({ data: saved });
+    await loadPersistedPaperLibrary('shared');
+    await readSavedPaperLibrary('shared');
+    const full = { ...data, legacy: { original: 'retained' } };
+    api.get.mockResolvedValueOnce({ data: JSON.stringify({ ...saved, data: full }) });
+    expect(await readLibraryBackup('shared')).toEqual(full);
+    expect(api.get.mock.calls.map(([, options]) => options.params.include_archive)).toEqual([false, false, true]);
+    api.get.mockRejectedValueOnce(new Error('offline'));
+    await expect(readLibraryBackup('shared')).rejects.toThrow('offline');
+});
+
+describe('paper list revalidation', () => {
+    it('reuses only the same immutable snapshot after a server recheck', async () => {
+        const data = libraryFixture();
+        const response = { status: 200, headers: { etag: 'W/"revision"' }, data: { data, can_write: true } };
+        api.get.mockResolvedValueOnce(response);
+        const saved = await loadPersistedPaperLibrary('shared');
+        api.get.mockResolvedValueOnce({ status: 304, headers: response.headers });
+        const current = await loadPersistedPaperLibrary('shared', undefined, saved.data);
+        expect(api.get.mock.calls[1][1].headers['If-None-Match']).toBe(response.headers.etag);
+        expect(current.data).toBe(saved.data);
+        api.get.mockResolvedValueOnce({ ...response, data: { data: libraryFixture(), can_write: false } });
+        expect((await loadPersistedPaperLibrary('shared', undefined, current.data)).canWrite).toBe(false);
+        for (const [dataset, snapshot] of [['another', saved.data], ['shared', { ...saved.data }]] as const) {
+            api.get.mockResolvedValueOnce({ status: 304, headers: response.headers });
+            await expect(loadPersistedPaperLibrary(dataset, undefined, snapshot)).rejects.toThrow('重新加载');
+            expect(api.get.mock.calls.at(-1)?.[1].headers?.['If-None-Match']).toBeUndefined();
+        }
+        api.get.mockRejectedValueOnce(new Error('permission revoked'));
+        await expect(loadPersistedPaperLibrary('shared', undefined, saved.data)).rejects.toThrow('permission revoked');
+    });
+});
+
+describe('on-demand paper library content', () => {
+    const summary = () => ({ status: 200, headers: { etag: '"list"' }, data: {
+        summary_only: true, can_write: true, data: { ...libraryFixture(), notes: [] },
+    } });
+    it('uses only a list validator for a list and rejects partial data on complete reads', async () => {
+        const { readLibraryBackup, readSavedPaperLibrary } = await import('./store');
+        const response = summary();
+        api.get.mockResolvedValueOnce(response);
+        const first = await loadPersistedPaperLibrary('shared', undefined, undefined, true);
+        expect(first.summaryOnly).toBe(true);
+        expect(api.get.mock.calls[0][1].params).toMatchObject({ summary_only: true, include_archive: false });
+        api.get.mockResolvedValueOnce({ status: 304, headers: response.headers });
+        expect(await loadPersistedPaperLibrary('shared', undefined, first.data, true)).toBe(first);
+        expect(api.get.mock.calls[1][1].headers['If-None-Match']).toBe('"list"');
+        api.get.mockResolvedValueOnce({ status: 304, headers: response.headers });
+        await expect(loadPersistedPaperLibrary('shared', undefined, first.data)).rejects.toThrow('重新加载');
+        expect(api.get.mock.calls[2][1].headers).toBeUndefined();
+        api.get.mockResolvedValue(response);
+        await expect(loadPersistedPaperLibrary('shared')).rejects.toThrow('完整');
+        await expect(readSavedPaperLibrary('shared', undefined, 'pdf')).rejects.toThrow('完整');
+        await expect(loadPersistedPaperLibrary('shared', {id: 'legacy', stillCurrent: () => true}, first.data, true)).rejects.toThrow('完整');
+        expect(api.get.mock.calls.at(-1)?.[1].params.summary_only).toBeUndefined();
+        api.get.mockResolvedValueOnce({data: JSON.stringify(response.data)});
+        await expect(readLibraryBackup('shared')).rejects.toThrow('完整');
+        api.request.mockResolvedValueOnce(response);
+        await expect(patchLibraryPaper('shared', paperFixture(), {status: 'read'})).rejects.toThrow('不完整');
+    });
+    it('accepts legacy full responses, retries unsupported queries without a validator and never retries denied reads', async () => {
+        const old = {status: 200, headers: {etag: '"full"'}, data: {can_write: false, data: libraryFixture()}};
+        api.get.mockResolvedValueOnce(old);
+        const full = await loadPersistedPaperLibrary('shared', undefined, undefined, true);
+        expect(full.summaryOnly).toBeUndefined();
+        api.get.mockRejectedValueOnce({response: {status: 400}}).mockResolvedValueOnce(old);
+        expect(await loadPersistedPaperLibrary('shared', undefined, full.data, true)).toEqual(full);
+        expect(api.get.mock.calls[1][1].headers).toBeUndefined();
+        expect(api.get.mock.calls[2][1].params.summary_only).toBeUndefined();
+        expect(api.get.mock.calls[2][1].headers).toBeUndefined();
+        const denied = {response: {status: 403}};
+        api.get.mockRejectedValueOnce(denied);
+        await expect(loadPersistedPaperLibrary('shared', undefined, undefined, true)).rejects.toBe(denied);
+        expect(api.get).toHaveBeenCalledTimes(4);
+    });
+});
+
+it('reads only selected note sources and never treats a whole-library response as a selection', async () => {
+    const { readPaperNotes } = await import('./store');
+    const selection = libraryFixture({ papers: [paperFixture({ id: 'picked' })] });
+    api.post.mockResolvedValue({ data: { dataset_id: 'shared', selection } });
+    expect((await readPaperNotes('shared', ['picked'])).data).toBe(selection);
+    expect(api.post).toHaveBeenCalledWith('/api/core/academic/library/notes:read',
+        { paper_ids: ['picked'] }, expect.objectContaining({ params: { target_dataset_id: 'shared' } }));
+    await expect(readPaperNotes('shared', [])).rejects.toThrow();
+    await expect(readPaperNotes('shared', ['missing'])).rejects.toThrow();
+    await expect(readPaperNotes('other', ['picked'])).rejects.toThrow();
+    api.post.mockResolvedValue({ data: { data: selection, can_write: true } });
+    await expect(readPaperNotes('shared', ['picked'])).rejects.toThrow();
+    expect(api.get).not.toHaveBeenCalled();
 });

@@ -191,6 +191,14 @@ func TestLibraryPrimaryAttachmentSelectionPersistsAndChecksMembership(t *testing
 		t.Helper()
 		return libraryRequest(t, "PATCH", "/library/papers/paper", "papers", "owner", map[string]any{"revision": revision, "primary_attachment_id": attachment}).Code
 	}
+	if status := request(paper.Revision, selected); status != 409 {
+		t.Fatal("selection based on pre-note revision accepted", status)
+	}
+	var changes libraryChanges
+	if err := json.Unmarshal(w.Body.Bytes(), &changes); err != nil || len(changes.Data.Papers) != 1 || changes.Data.Papers[0].Revision != paper.Revision+1 {
+		t.Fatalf("note response did not advance the paper revision: %s", w.Body.String())
+	}
+	paper = changes.Data.Papers[0]
 	if status := request(paper.Revision, selected); status != 200 {
 		t.Fatal(status)
 	}
@@ -411,5 +419,26 @@ func TestLibraryMetadataCorrectionReturnsTheUpdatedAttachmentIdentity(t *testing
 				t.Fatalf("read disagrees with mutation: %+v %+v", persisted, identity)
 			}
 		})
+	}
+}
+
+func TestLibraryArxivDOIAliasCannotLeakLocalBibliography(t *testing.T) {
+	db := paperLibraryTestDB(t)
+	work, _, err := findOrCreateWork(t.Context(), db, WorkInput{ArxivID: "1706.03762", Title: "Attention Is All You Need"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	draft := libraryDraft("paper", "My local title", "https://doi.org/10.48550/arXiv.1706.03762")
+	draft.Metadata.Abstract = "Local annotations"
+	paper := importDraft(t, "papers", "local", draft).Data.Papers[0]
+	if paper.Metadata.Abstract != draft.Metadata.Abstract || paper.Metadata.Identifiers.Arxiv != work.ArxivIDBase {
+		t.Fatalf("local metadata or identity lost: %+v", paper.Metadata)
+	}
+	var shared orm.AcademicWork
+	if err := db.Where("id=?", work.ID).Take(&shared).Error; err != nil {
+		t.Fatal(err)
+	}
+	if shared.Abstract != "" || shared.PublicationYear != 0 || shared.Venue != "" || string(shared.AuthorsJSON) != string(work.AuthorsJSON) {
+		t.Fatalf("DOI alias leaked local changes to shared record: %+v", shared)
 	}
 }

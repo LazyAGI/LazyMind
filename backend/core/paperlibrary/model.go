@@ -173,7 +173,7 @@ func mergeMetadata(entry orm.PaperLibraryEntry, work orm.AcademicWork, source js
 			m.CitationCount = value.CitationCountSnake
 		}
 	}
-	if len(entry.MetadataJSON) > 0 {
+	if len(entry.MetadataJSON) > 0 && string(entry.MetadataJSON) != "{}" {
 		if err := json.Unmarshal(entry.MetadataJSON, &m); err != nil {
 			return m, err
 		}

@@ -104,8 +104,6 @@ func zoteroView(ctx context.Context, db *gorm.DB, dataset, user string) (paperli
 	if err != nil {
 		return view, err
 	}
-	counts, err := paperlibrary.Statistics(ctx, db, []string{dataset})
-	view.Counts = counts[dataset]
 	view.CanWrite = true
 	return view, err
 }

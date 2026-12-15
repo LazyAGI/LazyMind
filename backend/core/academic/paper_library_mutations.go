@@ -2,6 +2,8 @@ package academic
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"github.com/google/uuid"
@@ -12,7 +14,6 @@ import (
 	"lazymind/core/common/orm"
 	"lazymind/core/paperlibrary"
 	"lazymind/core/store"
-	"math"
 	"net/http"
 	"reflect"
 	"slices"
@@ -42,6 +43,9 @@ func validateLibraryMetadata(m *paperlibrary.Metadata) error {
 }
 func resolveLibraryWork(ctx context.Context, tx *gorm.DB, dataset, id string, m paperlibrary.Metadata) (orm.AcademicWork, error) {
 	input := WorkInput{Title: m.Title, Authors: m.Authors, Year: m.Year, Venue: m.Venue, Abstract: m.Abstract, DOI: m.Identifiers.DOI, ArxivID: m.Identifiers.Arxiv}
+	if err := normalizeWorkIdentifiers(&input); err != nil {
+		return orm.AcademicWork{}, invalidLibraryMutation("PAPER_IDENTITY_CONFLICT", err.Error())
+	}
 	if input.DOI != "" || input.ArxivID != "" {
 		if tx.Dialector.Name() == "postgres" {
 			keys := []string{}
@@ -348,43 +352,66 @@ func mutateLibraryPapers(w http.ResponseWriter, r *http.Request, remove bool) {
 	}
 	var input struct {
 		Items    []libraryTarget `json:"items"`
-		FolderID string          `json:"folder_id"`
+		FolderID *string         `json:"folder_id"`
+		Source   json.RawMessage `json:"source_folder_id"`
 	}
 	if !parseJSON(r, &input) || !libraryTargets(input.Items) {
 		replyError(w, 400, "INVALID_REQUEST", "请选择 1 至 500 篇论文并提供版本")
 		return
 	}
+	if !remove && input.FolderID == nil {
+		replyError(w, 400, "INVALID_REQUEST", "请指定目标目录")
+		return
+	}
+	// An omitted source is legacy replacement. Reject explicit null rather
+	// than accidentally interpreting an invalid scoped operation as a reset.
+	var source *string
+	if input.Source != nil && (remove || json.Unmarshal(input.Source, &source) != nil || source == nil || *source == "" && *input.FolderID == "") {
+		replyError(w, 400, "INVALID_REQUEST", "请指定有效的来源和目标目录")
+		return
+	}
+	target := ""
+	if input.FolderID != nil {
+		target = *input.FolderID
+	}
 	ids := []string{}
 	err := store.DB().WithContext(r.Context()).Transaction(func(tx *gorm.DB) error {
 		if !remove {
-			if e := paperlibrary.CheckFolder(tx, dataset, input.FolderID); e != nil {
-				return e
+			folders := []string{target}
+			if source != nil && *source != "" && *source != target {
+				folders = append(folders, *source)
+			}
+			sort.Strings(folders)
+			for _, folder := range folders {
+				if e := paperlibrary.CheckFolder(tx, dataset, folder); e != nil {
+					if source != nil && folder == *source && errors.Is(e, gorm.ErrRecordNotFound) {
+						return paperlibrary.ErrConflict
+					}
+					return e
+				}
 			}
 		}
+		rows := make([]orm.PaperLibraryEntry, 0, len(input.Items))
 		var removedTags []json.RawMessage
 		for _, item := range input.Items {
 			row, e := paperlibrary.Entry(tx, dataset, item.ID, item.Revision)
 			if e != nil {
 				return e
 			}
-			if remove {
-				now := time.Now().UTC()
-				removedTags = append(removedTags, row.TagsJSON)
-				row.RemovedAt = &now
-			} else {
-				row.FolderID = input.FolderID
-				collections := []string{}
-				if input.FolderID != "" {
-					collections = append(collections, input.FolderID)
-				}
-				if e := paperlibrary.MergeEntityExtras(r.Context(), tx, dataset, "papers", row.ID, map[string]any{"collectionIds": collections}); e != nil {
-					return e
-				}
+			ids = append(ids, row.ID)
+			if !remove {
+				rows = append(rows, row)
+				continue
 			}
+			now := time.Now().UTC()
+			removedTags = append(removedTags, row.TagsJSON)
+			row.RemovedAt = &now
 			if e = paperlibrary.SaveEntry(tx, &row); e != nil {
 				return e
 			}
-			ids = append(ids, row.ID)
+		}
+		if !remove {
+			return paperlibrary.MoveEntries(tx, dataset, rows, source, target)
 		}
 		return rememberPaperTags(tx, dataset, nil, removedTags...)
 	})
@@ -442,7 +469,7 @@ func AddLibraryNote(w http.ResponseWriter, r *http.Request) {
 		Content string                   `json:"content"`
 		Source  *paperlibrary.NoteSource `json:"source"`
 	}
-	if !parseJSON(r, &input) || !paperlibrary.ValidID(input.ID) || strings.TrimSpace(input.Content) == "" || len(input.Content) > 2<<20 || !validLibraryNoteSource(input.Source) {
+	if !parseJSON(r, &input) || !paperlibrary.ValidID(input.ID) || strings.TrimSpace(input.Content) == "" || len(input.Content) > 2<<20 || !paperlibrary.ValidNoteSource(input.Source) {
 		replyError(w, 400, "INVALID_REQUEST", "笔记内容为空或过长")
 		return
 	}
@@ -479,9 +506,41 @@ func AddLibraryNote(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		now := time.Now().UTC()
-		return tx.Create(&orm.PaperLibraryNote{DatasetID: dataset, ID: input.ID, PaperID: id, Title: "新笔记", Content: input.Content, Kind: "note", SourceJSON: string(sourceJSON), CreatedAt: now, UpdatedAt: now}).Error
+		if err := tx.Create(&orm.PaperLibraryNote{DatasetID: dataset, ID: input.ID, PaperID: id, Title: "新笔记", Content: input.Content, Kind: "note", SourceJSON: string(sourceJSON), CreatedAt: now, UpdatedAt: now}).Error; err != nil {
+			return err
+		}
+		return paperlibrary.SaveEntry(tx, &entry)
 	})
 	replyLibraryNoteChanges(w, r, dataset, id, err)
+}
+
+// The precondition covers the original UTF-8 text, including legacy Markdown
+// quotes. Do not reject edits on account of unrelated paper or reader changes.
+type notePrecondition struct {
+	ExpectedContentSHA256 *string `json:"expected_content_sha256"`
+}
+
+func (condition notePrecondition) valid() bool {
+	if condition.ExpectedContentSHA256 == nil {
+		return true
+	}
+	value := *condition.ExpectedContentSHA256
+	if len(value) != sha256.Size*2 || value != strings.ToLower(value) {
+		return false
+	}
+	_, err := hex.DecodeString(value)
+	return err == nil
+}
+
+func (condition notePrecondition) check(content string) error {
+	if condition.ExpectedContentSHA256 == nil {
+		return nil
+	}
+	digest := sha256.Sum256([]byte(content))
+	if *condition.ExpectedContentSHA256 != hex.EncodeToString(digest[:]) {
+		return &libraryMutationError{Status: http.StatusConflict, Code: "PAPER_NOTE_CONFLICT", Message: "这条笔记已被修改，请核对最新内容后再操作。"}
+	}
+	return nil
 }
 
 // UpdateLibraryNote changes only the note body; its original PDF anchor remains immutable.
@@ -492,9 +551,10 @@ func UpdateLibraryNote(w http.ResponseWriter, r *http.Request) {
 	}
 	paperID, noteID := mux.Vars(r)["library_paper_id"], mux.Vars(r)["note_id"]
 	var input struct {
+		notePrecondition
 		Content string `json:"content"`
 	}
-	if !paperlibrary.ValidID(paperID) || !paperlibrary.ValidID(noteID) || !parseJSON(r, &input) || strings.TrimSpace(input.Content) == "" || len(input.Content) > 2<<20 {
+	if !paperlibrary.ValidID(paperID) || !paperlibrary.ValidID(noteID) || !parseJSON(r, &input) || !input.valid() || strings.TrimSpace(input.Content) == "" || len(input.Content) > 2<<20 {
 		replyError(w, http.StatusBadRequest, "INVALID_REQUEST", "笔记标识无效、内容为空或过长")
 		return
 	}
@@ -507,7 +567,16 @@ func UpdateLibraryNote(w http.ResponseWriter, r *http.Request) {
 		if err := tx.Where("dataset_id=? AND paper_id=? AND id=?", dataset, paperID, noteID).Take(&note).Error; err != nil {
 			return err
 		}
-		return tx.Model(&note).Updates(map[string]any{"content": input.Content, "updated_at": time.Now().UTC()}).Error
+		if note.Content == input.Content {
+			return nil
+		}
+		if err := input.check(note.Content); err != nil {
+			return err
+		}
+		if err := tx.Model(&note).Updates(map[string]any{"content": input.Content, "updated_at": time.Now().UTC()}).Error; err != nil {
+			return err
+		}
+		return paperlibrary.SaveEntry(tx, &entry)
 	})
 	replyLibraryNoteChanges(w, r, dataset, paperID, err)
 }
@@ -518,8 +587,9 @@ func DeleteLibraryNote(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	paperID, noteID := mux.Vars(r)["library_paper_id"], mux.Vars(r)["note_id"]
-	if !paperlibrary.ValidID(paperID) || !paperlibrary.ValidID(noteID) {
-		replyError(w, http.StatusBadRequest, "INVALID_REQUEST", "笔记标识无效")
+	var input notePrecondition
+	if !paperlibrary.ValidID(paperID) || !paperlibrary.ValidID(noteID) || (r.ContentLength != 0 && !parseJSON(r, &input)) || !input.valid() {
+		replyError(w, http.StatusBadRequest, "INVALID_REQUEST", "笔记标识或版本无效")
 		return
 	}
 	err := store.DB().WithContext(r.Context()).Transaction(func(tx *gorm.DB) error {
@@ -531,37 +601,15 @@ func DeleteLibraryNote(w http.ResponseWriter, r *http.Request) {
 		if e := tx.Where("dataset_id=? AND paper_id=? AND id=?", dataset, paperID, noteID).Take(&note).Error; e != nil {
 			return e
 		}
-		return tx.Delete(&note).Error
+		if err := input.check(note.Content); err != nil {
+			return err
+		}
+		if err := tx.Delete(&note).Error; err != nil {
+			return err
+		}
+		return paperlibrary.SaveEntry(tx, &entry)
 	})
 	replyLibraryNoteChanges(w, r, dataset, paperID, err)
-}
-
-func validLibraryNoteSource(source *paperlibrary.NoteSource) bool {
-	if source == nil {
-		return true
-	}
-	if !paperlibrary.ValidID(source.AttachmentID) || strings.TrimSpace(source.AttachmentID) != source.AttachmentID || source.Page < 1 || source.Page > 100000 || len(source.Quote) > 64<<10 || len(source.Rects) > 50 {
-		return false
-	}
-	switch source.Color {
-	case "", "red", "orange", "yellow", "green", "blue", "indigo", "purple", "rainbow":
-	default:
-		return false
-	}
-	validRect := func(rect [4]float64, maximum float64) bool {
-		for _, coordinate := range rect {
-			if math.IsNaN(coordinate) || math.IsInf(coordinate, 0) || coordinate < 0 || coordinate > maximum {
-				return false
-			}
-		}
-		return rect[0] < rect[2] && rect[1] < rect[3]
-	}
-	for _, rect := range source.Rects {
-		if !validRect(rect, 1) {
-			return false
-		}
-	}
-	return source.BBox == nil || validRect(*source.BBox, 100000)
 }
 
 func sameLibraryNoteSource(left string, right json.RawMessage) bool {
@@ -677,7 +725,7 @@ func DeleteLibraryFolder(w http.ResponseWriter, r *http.Request) {
 		level := []string{id}
 		for len(level) > 0 {
 			var children []orm.PaperLibraryFolder
-			if e := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("dataset_id=? AND parent_id IN ?", dataset, level).Find(&children).Error; e != nil {
+			if e := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("dataset_id=? AND parent_id IN ?", dataset, orm.StringIDSet(tx, level)).Find(&children).Error; e != nil {
 				return e
 			}
 			level = nil
@@ -686,12 +734,18 @@ func DeleteLibraryFolder(w http.ResponseWriter, r *http.Request) {
 				level = append(level, child.ID)
 			}
 		}
+		secondary, e := paperlibrary.FolderMemberIDs(tx, dataset, folderIDs)
+		if e != nil {
+			return e
+		}
 		var entries []orm.PaperLibraryEntry
-		if e := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("dataset_id=? AND folder_id IN ? AND removed_at IS NULL", dataset, folderIDs).Order("id").Find(&entries).Error; e != nil {
+		if e := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("dataset_id=? AND (folder_id IN ? OR id IN ?) AND removed_at IS NULL", dataset, orm.StringIDSet(tx, folderIDs), orm.StringIDSet(tx, secondary)).Order("id").Find(&entries).Error; e != nil {
 			return e
 		}
 		for _, row := range entries {
-			row.FolderID = root.ParentID
+			if slices.Contains(folderIDs, row.FolderID) {
+				row.FolderID = root.ParentID
+			}
 			if e := paperlibrary.SaveEntry(tx, &row); e != nil {
 				return e
 			}
@@ -700,7 +754,7 @@ func DeleteLibraryFolder(w http.ResponseWriter, r *http.Request) {
 		if e := paperlibrary.RemoveFolderExtras(r.Context(), tx, dataset, folderIDs, root.ParentID); e != nil {
 			return e
 		}
-		return tx.Where("dataset_id=? AND id IN ?", dataset, folderIDs).Delete(&orm.PaperLibraryFolder{}).Error
+		return tx.Where("dataset_id=? AND id IN ?", dataset, orm.StringIDSet(tx, folderIDs)).Delete(&orm.PaperLibraryFolder{}).Error
 	})
 	if err != nil {
 		replyLibraryError(w, err)

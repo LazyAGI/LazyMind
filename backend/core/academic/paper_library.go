@@ -1,13 +1,17 @@
 package academic
 
 import (
+	"crypto/sha256"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"gorm.io/gorm"
 	"lazymind/core/common"
 	"lazymind/core/doc"
 	"lazymind/core/paperlibrary"
 	"lazymind/core/store"
 	"net/http"
+	"net/url"
 	"strings"
 )
 
@@ -78,25 +82,68 @@ func GetPaperLibrary(w http.ResponseWriter, r *http.Request) {
 	// Notes need the paper/attachment relationship even when the independent
 	// document-processing status store is unavailable. Keep the existing full
 	// status view as the default for the library itself.
-	var view paperlibrary.View
-	var err error
-	if r.URL.Query().Get("include_processing") == "false" {
-		view, err = paperlibrary.Load(r.Context(), store.DB(), dataset, store.UserID(r), nil, true)
-	} else {
-		view, err = loadLibraryView(r, store.DB(), dataset, nil, true)
+	query, queryErr := url.ParseQuery(r.URL.RawQuery)
+	if queryErr != nil {
+		replyError(w, 400, "INVALID_REQUEST", "论文库查询参数格式无效")
+		return
 	}
-	if err == nil {
-		var counts map[string]paperlibrary.Counts
-		counts, err = paperlibrary.Statistics(r.Context(), store.DB(), []string{dataset})
-		view.Counts = counts[dataset]
+	documentID := query.Get("document_id")
+	if query.Has("document_id") && (len(query["document_id"]) != 1 || !paperlibrary.ValidID(documentID) || strings.TrimSpace(documentID) != documentID || strings.ContainsRune(documentID, 0)) {
+		replyError(w, http.StatusBadRequest, "INVALID_REQUEST", "请指定一个有效的文档标识")
+		return
+	}
+	// Partial data is never valid for export, reader or note requests.
+	summary := query.Get("summary_only") == "true"
+	if query.Has("summary_only") && (len(query["summary_only"]) != 1 ||
+		(!summary && query.Get("summary_only") != "false") ||
+		(summary && (documentID != "" || len(query["include_archive"]) != 1 ||
+			query.Get("include_archive") != "false" || query.Get("include_processing") == "false"))) {
+		replyError(w, http.StatusBadRequest, "INVALID_REQUEST", "精简清单仅适用于不含归档、保留处理状态的论文列表")
+		return
+	}
+	db := store.DB()
+	view, err := paperlibrary.LoadWithOptions(r.Context(), db, dataset, store.UserID(r), nil, paperlibrary.LoadOptions{
+		SummaryOnly: summary, DocumentID: documentID, IncludeFolders: documentID == "", OmitArchive: documentID != "" || query.Get("include_archive") == "false",
+	})
+	if err == nil && documentID == "" && query.Get("include_processing") != "false" {
+		view, err = withLibraryProcessing(r, db, dataset, view)
 	}
 	if err != nil {
 		replyLibraryError(w, err)
 		return
 	}
 	view.CanWrite = canWrite
+	w.Header().Set("Cache-Control", "private, no-store")
+	if documentID == "" && query.Get("include_archive") == "false" && query.Get("include_processing") != "false" {
+		replyPaperList(w, r, store.UserID(r), dataset, view)
+		return
+	}
 	common.ReplyJSON(w, view)
 }
+
+// Only revalidate after access checks and projection. Revisions alone miss
+// personal flags, processing transitions, missing files and permission changes.
+func replyPaperList(w http.ResponseWriter, r *http.Request, user, dataset string, view paperlibrary.View) {
+	payload, err := json.Marshal(view)
+	if err != nil {
+		replyLibraryError(w, err)
+		return
+	}
+	digest := sha256.New()
+	fmt.Fprintf(digest, "%q %q ", user, dataset)
+	digest.Write(payload)
+	// The frontend proxy may apply content encoding.
+	tag := fmt.Sprintf(`W/"%x"`, digest.Sum(nil))
+	w.Header().Set("Cache-Control", "private, no-store")
+	w.Header().Set("ETag", tag)
+	if r.Header.Get("If-None-Match") == tag {
+		w.WriteHeader(http.StatusNotModified)
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	_, _ = w.Write(payload)
+}
+
 func replyLibraryError(w http.ResponseWriter, err error) {
 	var invalid *libraryMutationError
 	switch {

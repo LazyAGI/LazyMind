@@ -20,6 +20,7 @@ it('adds a separate document to the original paper and retries association witho
  calls.confirm.mockRejectedValueOnce(new Error('network'));
  const save=createTranslationAttachmentSaver('dataset','source',artifact);
  await expect(save()).rejects.toThrow('network');
+ expect(calls.get).toHaveBeenCalledWith(expect.stringMatching(/library$/),expect.objectContaining({params:{target_dataset_id:"dataset",document_id:"source",include_archive:false,include_processing:false}}));
  await save();
  expect(calls.upload).toHaveBeenCalledTimes(1);
  expect(calls.upload).toHaveBeenCalledWith(expect.any(File),'UPLOAD',expect.objectContaining({library_paper_id:paper.id,idempotency_key:'translation-attachment:translated'}));

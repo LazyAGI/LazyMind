@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { paperFixture, libraryFixture } from './__tests__/fixtures';
-import { applyPaperEdits, assignFolders, classifyIdentifier, duplicateOf, filterPapers, formatCitation, identifiersInText, parseBibTeX, parseCSV, parseRIS, toBibTeX, toCSV, toRIS, safePaperUrl } from './model';
+import { indexPaperQuery, paperMatchText, applyPaperEdits, assignFolders, classifyIdentifier, duplicateOf, filterPapers, formatCitation, identifiersInText, parseBibTeX, parseCSV, parseRIS, toBibTeX, toCSV, toRIS, safePaperUrl } from './model';
 describe('paper bibliography and identity', () => {
     const authors = ['Alice Example', 'Bob Example', 'Chen, Dana', 'Eve Example'];
     const items = [paperFixture({ metadata: { title: 'A study', authors, year: 2024, identifiers: { doi: '10.1234/study' } } })];
@@ -60,4 +60,103 @@ describe('paper bibliography and identity', () => {
             expect(paper.source).toBe('local');
         }
     });
+});
+
+describe('paper collection lookup', () => {
+    const papers = [
+        paperFixture({ metadata: { title: 'Attention Is All You Need', authors: ['Ashish Vaswani'], year: 2017,
+            identifiers: { arxiv: '1706.03762v7' } }, tags: ['Transformer'] }),
+        paperFixture({ id: 'fa4', metadata: { title: 'FlashAttention-4: Algorithm and Kernel Pipelining Co-Design',
+            authors: ['Tri Dao'], year: 2026, identifiers: { arxiv: '2603.05451', doi: '10.48550/arXiv.2603.05451' } } }),
+    ];
+    it.each(['attention need', 'Vaswani 2017', '2017', 'Transformer Vaswani', 'Vaswani Attention',
+        'https://arxiv.org/abs/1706.03762', 'arXiv:1706.03762', 'arXiv: 1706.03762', 'DOI: 10.48550/arXiv.1706.03762', 'https://arxiv.org/pdf/1706.03762v7.pdf'])('finds %s', query => {
+        expect(filterPapers(papers, query)).toEqual([papers[0]]);
+    });
+    it.each(['Dao 2026 FlashAttention', 'FlashAttention‑4', 'https://doi.org/10.48550/arXiv.2603.05451'])('finds %s', query => {
+        expect(filterPapers(papers, query)).toEqual([papers[1]]);
+    });
+    it.each(['FlashAttention4', 'FlashAttention 4', 'FlashAttention-4'])('handles versioned titles in %s', query => {
+        const older = paperFixture({ id: 'fa3', metadata: { title: 'FlashAttention-3', year: 2024,
+            identifiers: { arxiv: '2407.08608' } } });
+        expect(filterPapers([...papers, older], query)).toEqual([papers[1]]);
+    });
+    it.each(['Dao 2017', '1706.037620', '10.48550/arxiv.2603.054510'])('rejects %s', query => {
+        expect(filterPapers(papers, query)).toEqual([]);
+    });
+});
+
+describe('opt-in paper content search', () => {
+    const papers = [paperFixture({
+        id: 'paper', noteIds: ['n', 'foreign'],
+        metadata: { authors: ['Ada'], abstract: 'Efﬁcient cache reuse' },
+    })];
+    const base = { paperId: 'paper', kind: 'note' as const, createdAt: '', updatedAt: '', title: '核对实验' };
+    const notes = [
+        { ...base, id: 'n', content: '需要复现 QKV‑投影。另见 2301.12345' },
+        { ...base, id: 'foreign', paperId: 'elsewhere', content: '保密资料' },
+        { ...base, id: 'detached', content: '未关联资料' },
+    ];
+    it('combines author, abstract and note with AND while keeping the default index small', () => {
+        expect(indexPaperQuery(papers)('Ada cache').papers).toEqual([]);
+        const search = indexPaperQuery(papers, notes);
+        const result = search('ada CACHE qkv-投影');
+        expect(result.papers).toEqual(papers);
+        expect(result.excerpts(papers[0]).map(hit => hit.match)).toEqual([
+            { source: 'abstract', term: 'cache' },
+            { source: 'noteContent', noteId: 'n', term: 'qkv-投影' },
+        ]);
+        expect(search('核对实验').papers).toEqual(papers);
+        expect(search('ada 复现 缺失').papers).toEqual([]);
+    });
+    it('requires both directions of note ownership and excludes incidental identifier mentions', () => {
+        for (const q of ['保密资料', '未关联资料', '2301.12345']) {
+            expect(indexPaperQuery(papers, notes)(q).papers).toEqual([]);
+        }
+    });
+    it('preserves original letters through compatibility normalization and shortens only excerpts', () => {
+        const text = 'Efﬁcient ' + 'data '.repeat(30) + 'QKV‑投影';
+        expect(paperMatchText(text, 'qkv-投影', true)?.hit).toBe('QKV‑投影');
+        expect(paperMatchText(text, 'qkv-投影', true)?.before.length).toBeLessThan(32);
+        expect(paperMatchText(text, 'efficient')).toMatchObject({ hit: 'Efﬁcient' });
+    });
+});
+
+it('finds imported aliases after editing metadata while DOI and arXiv matches stay exact', () => {
+    const original = paperFixture({ metadata: {
+        title: 'Study', citationKeys: ['Smith2023', 'Jones2024'],
+        identifiers: { doi: '10.1234/study2', arxiv: '2501.00012', pmid: '9876543', isbn: '978-1-234' },
+    } });
+    const edited = applyPaperEdits(original, { title: 'Revised', authors: 'Author', year: 2025, venue: 'Journal',
+        tags: [], doi: original.metadata.identifiers.doi, arxiv: original.metadata.identifiers.arxiv });
+    const search = indexPaperQuery([edited]);
+    for (const term of ['smith2023', 'JONES2024', '9876543', '978-1-234']) expect(search(term).papers).toEqual([edited]);
+    for (const term of ['10.1234/study', '2501.0001', 'Jones202']) expect(search(term).papers).toEqual([]);
+});
+
+it('searches stored quotes with the correct note and paper but never infers an identifier from them', () => {
+    const paper = paperFixture({noteIds:['n','other'],metadata:{authors:['Ada']}});
+    const note = {id:'n',paperId:paper.id,title:'复核',content:'需核对',createdAt:'',updatedAt:'',kind:'note' as const,
+        source:{attachmentId:'pdf',page:3,quote:'FasterMoE and 2301.12345'}};
+    const search = indexPaperQuery([paper],[note,{...note,id:'other',paperId:'elsewhere',source:{...note.source,quote:'unrelated'}}]);
+    expect(indexPaperQuery([paper])('FasterMoE').papers).toEqual([]);
+    expect(search('Ada FasterMoE').papers).toEqual([paper]);
+    expect(search('Ada FasterMoE').excerpts(paper)).toEqual([{match:{source:'noteQuote',noteId:'n',term:'fastermoe'},text:note.source.quote}]);
+    expect(search('unrelated').papers).toEqual([]);
+    expect(search('2301.12345').papers).toEqual([]);
+});
+
+it('uses explicit phrases for quote-only recall and prefers substantive highlights', () => {
+    const paper = paperFixture({noteIds:['n'],metadata:{authors:['Ada'],abstract:'More and more papers outperform FasterMoE by a margin'}});
+    const note = {id:'n', paperId:paper.id, title:'实验', content:'速率', createdAt:'', updatedAt:'', kind:'note' as const,
+        source:{attachmentId:'pdf', page:15, quote:'2.10×, and FasterMoE\n by 1.30× on average. See 2301.12345'}};
+    const search = indexPaperQuery([paper], [note]);
+    for (const q of ['Ada “and FasterMoE by”', '"and FasterMoE by"']) {
+        expect(search(q).papers).toEqual([paper]);
+        expect(search(q).excerpts(paper).map(h => h.match.source)).toEqual(['noteQuote']);
+        expect(indexPaperQuery([paper],[])(q).papers).toEqual([]);
+    }
+    expect(search('"2301.12345"').papers).toEqual([]);
+    expect(search('and FasterMoE by').excerpts(paper).map(h => h.match.term)).toEqual(['and fastermoe by','fastermoe']);
+    expect(paperMatchText(note.source.quote,'and fastermoe by')?.hit).toBe('and FasterMoE\n by');
 });

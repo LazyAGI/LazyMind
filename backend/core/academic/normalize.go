@@ -185,3 +185,18 @@ func referenceDOIs(raw string) []string {
 	}
 	return result
 }
+
+// Resolve aliases before selecting identity locks or looking up shared records.
+// Otherwise a local DOI-only edit can bypass an existing arXiv owner.
+func normalizeWorkIdentifiers(in *WorkInput) error {
+	in.DOI = NormalizeDOI(in.DOI)
+	if strings.HasPrefix(in.DOI, "10.48550/arxiv.") {
+		derived, _ := NormalizeArxivID(strings.TrimPrefix(in.DOI, "10.48550/arxiv."))
+		provided, _ := NormalizeArxivID(in.ArxivID)
+		if provided != "" && derived != "" && provided != derived {
+			return errConflictingPaperIdentifiers
+		}
+		in.ArxivID = firstNonEmpty(provided, derived)
+	}
+	return nil
+}

@@ -76,3 +76,40 @@
 .paper-detail-info-heading { display: flex; align-items: center; gap: 6px; }
 .paper-detail-edit.ant-btn { width: 24px; height: 24px; padding: 0; color: #64748b; }
 .paper-detail-head + .ant-tabs { margin-top: 18px; }
+
+.paper-detail-drawer {
+  padding-top: 0;
+  overscroll-behavior: contain;
+  &:focus { outline: none; }
+  > .paper-detail-toolbar {
+    position: sticky;
+    top: 0;
+    z-index: 4;
+    margin: 0 -30px 16px;
+    padding: 10px 24px 10px 30px;
+    background: #fff;
+    border-bottom: 1px solid #e6e9ef;
+  }
+}
+
+.paper-detail-note {
+    min-width: 0;
+    overflow-wrap: anywhere;
+    blockquote {
+        margin: 6px 0 0;
+        padding: 4px 10px;
+        border-left: 3px solid var(--color-primary, #006ae6);
+        color: var(--color-text-secondary, #526174);
+        white-space: pre-wrap;
+        max-height: 12em;
+        overflow: auto;
+    }
+    .paper-note-origin {
+        display: flex;
+        gap: 4px 12px;
+        flex-wrap: wrap;
+        justify-content: space-between;
+        font-size: 13px;
+        color: var(--color-text-secondary, #526174);
+    }
+}

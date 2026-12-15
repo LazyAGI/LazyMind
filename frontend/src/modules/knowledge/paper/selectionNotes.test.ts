@@ -14,7 +14,7 @@ beforeEach(()=>{api.get.mockReset().mockResolvedValue({data:savedLibrary()});api
 it('persists note text, color and exact PDF anchor on the linked attachment',async()=>{
  const source={page:3,rects:[[.1,.2,.3,.24] as [number,number,number,number]],bbox:[72,144,216,173] as [number,number,number,number],quote:'selected words',color:'blue' as const};
  await savePdfSelectionNote('dataset','doc-a','My interpretation',source,'note-id');
- expect(api.get).toHaveBeenCalledWith('/api/core/academic/library',expect.objectContaining({params:{target_dataset_id:'dataset',include_processing:false}}));
+ expect(api.get).toHaveBeenCalledWith('/api/core/academic/library',expect.objectContaining({params:{target_dataset_id:'dataset',document_id:'doc-a',include_archive:false,include_processing:false}}));
  expect(api.add).toHaveBeenCalledWith('dataset','paper','note-id','My interpretation',{...source,attachmentId:'pdf-a'});
 });
 
