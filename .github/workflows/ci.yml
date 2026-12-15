@@ -365,7 +365,12 @@ jobs:
             throw 'Process tests require an isolated GitHub-hosted runner.'
           }
           $env:LAZYMIND_TEST_DISPOSABLE_ACCOUNT_SID = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
-          go test ./... -count=1 -v
+          # Split the growing main-package suite without raising Go's 10-minute
+          # per-process timeout. -run and -skip cover complementary test sets.
+          $updateTests = '^Test(InPlace|SourceComponent|Update|V1|WindowsPolicy)'
+          go test ./... -count=1 -v -run $updateTests
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          go test ./... -count=1 -v -skip $updateTests
           exit $LASTEXITCODE
       - name: Test Core schema compatibility during desktop upgrade
         if: runner.os == 'macOS' || runner.os == 'Windows'

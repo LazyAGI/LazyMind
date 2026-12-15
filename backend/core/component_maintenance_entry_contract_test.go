@@ -24,7 +24,15 @@ func TestComponentMaintenanceEntrypointChild(t *testing.T) {
 	if root := os.Getenv("LAZYMIND_UNIT_COMPONENT_HOLD_DIR"); root != "" {
 		resolveComponentMaintenanceRoot = func() (string, error) { return os.Getenv("LAZYMIND_UNIT_UPDATER_ROOT"), nil }
 		http.DefaultTransport = componentEntryTransport(func(r *http.Request) (*http.Response, error) {
-			_ = os.WriteFile(filepath.Join(root, "entered"), []byte(strconv.Itoa(os.Getpid())), 0600)
+			// File existence is the parent's readiness signal. Publish only after
+			// the complete PID is written, so it cannot observe an empty file.
+			pending := filepath.Join(root, "entered.pending")
+			if err := os.WriteFile(pending, []byte(strconv.Itoa(os.Getpid())), 0600); err != nil {
+				return nil, err
+			}
+			if err := os.Rename(pending, filepath.Join(root, "entered")); err != nil {
+				return nil, err
+			}
 			deadline := time.NewTimer(30 * time.Second)
 			defer deadline.Stop()
 			for {
