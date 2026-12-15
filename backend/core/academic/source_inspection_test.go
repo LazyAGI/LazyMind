@@ -314,3 +314,18 @@ func TestSourcePresenceIgnoresOtherLibrariesAndDeletedDocuments(t *testing.T) {
 		t.Fatal("deleted document suppressed import", e)
 	}
 }
+
+func TestDocumentSetNotAvailableAsGeneralCitationSource(t *testing.T) {
+	db := sourceTestDB(t)
+	c := orm.Conversation{ID: "reader", SourceType: "document_set", IsEphemeral: true, BaseModel: orm.BaseModel{CreateUserID: "alice"}}
+	if err := db.Create(&c).Error; err != nil {
+		t.Fatal(err)
+	}
+	h := orm.ChatHistory{ID: "answer", ConversationID: "reader", RetrievalResult: json.RawMessage(`{"sources":[{"title":"private.pdf"}]}`)}
+	if err := db.Create(&h).Error; err != nil {
+		t.Fatal(err)
+	}
+	if records, err := loadSourceRecords(context.Background(), db, "alice", SourceContext{ConversationID: c.ID, HistoryID: h.ID}); err == nil || len(records) > 0 {
+		t.Fatalf("exposed sources: %v %v", records, err)
+	}
+}

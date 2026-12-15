@@ -1,4 +1,4 @@
-import { useEffect, useId, useState } from 'react';
+import { useEffect, useId, useState, type ReactNode } from 'react';
 import { Alert, List, Tabs, Tooltip } from 'antd';
 import { ArrowRightOutlined, BranchesOutlined, ReadOutlined } from '@ant-design/icons';
 import dayjs from 'dayjs';
@@ -17,19 +17,22 @@ const materialBadges = {
     waitingHandoff: { status: 'pending', label: 'flowStatus.waitingHandoff' },
 } as const;
 
-export default function ResearchRecords({ expansions, reviews, open, loading, error, statusLabel, onExpansion, onReview }: {
+export default function ResearchRecords({ recent, onRecentChange, expansions, reviews, open, loading, error, statusLabel, onExpansion, onReview }: {
+    recent?: ReactNode; onRecentChange?: (visible: boolean) => void;
     expansions: Expansion[]; reviews: ReviewRecord[]; open: boolean; loading: boolean; error: boolean;
     statusLabel: (status: string) => string; onExpansion: (id: string) => void; onReview: (record: ReviewRecord) => void;
 }) {
-    const { t } = useTranslation();
+    const { t, i18n } = useTranslation();
     const [filter, setFilter] = useState('all');
+    const zh = !i18n?.language?.startsWith('en');
+    const qa = filter === 'qa';
     const watcher = useId();
     const ids = reviews.map(review => review.conversation_id).join(',');
     useEffect(() => {
         const store = useConversationRunningStore.getState();
-        store.watch(watcher, open ? ids.split(',').filter(Boolean) : []);
+        store.watch(watcher, open && !qa ? ids.split(',').filter(Boolean) : []);
         return () => store.unwatch(watcher);
-    }, [watcher, ids, open]);
+    }, [watcher, ids, open, qa]);
     const rows = [
         ...expansions.map(record => ({ kind: 'expansion' as const, record })),
         ...reviews.map(record => ({ kind: 'review' as const, record })),
@@ -39,11 +42,13 @@ export default function ResearchRecords({ expansions, reviews, open, loading, er
         return bCreated - aCreated || a.record.id.localeCompare(b.record.id);
     });
     return <>
-        <Tabs activeKey={filter} onChange={setFilter} items={[
-            { key: 'all', label: `${t('paperTasks.recordsAll')} ${expansions.length + reviews.length}` },
+        <Tabs activeKey={filter} onChange={(key: string) => { setFilter(key); onRecentChange?.(key === 'qa'); }} items={[
+            { key: 'all', label: `${onRecentChange ? (zh ? '全部任务' : 'All tasks') : t('paperTasks.recordsAll')} ${expansions.length + reviews.length}` },
             { key: 'expansion', label: `${t('paperTasks.recordsExpansion')} ${expansions.length}` },
             { key: 'review', label: `${t('paperTasks.task.review')} ${reviews.length}` },
+            ...(onRecentChange ? [{ key: 'qa', label: zh ? '近期问答' : 'Recent Q&A' }] : []),
         ]} />
+        {qa ? recent : <>
         {error && <Alert type="error" showIcon message={t('paperTasks.recordsLoadFailed')} />}
         <p className="paper-expansion-muted">{t('paperTasks.recordsSort')}</p>
         <List className="paper-expansion-history-list" rowKey={row => `${row.kind}:${row.record.id}`} dataSource={rows} loading={loading}
@@ -80,5 +85,6 @@ export default function ResearchRecords({ expansions, reviews, open, loading, er
                     <span className="paper-expansion-history-view" aria-hidden>{t('common.view')}<ArrowRightOutlined /></span>
                 </button></List.Item>;
             }} />
+        </>}
     </>;
 }

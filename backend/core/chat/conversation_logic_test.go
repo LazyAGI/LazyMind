@@ -2328,7 +2328,7 @@ func TestFeedBackChatHistoryCancelsFeedback(t *testing.T) {
 	db := orm.MigrateTestDB(t, &orm.Conversation{}, &orm.ChatHistory{})
 	store.Init(db.DB, nil, nil)
 	t.Cleanup(func() { store.Init(nil, nil, nil) })
-	if err := db.Create(&orm.Conversation{ID: "conv-1"}).Error; err != nil {
+	if err := db.Create(&orm.Conversation{ID: "conv-1", BaseModel: orm.BaseModel{CreateUserID: "owner"}}).Error; err != nil {
 		t.Fatal(err)
 	}
 
@@ -2353,6 +2353,7 @@ func TestFeedBackChatHistoryCancelsFeedback(t *testing.T) {
 		"/api/core/conversations:feedBackChatHistory",
 		strings.NewReader(`{"history_id":"h_1","type":"FEED_BACK_TYPE_UNSPECIFIED"}`),
 	)
+	req.Header.Set("X-User-Id", "owner")
 	rec := httptest.NewRecorder()
 
 	FeedBackChatHistory(rec, req)
@@ -2382,7 +2383,7 @@ func TestFeedBackChatHistoryReplacesOnlyTargetFeedback(t *testing.T) {
 	}
 	store.Init(db.DB, nil, nil)
 	t.Cleanup(func() { store.Init(nil, nil, nil) })
-	if err := db.Create(&orm.Conversation{ID: "conv-1"}).Error; err != nil {
+	if err := db.Create(&orm.Conversation{ID: "conv-1", BaseModel: orm.BaseModel{CreateUserID: "owner"}}).Error; err != nil {
 		t.Fatal(err)
 	}
 
@@ -2408,6 +2409,7 @@ func TestFeedBackChatHistoryReplacesOnlyTargetFeedback(t *testing.T) {
 		"/api/core/conversations:feedBackChatHistory",
 		strings.NewReader(`{"history_id":"h_1","type":"FEED_BACK_TYPE_UNLIKE","reason":"new reason","expected_answer":"new expected answer"}`),
 	)
+	req.Header.Set("X-User-Id", "owner")
 	rec := httptest.NewRecorder()
 	FeedBackChatHistory(rec, req)
 	if rec.Code != http.StatusOK {

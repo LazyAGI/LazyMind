@@ -63,13 +63,30 @@ type documentHistoryRow struct {
 func listDocumentPreviewHistory(w http.ResponseWriter, r *http.Request, db *gorm.DB, userID string, offset, limit int) {
 	params := r.URL.Query()
 	document, dataset := params.Get("source_document_id"), params.Get("source_dataset_id")
-	if document == "" || dataset == "" {
+	kind := "pdf_preview"
+	if params.Get("view") == "document_set_history" {
+		w.Header().Set("Cache-Control", "private, no-store")
+		scope, err := decodeDocumentSet([]byte(params.Get("document_set")))
+		if err != nil {
+			common.ReplyAppErr(w, err)
+			return
+		}
+		scope, err = resolveDocumentSet(r, db, userID, scope)
+		if err != nil {
+			common.ReplyAppErr(w, err)
+			return
+		}
+		kind, dataset, document = documentSetSource, "", scope.key()
+	} else if document == "" || dataset == "" {
 		common.ReplyErr(w, "dataset_id and document_id are required", http.StatusBadRequest)
 		return
 	}
 	query := db.WithContext(r.Context()).Model(&orm.Conversation{}).
-		Where("create_user_id = ? AND source_type = ? AND source_dataset_id = ? AND source_document_id = ?", userID, "pdf_preview", dataset, document).
+		Where("create_user_id = ? AND source_type = ? AND source_dataset_id = ? AND source_document_id = ?", userID, kind, dataset, document).
 		Where("deleted_at IS NULL AND archived_at IS NULL")
+	if kind == documentSetSource {
+		query = query.Where("is_ephemeral=? AND EXISTS (SELECT 1 FROM chat_histories WHERE conversation_id=conversations.id)", true)
+	}
 	if id := params.Get("conversation_id"); id != "" {
 		query = query.Where("id = ?", id)
 	}

@@ -20,6 +20,7 @@ import (
 	"lazymind/core/academic/arxivsource"
 	"lazymind/core/acl"
 	"lazymind/core/capability"
+	"lazymind/core/chat"
 	"lazymind/core/common"
 	"lazymind/core/common/orm"
 	"lazymind/core/doc"
@@ -171,7 +172,7 @@ func loadSourceRecords(ctx context.Context, db *gorm.DB, user string, c SourceCo
 			return nil, errors.New("conversation_id and history_id required")
 		}
 		var conv orm.Conversation
-		if e := db.WithContext(ctx).Where("id = ? AND create_user_id = ? AND deleted_at IS NULL", c.ConversationID, user).Take(&conv).Error; e != nil {
+		if e := chat.ExcludeDocumentSets(db.WithContext(ctx)).Where("id = ? AND create_user_id = ? AND deleted_at IS NULL", c.ConversationID, user).Take(&conv).Error; e != nil {
 			return nil, errors.New("source conversation unavailable")
 		}
 		var h orm.ChatHistory

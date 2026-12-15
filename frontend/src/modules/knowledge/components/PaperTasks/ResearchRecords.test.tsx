@@ -133,3 +133,17 @@ it('keeps an automatic review active in expansion history until the review workf
     act(() => useConversationRunningStore.setState({ entries: { [review.conversation_id]: { status: 'idle', terminalStatus: 'completed', confirmedAt: Date.now() } } }));
     expect(row).toHaveTextContent(`综述会话 · ${zhCN.chat.conversationCompleted}`);
 });
+
+it('switches between tasks and recent questions without overlaying the task empty state', () => {
+    const onRecentChange = vi.fn();
+    mount(<ResearchRecords recent={<span>跨库问答列表</span>} onRecentChange={onRecentChange}
+        expansions={[expansion]} reviews={[]} open loading={false} error={false}
+        statusLabel={() => '已完成'} onExpansion={vi.fn()} onReview={vi.fn()} />);
+    expect(screen.queryByText('跨库问答列表')).toBeNull();
+    fireEvent.click(screen.getByRole('tab', { name: '近期问答' }));
+    expect(screen.queryByText(expansion.title)).toBeNull();
+    expect(screen.getByText('跨库问答列表')).toBeVisible();
+    fireEvent.click(screen.getByRole('tab', { name: /全部任务/ }));
+    expect(screen.getByText(expansion.title)).toBeVisible();
+    expect(onRecentChange.mock.calls).toEqual([[true], [false]]);
+});

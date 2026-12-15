@@ -559,3 +559,48 @@ it('opens and closes document actions without rerendering the PDF workspace', as
   fireEvent.click(trigger);
   expect(surfaces.viewerRenders).toBe(renders);
 });
+
+const bindingReply = (dataset_id = "library", document_id = "paper", source_sha256 = "b".repeat(64)) =>
+  ({conversation:{conversation_id:"thread", document_context:{paper_assistant:true,
+    document_set:[{dataset_id,document_id,source_sha256,file_name:"current.pdf"}]}}});
+
+it("waits for the bound conversation and passes its verified version to the reader without loading messages",async()=>{
+  useDatasetPermissionStore.getState().setCurrentDataset({dataset_id:"library",scene:"general"} as Dataset);
+  let verify!:()=>void;
+  const paths: string[] = [];
+  axiosInstance.defaults.adapter = config => new Promise(resolve=>{
+    const url=config.url || "";
+    paths.push(url);
+    if (url.endsWith("/conversations/thread:detail")) verify=()=>resolve({config,status:200,statusText:"OK",headers:{},data:bindingReply()});
+    if (url.endsWith("/documents/paper")) resolve({config,status:200,statusText:"OK",headers:{},data:{display_name:"paper",file_url:"/original"}});
+  });
+  renderDocument("/doc/library/paper?evidencePage=3&qaConversation=thread");
+  await waitFor(()=>expect(verify).toBeTypeOf("function"));
+  expect(paths.some(url=>url.endsWith("/documents/paper"))).toBe(false);
+  expect(screen.queryByTestId("file-viewer")).toBeNull();
+  await act(async()=>verify());
+  await screen.findByTestId("file-viewer");
+  await waitFor(()=>expect(surfaces.viewer.pdfNavigateToPage).toMatchObject({page:3}));
+  expect(surfaces.viewer.expectedSha256).toBe("b".repeat(64));
+  expect(surfaces.viewer.originalExtension).toBe("pdf");
+  expect(paths.some(url=>url.includes(":history"))).toBe(false);
+  act(()=> (surfaces.viewer.onPreviewError as () => void)());
+  expect(screen.queryByTestId("file-viewer")).toBeNull();
+});
+
+it.each(["wrong-library","wrong-document","missing-hash","replicated","changed","revoked"])("never mounts an unverified original (%s)",async reason=>{
+  const documents=vi.fn();
+  axiosInstance.defaults.adapter=config=>{
+    const url=config.url||"";
+    if(url.endsWith("/documents/paper"))documents();
+    if(!url.endsWith("/conversations/thread:detail"))return new Promise(()=>{});
+    if(reason==="changed" || reason==="revoked")return Promise.reject({response:{status:reason==="changed"?409:403}});
+    return Promise.resolve({config,status:200,statusText:"OK",headers:{},data:bindingReply(
+      reason==="wrong-library"?"elsewhere":"library",reason==="wrong-document"?"different":"paper",
+      reason==="missing-hash"?"":"b".repeat(64))});
+  };
+  renderDocument("/doc/library/paper?qaConversation=thread"+(reason==="replicated"?"&qaConversation=other":""));
+  await screen.findByText(/无法核对原件|Cannot verify this original/);
+  expect(documents).not.toHaveBeenCalled();
+  expect(surfaces.viewerRenders).toBe(0);
+});

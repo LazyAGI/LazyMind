@@ -102,7 +102,7 @@ def _windows(text, page=None):
         start = end
 
 
-def _ir_passages(document):
+def _ir_passages(document, *, include_locators=True):
     pages = {}
     for block in document.get('blocks') or ():
         page = block.get('page')
@@ -114,7 +114,7 @@ def _ir_passages(document):
         for key in ('image', 'table'):
             item = block.get(key) or {}
             captions = item.get('captions') or ()
-            if visual and key == block.get('type'):
+            if include_locators and visual and key == block.get('type'):
                 locator = f'Reader locator (not original text): visual block ID {block["id"]}'
                 parts.append(f'{locator} | {captions[0]}' if captions else locator)
                 parts.extend(captions[1:])

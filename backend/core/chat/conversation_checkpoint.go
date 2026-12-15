@@ -22,6 +22,9 @@ func registerForkableHistoryRun(ctx context.Context, db *gorm.DB, convID, histor
 		if err := tx.Where("id = ? AND deleted_at IS NULL", convID).Take(&conversation).Error; err != nil {
 			return err
 		}
+		if err := checkDocumentTurn(tx, conversation, historyID, target); err != nil {
+			return err
+		}
 		if err := tasktiming.BeginChat(ctx, tx, runID, historyID, convID, conversation.CreateUserID, tasktiming.RequestedAt(ctx)); err != nil {
 			return err
 		}

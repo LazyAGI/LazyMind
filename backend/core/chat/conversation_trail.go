@@ -72,6 +72,9 @@ func GetConversationTrail(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if _, ok := authorizeDocumentSetRead(w, r, db, conversation); !ok {
+		return
+	}
 	histories, err := loadConversationTrailHistories(r, convID)
 	if err != nil {
 		common.ReplyErr(w, fmt.Sprintf("load conversation trail failed: %v", err), http.StatusInternalServerError)

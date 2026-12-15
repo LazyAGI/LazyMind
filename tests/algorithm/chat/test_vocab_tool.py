@@ -239,3 +239,24 @@ def test_vocab_learn_creates_new_group_when_domain_description_changes(monkeypat
         'message_ids': '["m3"]',
         'action': 'create_new_group',
     }]
+
+
+def test_vocab_ignores_document_set_history(monkeypatch):
+    from sqlalchemy import create_engine, text
+
+    engine = create_engine('sqlite://')
+    monkeypatch.setattr(vocab_db, '_get_core_conn', lambda **_: engine)
+    with engine.begin() as conn:
+        conn.execute(text('CREATE TABLE conversations (id TEXT, create_user_id TEXT, source_type TEXT, deleted_at TEXT)'))
+        conn.execute(text('CREATE TABLE chat_histories (id TEXT, conversation_id TEXT, seq INTEGER, '
+                          'raw_content TEXT, content TEXT, result TEXT, create_time TEXT)'))
+        conn.execute(text("INSERT INTO conversations VALUES ('ordinary','u1',NULL,NULL),"
+                          "('reader','u1','document_set',NULL), ('other','u2','document_set',NULL)"))
+        conn.execute(text("INSERT INTO chat_histories SELECT id, id, 1, '', '', id, '2026-08-07' FROM conversations"))
+    try:
+        assert vocab_db.list_chat_users() == ['u1']
+        assert [row['result'] for row in vocab_db.fetch_chat_histories_for_user_id('u1')] == ['ordinary']
+        assert vocab_db.fetch_chat_histories_for_session('reader_1') == []
+        assert vocab_db.fetch_chat_histories_for_session('ordinary_1')[0]['result'] == 'ordinary'
+    finally:
+        engine.dispose()
