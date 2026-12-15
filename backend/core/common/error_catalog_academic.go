@@ -83,6 +83,7 @@ func init() {
 			"目录 parentid 无效", "目录名称不能为空", "同一目录下不能存在同名目录", "上级目录不存在",
 			"目录层级不能包含循环", "论文所属目录不存在", "论文附件引用无效", "同一 pdf 不能关联到多篇论文",
 			"invalid or duplicate %s identity", "duplicate folder identity", "library snapshot must be an object", "paper folder does not exist",
+			"invalid note source", "note source belongs to a different paper or is not a pdf", "invalid paper selection for notes",
 		}},
 		{2005126, http.StatusInternalServerError, "Failed to read the imported document file", []string{"read imported file metadata", "read imported file"}},
 		{2005127, http.StatusInternalServerError, "Failed to recover the imported document task", []string{"recover imported document task"}},
