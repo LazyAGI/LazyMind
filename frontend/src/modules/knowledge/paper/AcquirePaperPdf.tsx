@@ -20,6 +20,7 @@ interface Props {
 export default function AcquirePaperPdf({ scope, paperId, revision, disabled, operations, refresh }: Props) {
     const [batch, setBatch] = useState<string>();
     const [busy, setBusy] = useState(false);
+    const [detached, setDetached] = useState(false);
     const [error, setError] = useState("");
     const key = useRef("");
     const pending = useRef(false);
@@ -27,7 +28,7 @@ export default function AcquirePaperPdf({ scope, paperId, revision, disabled, op
     const terminal = !!job && ["failed", "partial_failed", "canceled", "succeeded", "skipped"].includes(job.status);
     const waiting = !!batch && !terminal;
     async function submit() {
-        if (pending.current || disabled || waiting || !scope.isCurrentScope()) return;
+        if (pending.current || disabled || detached || waiting || !scope.isCurrentScope()) return;
         pending.current = true;
         setBusy(true);
         setError("");
@@ -42,7 +43,13 @@ export default function AcquirePaperPdf({ scope, paperId, revision, disabled, op
             if (!scope.isCurrentScope()) return;
             if (needsAccessCheck(cause)) { scope.onAccessFailure(); return; }
             const response = (cause as {response?: {status?: number; data?: {code?:string; error?:{code?:string}}}})?.response;
-            const active = (response?.data?.error?.code || response?.data?.code) === "PDF_ACQUISITION_ACTIVE";
+            const code = response?.data?.error?.code || response?.data?.code;
+            if (code === "PDF_REASSOCIATION_REQUIRED") {
+                setDetached(true);
+                setError("原件已解除关联，请使用“添加 PDF”手动重新关联。");
+                return;
+            }
+            const active = code === "PDF_ACQUISITION_ACTIVE";
             setError(active ? "已有查找任务，请在通知中查看进度。" : response?.status === 409 ?
                 "题录或附件已变化，请刷新后核对。" : "未能确认任务是否提交。可重试，重复提交不会创建新任务。");
             if (response?.status === 409) refresh();
@@ -53,7 +60,7 @@ export default function AcquirePaperPdf({ scope, paperId, revision, disabled, op
     }
     const label = waiting ? "已提交查找" : terminal ? "重新查找 PDF" : "查找并下载 PDF";
     return <div className="paper-acquire-pdf">
-        <Button size="small" aria-label={label} aria-busy={busy} loading={busy} disabled={disabled || waiting} onClick={() => void submit()}>
+        <Button size="small" aria-label={label} aria-busy={busy} loading={busy} disabled={disabled || detached || waiting} onClick={() => void submit()}>
             {label}
         </Button>
         <span role={error ? "alert" : "status"}>{error || (waiting ? "可在通知中查看进度。" :

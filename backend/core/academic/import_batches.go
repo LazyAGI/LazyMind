@@ -95,7 +95,7 @@ func operationDocuments(db *gorm.DB, user, dataset string, batchIDs, itemIDs []s
 		version = "(CAST(i.selected_candidate_json AS jsonb)->>'version')"
 	}
 	fallback := "(SELECT l.document_id FROM academic_work_documents l WHERE l.academic_work_id=i.academic_work_id AND l.dataset_id=b.target_dataset_id AND COALESCE(" + provider + ",'')<>'' AND COALESCE(" + version + ",'')<>'' AND l.source_provider=" + provider + " AND l.source_version=" + version + " ORDER BY l.is_preferred_version DESC,l.updated_at DESC LIMIT 1)"
-	source := db.Table("paper_import_items i").Select("i.id,i.batch_id,i.status,i.stage,i.result_kind,b.status AS batch_status,b.target_dataset_id,e.removed_at AS library_removed_at,COALESCE(NULLIF(i.document_id,''),"+fallback+") AS effective_document_id").Joins("JOIN paper_import_batches b ON b.id=i.batch_id").Joins("LEFT JOIN paper_library_entries e ON e.dataset_id=b.target_dataset_id AND e.id=i.library_paper_id").Where("b.created_by=?", user)
+	source := db.Table("paper_import_items i").Select("i.id,i.batch_id,i.status,i.stage,i.result_kind,CASE WHEN i.error_code=? THEN 1 ELSE 0 END AS detached_failure,b.status AS batch_status,b.target_dataset_id,e.removed_at AS library_removed_at,COALESCE(NULLIF(i.document_id,''),"+fallback+") AS effective_document_id", reassociationRequired).Joins("JOIN paper_import_batches b ON b.id=i.batch_id").Joins("LEFT JOIN paper_library_entries e ON e.dataset_id=b.target_dataset_id AND e.id=i.library_paper_id").Where("b.created_by=?", user)
 	if dataset != "" {
 		source = source.Where("b.target_dataset_id=?", dataset)
 	}
@@ -199,9 +199,10 @@ func operationStates(db *gorm.DB, user, dataset string, batchIDs, itemIDs []stri
 		state = "COALESCE(observed.processing_state," + state + ")"
 	}
 	joined = joined.Select("x.*,CASE WHEN d.id IS NOT NULL THEN 1 ELSE 0 END AS document_available," + state + " AS processing_state")
-	return db.Table("(?) state", joined).Select(`state.id,state.batch_id,
- CASE WHEN state.status='failed' AND state.library_removed_at IS NULL AND state.document_available=1 AND state.processing_state='ready' THEN 1 ELSE 0 END AS resolved_later,
+	return db.Table("(?) state", joined).Select(`state.id,state.batch_id,state.detached_failure,
+ CASE WHEN state.detached_failure=0 AND state.status='failed' AND state.library_removed_at IS NULL AND state.document_available=1 AND state.processing_state='ready' THEN 1 ELSE 0 END AS resolved_later,
  CASE WHEN state.library_removed_at IS NOT NULL THEN 'removed'
+ WHEN state.detached_failure=1 THEN 'failed'
  WHEN COALESCE(state.effective_document_id,'')<>'' AND state.document_available=0 THEN 'deleted'
  WHEN state.stage='awaiting_association' THEN 'awaiting_association'
  WHEN state.stage='original_saved' AND state.status='skipped' THEN 'skipped'
@@ -233,7 +234,7 @@ func operationSummaryQuery(db *gorm.DB, user, dataset string, batchIDs []string,
  SUM(CASE WHEN current_state='deleted' THEN 1 ELSE 0 END) AS deleted,
  SUM(CASE WHEN current_state='removed' THEN 1 ELSE 0 END) AS removed,
  SUM(resolved_later) AS resolved_later,
- SUM(CASE WHEN resolved_later=0 AND current_state IN ('failed','processing_failed') THEN ? ELSE 0 END) AS retryable,
+ SUM(CASE WHEN detached_failure=0 AND resolved_later=0 AND current_state IN ('failed','processing_failed') THEN ? ELSE 0 END) AS retryable,
  SUM(CASE WHEN current_state='awaiting_association' OR (resolved_later=0 AND current_state IN ('failed','processing_failed')) THEN 1 ELSE 0 END) AS needs_action`, retry).Group("s.batch_id")
 }
 func operationStatus(s ImportOperationSummary) string {
@@ -500,7 +501,7 @@ func loadOperationPage(r *http.Request, db *gorm.DB, batch orm.PaperImportBatch,
 		row := &result[byID[s.ID]]
 		row.CurrentState = s.CurrentState
 		// Normalize historical diagnostics as well as newly recorded failures.
-		if row.CurrentState == "failed" && row.ResultKind == "enrichment" && row.LibraryPaperID != "" && row.CurrentDocument == nil {
+		if row.ErrorCode != reassociationRequired && row.CurrentState == "failed" && row.ResultKind == "enrichment" && row.LibraryPaperID != "" && row.CurrentDocument == nil {
 			diagnostic := metadataEnrichmentFailure(importFailureDetails{Message: row.ErrorMessage, Recovery: row.ErrorRecovery})
 			row.ErrorMessage, row.ErrorRecovery = diagnostic.Message, diagnostic.Recovery
 		}
@@ -515,7 +516,7 @@ func loadOperationPage(r *http.Request, db *gorm.DB, batch orm.PaperImportBatch,
 			row.CurrentState = "deleted"
 		}
 		row.DocumentDeleted = row.CurrentState == "deleted"
-		row.CanRetry = canWrite && !row.ResolvedLater && (row.CurrentState == "failed" || row.CurrentState == "processing_failed")
+		row.CanRetry = canWrite && row.ErrorCode != reassociationRequired && !row.ResolvedLater && (row.CurrentState == "failed" || row.CurrentState == "processing_failed")
 	}
 	return result, nil
 }

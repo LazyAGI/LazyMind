@@ -205,7 +205,8 @@ export default function PaperImportStatus({ datasetId, page, currentPage, canWri
   const renderPaper = (item: ImportOperationItem) => {
     const message = item.current_state === 'processing_failed' ? item.current_document?.processing_error || item.error_message : item.error_message;
     const enrichmentFailed = item.current_state === 'failed' && item.result_kind === 'enrichment' && !!item.library_paper_id && !item.current_document;
-    const errorSummary = enrichmentFailed ? '题录已保存，附件补全失败' : item.current_state === 'processing_failed' ? 'PDF 已保存，正文处理失败' : conciseError(message, item.source_provider);
+    const detached = item.error_code === 'PDF_REASSOCIATION_REQUIRED';
+    const errorSummary = detached ? '原件已解除关联' : enrichmentFailed ? '题录已保存，附件补全失败' : item.current_state === 'processing_failed' ? 'PDF 已保存，正文处理失败' : conciseError(message, item.source_provider);
     const rawErrorDetail = item.error_detail || (message !== errorSummary ? message : '') || '';
     const errorDetail = enrichmentFailed ? rawErrorDetail.replace(/[，,]?论文尚未入库/g, '') : rawErrorDetail;
     const failed = ['failed', 'processing_failed'].includes(item.current_state);
@@ -223,7 +224,7 @@ export default function PaperImportStatus({ datasetId, page, currentPage, canWri
       {item.current_state !== 'removed' && (item.resolved_later ? <p className="paper-library-import-note">已通过后续操作入库</p>
         : item.status === 'skipped' ? <p className="paper-library-import-note">{item.current_document ? '本次跳过，复用已有 PDF' : '本次跳过，题录已存在'}</p>
           : item.current_state === 'processing' ? <p className="paper-library-import-note">PDF 已保存 · 正文处理中</p> : null)}
-      {failed && message && <div className="paper-library-import-error"><p>{errorSummary}</p><p className="paper-library-import-note">{enrichmentFailed ? '可重试补全或手动添加 PDF，无需重新导入题录。' : item.error_recovery || (item.current_state === 'processing_failed' ? '可重试正文处理，无需重新上传 PDF。' : '')}</p>
+      {failed && message && <div className="paper-library-import-error"><p>{errorSummary}</p><p className="paper-library-import-note">{enrichmentFailed && !detached ? '可重试补全或手动添加 PDF，无需重新导入题录。' : item.error_recovery || (item.current_state === 'processing_failed' ? '可重试正文处理，无需重新上传 PDF。' : '')}</p>
         {(errorDetail || item.error_code) && <details><summary>技术详情</summary>{errorDetail && <p>{errorDetail}</p>}<p>{[item.error_code && `错误码：${item.error_code}`, item.document_id && `文档编号：${item.document_id}`, `导入项：${item.item_id}`].filter(Boolean).join(' · ')}</p></details>}
       </div>}
     </li>;

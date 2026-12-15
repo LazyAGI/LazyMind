@@ -184,6 +184,19 @@ func enrichBibliographyItem(ctx context.Context, job asyncjob.Job, b orm.PaperIm
 			if duplicates > 0 {
 				return errors.New("题录已保存；匹配到库中已有文献，请核对重复项后合并")
 			}
+			// Personal marks follow the work ID, not the library entry. Preserve
+			// every reader in this dataset, including an explicit unread/unstarred
+			// choice already made on the resolved work. Keep the source intact
+			// for other references to it. Roll back together with the item.
+			if current.AcademicWorkID != matched.ID {
+				if err := tx.Exec(`INSERT INTO academic_user_paper_states
+ (user_id, dataset_id, paper_id, is_important, reading_status, updated_at)
+ SELECT user_id, dataset_id, ?, is_important, reading_status, updated_at
+ FROM academic_user_paper_states WHERE dataset_id = ? AND paper_id = ?
+ ON CONFLICT (user_id, dataset_id, paper_id) DO NOTHING`, matched.ID, current.DatasetID, current.AcademicWorkID).Error; err != nil {
+					return err
+				}
+			}
 			m.Identifiers.DOI, m.Identifiers.Arxiv = matchedWork.DOI, matchedWork.ArxivID
 			m = fillBibliographyMetadata(m, matchedWork)
 			if err := tx.Model(&current).Updates(map[string]any{"academic_work_id": matched.ID, "metadata_json": confirmedMetadata(m), "revision": gorm.Expr("revision + 1"), "updated_at": time.Now().UTC()}).Error; err != nil {
@@ -240,8 +253,14 @@ func enrichBibliographyItem(ctx context.Context, job asyncjob.Job, b orm.PaperIm
 			if err := checkEnrichmentMembership(tx, b, *item); err != nil {
 				return err
 			}
+			// A printed arXiv stamp belongs to the copied entry only. Its work
+			// intentionally has no identifier to reconstruct on the next read.
+			metadata := confirmedMetadata(updated)
+			if isCopyWork(entry) && entry.ArxivVersion != "" && updated.Identifiers.Arxiv != "" {
+				metadata = privateCopyMetadata(updated)
+			}
 			// Do not overwrite edits made while the external request was running.
-			write := tx.Model(&orm.PaperLibraryEntry{}).Where("dataset_id=? AND id=? AND revision=? AND removed_at IS NULL", b.TargetDatasetID, entry.ID, entry.Revision).Updates(map[string]any{"metadata_json": confirmedMetadata(updated), "revision": gorm.Expr("revision + 1"), "updated_at": time.Now().UTC()})
+			write := tx.Model(&orm.PaperLibraryEntry{}).Where("dataset_id=? AND id=? AND revision=? AND removed_at IS NULL", b.TargetDatasetID, entry.ID, entry.Revision).Updates(map[string]any{"metadata_json": metadata, "revision": gorm.Expr("revision + 1"), "updated_at": time.Now().UTC()})
 			if write.Error != nil {
 				return write.Error
 			}

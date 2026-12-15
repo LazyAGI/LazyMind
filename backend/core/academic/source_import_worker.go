@@ -66,6 +66,11 @@ func completePresentImport(ctx context.Context, job asyncjob.Job, b orm.PaperImp
 		if e := checkEnrichmentMembership(tx, b, item); e != nil {
 			return e
 		}
+		if isLibraryPDFRequest(b) {
+			if err := checkDetachedOriginal(tx, b.TargetDatasetID, documentID); err != nil {
+				return err
+			}
+		}
 		var d orm.Document
 		var work orm.AcademicWork
 		if e := tx.Where("id=? AND dataset_id=? AND deleted_at IS NULL", documentID, b.TargetDatasetID).Take(&d).Error; e != nil {

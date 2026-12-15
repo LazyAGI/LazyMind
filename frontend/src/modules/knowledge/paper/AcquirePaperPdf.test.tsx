@@ -36,3 +36,13 @@ it("revalidates access on loss of the paper and ignores stale sessions",async()=
     expect(api).toHaveBeenCalledOnce();
     expect(props.refresh).not.toHaveBeenCalled();
 });
+
+it("stops repeated acquisition when the existing original needs manual reassociation",async()=>{
+    api.mockRejectedValue({response:{status:409,data:{code:"PDF_REASSOCIATION_REQUIRED"}}});
+    render(<AcquirePaperPdf {...props}/>);
+    fireEvent.click(screen.getByRole("button"));
+    expect(await screen.findByRole("alert")).toHaveTextContent("重新关联");
+    expect(screen.getByRole("button")).toBeDisabled();
+    fireEvent.click(screen.getByRole("button"));
+    expect(api).toHaveBeenCalledOnce();
+});

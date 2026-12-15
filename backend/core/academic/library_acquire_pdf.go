@@ -125,6 +125,9 @@ func queueLibraryPDF(ctx context.Context, caller doc.DatasetCatalogCaller, datas
 			}
 			candidate.Version, candidate.SourceProvider = entry.ArxivVersion, "arxiv"
 		}
+		if err := checkDetachedAcquisition(tx, dataset, entry.AcademicWorkID, candidate); err != nil {
+			return err
+		}
 		now := time.Now().UTC()
 		batch = orm.PaperImportBatch{
 			ID: uuid.NewString(), TargetDatasetID: dataset, CreatedBy: caller.UserID, IdempotencyKey: input.Key, EntryType: "bibliography",
@@ -275,6 +278,34 @@ func requireAcquisitionBinding(tx *gorm.DB, b orm.PaperImportBatch, item orm.Pap
 	return nil
 }
 
+const reassociationRequired = "PDF_REASSOCIATION_REQUIRED"
+
+var errDetachedAcquisition = &libraryMutationError{http.StatusConflict, reassociationRequired, "原件已解除关联，请在论文详情中使用“添加 PDF”手动重新关联。"}
+
+// Mirror the worker's version and provider selection. A detached upload
+// must not prevent looking up a different, explicitly requested edition.
+func checkDetachedAcquisition(tx *gorm.DB, dataset, work string, candidate FulltextCandidate) error {
+	document, err := sourcePresentDocument(tx, dataset, work, "", true, candidate.Version, candidate.SourceProvider)
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	return checkDetachedOriginal(tx, dataset, document.ID)
+}
+
+func checkDetachedOriginal(tx *gorm.DB, dataset, document string) error {
+	var count int64
+	if err := tx.Model(&orm.PaperLibraryAttachment{}).Where("dataset_id=? AND document_id=? AND detached_at IS NOT NULL", dataset, document).Count(&count).Error; err != nil {
+		return err
+	}
+	if count != 0 {
+		return errDetachedAcquisition
+	}
+	return nil
+}
+
 func recheckLibraryPDFRetry(ctx context.Context, tx *gorm.DB, b orm.PaperImportBatch, caller doc.DatasetCatalogCaller) error {
 	ds, err := lockSourceTarget(ctx, tx, caller, b.TargetDatasetID)
 	if err != nil {
@@ -289,6 +320,18 @@ func recheckLibraryPDFRetry(ctx context.Context, tx *gorm.DB, b orm.PaperImportB
 	}
 	if err := checkEnrichmentMembership(tx, b, item); err != nil {
 		return err
+	}
+	if item.ErrorCode == reassociationRequired {
+		return errDetachedAcquisition
+	}
+	if item.DocumentID == "" {
+		var candidate FulltextCandidate
+		if err := json.Unmarshal(item.SelectedCandidateJSON, &candidate); err != nil {
+			return err
+		}
+		if err := checkDetachedAcquisition(tx, b.TargetDatasetID, item.AcademicWorkID, candidate); err != nil {
+			return err
+		}
 	}
 	return checkActiveLibraryPDF(tx, orm.PaperLibraryEntry{DatasetID: b.TargetDatasetID, ID: item.LibraryPaperID, AcademicWorkID: item.AcademicWorkID}, b.ID)
 }

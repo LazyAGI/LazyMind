@@ -218,6 +218,36 @@ func TestAcquireLibraryPDFWorkerChecksLatestAuthorityAndMembership(t *testing.T)
 			} else if err == nil || count != 0 {
 				t.Fatalf("unsafe publication %d: %v", count, err)
 			}
+			if scenario == "detached" {
+				// The original was detached after submission. The operation must explain why
+				// it cannot silently reattach the PDF or offer another futile download.
+				var detail struct {
+					Operation ImportOperation       `json:"operation"`
+					Items     []ImportOperationItem `json:"items"`
+				}
+				w := libraryRequest(t, "GET", "/imports/"+batch.ID+"?view=operations", "papers", "owner", nil)
+				must(json.Unmarshal(w.Body.Bytes(), &detail))
+				if w.Code != 200 || len(detail.Items) != 1 || detail.Operation.Summary.Retryable != 0 || detail.Items[0].CanRetry || !strings.Contains(detail.Items[0].ErrorRecovery, "重新关联") {
+					t.Errorf("detached operation %d %s", w.Code, w.Body)
+				}
+				must(db.Model(&orm.AsyncJob{}).Where("id=?", batch.AsyncJobID).Update("status", "failed").Error)
+				req := httptest.NewRequest("POST", "/retry", strings.NewReader("{}"))
+				req.Header.Set("X-User-Id", "owner")
+				retry := httptest.NewRecorder()
+				RetryImport(retry, mux.SetURLVars(req, map[string]string{"batch_id": batch.ID}))
+				if retry.Code != 409 || !strings.Contains(retry.Body.String(), "PDF_REASSOCIATION_REQUIRED") {
+					t.Errorf("retry %d %s", retry.Code, retry.Body)
+				}
+				w = acquisitionPost("papers", "a", "owner", libraryAcquirePDFRequest{entry.Revision, "new-request"})
+				if w.Code != 409 || !strings.Contains(w.Body.String(), "PDF_REASSOCIATION_REQUIRED") {
+					t.Errorf("fresh request %d %s", w.Code, w.Body)
+				}
+				must(db.Model(&orm.AsyncJob{}).Count(&count).Error)
+				if count != 1 {
+					t.Fatalf("created %d jobs", count)
+				}
+			}
+
 		})
 	}
 }

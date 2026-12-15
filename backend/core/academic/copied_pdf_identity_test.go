@@ -133,6 +133,29 @@ func TestCopiedPDFPrintedIdentity(t *testing.T) {
 			if changed.Metadata.Identifiers.Arxiv != id || changed.AcademicWorkID != initial.AcademicWorkID || changed.Metadata.Title != paper.Metadata.Title {
 				t.Fatal("editing title switched identity", changed)
 			}
+			if mode == "printed" {
+				w := libraryRequest(t, "POST", "/library/papers/"+changed.ID+"/attachments/"+got.Attachments[0].ID+":detach", "papers", "owner", map[string]any{"revision": changed.Revision})
+				if w.Code != 200 {
+					t.Fatal(w.Code, w.Body)
+				}
+				detached := readLibrary(t, "papers").Data.Papers[0]
+				// Fail during download before any external PDF request.
+				t.Setenv("LAZYMIND_UPLOAD_ROOT", t.TempDir())
+				if err := os.WriteFile(paperPDFCacheRoot(), nil, 0600); err != nil {
+					t.Fatal(err)
+				}
+				if err := acquisitionEnrichment(t, db, detached); err == nil || !strings.Contains(err.Error(), "academic-pdf-cache") {
+					t.Fatalf("expected cache failure during download, got %v", err)
+				}
+				refreshed := readLibrary(t, "papers").Data.Papers[0]
+				if refreshed.Metadata.Abstract != "New abstract" || refreshed.Metadata.Identifiers.Arxiv != id || refreshed.ArxivVersion != "v2" || refreshed.AcademicWorkID != initial.AcademicWorkID || len(refreshed.AttachmentIDs) != 0 {
+					t.Fatalf("after enrichment: %+v", refreshed)
+				}
+				if err := db.Where("id=?", initial.AcademicWorkID).Take(&work).Error; err != nil || work.ArxivIDBase != "" {
+					t.Fatal("published private identifier", err)
+				}
+			}
+
 		})
 	}
 }
