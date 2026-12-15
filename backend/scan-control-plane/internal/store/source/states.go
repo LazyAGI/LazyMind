@@ -193,6 +193,22 @@ func (r *SQLRepository) UpdateDocument(ctx context.Context, document Document) e
 	return mapSQLConstraint(err)
 }
 
+// The Core document exists before parsing finishes. Only the current task can
+// change the link, and doing so must not advance the synced version.
+func setDocumentCoreID(db *gorm.DB, task ParseTask, id string) error {
+	active := db.Model(&ormDocumentState{}).Select("1").
+		Where("source_id = ? AND binding_id = ? AND object_key = ?", task.SourceID, task.BindingID, task.ObjectKey).
+		Where("binding_generation = ? AND active_task_id = ?", task.BindingGeneration, task.TaskID)
+	values := map[string]any{"core_document_id": nullString(id)}
+	if id == "" {
+		values["current_version_id"] = nil
+	}
+	return mapSQLConstraint(db.Model(&ormDocument{}).
+		Where("document_id = ? AND source_id = ? AND binding_id = ? AND object_key = ?", task.DocumentID, task.SourceID, task.BindingID, task.ObjectKey).
+		Where("EXISTS (?)", active).
+		Updates(values).Error)
+}
+
 func (r *SQLRepository) ListDocuments(ctx context.Context, req SourceDocumentListRequest) ([]DocumentWithState, int, error) {
 	page, pageSize := normalizeSQLPage(req.Page, req.PageSize)
 	var total int64
@@ -321,6 +337,12 @@ func (r *SQLRepository) fillSummaryTaskCounts(ctx context.Context, summary *Sour
 	err := r.ormDB(ctx).Model(&ormParseTask{}).
 		Select("status, COUNT(*) AS count").
 		Where("source_id = ? AND binding_id = ?", summary.SourceID, summary.BindingID).
+		Where(`status <> ? OR EXISTS (
+			SELECT 1 FROM source_document_states s
+			WHERE s.source_id = parse_tasks.source_id AND s.binding_id = parse_tasks.binding_id
+				AND s.object_key = parse_tasks.object_key AND s.binding_generation = parse_tasks.binding_generation
+				AND s.active_task_id = parse_tasks.task_id
+		)`, ParseTaskStatusFailed).
 		Group("status").
 		Find(&rows).Error
 	if err != nil {

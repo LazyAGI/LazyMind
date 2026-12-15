@@ -243,6 +243,69 @@ func TestHTTPCoreClientSubmitCreateUsesUploadTaskAndStart(t *testing.T) {
 	}
 }
 
+func TestHTTPCoreClientRetryStartsExistingUnstartedCreate(t *testing.T) {
+	id := CreateTaskID("create-1")
+	starts := 0
+	client := newHTTPTestCoreClient(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.Method + " " + r.URL.Path {
+		case "GET /datasets/ds/tasks/" + id:
+			writeJSON(t, w, http.StatusOK, map[string]string{"task_id": id, "document_id": "doc", "task_state": "CREATING"})
+		case "POST /datasets/ds/tasks:start":
+			var body struct {
+				IDs []string `json:"task_ids"`
+			}
+			decodeJSON(t, r, &body)
+			if len(body.IDs) != 1 || body.IDs[0] != id {
+				t.Fatalf("unexpected start: %+v", body)
+			}
+			starts++
+		default:
+			t.Fatalf("unexpected retry request: %s %s", r.Method, r.URL.Path)
+		}
+	}))
+	result, err := client.SubmitParseTask(t.Context(), SubmitParseTaskRequest{
+		Action: ActionCreate, RetryCreate: true, IdempotencyKey: "create-1", DatasetID: "ds",
+		ParentDocumentID: "folder", DisplayName: "a.pdf", Content: strings.NewReader("test"),
+	})
+	if err != nil || starts != 1 || result.CoreDocumentID != "doc" || result.Status != StatusSubmitted {
+		t.Fatalf("did not restart original task: %+v, starts=%d, err=%v", result, starts, err)
+	}
+}
+
+func TestHTTPCoreClientAmbiguousCreateIsNotARejection(t *testing.T) {
+	for _, file := range []string{"bad.pdf", "batch.ZIP"} {
+		t.Run(file, func(t *testing.T) {
+			client := newHTTPTestCoreClient(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch r.URL.Path {
+				case "/datasets/ds/uploads":
+					io.WriteString(w, `{"files":[{"upload_file_id":"upload"}]}`)
+				case "/datasets/ds/tasks":
+					var body map[string]any
+					decodeJSON(t, r, &body)
+					if file == "batch.ZIP" {
+						item := body["items"].([]any)[0].(map[string]any)
+						if body["allow_partial"] != nil || item["task_id"] != nil {
+							t.Fatal("ZIP import must keep Core's multi-task behavior")
+						}
+						http.Error(w, `{"code":2000203,"message":"Invalid request"}`, http.StatusBadRequest)
+						return
+					}
+					io.WriteString(w, `{"tasks":[],"outcomes":[{"status":"FAILED","code":"UNCONFIRMED","task_ids":[]}]}`)
+				default:
+					t.Fatalf("unexpected request: %s", r.URL.Path)
+				}
+			}))
+			result, err := client.SubmitParseTask(t.Context(), SubmitParseTaskRequest{
+				Action: ActionCreate, IdempotencyKey: "key", DatasetID: "ds", ParentDocumentID: "folder",
+				DisplayName: file, Content: strings.NewReader("test"),
+			})
+			if err == nil || result.BeforeCreate {
+				t.Fatalf("expected unresolved create: %+v, %v", result, err)
+			}
+		})
+	}
+}
+
 func TestHTTPCoreClientSubmitCreateUsesExportedExtensionForMultipartFilename(t *testing.T) {
 	t.Parallel()
 

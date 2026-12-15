@@ -657,6 +657,16 @@ func (s *workerIdempotencyStore) GetDocument(_ context.Context, sourceID, bindin
 	return document, nil
 }
 
+func (s *workerIdempotencyStore) ListDocumentCreates(_ context.Context, task store.ParseTask, since *time.Time) ([]store.ParseTask, error) {
+	var creates []store.ParseTask
+	for _, prior := range s.tasks {
+		if prior.TaskAction == taskpkg.TaskActionCreate && prior.DocumentID == task.DocumentID && prior.BindingGeneration == task.BindingGeneration && (since == nil || prior.CreatedAt.After(*since)) {
+			creates = append(creates, prior)
+		}
+	}
+	return creates, nil
+}
+
 func (s *workerIdempotencyStore) UpdateDocument(_ context.Context, document store.Document) error {
 	s.documents[workerIdempotencyKey(document.SourceID, document.BindingID, document.ObjectKey)] = document
 	return nil
@@ -725,7 +735,8 @@ func (s *workerIdempotencyStore) FailTask(_ context.Context, taskID string, reas
 	return nil
 }
 
-func (s *workerIdempotencyStore) RetryOrDeadLetterTask(_ context.Context, taskID, reason string, now time.Time, maxRetries int64, backoff time.Duration) (store.ParseTask, bool, error) {
+func (s *workerIdempotencyStore) RetryOrDeadLetterTask(_ context.Context, attempt store.ParseTask, reason string, now time.Time, maxRetries int64, backoff time.Duration) (store.ParseTask, bool, error) {
+	taskID := attempt.TaskID
 	task, ok := s.tasks[taskID]
 	if !ok {
 		return store.ParseTask{}, false, store.NewStoreError(store.ErrCodeTaskNotFound, "task not found")

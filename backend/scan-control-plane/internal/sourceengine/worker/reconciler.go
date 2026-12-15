@@ -168,7 +168,7 @@ func (r *CoreResultReconciler) complete(ctx context.Context, task store.ParseTas
 		return nil
 	}
 	task.Status = TaskStatusSucceeded
-	task.CoreDocumentID = result.CoreDocumentID
+	task.CoreDocumentID = firstNonEmpty(result.CoreDocumentID, task.CoreDocumentID)
 	task.LeaseOwner = ""
 	task.LeaseUntil = nil
 	task.UpdatedAt = now
@@ -177,7 +177,7 @@ func (r *CoreResultReconciler) complete(ctx context.Context, task store.ParseTas
 	}
 	if err := r.reducer.ApplyTaskSuccess(ctx, statepkg.TaskSuccessInput{
 		Task:           task,
-		CoreDocumentID: result.CoreDocumentID,
+		CoreDocumentID: task.CoreDocumentID,
 		CoreVersionID:  result.VersionID,
 		CompletedAt:    now,
 	}); err != nil && !errors.Is(err, statepkg.ErrSuperseded) {
@@ -197,6 +197,7 @@ func (r *CoreResultReconciler) fail(ctx context.Context, task store.ParseTask, r
 	if err := r.store.FailTask(ctx, task.TaskID, code); err != nil {
 		return err
 	}
+	task.CoreDocumentID = firstNonEmpty(result.CoreDocumentID, task.CoreDocumentID)
 	return r.reducer.ApplyTaskFailure(ctx, statepkg.TaskFailureInput{
 		Task:      task,
 		ErrorCode: code,
