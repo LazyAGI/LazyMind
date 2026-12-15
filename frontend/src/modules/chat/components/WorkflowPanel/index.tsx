@@ -126,6 +126,33 @@ function parseSelectedSlotText(session: WorkflowSession, slotKey: string, includ
   return String(raw);
 }
 
+function PptIntentSettings({ context }: { context: string }) {
+  const { t } = useTranslation();
+  let values: Record<string, unknown> | undefined;
+  try {
+    values = JSON.parse(context)?.clarification_values;
+  } catch {
+    return null; // Older sessions can contain just the brief.
+  }
+  if (!values) return null;
+  const format = values.presentation_output_format;
+  const background = values.generate_background_images;
+  const output = format === 'html' ? t('chat.pptIntent.html')
+    : format === 'native_pptx' ? t('chat.pptIntent.pptx') : null;
+  const images = background === 'enabled' ? t('chat.pptIntent.enabled')
+    : background === 'disabled' ? t('chat.pptIntent.disabled') : null;
+  if (!output && !images) return null;
+  return (
+    <div className='workflow-panel__intent-section'>
+      <div className='workflow-panel__intent-section-title'>{t('chat.pptIntent.settings')}</div>
+      <dl className='workflow-panel__intent-ppt-settings workflow-panel__intent-section-text'>
+        {output && <><dt>{t('chat.pptIntent.format')}</dt><dd>{output}</dd></>}
+        {images && <><dt>{t('chat.pptIntent.background')}</dt><dd>{images}</dd></>}
+      </dl>
+    </div>
+  );
+}
+
 /** IntentPopover shows global intent + per-step intent inside a floating popover. */
 function IntentPopover({
   session,
@@ -138,14 +165,21 @@ function IntentPopover({
 }) {
   const { t } = useTranslation();
   const wrapRef = useRef<HTMLDivElement>(null);
-  const globalText =
-    workflowIntentText(session.intent_context)
-    || stripConfirmedParameters(parseSelectedSlotText(session, 'user_intent_summary', true));
+  const isPpt = session.workflow_id === 'ppt-workflow';
+  const displayText = (text: string) => {
+    if (!isPpt) return text;
+    // PPT startup can append the questionnaire without an "Original workflow request" header.
+    const body = stripConfirmedParameters(text.replace(/\r\n/g, '\n'));
+    const end = body.indexOf('\n\nClarification answers:\n');
+    return end > 0 ? body.slice(0, end).replace(/^Original workflow request:\n/, '') : body;
+  };
+  const globalText = displayText(workflowIntentText(session.intent_context)
+    || stripConfirmedParameters(parseSelectedSlotText(session, 'user_intent_summary', true)));
   const stepIntents = (session.steps ?? [])
     .map((s, idx) => ({
       idx: idx + 1,
       stepId: s.step_id,
-      text: workflowIntentText(s.intent_context),
+      text: displayText(workflowIntentText(s.intent_context)),
       tabLabel: tabs.find((t) => getTabStepId(t) === s.step_id)?.label ?? s.step_id,
     })).filter(s => s.text.trim() && s.text.trim() !== globalText.trim());
 
@@ -169,10 +203,11 @@ function IntentPopover({
       <div className='workflow-panel__intent-body'>
         {globalText && (
           <div className='workflow-panel__intent-section'>
-            <div className='workflow-panel__intent-section-title'>{t('chat.workflowIntentGlobalTitle')}</div>
+            <div className='workflow-panel__intent-section-title'>{t(isPpt ? 'chat.pptIntent.brief' : 'chat.workflowIntentGlobalTitle')}</div>
             <div className='workflow-panel__intent-section-text'>{globalText}</div>
           </div>
         )}
+        {isPpt && globalText && session.intent_context && <PptIntentSettings context={session.intent_context} />}
         {stepIntents.length > 0 && (
           <div className='workflow-panel__intent-section'>
             <div className='workflow-panel__intent-section-title'>{t('chat.workflowIntentStepTitle')}</div>

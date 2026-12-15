@@ -535,6 +535,16 @@
     line-height: 1.5;
   }
 
+  &__intent-ppt-settings {
+    display: grid;
+    grid-template-columns: max-content 1fr;
+    gap: 4px 12px;
+    margin: 0;
+
+    dt { color: #64748b; }
+    dd { margin: 0; }
+  }
+
   &__intent-step-list {
     display: flex;
     flex-direction: column;
