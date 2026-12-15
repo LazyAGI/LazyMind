@@ -27,7 +27,7 @@ func withLibraryIdentity(write bool, next http.HandlerFunc) http.HandlerFunc {
 		}
 		if err := common.ApiPost(r.Context(), common.AuthServiceBaseURL()+"/auth/validate", nil,
 			map[string]string{"Authorization": token}, &reply, 5*time.Second); err != nil {
-			common.ReplyErr(w, "account verification unavailable", http.StatusServiceUnavailable)
+			common.ReplyErr(w, "internal server error", http.StatusServiceUnavailable)
 			return
 		}
 		id := reply.CurrentIdentity

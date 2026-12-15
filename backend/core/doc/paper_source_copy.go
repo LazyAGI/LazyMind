@@ -251,7 +251,7 @@ func paperOpenUploadDirectory(dir string, create bool) (*os.Root, error) {
 	base := uploadRoot()
 	rel, err := filepath.Rel(base, dir)
 	if err != nil || !filepath.IsLocal(rel) || rel == "." {
-		return nil, errors.New("invalid upload directory")
+		return nil, errors.New("invalid paper copy directory")
 	}
 	if create {
 		if err := os.MkdirAll(base, 0700); err != nil {
@@ -272,7 +272,7 @@ func paperOpenUploadDirectory(dir string, create bool) (*os.Root, error) {
 		info, err := root.Lstat(name)
 		if err != nil || !info.IsDir() {
 			root.Close()
-			return nil, errors.New("upload directory unavailable")
+			return nil, errors.New("paper copy directory unavailable")
 		}
 		next, err := root.OpenRoot(name)
 		root.Close()
