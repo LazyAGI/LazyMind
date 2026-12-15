@@ -36,6 +36,10 @@ func TestNormalizeFileHashes(t *testing.T) {
 
 func TestFindAvailableUploadedFilesByHash(t *testing.T) {
 	db := newDocumentTestDB(t)
+	seedDocumentListDataset(t, db, "dataset-source", "user-1")
+	if err := db.Create(&orm.Document{ID: "source-doc", DatasetID: "dataset-source"}).Error; err != nil {
+		t.Fatal(err)
+	}
 	root := t.TempDir()
 	availablePath := filepath.Join(root, "available.txt")
 	if err := os.WriteFile(availablePath, []byte("available"), 0o644); err != nil {
@@ -52,11 +56,12 @@ func TestFindAvailableUploadedFilesByHash(t *testing.T) {
 		newTestUploadedFile("missing-path", "user-1", hashes[1], UploadedFileStateUploaded, filepath.Join(root, "missing.txt"), now),
 		newTestUploadedFile("other-user", "user-2", hashes[2], UploadedFileStateUploaded, availablePath, now),
 	}
+	rows[0].DocumentID = "source-doc"
 	if err := db.Create(&rows).Error; err != nil {
 		t.Fatalf("create uploaded files: %v", err)
 	}
 
-	available, err := findAvailableUploadedFilesByHash(t.Context(), "user-1", hashes)
+	available, err := findAvailableUploadedFilesByHash(t.Context(), DatasetCatalogCaller{UserID: "user-1"}, hashes)
 	if err != nil {
 		t.Fatalf("find available uploaded files: %v", err)
 	}
@@ -68,6 +73,10 @@ func TestFindAvailableUploadedFilesByHash(t *testing.T) {
 func TestCreateTaskFromContentHashCreatesIndependentOriginal(t *testing.T) {
 	installOriginalSourceTransport(t)
 	db := newDocumentTestDB(t)
+	seedDocumentListDataset(t, db, "dataset-source", "user-1")
+	if err := db.Create(&orm.Document{ID: "source-doc", DatasetID: "dataset-source"}).Error; err != nil {
+		t.Fatal(err)
+	}
 	t.Setenv("LAZYMIND_UPLOAD_ROOT", t.TempDir())
 	now := time.Now().UTC()
 	dataset := orm.Dataset{
@@ -88,11 +97,18 @@ func TestCreateTaskFromContentHashCreatesIndependentOriginal(t *testing.T) {
 	content := []byte("same file content")
 	digest := sha256.Sum256(content)
 	contentHash := hex.EncodeToString(digest[:])
-	sourcePath := filepath.Join(t.TempDir(), "source.txt")
+	sourcePath := filepath.Join(uploadRoot(), "source.txt")
 	if err := os.WriteFile(sourcePath, content, 0o644); err != nil {
 		t.Fatalf("write source file: %v", err)
 	}
 	source := newTestUploadedFile("source-upload", "user-1", contentHash, UploadedFileStateBound, sourcePath, now)
+	source.DocumentID = "source-doc"
+	var sourceMeta uploadedFileExt
+	if err := json.Unmarshal(source.Ext, &sourceMeta); err != nil {
+		t.Fatal(err)
+	}
+	sourceMeta.FileSize = int64(len(content))
+	source.Ext = mustJSON(sourceMeta)
 	if err := db.Create(&source).Error; err != nil {
 		t.Fatalf("create source upload: %v", err)
 	}
@@ -129,6 +145,9 @@ func TestCreateTaskFromContentHashCreatesIndependentOriginal(t *testing.T) {
 	}
 	var original documentExt
 	if err := json.Unmarshal(document.Ext, &original); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(sourcePath, []byte("source changed"), 0600); err != nil {
 		t.Fatal(err)
 	}
 	if original.StoredPath == sourcePath {

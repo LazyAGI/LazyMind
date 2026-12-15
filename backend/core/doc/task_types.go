@@ -292,6 +292,7 @@ type transferBinding struct {
 }
 
 type taskExt struct {
+	UploadReceipt        *uploadReceiptBinding  `json:"upload_receipt,omitempty"`
 	IndexRequested       bool                   `json:"index_requested,omitempty"`
 	IndexGeneration      int64                  `json:"index_generation,omitempty"`
 	ProcessingLevel      string                 `json:"processing_level,omitempty"`

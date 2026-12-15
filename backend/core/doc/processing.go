@@ -14,7 +14,6 @@ import (
 	"lazymind/core/acl"
 	"lazymind/core/common"
 	"lazymind/core/common/orm"
-	"lazymind/core/common/readonlyorm"
 	"lazymind/core/modelprovider"
 	"lazymind/core/store"
 	"lazymind/core/systemdeps"
@@ -292,42 +291,54 @@ const newerProcessingAttempt = `COALESCE(newer.task_type, '') IN ('', 'TASK_TYPE
 // Reconcile only tasks with a recorded submission level. A successful reader
 // request must never be mistaken for successful vector indexing.
 func syncProcessingTaskStates(r *http.Request, datasetID string) {
+	syncProcessingReceipts(r, datasetID, false)
+}
+
+// Explicit indexing still needs to publish its completion for catalog
+// capabilities on cloud installations without the local deferred worker.
+// Listing indexes must not reconcile unrelated historical parser attempts.
+func syncSubmittedIndexes(r *http.Request, datasetID string) {
+	syncProcessingReceipts(r, datasetID, true)
+}
+
+func syncProcessingReceipts(r *http.Request, datasetID string, indexesOnly bool) {
 	if !systemdeps.PythonComponentActive("rag") || store.LazyLLMDB() == nil {
 		return
 	}
 	db := store.DB().WithContext(r.Context())
-	var dataset orm.Dataset
-	if err := db.Where("id = ? AND deleted_at IS NULL", datasetID).Take(&dataset).Error; err != nil {
+	// Bound the lookup to retained state. The snapshot reads all baselines
+	// before remote receipts, so the final compare-and-swap remains fenced.
+	var ids []string
+	q := db.Model(&orm.DocumentProcessingState{}).Where("dataset_id = ?", datasetID)
+	if indexesOnly {
+		q = q.Where("index_status IN ('queued', 'running', 'processing') AND index_artifact_ref LIKE 'core-task:%'")
+	}
+	if err := q.Pluck("document_id", &ids).Error; err != nil || len(ids) == 0 {
 		return
 	}
-	var tasks []orm.Task
-	if err := db.Where("tasks.dataset_id = ? AND tasks.deleted_at IS NULL AND tasks.lazyllm_task_id <> ''", datasetID).
-		Where(`NOT EXISTS (SELECT 1 FROM tasks newer WHERE newer.dataset_id = tasks.dataset_id AND newer.doc_id = tasks.doc_id
-			AND newer.deleted_at IS NULL AND ` + newerProcessingAttempt + `
-			AND (newer.created_at > tasks.created_at OR (newer.created_at = tasks.created_at AND newer.id > tasks.id)))`).
-		Find(&tasks).Error; err != nil {
+	snapshot, err := loadProcessingSnapshotWithReceipts(r.Context(), db, store.LazyLLMDB(), datasetID, "", true, ids)
+	if err != nil {
 		return
 	}
-	for _, task := range tasks {
+	dataset := snapshot.dataset
+	for _, doc := range snapshot.documents {
+		task, ok := snapshot.tasks[doc.ID]
+		if !ok {
+			continue
+		}
 		var ext taskExt
-		if json.Unmarshal(task.Ext, &ext) != nil || ext.ProcessingLevel == "" || (ext.ProcessingRevision != 0 && ext.ProcessingRevision != dataset.ProcessingRevision) {
+		if json.Unmarshal(task.Ext, &ext) != nil || ext.UploadReceipt != nil || ext.ProcessingLevel == "" || (ext.ProcessingRevision != 0 && ext.ProcessingRevision != dataset.ProcessingRevision) {
 			continue
 		}
-		var doc orm.Document
-		if err := store.DB().WithContext(r.Context()).Where("id = ? AND dataset_id = ? AND deleted_at IS NULL", task.DocID, datasetID).Take(&doc).Error; err != nil {
+		base, ok := snapshot.states[doc.ID]
+		if !ok || (indexesOnly && (ext.ProcessingLevel != ProcessingLevelIndexed || base.IndexArtifactRef != "core-task:"+task.ID ||
+			(base.IndexStatus != "queued" && base.IndexStatus != "running" && base.IndexStatus != "processing"))) {
 			continue
 		}
-		// Read the compare-and-swap baseline before observing the remote task.
-		// A concurrent poll that changes the state invalidates this observation.
-		var base orm.DocumentProcessingState
-		if err := db.Where("dataset_id = ? AND document_id = ?", datasetID, task.DocID).Take(&base).Error; err != nil {
-			continue
-		}
-		var remote readonlyorm.LazyLLMDocServiceTaskRow
-		if err := store.LazyLLMDB().WithContext(r.Context()).Where("task_id = ? AND doc_id = ? AND kb_id = ?", task.LazyllmTaskID, doc.LazyllmDocID, dataset.KbID).Order("updated_at DESC, id DESC").Take(&remote).Error; err != nil {
-			continue
-		}
-		raw, code, reason := externalProcessingResult(remote)
+		key := [2]string{task.LazyllmTaskID, doc.LazyllmDocID}
+		raw := snapshot.external[key]
+		detail := snapshot.diagnostics[key]
+		code, reason := detail[0], detail[1]
 		status := "running"
 		switch NormalizeTaskStateForUI(raw) {
 		case "SUCCESS":
@@ -337,101 +348,109 @@ func syncProcessingTaskStates(r *http.Request, datasetID string) {
 		case "CANCELED", "CANCELLED":
 			status = "pending"
 		case "WORKING", "WAITING":
+			if indexesOnly {
+				continue // The inventory projects in-flight stages without publishing them.
+			}
 		default:
 			continue
 		}
-		updates := map[string]any{"parse_status": status, "updated_at": time.Now().UTC()}
-		if ext.ProcessingLevel == ProcessingLevelChunked || ext.ProcessingLevel == ProcessingLevelIndexed {
-			updates["chunk_status"] = status
-		}
-		if ext.ProcessingLevel == ProcessingLevelIndexed {
-			updates["index_status"] = status
-			if status == "succeeded" {
-				updates["index_error_code"] = ""
-				updates["index_error_message"] = ""
-			}
-		}
-		if base.ParseArtifactRef != "" || base.EmbeddingVersion == embeddingVersionRebuildRequired ||
-			base.EmbeddingVersion == embeddingVersionReembedPending || base.EmbeddingVersion == embeddingVersionReembedManual {
-			if base.EmbeddingVersion == embeddingVersionReembedManual || base.EmbeddingVersion == embeddingVersionRebuildRequired {
-				if base.IndexArtifactRef != "core-task:"+task.ID {
-					continue
-				}
-				if base.ParseStatus == "succeeded" && ext.ProcessingLevel == ProcessingLevelIndexed {
-					delete(updates, "parse_status")
-					delete(updates, "chunk_status")
-				}
-				if status == "succeeded" && (base.EmbeddingVersion != embeddingVersionRebuildRequired || ext.ProcessingLevel == ProcessingLevelIndexed) {
-					updates["embedding_version"] = ""
-				}
-			} else {
-				if ext.ProcessingLevel == ProcessingLevelIndexed && base.IndexArtifactRef != "core-task:"+task.ID {
-					continue // A previous generation must not complete a newly prepared artifact.
-				}
-				// A vector failure must not erase independently usable native artifacts.
-				delete(updates, "parse_status")
-				delete(updates, "chunk_status")
-			}
-		}
-		if ext.ProcessingRevision == 0 && dataset.ProcessingRevision > 1 && base.IndexArtifactRef != "core-task:"+task.ID {
-			continue
-		}
-		vectorFailure := ext.ProcessingLevel == ProcessingLevelIndexed && status == "failed" && isVectorWriteFailure(reason)
-		reembed := ext.ProcessingLevel == ProcessingLevelIndexed && ext.ReparseMode == "slice_and_embed" && base.ParseStatus == "succeeded"
-		if reembed || vectorFailure {
-			delete(updates, "parse_status")
-			delete(updates, "chunk_status")
-			if vectorFailure {
-				updates["parse_status"] = "succeeded"
-			}
-		}
-		if ext.IndexRequested && NormalizeTaskStateForUI(raw) == "WAITING" && ext.ProcessingLevel == ProcessingLevelIndexed {
-			updates["index_status"] = "queued"
-		}
-		if status == "failed" && updates["parse_status"] == "failed" {
-			// The parser failed before the dependent stages could finish.
-			// Preserve separately completed stages and release active latches.
-			for stage, before := range map[string]string{"chunk": base.ChunkStatus, "index": base.IndexStatus} {
-				switch before {
-				case "queued", "running", "processing":
-					updates[stage+"_status"] = "pending"
-				default:
-					delete(updates, stage+"_status")
-				}
-			}
-		}
-		for _, stage := range []string{"parse", "chunk", "index"} {
-			if value, ok := updates[stage+"_status"]; ok {
-				updates[stage+"_error_code"], updates[stage+"_error_message"] = "", ""
-				if value == "failed" && reason != "" {
-					updates[stage+"_error_code"], updates[stage+"_error_message"] = code, taskProcessingMessage(code, reason)
-				}
-			}
-		}
-		delete(updates, "updated_at")
-		unchanged := map[string]any{
-			"parse_status": base.ParseStatus, "chunk_status": base.ChunkStatus, "index_status": base.IndexStatus,
-			"parse_error_code": base.ParseErrorCode, "parse_error_message": base.ParseErrorMessage,
-			"chunk_error_code": base.ChunkErrorCode, "chunk_error_message": base.ChunkErrorMessage,
-			"index_error_code": base.IndexErrorCode, "index_error_message": base.IndexErrorMessage, "embedding_version": base.EmbeddingVersion,
-		}
-		for key, value := range updates {
-			if value == unchanged[key] {
-				delete(updates, key)
-			}
-		}
+		updates := processingReceiptChanges(task, ext, base, dataset.ProcessingRevision, raw, status, code, reason)
 		if len(updates) == 0 {
 			continue
 		}
 		updates["updated_at"] = time.Now().UTC()
 		_ = db.Model(&orm.DocumentProcessingState{}).
 			Where("dataset_id = ? AND document_id = ? AND revision = ? AND updated_at = ?", datasetID, task.DocID, base.Revision, base.UpdatedAt).
-			Where("EXISTS (SELECT 1 FROM datasets d WHERE d.id = ? AND d.deleted_at IS NULL AND d.processing_revision = ?)", datasetID, dataset.ProcessingRevision).
-			Where("EXISTS (SELECT 1 FROM tasks current_task WHERE current_task.id = ? AND current_task.deleted_at IS NULL AND current_task.lazyllm_task_id = ?)", task.ID, task.LazyllmTaskID).
+			Where("EXISTS (SELECT 1 FROM datasets d WHERE d.id = ? AND d.kb_id = ? AND d.deleted_at IS NULL AND d.processing_revision = ?)", datasetID, dataset.KbID, dataset.ProcessingRevision).
+			Where("EXISTS (SELECT 1 FROM documents f WHERE f.id = ? AND f.dataset_id = ? AND f.lazyllm_doc_id = ? AND f.deleted_at IS NULL)", doc.ID, datasetID, doc.LazyllmDocID).
+			Where("EXISTS (SELECT 1 FROM tasks t WHERE t.id = ? AND t.dataset_id = ? AND t.doc_id = ? AND t.deleted_at IS NULL AND t.lazyllm_task_id = ?)", task.ID, datasetID, doc.ID, task.LazyllmTaskID).
 			Where(`NOT EXISTS (SELECT 1 FROM tasks newer WHERE newer.dataset_id = ? AND newer.doc_id = ? AND newer.deleted_at IS NULL
 				AND `+newerProcessingAttempt+` AND (newer.created_at > ? OR (newer.created_at = ? AND newer.id > ?)))`, datasetID, task.DocID, task.CreatedAt, task.CreatedAt, task.ID).
 			Updates(updates).Error
 	}
+}
+
+func processingReceiptChanges(task orm.Task, ext taskExt, base orm.DocumentProcessingState, revision int64, raw, status, code, reason string) map[string]any {
+	updates := map[string]any{"parse_status": status}
+	if ext.ProcessingLevel == ProcessingLevelChunked || ext.ProcessingLevel == ProcessingLevelIndexed {
+		updates["chunk_status"] = status
+	}
+	if ext.ProcessingLevel == ProcessingLevelIndexed {
+		updates["index_status"] = status
+		if status == "succeeded" {
+			updates["index_error_code"] = ""
+			updates["index_error_message"] = ""
+		}
+	}
+	if base.ParseArtifactRef != "" || base.EmbeddingVersion == embeddingVersionRebuildRequired ||
+		base.EmbeddingVersion == embeddingVersionReembedPending || base.EmbeddingVersion == embeddingVersionReembedManual {
+		if base.EmbeddingVersion == embeddingVersionReembedManual || base.EmbeddingVersion == embeddingVersionRebuildRequired {
+			if base.IndexArtifactRef != "core-task:"+task.ID {
+				return nil
+			}
+			if base.ParseStatus == "succeeded" && ext.ProcessingLevel == ProcessingLevelIndexed {
+				delete(updates, "parse_status")
+				delete(updates, "chunk_status")
+			}
+			if status == "succeeded" && (base.EmbeddingVersion != embeddingVersionRebuildRequired || ext.ProcessingLevel == ProcessingLevelIndexed) {
+				updates["embedding_version"] = ""
+			}
+		} else {
+			if ext.ProcessingLevel == ProcessingLevelIndexed && base.IndexArtifactRef != "core-task:"+task.ID {
+				return nil // A previous generation must not complete a newly prepared artifact.
+			}
+			// A vector failure must not erase independently usable native artifacts.
+			delete(updates, "parse_status")
+			delete(updates, "chunk_status")
+		}
+	}
+	if ext.ProcessingRevision == 0 && revision > 1 && base.IndexArtifactRef != "core-task:"+task.ID {
+		return nil
+	}
+	vectorFailure := ext.ProcessingLevel == ProcessingLevelIndexed && status == "failed" && isVectorWriteFailure(reason)
+	reembed := ext.ProcessingLevel == ProcessingLevelIndexed && ext.ReparseMode == "slice_and_embed" && base.ParseStatus == "succeeded"
+	if reembed || vectorFailure {
+		delete(updates, "parse_status")
+		delete(updates, "chunk_status")
+		if vectorFailure {
+			updates["parse_status"] = "succeeded"
+		}
+	}
+	if ext.IndexRequested && NormalizeTaskStateForUI(raw) == "WAITING" && ext.ProcessingLevel == ProcessingLevelIndexed {
+		updates["index_status"] = "queued"
+	}
+	if status == "failed" && updates["parse_status"] == "failed" {
+		// The parser failed before the dependent stages could finish.
+		// Preserve separately completed stages and release active latches.
+		for stage, before := range map[string]string{"chunk": base.ChunkStatus, "index": base.IndexStatus} {
+			switch before {
+			case "queued", "running", "processing":
+				updates[stage+"_status"] = "pending"
+			default:
+				delete(updates, stage+"_status")
+			}
+		}
+	}
+	for _, stage := range []string{"parse", "chunk", "index"} {
+		if value, ok := updates[stage+"_status"]; ok {
+			updates[stage+"_error_code"], updates[stage+"_error_message"] = "", ""
+			if value == "failed" && reason != "" {
+				updates[stage+"_error_code"], updates[stage+"_error_message"] = code, taskProcessingMessage(code, reason)
+			}
+		}
+	}
+	unchanged := map[string]any{
+		"parse_status": base.ParseStatus, "chunk_status": base.ChunkStatus, "index_status": base.IndexStatus,
+		"parse_error_code": base.ParseErrorCode, "parse_error_message": base.ParseErrorMessage,
+		"chunk_error_code": base.ChunkErrorCode, "chunk_error_message": base.ChunkErrorMessage,
+		"index_error_code": base.IndexErrorCode, "index_error_message": base.IndexErrorMessage, "embedding_version": base.EmbeddingVersion,
+	}
+	for key, value := range updates {
+		if value == unchanged[key] {
+			delete(updates, key)
+		}
+	}
+	return updates
 }
 
 // EnsureParsed upgrades one document on demand while preserving the

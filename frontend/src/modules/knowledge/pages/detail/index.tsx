@@ -123,7 +123,8 @@ async function writeTextToClipboard(text: string) {
 }
 
 const Detail = () => {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
+  const [selectedCount, setSelectedCount] = useState(0);
   const { availability: ragAvailability } = useRAGComponent();
   const ragReady = ragAvailability === "ready";
   const knowledgeListRef = useRef<IKnowledgeListRef>(null);
@@ -545,232 +546,232 @@ const Detail = () => {
           />
         </div>
       ) : null}
-      {!paperLibrary && <div className={`document-library-layout${canImport ? "" : " is-readonly"}`}>
-        {canImport && <aside className="document-library-rail" aria-label={t("knowledge.libraryActions")}>
-          {detail?.desc && <p className="document-library-description">{detail.desc}</p>}
-          <div className="document-library-actions">
-            {showDataSourceSync && detail?.dataset_id ? (
-              <KnowledgeBaseSyncNow
-                datasetId={detail.dataset_id}
-                documentParsingEnabled={documentParsingEnabled}
-                onSyncComplete={refreshKnowledgeAfterSync}
-              />
-            ) : null}
-            <Badge count={runningTotal} size="small" style={{ zIndex: 2 }}>
-              <Tooltip
-                title={
-                  importDisabledReason ||
-                  (!storageOnly && (embeddingReady === false || multimodalEmbeddingReady === false) ? (
-                    isAdmin ? (
-                      <span>
-                        {embeddingReady === false
-                          ? t("knowledge.embeddingNotReadyBannerAdmin")
-                          : t(
-                              "knowledge.multimodalEmbeddingNotReadyBannerAdmin",
-                            )}
-                        <a
-                          href="/settings?section=model_defaults"
-                          style={{
-                            marginLeft: 8,
-                            color: "#fff",
-                            textDecoration: "underline",
-                          }}
-                          onClick={(e: MouseEvent<HTMLAnchorElement>) => {
-                            e.preventDefault();
-                            navigate("/settings?section=model_defaults");
-                          }}
-                        >
-                          {t("knowledge.goToConfig")}
-                        </a>
-                      </span>
-                    ) : embeddingReady === false ? (
-                      t("knowledge.embeddingNotReadyBanner")
-                    ) : (
-                      t("knowledge.multimodalEmbeddingNotReadyBanner")
-                    )
-                  ) : undefined)
-                }
-              >
+      {!paperLibrary && <div className="document-library-layout">
+        {detail?.desc && <p className="document-library-description">{detail.desc}</p>}
+        <section className="document-library-board" aria-label={detail?.display_name}>
+          <div className="document-library-toolbar">
+            {(canImport || selectedCount > 0) && <div className="document-library-actions" role="group" aria-label={t("knowledge.libraryActions")}>
+              {canImport && showDataSourceSync && detail?.dataset_id ? (
+                <KnowledgeBaseSyncNow
+                  datasetId={detail.dataset_id}
+                  documentParsingEnabled={documentParsingEnabled}
+                  onSyncComplete={refreshKnowledgeAfterSync}
+                />
+              ) : null}
+              {canImport && <Badge count={runningTotal} size="small" style={{ zIndex: 2 }}>
+                <Tooltip
+                  title={
+                    importDisabledReason ||
+                    (!storageOnly && (embeddingReady === false || multimodalEmbeddingReady === false) ? (
+                      isAdmin ? (
+                        <span>
+                          {embeddingReady === false
+                            ? t("knowledge.embeddingNotReadyBannerAdmin")
+                            : t(
+                                "knowledge.multimodalEmbeddingNotReadyBannerAdmin",
+                              )}
+                          <a
+                            href="/settings?section=model_defaults"
+                            style={{
+                              marginLeft: 8,
+                              color: "#fff",
+                              textDecoration: "underline",
+                            }}
+                            onClick={(e: MouseEvent<HTMLAnchorElement>) => {
+                              e.preventDefault();
+                              navigate("/settings?section=model_defaults");
+                            }}
+                          >
+                            {t("knowledge.goToConfig")}
+                          </a>
+                        </span>
+                      ) : embeddingReady === false ? (
+                        t("knowledge.embeddingNotReadyBanner")
+                      ) : (
+                        t("knowledge.multimodalEmbeddingNotReadyBanner")
+                      )
+                    ) : undefined)
+                  }
+                >
+                  <Dropdown
+                    menu={{
+                      items: [
+                        {
+                          key: "importFile",
+                          label: t("knowledge.importFile"),
+                          disabled: importDisabled,
+                        },
+                        {
+                          key: "importFolder",
+                          label: t("knowledge.importFolder"),
+                          disabled: importDisabled,
+                        },
+                        {
+                          key: "importZip",
+                          label: t("knowledge.importZip"),
+                          disabled: importDisabled,
+                        },
+                        {
+                          key: "taskManage",
+                          label: (
+                            <>
+                              {t("knowledge.taskManageParse")}
+                              {runningTotal > 0 && (
+                                <Badge
+                                  count={runningTotal}
+                                  size="small"
+                                  offset={[-4, 6]}
+                                >
+                                  <span
+                                    style={{
+                                      marginLeft: runningTotal >= 10 ? 6 : 12,
+                                      opacity: 0,
+                                    }}
+                                  >
+                                    {runningTotal}
+                                  </span>
+                                </Badge>
+                              )}
+                            </>
+                          ),
+                        },
+                      ],
+                      onClick: ({ key }: { key: string }) => {
+                        if (key === "importFile") {
+                          openImportModal({ importMode: "file" });
+                          return;
+                        }
+
+                        if (key === "importFolder") {
+                          openImportModal({
+                            selectDirectory: true,
+                            importMode: "folder",
+                          });
+                          return;
+                        }
+
+                        if (key === "importZip") {
+                          openImportModal({ importMode: "zip" });
+                          return;
+                        }
+
+                        if (key === "taskManage") {
+                          importTaskRef.current?.handleOpen(detail);
+                        }
+                      },
+                    }}
+                    trigger={["click"]}
+                  >
+                    <Button
+                      className="knowledge-toolbar-dropdown-button"
+                      type="primary"
+                      icon={<PlusOutlined aria-hidden />}
+                    >
+                      {t("knowledge.importFile")}
+                      <DownOutlined aria-hidden />
+                    </Button>
+                  </Dropdown>
+                </Tooltip>
+              </Badge>}
+              {hasWritePermission && (
+                <Button
+                  icon={<FolderAddOutlined aria-hidden />}
+                  onClick={() => {
+                    createFolderRef.current?.onOpen({
+                      title: t("knowledge.createFolder"),
+                      form: {
+                        name: t("knowledge.folderName"),
+                        namePlaceholder: t("knowledge.folderNameRule"),
+                        nameLen: 30,
+                        nameRules: [
+                          {
+                            required: true,
+                            validator: (_: any, value: string) => {
+                              if (!value) {
+                                return Promise.reject(
+                                  t("knowledge.inputFolderName"),
+                                );
+                              }
+                              if (
+                                !/^[a-zA-Z\d\u4e00-\u9fa5_]+$/.test(value) ||
+                                value.length > 30
+                              ) {
+                                return Promise.reject(
+                                  t("knowledge.folderNameRule"),
+                                );
+                              }
+                              return Promise.resolve();
+                            },
+                          },
+                        ],
+                      },
+                      data: {
+                        name: "",
+                      },
+                    });
+                  }}
+                >
+                  {t("knowledge.createFolder")}
+                </Button>
+              )}
+              {hasWritePermission && (
                 <Dropdown
                   menu={{
                     items: [
                       {
-                        key: "importFile",
-                        label: t("knowledge.importFile"),
-                        disabled: importDisabled,
+                        key: "importPaperReferences",
+                        label: i18n?.language?.startsWith("en") ? "Preview and import references" : "预览并导入参考文献",
+                        disabled: !ragReady || !selectedCount,
+                        onClick: () => {
+                          knowledgeListRef.current?.importSelectedPaperReferences?.();
+                        },
                       },
                       {
-                        key: "importFolder",
-                        label: t("knowledge.importFolder"),
-                        disabled: importDisabled,
+                        key: "batchMove",
+                        label: t("knowledge.batchMove"),
+                        onClick: () => {
+                          knowledgeListRef.current?.openBatchMove?.();
+                        },
                       },
                       {
-                        key: "importZip",
-                        label: t("knowledge.importZip"),
-                        disabled: importDisabled,
+                        key: "batchDelete",
+                        label: t("knowledge.batchDelete"),
+                        onClick: () => {
+                          knowledgeListRef.current?.deleteKnowledge();
+                        },
                       },
                       {
-                        key: "taskManage",
-                        label: (
-                          <>
-                            {t("knowledge.taskManageParse")}
-                            {runningTotal > 0 && (
-                              <Badge
-                                count={runningTotal}
-                                size="small"
-                                offset={[-4, 6]}
-                              >
-                                <span
-                                  style={{
-                                    marginLeft: runningTotal >= 10 ? 6 : 12,
-                                    opacity: 0,
-                                  }}
-                                >
-                                  {runningTotal}
-                                </span>
-                              </Badge>
-                            )}
-                          </>
-                        ),
+                        key: "batchReparse",
+                        label: t("knowledge.batchReparse"),
+                        onClick: () => {
+                          knowledgeListRef.current?.restartCheckedKnowledge();
+                        },
                       },
-                    ],
-                    onClick: ({ key }: { key: string }) => {
-                      if (key === "importFile") {
-                        openImportModal({ importMode: "file" });
-                        return;
-                      }
-
-                      if (key === "importFolder") {
-                        openImportModal({
-                          selectDirectory: true,
-                          importMode: "folder",
-                        });
-                        return;
-                      }
-
-                      if (key === "importZip") {
-                        openImportModal({ importMode: "zip" });
-                        return;
-                      }
-
-                      if (key === "taskManage") {
-                        importTaskRef.current?.handleOpen(detail);
-                      }
-                    },
+                      {
+                        key: "batchEditTags",
+                        label: t("knowledge.batchEditTags"),
+                        onClick: () => {
+                          knowledgeListRef.current?.openBatchEditTags?.();
+                        },
+                      },
+                    ] as MenuProps["items"],
                   }}
                   trigger={["click"]}
                 >
-                  <Button
-                    className="knowledge-toolbar-dropdown-button"
-                    type="primary"
-                    icon={<PlusOutlined aria-hidden />}
-                  >
-                    {t("knowledge.importFile")}
-                    <DownOutlined aria-hidden />
-                  </Button>
+                  <span style={{ display: "inline-flex" }}>
+                    <Button
+                      className="knowledge-toolbar-dropdown-button"
+                    >
+                      {t("knowledge.batchActions")}{selectedCount > 0 && ` (${selectedCount})`}
+                      <DownOutlined aria-hidden />
+                    </Button>
+                  </span>
                 </Dropdown>
-              </Tooltip>
-            </Badge>
-            {hasWritePermission && (
-              <Button
-                icon={<FolderAddOutlined aria-hidden />}
-                onClick={() => {
-                  createFolderRef.current?.onOpen({
-                    title: t("knowledge.createFolder"),
-                    form: {
-                      name: t("knowledge.folderName"),
-                      namePlaceholder: t("knowledge.folderNameRule"),
-                      nameLen: 30,
-                      nameRules: [
-                        {
-                          required: true,
-                          validator: (_: any, value: string) => {
-                            if (!value) {
-                              return Promise.reject(
-                                t("knowledge.inputFolderName"),
-                              );
-                            }
-                            if (
-                              !/^[a-zA-Z\d\u4e00-\u9fa5_]+$/.test(value) ||
-                              value.length > 30
-                            ) {
-                              return Promise.reject(
-                                t("knowledge.folderNameRule"),
-                              );
-                            }
-                            return Promise.resolve();
-                          },
-                        },
-                      ],
-                    },
-                    data: {
-                      name: "",
-                    },
-                  });
-                }}
-              >
-                {t("knowledge.createFolder")}
-              </Button>
-            )}
-            {hasWritePermission && (
-              <Dropdown
-                menu={{
-                  items: [
-                    {
-                      key: "importPaperReferences",
-                      label: "导入所选论文的参考文献",
-                      disabled: !ragReady,
-                      onClick: () => {
-                        knowledgeListRef.current?.importSelectedPaperReferences?.();
-                      },
-                    },
-                    {
-                      key: "batchMove",
-                      label: t("knowledge.batchMove"),
-                      onClick: () => {
-                        knowledgeListRef.current?.openBatchMove?.();
-                      },
-                    },
-                    {
-                      key: "batchDelete",
-                      label: t("knowledge.batchDelete"),
-                      onClick: () => {
-                        knowledgeListRef.current?.deleteKnowledge();
-                      },
-                    },
-                    {
-                      key: "batchReparse",
-                      label: t("knowledge.batchReparse"),
-                      onClick: () => {
-                        knowledgeListRef.current?.restartCheckedKnowledge();
-                      },
-                    },
-                    {
-                      key: "batchEditTags",
-                      label: t("knowledge.batchEditTags"),
-                      onClick: () => {
-                        knowledgeListRef.current?.openBatchEditTags?.();
-                      },
-                    },
-                  ] as MenuProps["items"],
-                }}
-                trigger={["click"]}
-              >
-                <span style={{ display: "inline-flex" }}>
-                  <Button
-                    className="knowledge-toolbar-dropdown-button"
-                  >
-                    {t("knowledge.batchActions")}
-                    <DownOutlined aria-hidden />
-                  </Button>
-                </span>
-              </Dropdown>
-            )}
-          </div>
-        </aside>}
-        <section className="document-library-board" aria-label={detail?.display_name}>
-          <div className="document-library-toolbar">
-            <h2>{t("knowledge.documentList")}</h2>
+              )}
+              {selectedCount > 0 && <Button type="text" onClick={() => knowledgeListRef.current?.clearSelection()}>
+                {i18n?.language?.startsWith("en") ? "Clear selection" : "清空选择"}
+              </Button>}
+            </div>}
             <Search
               className="search-input"
               placeholder={t("knowledge.searchDocPlaceholder")}
@@ -779,10 +780,10 @@ const Detail = () => {
               onSearch={onSearch}
             />
           </div>
-          {!canImport && detail?.desc && <p className="document-library-description">{detail.desc}</p>}
           {detail && (
             <KnowledgeTable
               ref={knowledgeListRef}
+              onSelectedCount={setSelectedCount}
               detail={detail}
               documentParsingEnabled={documentParsingEnabled}
               onImportKnowledge={(data) => openImportModal(data)}

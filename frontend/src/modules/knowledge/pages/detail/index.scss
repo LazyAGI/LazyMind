@@ -207,7 +207,7 @@
 .knowledge-detail-page--paper > .paper-library-page { flex: 1; min-height: 0; }
 .knowledge-detail-page--paper > .knowledge-parsing-notice { flex: none; max-height: 160px; overflow-y: auto; }
 
-// Match the paper collection's compact header, rail and bordered content surface.
+// File names have first claim on horizontal space beside the app navigation.
 .knowledge-detail-page--documents {
   flex: 1;
   min-height: 0;
@@ -257,80 +257,45 @@
     span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   }
 
-  .document-library-layout {
-    display: grid;
-    grid-template-columns: 260px minmax(0, 1fr);
-    gap: 22px;
-    align-items: start;
-    min-height: 0;
-    margin-top: 0;
-    &.is-readonly { grid-template-columns: minmax(0, 1fr); }
-  }
-
+  .document-library-layout { min-width: 0; }
   > .knowledge-parsing-notice { margin: 0 0 16px; }
-
-  .document-library-rail { min-width: 0; padding: 0 2px; }
   .document-library-description {
-    margin: 0 0 16px;
-    color: var(--color-text-secondary);
+    margin: 0 0 14px;
+    color: var(--color-text-secondary, #475467);
     font-size: 13px;
     line-height: 1.6;
     overflow-wrap: anywhere;
   }
   .document-library-actions {
     display: flex;
-    flex-direction: column;
-    gap: 10px;
-    > .ant-badge, > span { display: block !important; width: 100%; }
-    .ant-btn {
-      display: inline-flex;
-      justify-content: flex-start;
-      align-items: center;
-      gap: 8px;
-      width: 100%;
-      min-height: 36px;
-      height: auto;
-      padding: 8px 12px;
-      border-radius: 6px;
-      white-space: normal;
-      box-shadow: none;
-    }
-    .ant-btn .anticon-down { margin-left: auto; }
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 8px;
+    .ant-btn { display: inline-flex; align-items: center; gap: 6px; box-shadow: none; }
   }
-
   .document-library-board {
     min-width: 0;
     overflow: hidden;
     border: 1px solid var(--color-border-secondary, #e6e9ef);
     border-radius: 10px;
     background: var(--color-bg-container, #fff);
-    > .document-library-description { padding: 0 24px; }
-    .ant-table-thead > tr > th { background: var(--color-bg-layout, #f5f7fa); }
+    .ant-table-thead > tr > th { background: var(--color-bg-layout, #f5f7fa); height: 42px; padding-block: 9px; }
     .ant-table-pagination.ant-pagination { margin: 14px 16px; }
   }
   .document-library-toolbar {
     display: flex;
+    flex-wrap: wrap;
     align-items: center;
-    justify-content: space-between;
-    gap: 16px;
-    padding: 18px 24px;
-    h2 { margin: 0; font-size: 15px; font-weight: 600; white-space: nowrap; }
-    .search-input { width: min(300px, 100%); }
+    gap: 12px;
+    padding: 14px 16px;
+    .search-input { width: min(300px, 100%); margin-inline-start: auto; }
   }
-}
-
-@container documentLibrary (max-width: 1100px) {
-  .knowledge-detail-page--documents .document-library-layout { grid-template-columns: 200px minmax(0, 1fr); gap: 16px; }
 }
 
 @container documentLibrary (max-width: 760px) {
   .knowledge-detail-page--documents {
     .document-library-header { flex-wrap: wrap; gap: 8px; }
-    .document-library-layout { grid-template-columns: minmax(0, 1fr); gap: 16px; }
-    .document-library-actions { flex-direction: row; flex-wrap: wrap; > * { flex: 1 1 140px; } }
-    .document-library-toolbar { flex-wrap: wrap; padding: 16px; .search-input { width: 100%; } }
-    .document-library-description { margin-bottom: 12px; }
-    // Keep the fixed action column from covering document names on small screens.
+    .document-library-toolbar .search-input { width: 100%; }
     .document-library-board .ant-table-cell-fix-right {
       position: static !important;
       &::after { display: none; }

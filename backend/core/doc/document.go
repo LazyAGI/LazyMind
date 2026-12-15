@@ -1337,31 +1337,28 @@ func BatchDeleteDocument(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusOK)
 		return
 	}
-	if err := deleteExternalDocs(r, datasetID, rowsToDelete); err != nil {
-		common.ReplyErr(w, "external delete failed", http.StatusBadGateway)
-		return
-	}
-	// Delete uploaded source files and clean up residual files in the shared folder.
-	if err := deleteUploadedFiles(r.Context(), ds.TenantID, datasetID, rowsToDelete); err != nil {
-		log.Logger.Error().Err(err).Str("handler", "DeleteDocument").Msg("failed to delete uploaded files")
-	}
-	now := time.Now().UTC()
-	docIDs := documentIDsFromRows(rowsToDelete)
-	if err := store.DB().WithContext(r.Context()).Transaction(func(tx *gorm.DB) error {
-		if err := tx.Model(&orm.Document{}).
-			Where("dataset_id = ? AND id IN ? AND deleted_at IS NULL", datasetID, docIDs).
-			Updates(map[string]any{"deleted_at": now, "updated_at": now}).Error; err != nil {
-			return err
+	uploads, err := deleteDocumentBatch(r, *ds, rowsToDelete)
+	if err != nil {
+		var typed *ResourceError
+		if errors.As(err, &typed) {
+			switch typed.Code {
+			case "PAPER_PARSE_ACTIVE", "CONFLICT":
+				common.ReplyErr(w, typed.Error(), http.StatusConflict)
+			case "FORBIDDEN", "NOT_FOUND":
+				replyDatasetForbidden(w)
+			default:
+				replyResourceError(w, typed)
+			}
+			return
 		}
-		if err := tx.Model(&orm.Task{}).
-			Where("doc_id IN ? AND dataset_id = ? AND deleted_at IS NULL", docIDs, datasetID).
-			Updates(map[string]any{"deleted_at": now, "updated_at": now}).Error; err != nil {
-			return err
-		}
-		return nil
-	}); err != nil {
+		log.Logger.Error().Err(err).Str("dataset_id", datasetID).Msg("batch delete transaction failed")
 		common.ReplyErr(w, "batch delete document failed", http.StatusInternalServerError)
 		return
+	}
+	// A cancellation or failed reference scan can leave unused bytes, never
+	// remove an original for a transaction whose commit is not confirmed.
+	if err := cleanupExclusiveBatchOriginals(r.Context(), store.DB(), ds.TenantID, datasetID, uploads, nil); err != nil {
+		log.Logger.Warn().Err(err).Str("dataset_id", datasetID).Msg("batch original cleanup incomplete")
 	}
 	pids := make([]string, 0, len(rows))
 	for _, row := range rows {
@@ -1405,9 +1402,7 @@ func ClearMarketDatasetDocuments(ctx context.Context, ds *orm.Dataset) (int, err
 	if err := deleteExternalDocs(req, ds.ID, rowsToDelete); err != nil {
 		return 0, fmt.Errorf("external delete failed: %w", err)
 	}
-	if err := deleteUploadedFiles(ctx, ds.TenantID, ds.ID, rowsToDelete); err != nil {
-		log.Logger.Error().Err(err).Str("dataset_id", ds.ID).Msg("clear market dataset: uploaded file cleanup failed")
-	}
+	var uploads []orm.UploadedFile
 	now := time.Now().UTC()
 	docIDs := documentIDsFromRows(rowsToDelete)
 	if err := db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
@@ -1421,9 +1416,14 @@ func ClearMarketDatasetDocuments(ctx context.Context, ds *orm.Dataset) (int, err
 			Updates(map[string]any{"deleted_at": now, "updated_at": now}).Error; err != nil {
 			return err
 		}
-		return nil
+		var err error
+		uploads, err = retireDeletedUploads(tx, ds.TenantID, ds.ID, docIDs, now)
+		return err
 	}); err != nil {
 		return 0, fmt.Errorf("soft delete documents failed: %w", err)
+	}
+	if err := cleanupResourceOriginals(ctx, db, ds.TenantID, ds.ID, uploads); err != nil {
+		log.Logger.Error().Err(err).Str("dataset_id", ds.ID).Msg("clear market dataset: uploaded file cleanup failed")
 	}
 	pids := make([]string, 0, len(rowsToDelete))
 	for _, row := range rowsToDelete {
@@ -1685,71 +1685,6 @@ func deleteExternalDocsWithContext(ctx context.Context, datasetID, kbID string, 
 	return nil
 }
 
-// deleteUploadedFiles deletes uploaded files associated with documents and cleans up residual upload_xxx file directories in the shared folder.
-// Finds the corresponding upload_file_id via UploadedFile.document_id, then removes the file directory.
-func deleteUploadedFiles(ctx context.Context, tenantID, datasetID string, rows []orm.Document) error {
-	return deleteUploadedFilesWithDB(ctx, store.DB(), tenantID, datasetID, rows)
-}
-func deleteUploadedFilesWithDB(ctx context.Context, db *gorm.DB, tenantID, datasetID string, rows []orm.Document) error {
-	docIDs := make([]string, 0, len(rows))
-	for _, row := range rows {
-		if strings.TrimSpace(row.ID) == "" {
-			continue
-		}
-		docIDs = append(docIDs, row.ID)
-	}
-	if len(docIDs) == 0 {
-		return nil
-	}
-	// Look up the corresponding upload_file_id from the UploadedFile table by document_id.
-	var uploadedFiles []orm.UploadedFile
-	if err := db.WithContext(ctx).
-		Where("document_id IN ? AND deleted_at IS NULL", docIDs).
-		Find(&uploadedFiles).Error; err != nil {
-		return fmt.Errorf("query uploaded files: %w", err)
-	}
-	if len(uploadedFiles) == 0 {
-		return nil
-	}
-	log.Logger.Info().
-		Str("handler", "deleteUploadedFiles").
-		Str("tenant_id", tenantID).
-		Str("dataset_id", datasetID).
-		Int("file_count", len(uploadedFiles)).
-		Msg("cleaning up uploaded source files")
-	for _, uf := range uploadedFiles {
-		fid := strings.TrimSpace(uf.UploadFileID)
-		if fid == "" {
-			continue
-		}
-		dir := buildDatasetDocFileDir(tenantID, datasetID, "", fid)
-		if err := os.RemoveAll(dir); err != nil {
-			log.Logger.Warn().
-				Str("file_id", fid).
-				Str("path", dir).
-				Err(err).
-				Msg("failed to remove upload file directory")
-		} else {
-			log.Logger.Debug().
-				Str("file_id", fid).
-				Str("path", dir).
-				Msg("removed upload file directory")
-		}
-	}
-	// Soft-delete UploadedFile records.
-	now := time.Now().UTC()
-	fileIDs := make([]string, 0, len(uploadedFiles))
-	for _, uf := range uploadedFiles {
-		fileIDs = append(fileIDs, uf.UploadFileID)
-	}
-	if err := db.WithContext(ctx).Model(&orm.UploadedFile{}).
-		Where("upload_file_id IN ?", fileIDs).
-		Updates(map[string]any{"deleted_at": now, "updated_at": now}).Error; err != nil {
-		return fmt.Errorf("soft delete uploaded file records: %w", err)
-	}
-	return nil
-}
-
 type UserInfo struct {
 	ID   string `json:"id,omitempty"`
 	Name string `json:"name,omitempty"`
@@ -1815,57 +1750,6 @@ func firstNonZeroTime(values ...time.Time) time.Time {
 		}
 	}
 	return time.Time{}
-}
-
-func loadDatasetDocuments(ctx context.Context, datasetID, keyword, pid string, applyPIDFilter bool, limit, offset int) ([]mergedDocRow, int64, error) {
-	if limit <= 0 {
-		limit = 20
-	}
-
-	keyTrim := strings.TrimSpace(keyword)
-	// Listing uses direct children only; keyword search must include nested documents under pid.
-	mergedPIDFilter := applyPIDFilter
-	var docs []orm.Document
-	if applyPIDFilter && keyTrim != "" {
-		mergedPIDFilter = false
-		var err error
-		if pid == "" {
-			err = store.DB().WithContext(ctx).
-				Where("dataset_id = ? AND deleted_at IS NULL", datasetID).
-				Order("updated_at DESC").
-				Find(&docs).Error
-		} else {
-			docs, err = loadDocumentSubtree(ctx, datasetID, pid)
-		}
-		if err != nil {
-			return nil, 0, err
-		}
-	} else {
-		db := store.DB().WithContext(ctx).
-			Where("dataset_id = ? AND deleted_at IS NULL", datasetID)
-		if applyPIDFilter {
-			db = db.Where("COALESCE(p_id, '') = ?", pid)
-		}
-		if err := db.Order("updated_at DESC").Find(&docs).Error; err != nil {
-			return nil, 0, err
-		}
-	}
-	if len(docs) == 0 {
-		return []mergedDocRow{}, 0, nil
-	}
-
-	docIDs := make([]string, 0, len(docs))
-	for _, doc := range docs {
-		docIDs = append(docIDs, doc.ID)
-	}
-	rows, total, err := loadMergedDocumentsByDocIDs(ctx, docIDs, datasetID, keyword, pid, mergedPIDFilter, limit, offset)
-	if err != nil {
-		return nil, 0, err
-	}
-	if err := applyDocumentProcessingStages(ctx, datasetID, rows); err != nil {
-		return nil, 0, err
-	}
-	return rows, total, nil
 }
 
 func mergedDocRowFromCoreOnlyWithDatasetDisplay(row orm.Document, datasetDisplay string) mergedDocRow {
@@ -2723,64 +2607,6 @@ func docFromRow(row mergedDocRow) Doc {
 		RecursiveFileSize:      stats.RecursiveFileSize,
 		Children:               []Doc{},
 	}
-}
-
-func buildDocumentTreeRelPaths(ctx context.Context, rows []mergedDocRow) map[string]string {
-	paths := make(map[string]string, len(rows))
-	if len(rows) == 0 {
-		return paths
-	}
-	byID := make(map[string]mergedDocRow, len(rows))
-	for _, row := range rows {
-		byID[row.DocID] = row
-	}
-	getDisplayName := func(row mergedDocRow) string {
-		name := strings.TrimSpace(row.DisplayName)
-		if name == "" {
-			name = strings.TrimSpace(row.Filename)
-		}
-		if name == "" {
-			name = row.DocID
-		}
-		return name
-	}
-	var build func(docID string) string
-	build = func(docID string) string {
-		if p, ok := paths[docID]; ok {
-			return p
-		}
-		row, ok := byID[docID]
-		if !ok {
-			return ""
-		}
-		selfName := getDisplayName(row)
-		pid := strings.TrimSpace(row.PID)
-		if pid == "" {
-			paths[docID] = selfName
-			return selfName
-		}
-		parent, ok := byID[pid]
-		if !ok {
-			var parentRow orm.Document
-			if err := store.DB().WithContext(ctx).Where("id = ? AND dataset_id = ? AND deleted_at IS NULL", pid, row.DatasetID).Take(&parentRow).Error; err != nil {
-				paths[docID] = selfName
-				return selfName
-			}
-			parent = mergedDocRow{DocID: parentRow.ID, DatasetID: parentRow.DatasetID, PID: parentRow.PID, DisplayName: parentRow.DisplayName}
-			byID[pid] = parent
-		}
-		parentPath := build(pid)
-		if strings.TrimSpace(parentPath) == "" {
-			paths[docID] = selfName
-		} else {
-			paths[docID] = parentPath + "/" + selfName
-		}
-		return paths[docID]
-	}
-	for _, row := range rows {
-		_ = build(row.DocID)
-	}
-	return paths
 }
 
 type folderStats struct {

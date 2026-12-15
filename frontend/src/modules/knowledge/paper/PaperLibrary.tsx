@@ -1,6 +1,7 @@
 import { externalWebURL, openExternalUrl } from '@/runtime/externalNavigation';
 import DocumentPdfParseStatus from './DocumentPdfParseStatus';
 import { requestPdfIR, pdfIRQuotaWaiting, pdfIRSubmissionMessage } from '../api/pdfIR';
+import TextIndexManager from "@/modules/knowledge/components/TextIndexManager";
 import ReadingPreferencesModal from "./ReadingPreferencesModal";
 import { readLibraryViewCache, writeLibraryViewCache } from "./libraryViewCache";
 import { usePaperImports, PaperImportDialog } from './usePaperImports';
@@ -730,6 +731,7 @@ function PaperLibraryContent({ userId, datasetId, onUploadPdf, title = "论文�
                 }, { type: 'divider' }, { key: 'backup', label: '完整数据备份（JSON，不含 PDF 文件）', onClick: () => downloadLibraryJson(data, title, true, datasetId) }] }}>
             <Button type="text" className="paper-library-tool" icon={<ExportOutlined />} aria-label="导出" title="导出题录或包含笔记、批注与附件引用的数据备份" disabled={!snapshotReady}>导出</Button>
           </Dropdown>
+          {snapshotReady && canWrite && <TextIndexManager datasetId={datasetId} paperTitle={title || "论文集"} />}
           <Tooltip title="预设 / AI 阅读准备"><Button type="text" className="paper-library-tool" icon={<SettingOutlined />} aria-label="预设 / AI 阅读准备" onClick={() => { setActiveTool(null); setReadingPreferencesOpen(true); }}>预设</Button></Tooltip>
           <ReadingPreferencesModal open={readingPreferencesOpen} onClose={() => setReadingPreferencesOpen(false)} />
           <PaperImportStatus key={datasetId} datasetId={datasetId} page={importPage} currentPage={currentImportPage} notifications={libraryNotices} syncError={syncError} refreshing={loading} onRefresh={() => { void reload(); }} canWrite={canWrite} onOpenPaper={id => openDetail(id)} onResumeAssociation={resumeAssociation} open={activeTool === "imports"} onOpenChange={open => setActiveTool(current => open ? "imports" : current === "imports" ? null : current)} onRetry={async (batch, key) => { await retryAcademicImport(batch, true, key); setSyncRevision(value => value + 1); }}/>

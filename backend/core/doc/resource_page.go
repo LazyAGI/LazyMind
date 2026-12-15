@@ -21,7 +21,7 @@ func resourcePageService(r *http.Request) (*ResourceService, ResourceOperationCo
 	if err != nil {
 		return nil, ResourceOperationContext{}, err
 	}
-	service, err := NewResourceService(ResourceServiceDeps{DB: store.DB(), Originals: originals, Budget: budget})
+	service, err := NewResourceService(ResourceServiceDeps{DB: store.DB(), LazyDB: store.LazyLLMDB(), Originals: originals, Budget: budget})
 	return service, ResourceOperationContext{Caller: caller}, err
 }
 func replyResourceError(w http.ResponseWriter, err error) {

@@ -167,6 +167,8 @@ func newDocumentTestDB(t *testing.T) *orm.DB {
 		&learning.KnowledgeBaseCapability{}, &learning.CapabilityProfile{},
 		&orm.Document{},
 		&orm.Task{},
+		&orm.AsyncJob{},
+		&orm.PaperLibraryAttachment{},
 		&orm.UploadedFile{},
 		&orm.DefaultDataset{},
 		&orm.ResourceOperationReceipt{},

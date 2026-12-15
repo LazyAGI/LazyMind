@@ -28338,11 +28338,6 @@ paths:
     /api/core/dataset/tags:
         get:
             parameters:
-                - in: name
-                  name: order_by
-                  required: false
-                  schema:
-                    type: string
                 - in: query
                   name: keyword
                   required: false

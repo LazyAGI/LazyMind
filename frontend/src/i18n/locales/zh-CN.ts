@@ -6168,6 +6168,7 @@ const zhCN = {
   knowledge: {
     advancedOptions: "高级选项",
 	processingLevel: "处理级别",
+    paperIndexHint: "论文导入后可直接阅读。选择“启用向量检索”不会自动建立索引。请在论文集的“语义索引”中选择需要检索的文档。",
 	processingLevelHint: "仅保存原文件：不做解析；解析正文：提取文档正文；解析正文并切片：将正文拆分为片段；启用向量检索：生成向量用于语义检索。可随时升级，降级不会删除已有产物。",
 	processingStored: "仅保存原文件",
 	processingParsed: "解析正文",

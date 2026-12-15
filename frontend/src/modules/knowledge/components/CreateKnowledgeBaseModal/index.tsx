@@ -410,6 +410,7 @@ const CreateKnowledgeBaseModal = forwardRef<
                 </Form.Item>
                       <Form.Item
                         name="processing_level"
+                        extra={selectedScene === "academic_papers" ? t("knowledge.paperIndexHint") : undefined}
                         label={<span>{t("knowledge.processingLevel")} <Tooltip title={t("knowledge.processingLevelHint")}><QuestionCircleOutlined className="knowledge-create-help-icon" /></Tooltip></span>}
                       >
                         <Select options={PROCESSING_LEVEL_ORDER.map((level) => ({

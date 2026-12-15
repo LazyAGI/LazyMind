@@ -236,7 +236,10 @@ func (s *ResourceService) deleteWithRelatedMutation(ctx context.Context, op Reso
 				}
 				locked[ds.ID] = true
 			}
-			if related != nil {
+			// A document or folder can contain an original referenced by a
+			// paper, regardless of the API used. Whole-library deletion has its
+			// own owner check and retires the library together with its contents.
+			if tree.root.Kind != "knowledge_base" {
 				libraryOriginals[ds.ID] = append(libraryOriginals[ds.ID], tree.rows...)
 			}
 		}
@@ -248,9 +251,29 @@ func (s *ResourceService) deleteWithRelatedMutation(ctx context.Context, op Reso
 				lazyDB = tx
 			}
 		}
+		readCtx := context.WithValue(tx.Statement.Context, processingReadInTransaction{}, tx)
 		for dataset, rows := range libraryOriginals {
-			if err := guardLibraryOriginalDeletion(ctx, tx, lazyDB, dataset, rows); err != nil {
+			if err := guardLibraryOriginalDeletion(readCtx, tx, lazyDB, dataset, rows); err != nil {
+				if active, ok := err.(*ResourceError); related == nil && ok && active.Code == "PAPER_PARSE_ACTIVE" {
+					return out, resourceErr("CONFLICT", active.Message)
+				}
 				return out, err
+			}
+			// The guard holds the document locks. A related library deletion
+			// already detached its own links in this same transaction. Any
+			// remaining link must survive, including one owned by another paper.
+			ids := make([]string, len(rows))
+			for i, row := range rows {
+				ids[i] = row.ID
+			}
+			var attached []string
+			if err := tx.Model(&orm.PaperLibraryAttachment{}).
+				Where("dataset_id = ? AND document_id IN ? AND detached_at IS NULL", dataset, orm.StringIDSet(tx, ids)).
+				Limit(1).Pluck("document_id", &attached).Error; err != nil {
+				return out, err
+			}
+			if len(attached) > 0 {
+				return out, resourceErr("CONFLICT", "文档仍关联论文，请在论文集中核对附件后删除")
 			}
 		}
 		for _, tree := range trees {
@@ -295,13 +318,7 @@ func (s *ResourceService) deleteWithRelatedMutation(ctx context.Context, op Reso
 	if err != nil {
 		return result, err
 	}
-	for i, tree := range committedTrees {
-		state, cleanupErr := s.cleanupResourceTree(ctx, op.Caller, tree)
-		result.Items[i].CleanupStatus = state
-		if cleanupErr != nil {
-			result.Items[i].Error = resourceErr("CLEANUP_FAILED", cleanupErr.Error())
-		}
-	}
+	s.cleanupResourceTrees(ctx, op.Caller, committedTrees, result.Items, "")
 	s.updateReceiptResult(ctx, op, result)
 	return result, nil
 }

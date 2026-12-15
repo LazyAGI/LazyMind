@@ -6259,6 +6259,7 @@ const enUS = {
   knowledge: {
     advancedOptions: "Advanced options",
 	processingLevel: "Processing level",
+    paperIndexHint: "Selecting vector search does not automatically index imported papers. Choose documents under Semantic index in the paper collection.",
 	processingLevelHint: "Store: retain original files. Parse: extract text. Chunk: split text into segments. Index: create vectors for semantic search. You can upgrade later; downgrading keeps existing artifacts.",
 	processingStored: "Store only (no model)",
 	processingParsed: "Parse full text",

@@ -22,7 +22,7 @@ func loadMergedDocumentsWithDB(ctx context.Context, db, lazyDB *gorm.DB, docIDs 
 	}
 
 	var docs []orm.Document
-	docByID := make(map[string]orm.Document)
+	seenIDs := make(map[string]struct{})
 	docQuery := db.WithContext(ctx).
 		Where("deleted_at IS NULL")
 	if datasetID != "" {
@@ -39,12 +39,17 @@ func loadMergedDocumentsWithDB(ctx context.Context, db, lazyDB *gorm.DB, docIDs 
 			return nil, 0, err
 		}
 		for _, doc := range batch {
-			if _, seen := docByID[doc.ID]; !seen {
-				docByID[doc.ID] = doc
+			if _, seen := seenIDs[doc.ID]; !seen {
+				seenIDs[doc.ID] = struct{}{}
 				docs = append(docs, doc)
 			}
 		}
 	}
+	return mergeLibraryDocuments(ctx, db, lazyDB, docs, datasetID, keyword, limit, offset)
+}
+
+func mergeLibraryDocuments(ctx context.Context, db, lazyDB *gorm.DB, docs []orm.Document, datasetID, keyword string, limit, offset int) ([]mergedDocRow, int64, error) {
+
 	if len(docs) == 0 {
 		return []mergedDocRow{}, 0, nil
 	}
@@ -52,8 +57,10 @@ func loadMergedDocumentsWithDB(ctx context.Context, db, lazyDB *gorm.DB, docIDs 
 	datasetIDs := make([]string, 0, len(docs))
 	datasetSeen := make(map[string]struct{}, len(docs))
 	externalIDs := make([]string, 0, len(docs))
+	docByID := make(map[string]orm.Document, len(docs))
 	externalSeen := make(map[string]struct{}, len(docs))
 	for _, doc := range docs {
+		docByID[doc.ID] = doc
 		if doc.DatasetID != "" {
 			if _, ok := datasetSeen[doc.DatasetID]; !ok {
 				datasetSeen[doc.DatasetID] = struct{}{}
@@ -242,7 +249,12 @@ func loadMergedDocumentsWithDB(ctx context.Context, db, lazyDB *gorm.DB, docIDs 
 		rows = append(rows, row)
 	}
 
-	sort.Slice(rows, func(i, j int) bool { return rows[i].BaseUpdatedAt.After(rows[j].BaseUpdatedAt) })
+	sort.Slice(rows, func(i, j int) bool {
+		if rows[i].BaseUpdatedAt.Equal(rows[j].BaseUpdatedAt) {
+			return rows[i].DocID < rows[j].DocID
+		}
+		return rows[i].BaseUpdatedAt.After(rows[j].BaseUpdatedAt)
+	})
 	total := int64(len(rows))
 	if offset < 0 {
 		offset = 0

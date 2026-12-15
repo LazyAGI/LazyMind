@@ -24,7 +24,7 @@ func GetTextIndex(w http.ResponseWriter, r *http.Request) {
 		replyDatasetForbidden(w)
 		return
 	}
-	syncProcessingTaskStates(r, id)
+	syncSubmittedIndexes(r, id)
 	page, _ := strconv.Atoi(r.URL.Query().Get("page"))
 	if page < 1 {
 		page = 1
@@ -73,7 +73,7 @@ func GetTextIndex(w http.ResponseWriter, r *http.Request) {
 		ids = append(ids, row.ID)
 	}
 	if len(ids) > 0 {
-		snapshot, err := loadProcessingSnapshot(r.Context(), store.DB(), store.LazyLLMDB(), id, "", ids)
+		snapshot, err := loadDisplaySnapshot(r.Context(), store.DB(), store.LazyLLMDB(), id, ids)
 		if err != nil {
 			common.ReplyErr(w, "query processing details failed", 503)
 			return
@@ -82,9 +82,14 @@ func GetTextIndex(w http.ResponseWriter, r *http.Request) {
 		for _, document := range snapshot.documents {
 			byID[document.ID] = document
 		}
+		visible := rows[:0]
 		for i := range rows {
-			document := byID[rows[i].ID]
-			state, raw := snapshot.observe(document)
+			document, exists := byID[rows[i].ID]
+			if !exists {
+				// The source may have been deleted between pagination and observation.
+				continue
+			}
+			state, raw := snapshot.display(document)
 
 			rows[i].ParseStatus, rows[i].IndexStatus = state.ParseStatus, state.IndexStatus
 			if diagnostic := snapshot.diagnostic(document, state, raw); diagnostic != nil {
@@ -92,7 +97,9 @@ func GetTextIndex(w http.ResponseWriter, r *http.Request) {
 			} else {
 				rows[i].Error = ""
 			}
+			visible = append(visible, rows[i])
 		}
+		rows = visible
 	}
 	common.ReplyJSON(w, map[string]any{"documents": rows, "total": total})
 }

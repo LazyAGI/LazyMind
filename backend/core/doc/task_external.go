@@ -2,6 +2,7 @@ package doc
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"time"
 
@@ -151,45 +152,43 @@ func parseReparseTaskIDs(resp reparseResponse) []string {
 	return resp.Data.TaskIDs
 }
 
-func callExternalTransferDocs(r *http.Request, req transferRequest) error {
+// The Worker may reject individual operations inside a successful HTTP
+// response. Match immutable target identities, never filenames or list order.
+type copyReceipt struct {
+	transferItem
+	TaskID   string `json:"task_id"`
+	Status   string `json:"status"`
+	Accepted bool   `json:"accepted"`
+}
+
+func callExternalTransferDocs(ctx context.Context, req transferRequest) ([]copyReceipt, error) {
+	var resp struct {
+		Code int `json:"code"`
+		Data struct {
+			Items []copyReceipt `json:"items"`
+		} `json:"data"`
+	}
 	url := common.JoinURL(parsingServiceEndpoint(), "/v1/docs/transfer")
-	log.Logger.Info().
-		Str("handler", "StartTask").
-		Str("external_url", url).
-		Int("items_count", len(req.Items)).
-		Any("request_body", req).
-		Msg("calling external transfer-docs request")
-	for i, item := range req.Items {
-		log.Logger.Info().
-			Str("handler", "StartTask").
-			Str("external_url", url).
-			Int("item_index", i).
-			Str("doc_id", item.DocID).
-			Str("target_doc_id", item.TargetDocID).
-			Str("source_kb_id", item.SourceKbID).
-			Str("target_kb_id", item.TargetKbID).
-			Str("mode", item.Mode).
-			Msg("calling external transfer-docs item")
+	if err := common.ApiPost(ctx, url, req, nil, &resp, 15*time.Second); err != nil {
+		return nil, err
 	}
-	var resp map[string]any
-	if err := common.ApiPost(r.Context(), url, req, nil, &resp, 15*time.Second); err != nil {
-		log.Logger.Error().
-			Err(err).
-			Str("handler", "StartTask").
-			Str("external_url", url).
-			Int("items_count", len(req.Items)).
-			Any("request_body", req).
-			Msg("external transfer-docs request failed")
-		return err
+	if resp.Code != 200 || len(resp.Data.Items) != len(req.Items) || len(req.Items) == 0 {
+		return nil, errors.New("复制服务未确认全部文件")
 	}
-	log.Logger.Info().
-		Str("handler", "StartTask").
-		Str("external_url", url).
-		Int("items_count", len(req.Items)).
-		Any("request_body", req).
-		Any("response_body", resp).
-		Msg("external transfer-docs request succeeded")
-	return nil
+	expected := make(map[string]transferItem, len(req.Items))
+	for _, item := range req.Items {
+		expected[item.TargetDocID] = item
+	}
+	seenTasks := map[string]bool{}
+	for _, reply := range resp.Data.Items {
+		item, found := expected[reply.TargetDocID]
+		if !found || item != reply.transferItem || !reply.Accepted || seenTasks[reply.TaskID] || reply.TaskID == "" || reply.Status == "" {
+			return nil, errors.New("复制回执不匹配或文件未被接收")
+		}
+		seenTasks[reply.TaskID] = true
+		delete(expected, reply.TargetDocID)
+	}
+	return resp.Data.Items, nil
 }
 
 func callExternalSuspendJob(r *http.Request, req ExternalCancelTaskRequest) error {

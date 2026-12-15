@@ -42,6 +42,7 @@ func CountSkillReviewHistoryStats(ctx context.Context, db *gorm.DB, userID strin
 		Joins("JOIN conversations AS c ON c.id = ch.conversation_id").
 		Where("c.create_user_id = ?", userID).
 		Where("c.deleted_at IS NULL").
+		Where("COALESCE(c.source_type, '') <> 'document_set'").
 		Where(`NOT EXISTS (
 			SELECT 1
 			FROM plugin_sessions AS ps
@@ -97,6 +98,7 @@ func validateSkillReviewSessions(ctx context.Context, db *gorm.DB, userID string
 		Where("c.id IN ?", normalized).
 		Where("c.create_user_id = ?", strings.TrimSpace(userID)).
 		Where("c.deleted_at IS NULL").
+		Where("COALESCE(c.source_type, '') <> 'document_set'").
 		Where(`NOT EXISTS (
 			SELECT 1
 			FROM plugin_sessions AS ps
@@ -108,7 +110,7 @@ func validateSkillReviewSessions(ctx context.Context, db *gorm.DB, userID string
 		return nil, err
 	}
 	if count != int64(len(normalized)) {
-		return nil, fmt.Errorf("session_ids must belong to user %q and must not contain plugin conversations", strings.TrimSpace(userID))
+		return nil, fmt.Errorf("session_ids must belong to user %q and must not contain plugin or document set conversations", strings.TrimSpace(userID))
 	}
 	return normalized, nil
 }

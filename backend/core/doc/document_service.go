@@ -856,12 +856,12 @@ func (s *DocumentService) GetProcessingMetadata(ctx context.Context, caller Data
 	if err != nil {
 		return nil, err
 	}
-	snapshot, err := loadProcessingSnapshot(ctx, s.db, s.lazyDB, datasetID, "", ids)
+	snapshot, err := loadDisplaySnapshot(ctx, s.db, s.lazyDB, datasetID, ids)
 	if err != nil {
 		return nil, err
 	}
 	for _, row := range snapshot.documents {
-		state, raw := snapshot.observe(row)
+		state, raw := snapshot.display(row)
 		task := snapshot.tasks[row.ID]
 		detail := snapshot.diagnostics[[2]string{task.LazyllmTaskID, row.LazyllmDocID}]
 		if task.LazyllmTaskID == "" {

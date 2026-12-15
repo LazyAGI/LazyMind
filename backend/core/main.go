@@ -1077,6 +1077,7 @@ func run(ctx context.Context) error {
 				backgroundDone = append(backgroundDone, chat.StartConversationTitle(runtimeCtx, store.DB(), func(r *asyncjob.Runner) {
 					updateControl.participants = append(updateControl.participants, desktopUpdateParticipant{r.PauseForUpdate, r.ResumeFromUpdate})
 				})...)
+				backgroundDone = append(backgroundDone, doc.StartProcessingReceiptPublisher(runtimeCtx))
 				if strings.EqualFold(strings.TrimSpace(os.Getenv("LAZYMIND_RUNTIME_MODE")), "local") {
 					backgroundDone = append(backgroundDone, doc.StartDeferredIndexing(runtimeCtx))
 				}

@@ -1,6 +1,7 @@
 import {
   type MouseEvent,
   useEffect,
+  useMemo,
   useRef,
   useState,
   useImperativeHandle,
@@ -19,37 +20,32 @@ import {
   normalizeProxyableUrl,
 } from "@/modules/knowledge/utils/request";
 import { localizeErrorCode } from "@/components/request";
-import DocumentPdfParseStatus from "@/modules/knowledge/paper/DocumentPdfParseStatus";
+import { DocumentState, DocumentName, needsFailureReason } from "./DocumentCells";
+import "./DocumentCells.css";
 import {
+  Alert,
   Button,
   Checkbox,
   message,
-  Modal,
   Dropdown,
-  Tooltip,
   Table,
   TablePaginationConfig,
   Tag,
 } from "antd";
 import type { MenuProps } from "antd";
 import type { CheckboxChangeEvent } from "antd/es/checkbox";
-import moment from "moment";
 import { getLocalizedTablePagination } from "@/components/ui/pagination";
 import {
   FOLDER_NAME_REG,
-  TIME_FORMAT,
 } from "@/modules/knowledge/constants/common";
 import {
-  BookOutlined,
-  FolderOutlined,
-  FolderOpenOutlined,
-  CaretDownOutlined,
-  CaretRightOutlined,
   DownOutlined,
   EditFilled,
 } from "@ant-design/icons";
 import { useNavigate } from "react-router-dom";
-import { cloneDeep } from "lodash";
+import { useDocumentList } from "./useDocumentList";
+import { useDocumentActions } from "./useDocumentActions";
+import { folderDocuments } from "./folderDocuments";
 import { useTranslation } from "react-i18next";
 import { useRAGComponent } from "@/modules/modelProvider/contexts/RAGComponentContext";
 import { ColumnType } from "antd/es/table";
@@ -64,14 +60,13 @@ import RestartKnowledgeModal, {
   type IRestartKnowledgeProps,
 } from "../RestartKnowledgeModal";
 import TreeUtils from "@/modules/knowledge/utils/tree";
-import UIUtils from "@/modules/knowledge/utils/ui";
 import { useDatasetPermissionStore } from "@/modules/knowledge/store/dataset_permission";
 
 import CopyMoveModal from "../CopyMoveModal";
 import EditTags from "./editTags";
 import BatchEditTags from "../batchEditTags";
 import BatchMoveModal from "../batchMoveModal";
-import { previewDocumentReferencesImport, startReferenceImport } from "@/modules/knowledge/api/academicReferences";
+import ReferenceImportPreview from "./ReferenceImportPreview";
 
 export interface TreeNode extends Doc {
   retained_only?: boolean;
@@ -105,6 +100,7 @@ export interface IKnowledgeListRef {
   openBatchMove: () => void;
   importSelectedPaperReferences: () => void;
   refresh: (keyword: string) => void;
+  clearSelection: () => void;
 }
 
 export interface BatchMoveDocument {
@@ -114,6 +110,7 @@ export interface BatchMoveDocument {
 }
 
 interface Props {
+  onSelectedCount?: (count: number) => void;
   detail: Dataset & {
     processing_level?: "stored" | "parsed" | "chunked" | "indexed";
   };
@@ -123,51 +120,7 @@ interface Props {
   getDetail: () => void;
 }
 
-const DocumentStageEnum = {
-  WAITING: "knowledge.pending",
-  WORKING: "knowledge.stageParsing",
-  SUCCESS: "knowledge.stageParsed",
-  FAILED: "knowledge.stageFailed",
-  CANCELED: "knowledge.stageCanceled",
-  DELETING: "knowledge.stageDeleting",
-  DELETED: "knowledge.stageDeleted",
-  DOCUMENT_REPARSE_REQUIRED: "knowledge.stageReparseRequired",
-
-  [DocDocumentStageEnum.DocumentUploaded]: "knowledge.pending",
-  [DocDocumentStageEnum.DocumentQueued]: "knowledge.pending",
-  [DocDocumentStageEnum.DocumentCrawlingQueued]: "knowledge.pending",
-  [DocDocumentStageEnum.DocumentParsing]: "knowledge.stageParsing",
-  [DocDocumentStageEnum.DocumentCrawling]: "knowledge.stageParsing",
-  [DocDocumentStageEnum.DocumentParseSuccessfully]: "knowledge.stageParsed",
-  [DocDocumentStageEnum.DocumentParsingFailed]: "knowledge.stageFailed",
-  [DocDocumentStageEnum.DocumentCrawlingFailed]: "knowledge.stageFailed",
-  [DocDocumentStageEnum.DocumentFailed]: "knowledge.stageFailed",
-  [DocDocumentStageEnum.DocumentParsingCancelled]: "knowledge.stageCanceled",
-} as const;
-
-const DocumentStageTagColorMap = {
-  WAITING: "default",
-  WORKING: "processing",
-  SUCCESS: "success",
-  FAILED: "error",
-  CANCELED: "warning",
-  DELETING: "processing",
-  DELETED: "default",
-  DOCUMENT_REPARSE_REQUIRED: "warning",
-
-  [DocDocumentStageEnum.DocumentUploaded]: "default",
-  [DocDocumentStageEnum.DocumentQueued]: "default",
-  [DocDocumentStageEnum.DocumentCrawlingQueued]: "default",
-  [DocDocumentStageEnum.DocumentParsing]: "processing",
-  [DocDocumentStageEnum.DocumentCrawling]: "processing",
-  [DocDocumentStageEnum.DocumentParseSuccessfully]: "success",
-  [DocDocumentStageEnum.DocumentParsingFailed]: "error",
-  [DocDocumentStageEnum.DocumentCrawlingFailed]: "error",
-  [DocDocumentStageEnum.DocumentFailed]: "error",
-  [DocDocumentStageEnum.DocumentParsingCancelled]: "warning",
-} as const;
-
-const KnowledgeTable = forwardRef<IKnowledgeListRef, Props>((props, ref) => {
+const DocumentTable = forwardRef<IKnowledgeListRef, Props>((props, ref) => {
   const {
     detail,
     documentParsingEnabled,
@@ -175,31 +128,28 @@ const KnowledgeTable = forwardRef<IKnowledgeListRef, Props>((props, ref) => {
     getDetail,
     getImportingTotal,
   } = props;
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
+  const zh = i18n?.language?.startsWith("zh") ?? true;
   const { availability: ragAvailability } = useRAGComponent();
   const navigate = useNavigate();
-  const [tableData, setTableData] = useState<TreeNode[]>([]);
-  const [selectedRowKeys, setSelectedRowKeys] = useState<string[]>([]);
-  useEffect(() => {
-    setSelectedRowKeys([]);
-  }, [detail.dataset_id]);
-  const [expandedRowKeys, setExpandedRowKeys] = useState<string[]>([]);
+  const {
+    tableData, selectedRowKeys, setSelectedRowKeys, expandedRowKeys, setExpandedRowKeys,
+    pagination, loading, failures, getDocumentData, refresh, handleAccessDenied,
+    searching, searchFolder, openSearchFolder, returnToSearch,
+  } = useDocumentList(detail.dataset_id, getDetail);
+  const actions = useDocumentActions(detail.dataset_id || "", zh, handleAccessDenied);
+  const latestSelection = useRef(selectedRowKeys);
+  latestSelection.current = selectedRowKeys;
+  const selectionCurrent = () => actions.writable() && latestSelection.current === selectedRowKeys;
   const [currentNode, setCurrentNode] = useState<TreeNode | null>(null);
   const knowledgeRenameRef = useRef<RenameModalRef>(null);
   const restartKnowledgeRef = useRef<IRestartKnowledgeProps>(null);
-  const [keyword, setKeyword] = useState("");
-  const [pagination, setPagination] = useState<TablePaginationConfig>({
-    current: 1,
-    pageSize: 10,
-    total: 0,
-  });
-
   const [showCopyModal, setShowCopyModal] = useState(false);
   const [currentDocInfo, setCurrentDocInfo] = useState({});
   const [action, setAction] = useState<"copy" | "move">("move");
   const [showTagEditModal, setShowTagEditModal] = useState(false);
   const [tagEditRecord, setTagEditRecord] = useState<TreeNode | null>(null);
-  const [parseFailureReasons, setParseFailureReasons] = useState<Record<string, string>>({});
+  const [failureDetails, setFailureDetails] = useState<{ rows: TreeNode[]; reasons: Record<string, string> }>();
 
   const [batchTagEditState, setBatchTagEditState] = useState({
     showModal: false,
@@ -224,9 +174,44 @@ const KnowledgeTable = forwardRef<IKnowledgeListRef, Props>((props, ref) => {
   );
   const isDocumentParsingUnavailable = documentParsingEnabled !== true;
 
+  const rowsById = useMemo(() => {
+    const result = new Map<string, TreeNode>();
+    function visit(rows: TreeNode[]) {
+      for (const row of rows) {
+        if (row.document_id) result.set(row.document_id, row);
+        if (row.children) visit(row.children);
+      }
+    }
+    visit(tableData);
+    return result;
+  }, [tableData]);
+
+  // Polling replaces the rows array even when only processing state changed.
+  // Retain read previews for the same files, but leave destructive operations
+  // on the stricter selectionCurrent guard above.
+  const selectionKey = useMemo(() => JSON.stringify(selectedRowKeys.map(id => {
+    const row = rowsById.get(id);
+    return row ? [row.document_id, row.rel_path, row.display_name, row.type] : null;
+  })), [selectedRowKeys, rowsById]);
+  const previewKey = useRef(selectionKey);
+  previewKey.current = selectionKey;
+  const previewCurrent = () => actions.writable() && previewKey.current === selectionKey;
+  // Thousands of PDF status widgets would otherwise request their individual
+  // structures as soon as a large folder opens, including every offscreen row.
+  const virtual = rowsById.size > 50;
+  const [scrollHeight, setScrollHeight] = useState(() => Math.max(240, window.innerHeight - 300));
+  useEffect(() => {
+    if (!virtual) return;
+    const resize = () => setScrollHeight(Math.max(240, window.innerHeight - 300));
+    resize();
+    window.addEventListener("resize", resize);
+    return () => window.removeEventListener("resize", resize);
+  }, [virtual]);
+
   useEffect(() => {
     const datasetId = detail.dataset_id;
-    if (!datasetId) return;
+    setFailureDetails(undefined);
+    if (!datasetId || !Array.from(rowsById.values()).some(needsFailureReason)) return;
 
     let cancelled = false;
     TaskServiceApi()
@@ -248,19 +233,18 @@ const KnowledgeTable = forwardRef<IKnowledgeListRef, Props>((props, ref) => {
           }
           for (const documentId of documentIds) {
             // Tasks are returned newest first, so preserve the latest failure.
-            if (!reasons[documentId]) reasons[documentId] = reason;
+            const row = rowsById.get(documentId);
+            if (row && needsFailureReason(row) && !reasons[documentId]) reasons[documentId] = reason;
           }
         }
-        setParseFailureReasons(reasons);
+        setFailureDetails({ rows: tableData, reasons });
       })
-      .catch(() => {
-        if (!cancelled) setParseFailureReasons({});
-      });
+      .catch(() => {});
 
     return () => {
       cancelled = true;
     };
-  }, [detail.dataset_id]);
+  }, [detail.dataset_id, rowsById, tableData]);
 
   const notifyDocumentParsingPaused = () => {
     message.warning(documentParsingEnabled === false
@@ -282,27 +266,19 @@ const KnowledgeTable = forwardRef<IKnowledgeListRef, Props>((props, ref) => {
   };
 
   
-  const isFolderFullySelected = (node: TreeNode): boolean => {
-    const childKeys = getAllChildrenKeys(node);
-    if (childKeys.length === 0) {
-      return selectedRowKeys.includes(node.document_id || "");
-    }
-    return childKeys.every((k) => selectedRowKeys.includes(k));
-  };
+  const selectedIds = new Set(selectedRowKeys);
 
-  const getAllKeys = (data: TreeNode[]): string[] => {
-    const keys: string[] = [];
-    data.forEach((item) => {
-      if (item.document_id) {
-        keys.push(item.document_id);
-        keys.push(...getAllChildrenKeys(item));
-      }
-    });
-    return keys;
+  // A matching folder is a way to navigate. Its unlisted descendants
+  // are not part of the current page of search hits.
+  const selectableKeys = [...rowsById.keys()].filter(id => !searching || rowsById.get(id)?.isLeaf);
+  const selectedRecords = () => {
+    const records = selectedRowKeys.map(id => rowsById.get(id));
+    return records.every((record): record is TreeNode => !!record) ? records : [];
   };
+  const selectedVisibleCount = selectableKeys.filter(id => selectedIds.has(id)).length;
 
-  const selectableKeys = getAllKeys(tableData);
-  const selectedVisibleCount = selectableKeys.filter(id => selectedRowKeys.includes(id)).length;
+  const { onSelectedCount } = props;
+  useEffect(() => { onSelectedCount?.(selectedVisibleCount); }, [onSelectedCount, selectedVisibleCount]);
 
   const handleSelectAll = (checked: boolean) => {
     if (checked) {
@@ -321,7 +297,8 @@ const KnowledgeTable = forwardRef<IKnowledgeListRef, Props>((props, ref) => {
     if (selected) {
       keys = [...new Set([...keys, ...selfAndChildren])];
     } else {
-      keys = keys.filter((k) => !selfAndChildren.includes(k));
+      const removed = new Set(selfAndChildren);
+      keys = keys.filter((k) => !removed.has(k));
       const ancestorIds = TreeUtils.findAncestorFolderIds(tableData, record.document_id!);
       keys = keys.filter((k) => !ancestorIds.includes(k));
     }
@@ -356,39 +333,17 @@ const KnowledgeTable = forwardRef<IKnowledgeListRef, Props>((props, ref) => {
       message.warning(t("knowledge.selectAtLeastOneFile"));
       return;
     }
-    Modal.confirm({
-      title: t("knowledge.deleteDoc"),
-      content:
-        records.length > 1
-          ? t("knowledge.deleteDocConfirm")
-          : t("knowledge.deleteDocConfirmWithName", {
-              name: `【${records[0].display_name}】`,
-            }),
-      okText: t("common.confirm"),
-      cancelText: t("common.cancel"),
-      onOk: () => {
-        DocumentServiceApi()
-          .documentServiceBatchDeleteDocument({
-            dataset: detail?.dataset_id || "",
-            batchDeleteDocumentRequest: {
-              parent: "",
-              names: records.map((item) => item.document_id!),
-            },
-          })
-          .then(() => {
-            message.success(t("knowledge.deleteDocSuccess"));
-            setSelectedRowKeys([]);
-            setExpandedRowKeys([]);
-            getDocumentData({ pId: "", level: 0, page: 1 });
-            getDetail();
-          })
-          .catch(() => {});
-      },
+    actions.confirmDelete(records, () => {
+      message.success(t("knowledge.deleteDocSuccess"));
+      setSelectedRowKeys([]);
+      setExpandedRowKeys([]);
+      void getDocumentData({ pId: "", level: 0, page: 1 });
+      getDetail();
     });
   };
 
   const onRename = (data: RenameFormItem): Promise<void> => {
-    if (!currentNode) {
+    if (!currentNode || !actions.writable()) {
       return Promise.resolve();
     }
     DocumentServiceApi()
@@ -419,8 +374,6 @@ const KnowledgeTable = forwardRef<IKnowledgeListRef, Props>((props, ref) => {
           getDocumentData({
             pId: "",
             level: 0,
-            page: pagination.current,
-            pageSize: pagination.pageSize,
           });
           return;
         }
@@ -472,8 +425,6 @@ const KnowledgeTable = forwardRef<IKnowledgeListRef, Props>((props, ref) => {
       getDocumentData({
         pId: "",
         level: 0,
-        page: pagination.current,
-        pageSize: pagination.pageSize,
       });
     }
   };
@@ -485,7 +436,7 @@ const KnowledgeTable = forwardRef<IKnowledgeListRef, Props>((props, ref) => {
     const leafMap = new Map<string, BatchMoveDocument>();
 
     const appendLeafDoc = (
-      doc: Partial<TreeNode>,
+      doc: { document_id?: string; p_id?: string; data_source_type?: string },
       isDirectSelection = false,
     ) => {
       const documentId = doc.document_id || "";
@@ -502,37 +453,12 @@ const KnowledgeTable = forwardRef<IKnowledgeListRef, Props>((props, ref) => {
       });
     };
 
-    const classifySelected = async (id: string) => {
-      const node = TreeUtils.findNode(
-        tableData,
-        (n: TreeNode) => n.document_id === id,
-      ) as TreeNode | undefined;
-      const type = node?.type;
-      if (type) {
-        if (type === DocTypeEnum.Folder) {
-          folderIds.add(id);
-        } else {
-          appendLeafDoc(node, true);
-        }
-        return;
-      }
-      try {
-        const res = await DocumentServiceApi().documentServiceGetDocument({
-          dataset: datasetId,
-          document: id,
-        });
-        const doc = res.data as unknown as TreeNode;
-        if (doc?.type === DocTypeEnum.Folder) {
-          folderIds.add(id);
-          return;
-        }
-        appendLeafDoc(doc, true);
-      } catch (e) {
-        console.error("Failed to load document:", e);
-      }
-    };
-
-    await Promise.all(ids.map(classifySelected));
+    for (const id of ids) {
+      const node = rowsById.get(id);
+      if (!node) throw new Error("Selection changed");
+      if (node.type === DocTypeEnum.Folder) folderIds.add(id);
+      else appendLeafDoc(node, true);
+    }
 
     const visitedFolder = new Set<string>();
     const folderQueue = Array.from(folderIds);
@@ -542,31 +468,13 @@ const KnowledgeTable = forwardRef<IKnowledgeListRef, Props>((props, ref) => {
         continue;
       }
       visitedFolder.add(folderId);
-      try {
-        const res = await DocumentServiceApi().documentServiceSearchDocuments({
-          dataset: datasetId,
-          searchDocumentsRequest: {
-            parent: "",
-            p_id: folderId,
-            keyword: "",
-            page_size: 10000,
-          },
-        });
-        (res.data.documents || []).forEach((doc) => {
-          const id = doc.document_id || "";
-          if (!id) {
-            return;
-          }
-          if (doc.type === DocTypeEnum.Folder) {
-            if (!visitedFolder.has(id)) {
-              folderQueue.push(id);
-            }
-            return;
-          }
-          appendLeafDoc(doc as unknown as TreeNode);
-        });
-      } catch (e) {
-        console.error("Failed to list folder documents:", e);
+      const documents = await folderDocuments(datasetId, folderId, "", selectionCurrent);
+      for (const doc of documents) {
+        if (doc.type === DocTypeEnum.Folder) {
+          if (doc.document_id && !visitedFolder.has(doc.document_id)) folderQueue.push(doc.document_id);
+        } else {
+          appendLeafDoc(doc);
+        }
       }
     }
 
@@ -585,6 +493,7 @@ const KnowledgeTable = forwardRef<IKnowledgeListRef, Props>((props, ref) => {
   };
 
   const doOpenBatchEditTags = async () => {
+    if (!selectionCurrent()) return;
     if (selectedRowKeys.length === 0) {
       message.warning(t("knowledge.selectAtLeastOneFile"));
       return;
@@ -599,6 +508,7 @@ const KnowledgeTable = forwardRef<IKnowledgeListRef, Props>((props, ref) => {
     try {
       const { selectedFileCount, folderIds, documentIds } =
         await resolveBatchEditTagsMeta(selectedRowKeys);
+      if (!selectionCurrent()) return;
       if (selectedFileCount === 0) {
         message.warning(t("knowledge.noOperableFiles"));
         return;
@@ -609,6 +519,9 @@ const KnowledgeTable = forwardRef<IKnowledgeListRef, Props>((props, ref) => {
         folderIds,
         selectedFileCount,
       });
+    } catch (error) {
+      if (actions.current() && handleAccessDenied(error)) return;
+      if (selectionCurrent()) message.error(zh ? "未能完整读取所选文件夹，请刷新后重试。" : "Couldn't load all selected files. Refresh and try again.");
     } finally {
       message.destroy(key);
     }
@@ -624,7 +537,7 @@ const KnowledgeTable = forwardRef<IKnowledgeListRef, Props>((props, ref) => {
   };
 
   const doOpenBatchMove = async () => {
-    if (!hasWritePermission) {
+    if (!selectionCurrent()) {
       message.warning(t("knowledge.noWritePermission"));
       return;
     }
@@ -642,6 +555,7 @@ const KnowledgeTable = forwardRef<IKnowledgeListRef, Props>((props, ref) => {
     try {
       const { selectedFileCount, documents } =
         await resolveBatchMoveMeta(selectedRowKeys);
+      if (!selectionCurrent()) return;
       if (selectedFileCount === 0) {
         message.warning(t("knowledge.noMovableFiles"));
         return;
@@ -651,12 +565,16 @@ const KnowledgeTable = forwardRef<IKnowledgeListRef, Props>((props, ref) => {
         documents,
         selectedFileCount,
       });
+    } catch (error) {
+      if (actions.current() && handleAccessDenied(error)) return;
+      if (selectionCurrent()) message.error(zh ? "未能完整读取所选文件夹，请刷新后重试。" : "Couldn't load all selected files. Refresh and try again.");
     } finally {
       message.destroy(key);
     }
   };
 
   const onDownload = async (record: TreeNode) => {
+    if (!actions.current()) return;
     const downloadFileUrl = (record as any).download_file_url || record.uri || "";
 
     if (!downloadFileUrl) {
@@ -686,10 +604,12 @@ const KnowledgeTable = forwardRef<IKnowledgeListRef, Props>((props, ref) => {
       });
 
       if (!response.ok) {
+        if (actions.current()) handleAccessDenied({ response });
         throw new Error(localizeErrorCode("2000509"));
       }
 
       const blob = await response.blob();
+      if (!actions.current()) { message.destroy(loadingKey); return; }
       const blobUrl = URL.createObjectURL(blob);
 
       const link = document.createElement("a");
@@ -715,8 +635,10 @@ const KnowledgeTable = forwardRef<IKnowledgeListRef, Props>((props, ref) => {
     {
       title: (
         <div className="flex items-center">
-          <Button type="link" size="small" className="mr-2" icon={<span />} />
+
           <Checkbox
+            aria-label={zh ? "选择本页文档" : "Select this page"}
+            disabled={!selectableKeys.length}
             checked={
               selectableKeys.length > 0 && selectedVisibleCount === selectableKeys.length
             }
@@ -729,95 +651,23 @@ const KnowledgeTable = forwardRef<IKnowledgeListRef, Props>((props, ref) => {
         </div>
       ),
       dataIndex: "display_name",
-      width: 260,
-      render: (text: string, record: TreeNode) => {
+      render: (_: string, record: TreeNode) => {
         const isFolder = record.type === DocTypeEnum.Folder;
         const isExpanded = expandedRowKeys.includes(record.document_id || "");
-
-        return (
-          <div
-            style={{
-              display: 'flex',
-              alignItems: 'center',
-              gap: '8px',
-              paddingLeft: record.level * 20,
-              flexWrap: 'nowrap',
-              width: '100%',
-            }}
-          >
-            <Button
-              icon={
-                isExpanded ? (
-                  <CaretDownOutlined />
-                ) : isFolder ? (
-                  <CaretRightOutlined />
-                ) : (
-                  <span />
-                )
-              }
-              type="text"
-              size="small"
-              onClick={() => {
-                if (record.type === DocTypeEnum.Folder) {
-                  handleExpand(!isExpanded, record);
-                  return;
-                }
-              }}
-            />
-            <Checkbox
-              checked={
-                isFolder
-                  ? isFolderFullySelected(record)
-                  : selectedRowKeys.includes(record.document_id || "")
-              }
-              onChange={(e: CheckboxChangeEvent) => handleSelect(record, e.target.checked)}
-            />
-            <Button
-              size="small"
-              type="link"
-              icon={
-                isFolder ? (
-                  isExpanded ? (
-                    <FolderOpenOutlined />
-                  ) : (
-                    <FolderOutlined />
-                  )
-                ) : (
-                  <BookOutlined />
-                )
-              }
-            />
-            <Tooltip title={text} placement="topLeft">
-              <span
-                style={{
-                  flex: '1 1 0',
-                  overflow: "hidden",
-                  textOverflow: "ellipsis",
-                  whiteSpace: "nowrap",
-                  cursor: "pointer",
-                  color: "#1890ff",
-                  minWidth: 0,
-                  display: 'inline-block',
-                }}
-                onClick={() => {
-                  if (record.type === DocTypeEnum.Folder) {
-                    handleExpand(!isExpanded, record);
-                    return;
-                  }
-                  if (isDocumentDetailUnsupported(record.display_name)) {
-                    message.info(t("knowledge.documentDetailUnsupported"));
-                    return;
-                  }
-                  navigate({
-                    pathname: `/lib/knowledge/knowledge/${detail.dataset_id}/${record.document_id}`,
-                  });
-                }}
-              >
-                {text}
-              </span>
-            </Tooltip>
-          </div>
-        );
+        return <DocumentName record={record} expanded={isExpanded}
+          searching={searching} selected={selectedIds.has(record.document_id || "")}
+          partial={isFolder && !selectedIds.has(record.document_id || "") && getAllChildrenKeys(record).some(id => selectedIds.has(id))}
+          onSelect={checked => handleSelect(record, checked)}
+          onOpen={() => {
+            if (isFolder && searching) return void openSearchFolder(record);
+            if (isFolder) return handleExpand(!isExpanded, record);
+            if (isDocumentDetailUnsupported(record.display_name)) {
+              message.info(t("knowledge.documentDetailUnsupported"));
+              return;
+            }
+            navigate({ pathname: `/lib/knowledge/knowledge/${detail.dataset_id}/${record.document_id}` });
+          }}
+        />;
       },
     },
     {
@@ -897,103 +747,22 @@ const KnowledgeTable = forwardRef<IKnowledgeListRef, Props>((props, ref) => {
       },
     },
     {
-      title:
-        (ragAvailability !== "ready" || detail.processing_level === "stored")
-          ? t("knowledge.storageStatus")
-          : t("knowledge.parseStatus"),
+      title: zh ? "处理状态" : "Processing",
       dataIndex: "document_stage",
-      width: 100,
-      render: (document_stage: string, record: TreeNode) => {
-        const structure = detail.dataset_id && record.document_id && record.type !== DocTypeEnum.Folder && /\.pdf$/i.test(record.display_name || '') &&
-          <DocumentPdfParseStatus dataset={detail.dataset_id} document={record.document_id}
-            disabledReason={!hasWritePermission ? '当前文档为只读'
-              : documentParsingEnabled === false ? '文档解析服务当前不可用' : undefined} />;
-        const withStructure = (retrievalStatus: React.ReactNode) =>
-          structure ? <div className="knowledge-pdf-processing"><div>{retrievalStatus}</div>{structure}</div> : retrievalStatus;
-        if (
-          (ragAvailability !== "ready" || detail.processing_level === "stored") &&
-          record.type !== DocTypeEnum.Folder
-        ) {
-          const parsed = [
-            DocDocumentStageEnum.DocumentParseSuccessfully,
-            "SUCCESS",
-          ].includes(document_stage);
-          return withStructure(<Tag color="success">
-            {t(parsed ? "knowledge.stageParsed" : "knowledge.stageStored")}
-          </Tag>);
-        }
-        const text =
-          (DocumentStageEnum[document_stage as keyof typeof DocumentStageEnum]
-            ? t(
-                DocumentStageEnum[
-                  document_stage as keyof typeof DocumentStageEnum
-                ],
-              )
-            : document_stage) ||
-          "-";
-        const color =
-          DocumentStageTagColorMap[
-            document_stage as keyof typeof DocumentStageTagColorMap
-          ] || "default";
-
-        const isFailed = [
-          DocDocumentStageEnum.DocumentParsingFailed,
-          DocDocumentStageEnum.DocumentCrawlingFailed,
-          DocDocumentStageEnum.DocumentFailed,
-          "FAILED",
-        ].includes(document_stage);
-        const tag = <Tag color={color}>{text}</Tag>;
-
-
-        const diagnostic = record.processing_error;
-        const reason = diagnostic?.message || (record.document_id ? parseFailureReasons[record.document_id] : "");
-        const retrievalStatus = isFailed ? (
-          <Tooltip title={reason || t("knowledge.parseFailureReasonUnavailable")} placement="top">
-            <span>{tag}</span>
-          </Tooltip>
-        ) : tag;
-        const indexFailure = diagnostic?.stage === "index" && (
-          <Tooltip title={diagnostic.message} placement="top">
-            <span><Tag color="error">{t("knowledge.indexStageFailed")}</Tag></span>
-          </Tooltip>
-        );
-        return withStructure(<>{retrievalStatus}{indexFailure}</>);
-      },
-    },
-    {
-      title: t('paperTasks.fileType'),
-      dataIndex: "type",
-      width: 90,
-      render: (type: string, record: TreeNode) => {
-        if (type === DocTypeEnum.Folder) {
-          return t("knowledge.folder");
-        }
-        return FileUtils.getSuffix(record.display_name || "") || t("knowledge.unknown");
-      },
-    },
-    {
-      title: t("knowledge.size"),
-      dataIndex: "document_size",
-      width: 90,
-      render: (_: number, record: TreeNode) => {
-        return FileUtils.formatFileSize(record.document_size);
-      },
-    },
-    {
-      title: t("knowledge.updateDate"),
-      dataIndex: "update_time",
-      width: 155,
-      render: (text: string) => moment(text).format(TIME_FORMAT),
-    },
-    {
-      title: t("knowledge.updater"),
-      dataIndex: "creator",
-      width: 100,
+      width: 186,
+      render: (_: string, record: TreeNode) => (
+        <DocumentState record={record} dataset={detail.dataset_id}
+          storageOnly={detail.processing_level === "stored" || (!detail.processing_level && ragAvailability !== "ready")}
+          failureReason={record.document_id && failureDetails?.rows === tableData ? failureDetails.reasons[record.document_id] : undefined}
+          disabledReason={!hasWritePermission ? "当前文档为只读"
+            : documentParsingEnabled === false ? "文档解析服务当前不可用" : undefined}
+        />
+      ),
     },
     {
       title: t("common.actions"),
       key: "action",
-      width: 110,
+      width: 132,
       fixed: "right",
       render: (record: TreeNode) => {
         const canDownload =
@@ -1045,8 +814,8 @@ const KnowledgeTable = forwardRef<IKnowledgeListRef, Props>((props, ref) => {
           },
         ];
 
-        const isLeftItems: MenuProps["items"] = [...defaultItems];
-        if (!isParsePending) {
+        const isLeftItems: MenuProps["items"] = hasWritePermission ? [...defaultItems] : [];
+        if (hasWritePermission && !isParsePending) {
           if (isUnParse) {
             isLeftItems.push({
               key: "parse",
@@ -1061,7 +830,7 @@ const KnowledgeTable = forwardRef<IKnowledgeListRef, Props>((props, ref) => {
             });
           }
         }
-        isLeftItems.push({ key: "delete", label: t("common.delete"), danger: true });
+        if (hasWritePermission) isLeftItems.push({ key: "delete", label: t("common.delete"), danger: true });
         const notLeafItems: MenuProps["items"] = [
           {
             key: "rename",
@@ -1070,7 +839,7 @@ const KnowledgeTable = forwardRef<IKnowledgeListRef, Props>((props, ref) => {
           { key: "delete", label: t("common.delete"), danger: true },
         ];
         return (
-          <div>
+          <div className="document-cell-actions">
             {record.isLeaf ? downloadBtn : importBtn}
             <Dropdown
               menu={{
@@ -1097,14 +866,7 @@ const KnowledgeTable = forwardRef<IKnowledgeListRef, Props>((props, ref) => {
   ];
 
   const tableDataRefresh = () => {
-    setTimeout(() => {
-      getDocumentData({
-        pId: "",
-        level: 0,
-        page: pagination.current,
-        pageSize: pagination.pageSize,
-      });
-    }, 300);
+    setTimeout(() => void getDocumentData({ pId: "", level: 0 }), 300);
   };
 
   const resetSelectionState = () => {
@@ -1112,7 +874,7 @@ const KnowledgeTable = forwardRef<IKnowledgeListRef, Props>((props, ref) => {
   };
 
   const handleMenuClick = (e: { key: string }, record: TreeNode) => {
-    if (!e.key) {
+    if (!e.key || !actions.writable()) {
       return;
     }
     if ((e.key === "parse" || e.key === "reparse") && isDocumentParsingUnavailable) {
@@ -1224,119 +986,11 @@ const KnowledgeTable = forwardRef<IKnowledgeListRef, Props>((props, ref) => {
     }
   };
 
-  const getDocumentData = async (params: {
-    pId: string;
-    level: number;
-    parentNode?: TreeNode;
-    page?: number;
-    pageSize?: number;
-  }) => {
-    const {
-      pId,
-      level,
-      parentNode,
-      page = 1,
-      pageSize: customPageSize,
-    } = params;
-
-    try {
-      const isRootLevel = !pId && !parentNode;
-      const currentPageSize = customPageSize || pagination.pageSize || 10;
-
-      const searchParams: {
-        parent: string;
-        p_id: string;
-        keyword: string;
-        page_size: number;
-        page_token?: string;
-      } = {
-        parent: "",
-        p_id: pId,
-        keyword,
-        page_size: isRootLevel ? currentPageSize : 10000,
-      };
-
-      if (isRootLevel && page) {
-        const updatedPagination = {
-          ...pagination,
-          current: page,
-          pageSize: currentPageSize,
-        };
-        setPagination(updatedPagination);
-
-        searchParams.page_token = UIUtils.generatePageToken({
-          page: page - 1,
-          pageSize: currentPageSize,
-          total: pagination.total || 0,
-        });
-      }
-
-      const res = await DocumentServiceApi().documentServiceSearchDocuments({
-        dataset: detail.dataset_id!,
-        searchDocumentsRequest: searchParams,
-      });
-
-      const documents = (res.data.documents ?? []).map((doc) => ({
-        ...doc,
-        level: level,
-        isLeaf: doc.type !== DocTypeEnum.Folder,
-        loaded: false,
-      }));
-      if (parentNode) {
-        setTableData((prevData) => {
-          const newData = cloneDeep(prevData);
-          const updateNode = (nodes: TreeNode[]): TreeNode[] => {
-            return nodes.map((node) => {
-              if (node.document_id === parentNode.document_id) {
-                return {
-                  ...node,
-                  children: documents as TreeNode[],
-                  loaded: true,
-                };
-              }
-              if (node.children) {
-                return { ...node, children: updateNode(node.children) };
-              }
-              return node;
-            });
-          };
-          return updateNode(newData);
-        });
-        if (
-          parentNode.document_id &&
-          selectedRowKeys.includes(parentNode.document_id)
-        ) {
-          const childKeys = documents
-            .map((doc) => doc.document_id)
-            .filter((id): id is string => Boolean(id));
-          setSelectedRowKeys((prev) =>
-            Array.from(new Set([...prev, ...childKeys])),
-          );
-        }
-      } else {
-        if (isRootLevel) {
-          setExpandedRowKeys([]);
-        }
-        setTableData(documents as TreeNode[]);
-        setExpandedRowKeys([]);
-        if (isRootLevel && res.data.total_size !== undefined) {
-          setPagination((prev) => ({ ...prev, total: res.data.total_size }));
-        }
-      }
-    } catch (error) {
-      console.error("Failed to load documents:", error);
-    }
-  };
-
   const downloadCheckedKnowledge = () => {
     if (selectedRowKeys.length === 0) {
       return;
     }
-    const records = selectedRowKeys.map((key) =>
-      TreeUtils.findNode(tableData, (node: TreeNode) => {
-        return node.document_id === key;
-      }),
-    );
+    const records = selectedRecords();
     if (records.length === 0) {
       return;
     }
@@ -1344,6 +998,7 @@ const KnowledgeTable = forwardRef<IKnowledgeListRef, Props>((props, ref) => {
   };
 
   const restartCheckedKnowledge = () => {
+    if (!selectionCurrent()) return;
     if (isDocumentParsingUnavailable) {
       notifyDocumentParsingPaused();
       return;
@@ -1352,12 +1007,7 @@ const KnowledgeTable = forwardRef<IKnowledgeListRef, Props>((props, ref) => {
       message.warning(t("knowledge.selectAtLeastOneFile"));
       return;
     }
-    const records = selectedRowKeys.map((key) =>
-      TreeUtils.findNode(
-        tableData,
-        (node: TreeNode) => node.document_id === key,
-      ),
-    );
+    const records = selectedRecords();
     if (records.length === 0) {
       message.warning(t("knowledge.selectAtLeastOneFile"));
       return;
@@ -1373,30 +1023,19 @@ const KnowledgeTable = forwardRef<IKnowledgeListRef, Props>((props, ref) => {
     });
   };
 
-  const importSelectedPaperReferences = async () => {
-    if (selectedRowKeys.length === 0) {
+  const [referenceSource, setReferenceSource] = useState<{ selection: string; documents: string[]; dataset: string }>();
+  useEffect(() => {
+    if (referenceSource && (referenceSource.selection !== selectionKey ||
+        referenceSource.dataset !== detail.dataset_id || !hasWritePermission)) setReferenceSource(undefined);
+  }, [referenceSource, selectionKey, detail.dataset_id, hasWritePermission]);
+  const importSelectedPaperReferences = () => {
+    if (!selectionCurrent() || !detail.dataset_id) return;
+    const documents = selectedRowKeys.filter(id => rowsById.get(id)?.isLeaf);
+    if (!documents.length) {
       message.warning(t("knowledge.selectAtLeastOneFile"));
       return;
     }
-    const documentIds = selectedRowKeys.filter((id) => TreeUtils.findNode(tableData, (node: TreeNode) => node.document_id === id)?.isLeaf);
-    if (!documentIds.length) {
-      message.warning("请选择至少一篇论文文件");
-      return;
-    }
-    const key = "paper-reference-import";
-    message.loading({ key, content: "正在提取并检查所选论文的参考文献…", duration: 0 });
-    try {
-      const preview = await previewDocumentReferencesImport(documentIds, detail.dataset_id || "");
-      const downloadable = preview.filter((item) => item.disposition === "downloadable" && item.fulltext_candidates.length > 0);
-      if (!downloadable.length) {
-        message.info({ key, content: "未发现可下载且尚未入库的参考文献" });
-        return;
-      }
-      const result = await startReferenceImport(detail.dataset_id || "", documentIds, downloadable);
-      message.success({ key, content: `已创建 ${downloadable.length} 篇论文的导入任务：${result.batch_id}` });
-    } catch (error) {
-      message.error({ key, content: error instanceof Error ? error.message : "参考文献批量导入失败" });
-    }
+    setReferenceSource({ selection: selectionKey, documents, dataset: detail.dataset_id });
   };
 
   const updateDocument = (params?: {
@@ -1415,12 +1054,6 @@ const KnowledgeTable = forwardRef<IKnowledgeListRef, Props>((props, ref) => {
   };
 
   const onTableChange = (newPagination: TablePaginationConfig) => {
-    setPagination({
-      current: newPagination.current,
-      pageSize: newPagination.pageSize,
-      total: pagination.total,
-    });
-
     getDocumentData({
       pId: "",
       level: 0,
@@ -1438,19 +1071,13 @@ const KnowledgeTable = forwardRef<IKnowledgeListRef, Props>((props, ref) => {
       });
     },
     treeData: tableData,
+    clearSelection: () => setSelectedRowKeys([]),
     deleteKnowledge: () => {
       if (selectedRowKeys.length === 0) {
         message.warning(t("knowledge.selectAtLeastOneFile"));
         return;
       }
-      handleDelete(
-        selectedRowKeys.map((key) =>
-          TreeUtils.findNode(
-            tableData,
-            (node: TreeNode) => node.document_id === key,
-          ),
-        ),
-      );
+      handleDelete(selectedRecords());
     },
     downloadCheckedKnowledge,
     updateDocument,
@@ -1464,28 +1091,31 @@ const KnowledgeTable = forwardRef<IKnowledgeListRef, Props>((props, ref) => {
     importSelectedPaperReferences: () => {
       void importSelectedPaperReferences();
     },
-    refresh: (value: string) => {
-      setKeyword(value);
-    },
+    refresh,
   }));
-
-  useEffect(() => {
-    if (detail.dataset_id) {
-      setPagination({ current: 1, pageSize: 10, total: 0 });
-      getDocumentData({ pId: "", level: 0, page: 1 });
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [detail.dataset_id]);
-
-  useEffect(() => {
-    setPagination((prev) => ({ ...prev, current: 1 }));
-    getDocumentData({ pId: "", level: 0, page: 1 });
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [keyword]);
 
   return (
     <div style={{ width: "100%", minWidth: 0 }}>
+      {searchFolder && <div className="document-table-scope">
+        <Button size="small" onClick={() => void returnToSearch()}>{zh ? "返回搜索结果" : "Back to results"}</Button>
+        <strong>{searchFolder.path}</strong>
+        <span>{zh ? "文件夹内全部内容" : "All folder contents"}</span>
+      </div>}
+      {searching && <div className="document-table-scope">
+        {zh ? "搜索范围包含子文件夹。全选仅勾选本页文件，点击文件夹可查看全部内容。" :
+          "Includes subfolders. Select all applies to files on this page. Open a folder to browse all its contents."}
+      </div>}
+      {Array.from(failures, ([id, request]) => (
+        <Alert key={id} type="error" showIcon
+          message={id
+            ? (zh ? "无法加载文件夹" : "Could not load folder") + " " + (request.parentNode?.display_name || id)
+            : (zh ? "无法加载文档列表" : "Could not load documents")}
+          action={<Button size="small" onClick={() => void getDocumentData(request)}>{zh ? "重试" : "Retry"}</Button>}
+        />
+      ))}
       <Table<TreeNode>
+        loading={loading}
+        locale={loading || failures.has("") ? { emptyText: <span /> } : undefined}
         columns={columns as ColumnType<TreeNode>[]}
         dataSource={tableData}
         pagination={getLocalizedTablePagination({
@@ -1495,13 +1125,21 @@ const KnowledgeTable = forwardRef<IKnowledgeListRef, Props>((props, ref) => {
         }, t)}
         onChange={onTableChange}
         rowKey="document_id"
-        scroll={{ x: 1155, y: "calc(100vh - 300px)" }}
+        virtual={virtual}
+        scroll={{ x: 760, y: virtual ? scrollHeight : "calc(100vh - 300px)" }}
         expandable={{
+          indentSize: 0,
           expandedRowKeys,
           onExpand: (expanded: boolean, record: TreeNode) => handleExpand(expanded, record),
           expandIcon: () => null,
         }}
       />
+      {referenceSource && referenceSource.selection === selectionKey &&
+        referenceSource.dataset === detail.dataset_id && previewCurrent() && (
+        <ReferenceImportPreview dataset={referenceSource.dataset} name={detail.display_name || ""}
+          documents={referenceSource.documents} current={previewCurrent} zh={zh}
+          close={() => setReferenceSource(undefined)} />
+      )}
       <RenameModel ref={knowledgeRenameRef} onSubmit={onRename} />
       <RestartKnowledgeModal
         ref={restartKnowledgeRef}
@@ -1576,6 +1214,12 @@ const KnowledgeTable = forwardRef<IKnowledgeListRef, Props>((props, ref) => {
   );
 });
 
+DocumentTable.displayName = "DocumentTable";
+
+// Local dialogs and action refs belong to one dataset and permission scope.
+const KnowledgeTable = forwardRef<IKnowledgeListRef, Props>((props, ref) => (
+  <DocumentTable key={JSON.stringify([props.detail.dataset_id, [...(props.detail.acl || [])].sort()])} {...props} ref={ref} />
+));
 KnowledgeTable.displayName = "KnowledgeTable";
 
 export default KnowledgeTable;

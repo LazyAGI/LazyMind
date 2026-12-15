@@ -83,7 +83,7 @@ func ListProcessingTasks(w http.ResponseWriter, r *http.Request) {
 		for _, task := range tasks {
 			ids = append(ids, task.DocID)
 		}
-		snapshot, err := loadProcessingSnapshot(r.Context(), db, store.LazyLLMDB(), dataset.ID, "", ids)
+		snapshot, err := loadDisplaySnapshot(r.Context(), db, store.LazyLLMDB(), dataset.ID, ids)
 		if err != nil {
 			common.ReplyErr(w, "processing status temporarily unavailable", 503)
 			return
@@ -98,7 +98,7 @@ func ListProcessingTasks(w http.ResponseWriter, r *http.Request) {
 			if ext.ProcessingLevel == ProcessingLevelStored {
 				continue
 			}
-			state, raw := snapshot.observe(document)
+			state, raw := snapshot.display(document)
 			// Original-only paper upload receipts are not parsing attempts.
 			if dataset.Scene == "academic_papers" && task.TaskType == string(TaskTypeParseUploaded) && task.LazyllmTaskID == "" && ext.ProcessingLevel == "" && ext.TaskState == string(TaskStateSucceeded) && raw == "" {
 				continue
