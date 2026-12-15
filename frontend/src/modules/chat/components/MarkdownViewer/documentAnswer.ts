@@ -15,7 +15,7 @@ interface Node {
 // CommonMark treats **判断。**后文 as plain text because punctuation
 // precedes the closing delimiter. Repair just that CJK boundary in prose.
 export function remarkDocumentEmphasis() {
-  return (root: Node, file: { value: string }) => {
+  return (root: Node, file: { value: string | Uint8Array }) => {
     function visit(node: Node) {
       if (!node.children || ["link", "linkReference", "strong"].includes(node.type)) return;
       node.children = node.children.flatMap(child => {
