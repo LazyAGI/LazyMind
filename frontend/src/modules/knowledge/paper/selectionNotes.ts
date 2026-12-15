@@ -1,13 +1,7 @@
-import {axiosInstance,BASE_URL} from '@/components/request';
 import type {PdfNoteHighlight} from '@/components/ui/pdfNoteHighlights';
 import type {PaperLibraryData} from './model';
 import type {PdfNoteSource} from './libraryModel';
-import {addLibraryNote,decodePersistedLibrary,type PersistedPaperLibrary} from './store';
-
-async function loadLibrary(datasetId:string):Promise<PersistedPaperLibrary>{
- const response=await axiosInstance.get(`${BASE_URL}/api/core/academic/library`,{params:{target_dataset_id:datasetId,include_processing:false},timeout:30000,silentError:true} as never);
- return decodePersistedLibrary(response.data);
-}
+import {addLibraryNote,readSavedPaperLibrary} from './store';
 
 function linkedDocument(data:PaperLibraryData,documentId:string){
  const attachments=data.attachments.filter(item=>item.contentRef===documentId);
@@ -22,7 +16,7 @@ function linkedDocument(data:PaperLibraryData,documentId:string){
 
 /** Keep the PDF anchor on the server with the authored text, never inside Markdown. */
 export async function savePdfSelectionNote(datasetId:string,documentId:string,content:string,source:Omit<PdfNoteSource,'attachmentId'>,id:string):Promise<void>{
- const library=await loadLibrary(datasetId);
+ const library=await readSavedPaperLibrary(datasetId);
  if(!library.canWrite)throw new Error('当前没有保存论文笔记的权限。');
  const {paper,attachment}=linkedDocument(library.data,documentId);
  const anchored:PdfNoteSource={...source,attachmentId:attachment.id,quote:source.quote?.slice(0,16000)};
@@ -32,7 +26,7 @@ export async function savePdfSelectionNote(datasetId:string,documentId:string,co
   // A proxy can return 502 after the transaction commits. The stable note ID
   // makes a retry safe; first check whether the write actually succeeded.
   try{
-   const latest=await loadLibrary(datasetId);
+   const latest=await readSavedPaperLibrary(datasetId);
    if(latest.data.notes.some(note=>note.id===id&&note.paperId===paper.id&&note.content===content))return;
   }catch{/* Surface the original save failure. */}
   throw error;
@@ -40,7 +34,7 @@ export async function savePdfSelectionNote(datasetId:string,documentId:string,co
 }
 
 export async function listPdfDocumentHighlights(datasetId:string,documentId:string):Promise<PdfNoteHighlight[]>{
- const library=await loadLibrary(datasetId);
+ const library=await readSavedPaperLibrary(datasetId);
  const {paper,attachment}=linkedDocument(library.data,documentId);
  const notes = library.data.notes.filter(note=>note.paperId===paper.id&&paper.noteIds.includes(note.id))
   .flatMap(note=>{

@@ -37,3 +37,14 @@ it('updates note content through the scoped PATCH endpoint without sending its a
  expect(await updateLibraryNote('library','paper/1','note/1','Revised')).toEqual({data});
  expect(request).toHaveBeenLastCalledWith(expect.objectContaining({method:'patch',url:'/api/core/academic/library/papers/paper%2F1/notes/note%2F1',params:{target_dataset_id:'library'},data:{content:'Revised'}}));
 });
+
+it('hashes unmodified UTF-8 text for conditional changes and never sends the prior note', async()=>{
+ const {updateLibraryNote,deleteLibraryNote}=await import('./store');
+ request.mockResolvedValue({data:{data:libraryFixture({papers:[paperFixture()]})}});
+ const original='> 原文 (第 4 页)\r\n\r\n我的想法 📖  ';
+ const expected_content_sha256='1c46baceda3d29f89569b17f4c5a1b98c696e02c1c014fef2f1d5d7d53f6f026';
+ await updateLibraryNote('library','paper','note','Revised',original);
+ expect(request.mock.lastCall![0].data).toEqual({content:'Revised',expected_content_sha256});
+ await deleteLibraryNote('library','paper','note',original);
+ expect(request.mock.lastCall![0].data).toEqual({expected_content_sha256});
+});

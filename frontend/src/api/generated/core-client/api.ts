@@ -1547,6 +1547,13 @@ export interface ApiCoreAcademicLibraryFoldersPostRequest {
     'name': string;
     'parent_id'?: string;
 }
+export interface ApiCoreAcademicLibraryPapersLibraryPaperIdNotesNoteIdDeletePostRequest {
+    'expected_content_sha256'?: string;
+}
+export interface ApiCoreAcademicLibraryPapersLibraryPaperIdNotesNoteIdPatchRequest {
+    'content': string;
+    'expected_content_sha256'?: string;
+}
 export interface ApiCoreAcademicLibraryPapersLibraryPaperIdNotesPostRequest {
     'content': string;
     'id': string;
@@ -7215,6 +7222,31 @@ export interface OrdinaryWorkflowResponse {
     'data': OrdinaryWorkflowData;
     'message': string;
 }
+export interface OriginalEvidenceFile {
+    'document_id': string;
+    'source_sha256'?: string;
+}
+export interface OriginalEvidenceMatch {
+    'highlights'?: Array<Array<number>>;
+    'kind': string;
+    'page': number;
+    'snippet': string;
+}
+export interface OriginalEvidenceRequest {
+    'query': string;
+    'sources'?: Array<OriginalEvidenceFile>;
+}
+export interface OriginalEvidenceResponse {
+    'dataset_id': string;
+    'results'?: Array<OriginalEvidenceResult>;
+}
+export interface OriginalEvidenceResult {
+    'count': number;
+    'document_id': string;
+    'matches'?: Array<OriginalEvidenceMatch>;
+    'source_sha256'?: string;
+    'status': string;
+}
 export interface PDFBlockTranslation {
     'block_id': string;
     'language': PDFBlockTranslationLanguageEnum;
@@ -7328,6 +7360,7 @@ export interface PDFIRState {
     'document'?: PDFIRDocument;
     'error_code'?: string;
     'error_message'?: string;
+    'evidence_pages'?: Array<PDFIRStateEvidencePagesInner>;
     'source_sha256'?: string;
     'status': PDFIRStateStatusEnum;
 }
@@ -7343,6 +7376,11 @@ export const PDFIRStateStatusEnum = {
 
 export type PDFIRStateStatusEnum = typeof PDFIRStateStatusEnum[keyof typeof PDFIRStateStatusEnum];
 
+export interface PDFIRStateEvidencePagesInner {
+    'page': number;
+    'parent_block_id': string;
+    'text': string;
+}
 export interface PDFPaperReadingRequest {
     'force'?: boolean;
     'language'?: PDFPaperReadingRequestLanguageEnum;
@@ -11875,15 +11913,15 @@ export const AcademicWorkflowsApiAxiosParamCreator = function (configuration?: C
         },
         /**
          *
-         * @summary Delete one saved paper note
+         * @summary Delete a paper note with optional SHA-256 of its previous UTF-8 content
          * @param {string} targetDatasetId
          * @param {string} libraryPaperId
          * @param {string} noteId
-         * @param {object} [body]
+         * @param {ApiCoreAcademicLibraryPapersLibraryPaperIdNotesNoteIdDeletePostRequest} [apiCoreAcademicLibraryPapersLibraryPaperIdNotesNoteIdDeletePostRequest]
          * @param {*} [options] Override http request option.
          * @throws {RequiredError}
          */
-        apiCoreAcademicLibraryPapersLibraryPaperIdNotesNoteIdDeletePost: async (targetDatasetId: string, libraryPaperId: string, noteId: string, body?: object, options: RawAxiosRequestConfig = {}): Promise<RequestArgs> => {
+        apiCoreAcademicLibraryPapersLibraryPaperIdNotesNoteIdDeletePost: async (targetDatasetId: string, libraryPaperId: string, noteId: string, apiCoreAcademicLibraryPapersLibraryPaperIdNotesNoteIdDeletePostRequest?: ApiCoreAcademicLibraryPapersLibraryPaperIdNotesNoteIdDeletePostRequest, options: RawAxiosRequestConfig = {}): Promise<RequestArgs> => {
             // verify required parameter 'targetDatasetId' is not null or undefined
             assertParamExists('apiCoreAcademicLibraryPapersLibraryPaperIdNotesNoteIdDeletePost', 'targetDatasetId', targetDatasetId)
             // verify required parameter 'libraryPaperId' is not null or undefined
@@ -11914,7 +11952,57 @@ export const AcademicWorkflowsApiAxiosParamCreator = function (configuration?: C
             setSearchParams(localVarUrlObj, localVarQueryParameter);
             let headersFromBaseOptions = baseOptions && baseOptions.headers ? baseOptions.headers : {};
             localVarRequestOptions.headers = {...localVarHeaderParameter, ...headersFromBaseOptions, ...options.headers};
-            localVarRequestOptions.data = serializeDataIfNeeded(body, localVarRequestOptions, configuration)
+            localVarRequestOptions.data = serializeDataIfNeeded(apiCoreAcademicLibraryPapersLibraryPaperIdNotesNoteIdDeletePostRequest, localVarRequestOptions, configuration)
+
+            return {
+                url: toPathString(localVarUrlObj),
+                options: localVarRequestOptions,
+            };
+        },
+        /**
+         *
+         * @summary Update a paper note with optional SHA-256 of its previous UTF-8 content
+         * @param {string} targetDatasetId
+         * @param {string} libraryPaperId
+         * @param {string} noteId
+         * @param {ApiCoreAcademicLibraryPapersLibraryPaperIdNotesNoteIdPatchRequest} apiCoreAcademicLibraryPapersLibraryPaperIdNotesNoteIdPatchRequest
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        apiCoreAcademicLibraryPapersLibraryPaperIdNotesNoteIdPatch: async (targetDatasetId: string, libraryPaperId: string, noteId: string, apiCoreAcademicLibraryPapersLibraryPaperIdNotesNoteIdPatchRequest: ApiCoreAcademicLibraryPapersLibraryPaperIdNotesNoteIdPatchRequest, options: RawAxiosRequestConfig = {}): Promise<RequestArgs> => {
+            // verify required parameter 'targetDatasetId' is not null or undefined
+            assertParamExists('apiCoreAcademicLibraryPapersLibraryPaperIdNotesNoteIdPatch', 'targetDatasetId', targetDatasetId)
+            // verify required parameter 'libraryPaperId' is not null or undefined
+            assertParamExists('apiCoreAcademicLibraryPapersLibraryPaperIdNotesNoteIdPatch', 'libraryPaperId', libraryPaperId)
+            // verify required parameter 'noteId' is not null or undefined
+            assertParamExists('apiCoreAcademicLibraryPapersLibraryPaperIdNotesNoteIdPatch', 'noteId', noteId)
+            // verify required parameter 'apiCoreAcademicLibraryPapersLibraryPaperIdNotesNoteIdPatchRequest' is not null or undefined
+            assertParamExists('apiCoreAcademicLibraryPapersLibraryPaperIdNotesNoteIdPatch', 'apiCoreAcademicLibraryPapersLibraryPaperIdNotesNoteIdPatchRequest', apiCoreAcademicLibraryPapersLibraryPaperIdNotesNoteIdPatchRequest)
+            const localVarPath = `/api/core/academic/library/papers/{library_paper_id}/notes/{note_id}`
+                .replace(`{${"library_paper_id"}}`, encodeURIComponent(String(libraryPaperId)))
+                .replace(`{${"note_id"}}`, encodeURIComponent(String(noteId)));
+            // use dummy base URL string because the URL constructor only accepts absolute URLs.
+            const localVarUrlObj = new URL(localVarPath, DUMMY_BASE_URL);
+            let baseOptions;
+            if (configuration) {
+                baseOptions = configuration.baseOptions;
+            }
+
+            const localVarRequestOptions = { method: 'PATCH', ...baseOptions, ...options};
+            const localVarHeaderParameter = {} as any;
+            const localVarQueryParameter = {} as any;
+
+            if (targetDatasetId !== undefined) {
+                localVarQueryParameter['target_dataset_id'] = targetDatasetId;
+            }
+
+            localVarHeaderParameter['Content-Type'] = 'application/json';
+            localVarHeaderParameter['Accept'] = 'application/json';
+
+            setSearchParams(localVarUrlObj, localVarQueryParameter);
+            let headersFromBaseOptions = baseOptions && baseOptions.headers ? baseOptions.headers : {};
+            localVarRequestOptions.headers = {...localVarHeaderParameter, ...headersFromBaseOptions, ...options.headers};
+            localVarRequestOptions.data = serializeDataIfNeeded(apiCoreAcademicLibraryPapersLibraryPaperIdNotesNoteIdPatchRequest, localVarRequestOptions, configuration)
 
             return {
                 url: toPathString(localVarUrlObj),
@@ -12855,18 +12943,34 @@ export const AcademicWorkflowsApiFp = function(configuration?: Configuration) {
         },
         /**
          *
-         * @summary Delete one saved paper note
+         * @summary Delete a paper note with optional SHA-256 of its previous UTF-8 content
          * @param {string} targetDatasetId
          * @param {string} libraryPaperId
          * @param {string} noteId
-         * @param {object} [body]
+         * @param {ApiCoreAcademicLibraryPapersLibraryPaperIdNotesNoteIdDeletePostRequest} [apiCoreAcademicLibraryPapersLibraryPaperIdNotesNoteIdDeletePostRequest]
          * @param {*} [options] Override http request option.
          * @throws {RequiredError}
          */
-        async apiCoreAcademicLibraryPapersLibraryPaperIdNotesNoteIdDeletePost(targetDatasetId: string, libraryPaperId: string, noteId: string, body?: object, options?: RawAxiosRequestConfig): Promise<(axios?: AxiosInstance, basePath?: string) => AxiosPromise<PaperLibraryChanges>> {
-            const localVarAxiosArgs = await localVarAxiosParamCreator.apiCoreAcademicLibraryPapersLibraryPaperIdNotesNoteIdDeletePost(targetDatasetId, libraryPaperId, noteId, body, options);
+        async apiCoreAcademicLibraryPapersLibraryPaperIdNotesNoteIdDeletePost(targetDatasetId: string, libraryPaperId: string, noteId: string, apiCoreAcademicLibraryPapersLibraryPaperIdNotesNoteIdDeletePostRequest?: ApiCoreAcademicLibraryPapersLibraryPaperIdNotesNoteIdDeletePostRequest, options?: RawAxiosRequestConfig): Promise<(axios?: AxiosInstance, basePath?: string) => AxiosPromise<PaperLibraryChanges>> {
+            const localVarAxiosArgs = await localVarAxiosParamCreator.apiCoreAcademicLibraryPapersLibraryPaperIdNotesNoteIdDeletePost(targetDatasetId, libraryPaperId, noteId, apiCoreAcademicLibraryPapersLibraryPaperIdNotesNoteIdDeletePostRequest, options);
             const localVarOperationServerIndex = configuration?.serverIndex ?? 0;
             const localVarOperationServerBasePath = operationServerMap['AcademicWorkflowsApi.apiCoreAcademicLibraryPapersLibraryPaperIdNotesNoteIdDeletePost']?.[localVarOperationServerIndex]?.url;
+            return (axios, basePath) => createRequestFunction(localVarAxiosArgs, globalAxios, BASE_PATH, configuration)(axios, localVarOperationServerBasePath || basePath);
+        },
+        /**
+         *
+         * @summary Update a paper note with optional SHA-256 of its previous UTF-8 content
+         * @param {string} targetDatasetId
+         * @param {string} libraryPaperId
+         * @param {string} noteId
+         * @param {ApiCoreAcademicLibraryPapersLibraryPaperIdNotesNoteIdPatchRequest} apiCoreAcademicLibraryPapersLibraryPaperIdNotesNoteIdPatchRequest
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        async apiCoreAcademicLibraryPapersLibraryPaperIdNotesNoteIdPatch(targetDatasetId: string, libraryPaperId: string, noteId: string, apiCoreAcademicLibraryPapersLibraryPaperIdNotesNoteIdPatchRequest: ApiCoreAcademicLibraryPapersLibraryPaperIdNotesNoteIdPatchRequest, options?: RawAxiosRequestConfig): Promise<(axios?: AxiosInstance, basePath?: string) => AxiosPromise<PaperLibraryChanges>> {
+            const localVarAxiosArgs = await localVarAxiosParamCreator.apiCoreAcademicLibraryPapersLibraryPaperIdNotesNoteIdPatch(targetDatasetId, libraryPaperId, noteId, apiCoreAcademicLibraryPapersLibraryPaperIdNotesNoteIdPatchRequest, options);
+            const localVarOperationServerIndex = configuration?.serverIndex ?? 0;
+            const localVarOperationServerBasePath = operationServerMap['AcademicWorkflowsApi.apiCoreAcademicLibraryPapersLibraryPaperIdNotesNoteIdPatch']?.[localVarOperationServerIndex]?.url;
             return (axios, basePath) => createRequestFunction(localVarAxiosArgs, globalAxios, BASE_PATH, configuration)(axios, localVarOperationServerBasePath || basePath);
         },
         /**
@@ -13299,13 +13403,23 @@ export const AcademicWorkflowsApiFactory = function (configuration?: Configurati
         },
         /**
          *
-         * @summary Delete one saved paper note
+         * @summary Delete a paper note with optional SHA-256 of its previous UTF-8 content
          * @param {AcademicWorkflowsApiApiCoreAcademicLibraryPapersLibraryPaperIdNotesNoteIdDeletePostRequest} requestParameters Request parameters.
          * @param {*} [options] Override http request option.
          * @throws {RequiredError}
          */
         apiCoreAcademicLibraryPapersLibraryPaperIdNotesNoteIdDeletePost(requestParameters: AcademicWorkflowsApiApiCoreAcademicLibraryPapersLibraryPaperIdNotesNoteIdDeletePostRequest, options?: RawAxiosRequestConfig): AxiosPromise<PaperLibraryChanges> {
-            return localVarFp.apiCoreAcademicLibraryPapersLibraryPaperIdNotesNoteIdDeletePost(requestParameters.targetDatasetId, requestParameters.libraryPaperId, requestParameters.noteId, requestParameters.body, options).then((request) => request(axios, basePath));
+            return localVarFp.apiCoreAcademicLibraryPapersLibraryPaperIdNotesNoteIdDeletePost(requestParameters.targetDatasetId, requestParameters.libraryPaperId, requestParameters.noteId, requestParameters.apiCoreAcademicLibraryPapersLibraryPaperIdNotesNoteIdDeletePostRequest, options).then((request) => request(axios, basePath));
+        },
+        /**
+         *
+         * @summary Update a paper note with optional SHA-256 of its previous UTF-8 content
+         * @param {AcademicWorkflowsApiApiCoreAcademicLibraryPapersLibraryPaperIdNotesNoteIdPatchRequest} requestParameters Request parameters.
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        apiCoreAcademicLibraryPapersLibraryPaperIdNotesNoteIdPatch(requestParameters: AcademicWorkflowsApiApiCoreAcademicLibraryPapersLibraryPaperIdNotesNoteIdPatchRequest, options?: RawAxiosRequestConfig): AxiosPromise<PaperLibraryChanges> {
+            return localVarFp.apiCoreAcademicLibraryPapersLibraryPaperIdNotesNoteIdPatch(requestParameters.targetDatasetId, requestParameters.libraryPaperId, requestParameters.noteId, requestParameters.apiCoreAcademicLibraryPapersLibraryPaperIdNotesNoteIdPatchRequest, options).then((request) => request(axios, basePath));
         },
         /**
          *
@@ -13675,7 +13789,20 @@ export interface AcademicWorkflowsApiApiCoreAcademicLibraryPapersLibraryPaperIdN
 
     readonly noteId: string
 
-    readonly body?: object
+    readonly apiCoreAcademicLibraryPapersLibraryPaperIdNotesNoteIdDeletePostRequest?: ApiCoreAcademicLibraryPapersLibraryPaperIdNotesNoteIdDeletePostRequest
+}
+
+/**
+ * Request parameters for apiCoreAcademicLibraryPapersLibraryPaperIdNotesNoteIdPatch operation in AcademicWorkflowsApi.
+ */
+export interface AcademicWorkflowsApiApiCoreAcademicLibraryPapersLibraryPaperIdNotesNoteIdPatchRequest {
+    readonly targetDatasetId: string
+
+    readonly libraryPaperId: string
+
+    readonly noteId: string
+
+    readonly apiCoreAcademicLibraryPapersLibraryPaperIdNotesNoteIdPatchRequest: ApiCoreAcademicLibraryPapersLibraryPaperIdNotesNoteIdPatchRequest
 }
 
 /**
@@ -14024,13 +14151,24 @@ export class AcademicWorkflowsApi extends BaseAPI {
 
     /**
      *
-     * @summary Delete one saved paper note
+     * @summary Delete a paper note with optional SHA-256 of its previous UTF-8 content
      * @param {AcademicWorkflowsApiApiCoreAcademicLibraryPapersLibraryPaperIdNotesNoteIdDeletePostRequest} requestParameters Request parameters.
      * @param {*} [options] Override http request option.
      * @throws {RequiredError}
      */
     public apiCoreAcademicLibraryPapersLibraryPaperIdNotesNoteIdDeletePost(requestParameters: AcademicWorkflowsApiApiCoreAcademicLibraryPapersLibraryPaperIdNotesNoteIdDeletePostRequest, options?: RawAxiosRequestConfig) {
-        return AcademicWorkflowsApiFp(this.configuration).apiCoreAcademicLibraryPapersLibraryPaperIdNotesNoteIdDeletePost(requestParameters.targetDatasetId, requestParameters.libraryPaperId, requestParameters.noteId, requestParameters.body, options).then((request) => request(this.axios, this.basePath));
+        return AcademicWorkflowsApiFp(this.configuration).apiCoreAcademicLibraryPapersLibraryPaperIdNotesNoteIdDeletePost(requestParameters.targetDatasetId, requestParameters.libraryPaperId, requestParameters.noteId, requestParameters.apiCoreAcademicLibraryPapersLibraryPaperIdNotesNoteIdDeletePostRequest, options).then((request) => request(this.axios, this.basePath));
+    }
+
+    /**
+     *
+     * @summary Update a paper note with optional SHA-256 of its previous UTF-8 content
+     * @param {AcademicWorkflowsApiApiCoreAcademicLibraryPapersLibraryPaperIdNotesNoteIdPatchRequest} requestParameters Request parameters.
+     * @param {*} [options] Override http request option.
+     * @throws {RequiredError}
+     */
+    public apiCoreAcademicLibraryPapersLibraryPaperIdNotesNoteIdPatch(requestParameters: AcademicWorkflowsApiApiCoreAcademicLibraryPapersLibraryPaperIdNotesNoteIdPatchRequest, options?: RawAxiosRequestConfig) {
+        return AcademicWorkflowsApiFp(this.configuration).apiCoreAcademicLibraryPapersLibraryPaperIdNotesNoteIdPatch(requestParameters.targetDatasetId, requestParameters.libraryPaperId, requestParameters.noteId, requestParameters.apiCoreAcademicLibraryPapersLibraryPaperIdNotesNoteIdPatchRequest, options).then((request) => request(this.axios, this.basePath));
     }
 
     /**
@@ -26013,10 +26151,11 @@ export const DefaultApiAxiosParamCreator = function (configuration?: Configurati
          * @summary Read PDF structure without triggering parsing or retrieval
          * @param {string} dataset
          * @param {string} document
+         * @param {boolean} [evidencePages] Include verified physical page fragments of merged body paragraphs when available. Pages are zero-based. The original document is unchanged.
          * @param {*} [options] Override http request option.
          * @throws {RequiredError}
          */
-        apiCoreDatasetsDatasetDocumentsDocumentPdfIrGet: async (dataset: string, document: string, options: RawAxiosRequestConfig = {}): Promise<RequestArgs> => {
+        apiCoreDatasetsDatasetDocumentsDocumentPdfIrGet: async (dataset: string, document: string, evidencePages?: boolean, options: RawAxiosRequestConfig = {}): Promise<RequestArgs> => {
             // verify required parameter 'dataset' is not null or undefined
             assertParamExists('apiCoreDatasetsDatasetDocumentsDocumentPdfIrGet', 'dataset', dataset)
             // verify required parameter 'document' is not null or undefined
@@ -26034,6 +26173,10 @@ export const DefaultApiAxiosParamCreator = function (configuration?: Configurati
             const localVarRequestOptions = { method: 'GET', ...baseOptions, ...options};
             const localVarHeaderParameter = {} as any;
             const localVarQueryParameter = {} as any;
+
+            if (evidencePages !== undefined) {
+                localVarQueryParameter['evidence_pages'] = evidencePages;
+            }
 
             localVarHeaderParameter['Accept'] = 'application/json';
 
@@ -38542,11 +38685,12 @@ export const DefaultApiFp = function(configuration?: Configuration) {
          * @summary Read PDF structure without triggering parsing or retrieval
          * @param {string} dataset
          * @param {string} document
+         * @param {boolean} [evidencePages] Include verified physical page fragments of merged body paragraphs when available. Pages are zero-based. The original document is unchanged.
          * @param {*} [options] Override http request option.
          * @throws {RequiredError}
          */
-        async apiCoreDatasetsDatasetDocumentsDocumentPdfIrGet(dataset: string, document: string, options?: RawAxiosRequestConfig): Promise<(axios?: AxiosInstance, basePath?: string) => AxiosPromise<PDFIREnvelope>> {
-            const localVarAxiosArgs = await localVarAxiosParamCreator.apiCoreDatasetsDatasetDocumentsDocumentPdfIrGet(dataset, document, options);
+        async apiCoreDatasetsDatasetDocumentsDocumentPdfIrGet(dataset: string, document: string, evidencePages?: boolean, options?: RawAxiosRequestConfig): Promise<(axios?: AxiosInstance, basePath?: string) => AxiosPromise<PDFIREnvelope>> {
+            const localVarAxiosArgs = await localVarAxiosParamCreator.apiCoreDatasetsDatasetDocumentsDocumentPdfIrGet(dataset, document, evidencePages, options);
             const localVarOperationServerIndex = configuration?.serverIndex ?? 0;
             const localVarOperationServerBasePath = operationServerMap['DefaultApi.apiCoreDatasetsDatasetDocumentsDocumentPdfIrGet']?.[localVarOperationServerIndex]?.url;
             return (axios, basePath) => createRequestFunction(localVarAxiosArgs, globalAxios, BASE_PATH, configuration)(axios, localVarOperationServerBasePath || basePath);
@@ -44037,7 +44181,7 @@ export const DefaultApiFactory = function (configuration?: Configuration, basePa
          * @throws {RequiredError}
          */
         apiCoreDatasetsDatasetDocumentsDocumentPdfIrGet(requestParameters: DefaultApiApiCoreDatasetsDatasetDocumentsDocumentPdfIrGetRequest, options?: RawAxiosRequestConfig): AxiosPromise<PDFIREnvelope> {
-            return localVarFp.apiCoreDatasetsDatasetDocumentsDocumentPdfIrGet(requestParameters.dataset, requestParameters.document, options).then((request) => request(axios, basePath));
+            return localVarFp.apiCoreDatasetsDatasetDocumentsDocumentPdfIrGet(requestParameters.dataset, requestParameters.document, requestParameters.evidencePages, options).then((request) => request(axios, basePath));
         },
         /**
          *
@@ -47999,6 +48143,11 @@ export interface DefaultApiApiCoreDatasetsDatasetDocumentsDocumentPdfIrGetReques
     readonly dataset: string
 
     readonly document: string
+
+    /**
+     * Include verified physical page fragments of merged body paragraphs when available. Pages are zero-based. The original document is unchanged.
+     */
+    readonly evidencePages?: boolean
 }
 
 /**
@@ -51269,7 +51418,7 @@ export class DefaultApi extends BaseAPI {
      * @throws {RequiredError}
      */
     public apiCoreDatasetsDatasetDocumentsDocumentPdfIrGet(requestParameters: DefaultApiApiCoreDatasetsDatasetDocumentsDocumentPdfIrGetRequest, options?: RawAxiosRequestConfig) {
-        return DefaultApiFp(this.configuration).apiCoreDatasetsDatasetDocumentsDocumentPdfIrGet(requestParameters.dataset, requestParameters.document, options).then((request) => request(this.axios, this.basePath));
+        return DefaultApiFp(this.configuration).apiCoreDatasetsDatasetDocumentsDocumentPdfIrGet(requestParameters.dataset, requestParameters.document, requestParameters.evidencePages, options).then((request) => request(this.axios, this.basePath));
     }
 
     /**
@@ -56204,6 +56353,45 @@ export const DocumentsApiAxiosParamCreator = function (configuration?: Configura
         },
         /**
          *
+         * @summary Find passages in up to twelve parsed PDF originals in this dataset
+         * @param {string} dataset
+         * @param {OriginalEvidenceRequest} originalEvidenceRequest
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        apiCoreDatasetsDatasetDocumentsFindEvidencePost: async (dataset: string, originalEvidenceRequest: OriginalEvidenceRequest, options: RawAxiosRequestConfig = {}): Promise<RequestArgs> => {
+            // verify required parameter 'dataset' is not null or undefined
+            assertParamExists('apiCoreDatasetsDatasetDocumentsFindEvidencePost', 'dataset', dataset)
+            // verify required parameter 'originalEvidenceRequest' is not null or undefined
+            assertParamExists('apiCoreDatasetsDatasetDocumentsFindEvidencePost', 'originalEvidenceRequest', originalEvidenceRequest)
+            const localVarPath = `/api/core/datasets/{dataset}/documents:find-evidence`
+                .replace(`{${"dataset"}}`, encodeURIComponent(String(dataset)));
+            // use dummy base URL string because the URL constructor only accepts absolute URLs.
+            const localVarUrlObj = new URL(localVarPath, DUMMY_BASE_URL);
+            let baseOptions;
+            if (configuration) {
+                baseOptions = configuration.baseOptions;
+            }
+
+            const localVarRequestOptions = { method: 'POST', ...baseOptions, ...options};
+            const localVarHeaderParameter = {} as any;
+            const localVarQueryParameter = {} as any;
+
+            localVarHeaderParameter['Content-Type'] = 'application/json';
+            localVarHeaderParameter['Accept'] = 'application/json';
+
+            setSearchParams(localVarUrlObj, localVarQueryParameter);
+            let headersFromBaseOptions = baseOptions && baseOptions.headers ? baseOptions.headers : {};
+            localVarRequestOptions.headers = {...localVarHeaderParameter, ...headersFromBaseOptions, ...options.headers};
+            localVarRequestOptions.data = serializeDataIfNeeded(originalEvidenceRequest, localVarRequestOptions, configuration)
+
+            return {
+                url: toPathString(localVarUrlObj),
+                options: localVarRequestOptions,
+            };
+        },
+        /**
+         *
          * @summary Document list
          * @param {string} dataset
          * @param {string} [pageToken]
@@ -56489,6 +56677,20 @@ export const DocumentsApiFp = function(configuration?: Configuration) {
         },
         /**
          *
+         * @summary Find passages in up to twelve parsed PDF originals in this dataset
+         * @param {string} dataset
+         * @param {OriginalEvidenceRequest} originalEvidenceRequest
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        async apiCoreDatasetsDatasetDocumentsFindEvidencePost(dataset: string, originalEvidenceRequest: OriginalEvidenceRequest, options?: RawAxiosRequestConfig): Promise<(axios?: AxiosInstance, basePath?: string) => AxiosPromise<OriginalEvidenceResponse>> {
+            const localVarAxiosArgs = await localVarAxiosParamCreator.apiCoreDatasetsDatasetDocumentsFindEvidencePost(dataset, originalEvidenceRequest, options);
+            const localVarOperationServerIndex = configuration?.serverIndex ?? 0;
+            const localVarOperationServerBasePath = operationServerMap['DocumentsApi.apiCoreDatasetsDatasetDocumentsFindEvidencePost']?.[localVarOperationServerIndex]?.url;
+            return (axios, basePath) => createRequestFunction(localVarAxiosArgs, globalAxios, BASE_PATH, configuration)(axios, localVarOperationServerBasePath || basePath);
+        },
+        /**
+         *
          * @summary Document list
          * @param {string} dataset
          * @param {string} [pageToken]
@@ -56620,6 +56822,16 @@ export const DocumentsApiFactory = function (configuration?: Configuration, base
         },
         /**
          *
+         * @summary Find passages in up to twelve parsed PDF originals in this dataset
+         * @param {DocumentsApiApiCoreDatasetsDatasetDocumentsFindEvidencePostRequest} requestParameters Request parameters.
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        apiCoreDatasetsDatasetDocumentsFindEvidencePost(requestParameters: DocumentsApiApiCoreDatasetsDatasetDocumentsFindEvidencePostRequest, options?: RawAxiosRequestConfig): AxiosPromise<OriginalEvidenceResponse> {
+            return localVarFp.apiCoreDatasetsDatasetDocumentsFindEvidencePost(requestParameters.dataset, requestParameters.originalEvidenceRequest, options).then((request) => request(axios, basePath));
+        },
+        /**
+         *
          * @summary Document list
          * @param {DocumentsApiApiCoreDatasetsDatasetDocumentsGetRequest} requestParameters Request parameters.
          * @param {*} [options] Override http request option.
@@ -56720,6 +56932,15 @@ export interface DocumentsApiApiCoreDatasetsDatasetDocumentsDocumentPatchRequest
 }
 
 /**
+ * Request parameters for apiCoreDatasetsDatasetDocumentsFindEvidencePost operation in DocumentsApi.
+ */
+export interface DocumentsApiApiCoreDatasetsDatasetDocumentsFindEvidencePostRequest {
+    readonly dataset: string
+
+    readonly originalEvidenceRequest: OriginalEvidenceRequest
+}
+
+/**
  * Request parameters for apiCoreDatasetsDatasetDocumentsGet operation in DocumentsApi.
  */
 export interface DocumentsApiApiCoreDatasetsDatasetDocumentsGetRequest {
@@ -56815,6 +57036,17 @@ export class DocumentsApi extends BaseAPI {
      */
     public apiCoreDatasetsDatasetDocumentsDocumentPatch(requestParameters: DocumentsApiApiCoreDatasetsDatasetDocumentsDocumentPatchRequest, options?: RawAxiosRequestConfig) {
         return DocumentsApiFp(this.configuration).apiCoreDatasetsDatasetDocumentsDocumentPatch(requestParameters.dataset, requestParameters.document, requestParameters.doc, options).then((request) => request(this.axios, this.basePath));
+    }
+
+    /**
+     *
+     * @summary Find passages in up to twelve parsed PDF originals in this dataset
+     * @param {DocumentsApiApiCoreDatasetsDatasetDocumentsFindEvidencePostRequest} requestParameters Request parameters.
+     * @param {*} [options] Override http request option.
+     * @throws {RequiredError}
+     */
+    public apiCoreDatasetsDatasetDocumentsFindEvidencePost(requestParameters: DocumentsApiApiCoreDatasetsDatasetDocumentsFindEvidencePostRequest, options?: RawAxiosRequestConfig) {
+        return DocumentsApiFp(this.configuration).apiCoreDatasetsDatasetDocumentsFindEvidencePost(requestParameters.dataset, requestParameters.originalEvidenceRequest, options).then((request) => request(this.axios, this.basePath));
     }
 
     /**

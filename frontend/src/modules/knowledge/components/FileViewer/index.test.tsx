@@ -169,3 +169,23 @@ it('updates selectable PDF text independently of selection actions', async () =>
  rerender(<FileViewer {...props} pdfToolbarMode="full" pdfSelectableText={false}/>);
  await waitFor(()=>expect(pdfProps.current).toMatchObject({pdfSelectableText:false,pdfToolbarMode:'full'}));
 });
+
+it("uses the verified PDF extension and checks actual bytes before rendering a renamed source",async()=>{
+  pdfProps.current={};
+  const hash="6e340b9cffb37a989ca544e6bb780a2c78901d3fb33738768511a30617afa01d";
+  render(<FileViewer file="https://example.test/renamed:download" fileName="study" originalExtension="pdf" expectedSha256={hash}/>);
+  await waitFor(()=>expect(pdfProps.current.pdfSourceHash).toBe(hash));
+  expect(fetch).toHaveBeenCalledOnce();
+});
+
+it.each(["pdf","md","txt"] as const)("blocks changed %s bytes before any renderer sees them",async extension=>{
+  pdfProps.current={};
+  const failed = vi.fn();
+  render(<FileViewer file="https://example.test/stale:download" fileName="renamed" originalExtension={extension}
+    expectedSha256={"b".repeat(64)} onPreviewError={failed}/>);
+  await waitFor(()=>expect(failed).toHaveBeenCalledOnce());
+  expect(screen.getByText(/原件版本与记录不一致/)).toBeInTheDocument();
+  expect(screen.queryByText(/Use capabilities/)).toBeNull();
+  expect(pdfProps.current).toEqual({});
+  expect(fetch).toHaveBeenCalledOnce();
+});

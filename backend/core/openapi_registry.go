@@ -3639,6 +3639,15 @@ func registeredCoreOperations() []openAPIOperation {
 		},
 		{
 			Method:      "POST",
+			Path:        "/datasets/{dataset}/documents:find-evidence",
+			Summary:     "Find passages in up to twelve parsed PDF originals in this dataset",
+			Tags:        []string{"documents"},
+			PathParams:  datasetPathParams{},
+			RequestBody: jsonBodyOf(doc.OriginalEvidenceRequest{}, true),
+			Responses:   map[int]openAPIResponse{200: resp("Source versions, coverage, pages and excerpts in request order", doc.OriginalEvidenceResponse{})},
+		},
+		{
+			Method:      "POST",
 			Path:        "/datasets/{dataset}/documents:search",
 			Summary:     "Search documents",
 			Tags:        []string{"documents"},

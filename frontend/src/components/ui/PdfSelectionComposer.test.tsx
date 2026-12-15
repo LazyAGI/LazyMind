@@ -49,7 +49,8 @@ it('shows a color palette in note mode and can save a highlight without a note',
  expect(screen.getByRole('group',{name:'高亮颜色'})).toBeInTheDocument();
  fireEvent.click(screen.getByRole('button',{name:'蓝色'}));
  expect(screen.getByRole('button',{name:'蓝色'})).toHaveAttribute('aria-pressed','true');
- fireEvent.click(screen.getByRole('button',{name:'高亮并记笔记'}));
+ fireEvent.click(screen.getByRole('button',{name:'仅临时高亮'}));
+ expect(screen.getByText(/仅在当前标签页/)).toBeInTheDocument();
  expect(highlight).toHaveBeenCalledWith('blue');
  expect(note).not.toHaveBeenCalled();
  expect(close).toHaveBeenCalledOnce();
@@ -62,7 +63,8 @@ it('keeps note colors available while composing and submits the chosen color',as
  expect(screen.getByRole('group',{name:'高亮颜色'})).toBeInTheDocument();
  fireEvent.click(screen.getByRole('button',{name:'蓝色'}));
  expect(screen.getByRole('button',{name:'蓝色'})).toHaveAttribute('aria-pressed','true');
- expect(screen.queryByRole('button',{name:'高亮并记笔记'})).toBeNull();
+ expect(screen.queryByRole('button',{name:'仅临时高亮'})).toBeNull();
+ expect(screen.getByText(/能查看本库的人都能看到笔记和摘录/)).toBeInTheDocument();
  fireEvent.click(screen.getByRole('button',{name:'保存笔记'}));
  expect(highlight).not.toHaveBeenCalled();
  expect(note).toHaveBeenCalledWith({text:'Quote',page:2},'My note','blue',expect.any(String));
@@ -117,7 +119,7 @@ it('preserves disabled primary actions and hides an empty More menu',()=>{
 });
 
 it('exposes a visible tooltip label for each compact icon in ask and note modes',()=>{
- render(<PdfSelectionComposer selection={{text:'word',page:1}} onAsk={vi.fn()} onNote={vi.fn()} onTranslate={vi.fn()} translationDisabled translationTitle="请先配置翻译服务" onClose={vi.fn()} actions={[
+ render(<PdfSelectionComposer selection={{text:'word',page:1}} onAsk={vi.fn()} onNote={vi.fn()} onHighlight={vi.fn()} onTranslate={vi.fn()} translationDisabled translationTitle="请先配置翻译服务" onClose={vi.fn()} actions={[
   {key:'vocabulary',label:'加入生词',onClick:vi.fn()},
   {key:'explanation',label:'快速解释',onClick:vi.fn()},
  ]}/>);
@@ -127,7 +129,7 @@ it('exposes a visible tooltip label for each compact icon in ask and note modes'
  expect(screen.getByRole('button',{name:'快速解释'})).toHaveAttribute('data-tooltip','快速解释选中文字');
  fireEvent.click(screen.getByRole('button',{name:'笔记'}));
  expect(screen.getByRole('button',{name:'黄色'})).toHaveAttribute('data-tooltip','黄色');
- expect(screen.getByRole('button',{name:'高亮并记笔记'})).toHaveAttribute('data-tooltip','高亮并记笔记');
+ expect(screen.getByRole('button',{name:'仅临时高亮'})).toHaveAttribute('data-tooltip','仅临时高亮');
  fireEvent.change(screen.getByRole('textbox'),{target:{value:'A note'}});
  expect(screen.getByRole('button',{name:'保存笔记'})).toHaveAttribute('data-tooltip','保存笔记');
 });

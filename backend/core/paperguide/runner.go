@@ -208,7 +208,8 @@ func (x *execution) prepare(ctx context.Context) error {
 	if e = ValidateSnapshot(snap, SourceIdentity{x.rev.SourceSHA256, x.scope.DatasetID, x.scope.DocumentID, x.scope.OwnerID}, x.rev.IRDigest); e != nil {
 		return ErrEvidence
 	}
-	if snap.CatalogVersion != SourceCatalogVersion {
+	if (snap.CatalogVersion != SourceCatalogVersion && snap.CatalogVersion != sourceCatalogV6) ||
+		x.rev.Fingerprint != catalogFingerprint(x.rev.SourceSHA256, x.rev.IRDigest, snap.CatalogVersion, x.model) {
 		return ErrRegenerate
 	}
 	x.snap = snap

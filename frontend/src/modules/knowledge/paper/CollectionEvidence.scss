@@ -1,0 +1,17 @@
+.collection-evidence {
+  display: flex; flex-direction: column; gap: 10px;
+  height: min(680px, calc(100vh - 150px));
+  header, footer, form { display: flex; align-items: center; gap: 10px; justify-content: space-between; }
+  header > div { font-size: 13px; white-space: nowrap; text-overflow: ellipsis; overflow: hidden; }
+  small { display: block; color: #58677e; font-size: 13px; }
+  .collection-evidence-list { flex: 1; overflow: auto; border-block: 1px solid #e6e9ef; overscroll-behavior: contain; }
+  section { padding: 14px 10px; overflow-wrap: anywhere; }
+  section + section { border-top: 1px solid #e6e9ef; }
+  section > small { margin: 3px 24px 8px; }
+  a { display: grid; grid-template-columns: 88px 1fr; padding: 8px 6px; border-radius: 6px; line-height: 1.6; }
+  a:hover, a:focus-visible { background: #f2f6fc; }
+  a div { color: #344461; }
+  mark { background: #ffecaf; color: inherit; }
+  p { margin: 64px auto; text-align: center; color: #58677e; }
+}
+.collection-query { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }

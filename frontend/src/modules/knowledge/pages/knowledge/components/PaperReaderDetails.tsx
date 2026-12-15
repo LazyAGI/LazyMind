@@ -23,14 +23,14 @@ export default function PaperReaderDetails({datasetId,documentId,canWrite,draftR
  useEffect(()=>{if(selectedNoteId)setNotesTab('notes');},[selectedNoteId]);
  const [result,setResult]=useState<{key:string;library?:PersistedPaperLibrary;error?:string}>();
  const [revision,setRevision]=useState(0);const [draft,setDraft]=useState('');const [saving,setSaving]=useState(false);const [saveError,setSaveError]=useState('');const [deletingId,setDeletingId]=useState('');const [deleteError,setDeleteError]=useState<{id:string;message:string}>();
- const [editing,setEditing]=useState<{id:string;body:string;prefix?:string}>();const [editSaving,setEditSaving]=useState(false);const [editError,setEditError]=useState('');
+ const [editing,setEditing]=useState<{id:string;paperId:string;body:string;original:string}>();const [editSaving,setEditSaving]=useState(false);const [editError,setEditError]=useState('');
  const draftDocument=useRef<string>();const noteSources=useRef<string[]>([]);const editorRef=useRef<HTMLDetailsElement>(null);
  const generation=useRef(0);const noteId=useRef('');const key=`${datasetId}/${documentId}`;const currentKey=useRef(key);currentKey.current=key;const mounted=useRef(false);
  useEffect(()=>{mounted.current=true;return()=>{mounted.current=false;};},[]);
  useEffect(()=>{
   const controller=new AbortController();generation.current+=1;
   if(draftDocument.current!==key){draftDocument.current=key;setDraft('');setEditing(undefined);setEditError('');setEditSaving(false);noteId.current='';noteSources.current=[];if(editorRef.current)editorRef.current.open=false;}
-  setSaveError('');setSaving(false);setEditSaving(false);
+  setSaveError('');setSaving(false);setEditSaving(false);setDeletingId('');setDeleteError(undefined);
    readSavedPaperLibrary(datasetId,controller.signal)
    .then(library=>{if(!controller.signal.aborted&&currentKey.current===key)setResult({key,library});})
    .catch(error=>{if(!controller.signal.aborted&&currentKey.current===key)setResult({key,error:error instanceof Error?error.message:label('Could not load paper details.','无法加载论文资料。')});});
@@ -57,30 +57,62 @@ export default function PaperReaderDetails({datasetId,documentId,canWrite,draftR
  const selectedNoteRef=useRef<HTMLLIElement>(null);
  useEffect(()=>{if(tab!=='notes'||!selectedNoteId||!selectedNoteRef.current)return;selectedNoteRef.current.focus({preventScroll:true});selectedNoteRef.current.scrollIntoView?.({block:'nearest'});},[selectedNoteId,notes.length,tab]);
  const save=async()=>{
-  if(!writable||!draft.trim()||saving||editSaving||!paper||!library)return;
+  if(!writable||!draft.trim()||saving||editSaving||deletingId||!paper||!library)return;
   const saveGeneration=generation.current;setSaving(true);setSaveError('');if(!noteId.current)noteId.current=crypto.randomUUID();
   try{const source=noteSources.current.join('\n');const content=source?`${source}\n\n${draft.trim()}`:draft.trim();const change=await addLibraryNote(datasetId,paper.id,noteId.current,content);if(!mounted.current||currentKey.current!==key||generation.current!==saveGeneration)return;
    setResult({key,library:{...library,data:mergeLibraryChanges(library.data,change)}});setDraft('');noteId.current='';noteSources.current=[];
   }catch(error){if(mounted.current&&currentKey.current===key&&generation.current===saveGeneration)setSaveError(error instanceof Error?error.message:label('Could not save note.','无法保存笔记。'));}
   finally{if(mounted.current&&currentKey.current===key&&generation.current===saveGeneration)setSaving(false);}
  };
- const saveEdit=async()=>{
-  if(!writable||!paper||!editing||!editing.body.trim()||editSaving||saving)return;
-  const saveGeneration=generation.current;const edit=editing;setEditSaving(true);setEditError('');
-  try{const content=edit.prefix?`${edit.prefix}\n\n${edit.body.trim()}`:edit.body.trim();const change=await updateLibraryNote(datasetId,paper.id,edit.id,content);
-   if(!mounted.current||currentKey.current!==key||generation.current!==saveGeneration)return;
-   setResult(current=>current?.key===key&&current.library?{key,library:{...current.library,data:mergeLibraryChanges(current.library.data,change)}}:current);setEditing(undefined);
-  }catch(error){if(mounted.current&&currentKey.current===key&&generation.current===saveGeneration)setEditError(error instanceof Error?error.message:label('Could not save note.','无法保存笔记。'));}
-  finally{if(mounted.current&&currentKey.current===key&&generation.current===saveGeneration)setEditSaving(false);}
+ const currentWrite=(id:number)=>mounted.current&&currentKey.current===key&&generation.current===id;
+ const refreshConflict=async(error:unknown,id:number)=>{
+  const status=(error as {response?:{status?:number}})?.response?.status;
+  if(!currentWrite(id)||(status!==409&&status!==404))return false;
+  try{
+   const latest=await readSavedPaperLibrary(datasetId);
+   if(currentWrite(id))setResult({key,library:latest});
+   return true;
+  }catch(refreshError){
+   const code=(refreshError as {response?:{status?:number}})?.response?.status;
+   if(currentWrite(id)&&[401,403,404].includes(code||0))setResult({key,error:label('Paper unavailable.','当前无法访问此论文。')});
+   return false;
+  }
  };
- const removeNote=async(id:string)=>{
-  if(!writable||!paper||!library||deletingId)return;
+ const saveEdit=async(original:string)=>{
+  if(!writable||!paper||!editing||editing.paperId!==paper.id||!editing.body.trim()||editSaving||saving)return;
+  const saveGeneration=generation.current;
+  const edit=editing;
+  setEditSaving(true);setEditError('');
+  try{
+   const {prefix}=readableNote(original);
+   const content=prefix?`${prefix}\n\n${edit.body.trim()}`:edit.body.trim();
+   const change=await updateLibraryNote(datasetId,paper.id,edit.id,content,original);
+   if(!currentWrite(saveGeneration))return;
+   setResult(current=>current?.key===key&&current.library?{key,library:{...current.library,data:mergeLibraryChanges(current.library.data,change)}}:current);
+   setEditing(undefined);
+  }catch(error){
+   const refreshed=await refreshConflict(error,saveGeneration);
+   if(currentWrite(saveGeneration)&&!refreshed)setEditError(error instanceof Error?error.message:label('Could not save note.','无法保存笔记。'));
+  }finally{if(currentWrite(saveGeneration))setEditSaving(false);}
+ };
+ const removeNote=async(id:string,original:string)=>{
+  if(!writable||!paper||!library||deletingId||saving||editing)return;
   if(!window.confirm(label('Delete this note? This cannot be undone.','删除这条笔记？此操作无法撤销。')))return;
+  const saveGeneration=generation.current;
   setDeletingId(id);setDeleteError(undefined);
-  try{const change=await deleteLibraryNote(datasetId,paper.id,id);setResult({key,library:{...library,data:mergeLibraryChanges(library.data,change)}});onNoteDeleted?.(id);}
-  catch(error){setDeleteError({id,message:error instanceof Error?error.message:label('Could not delete note.','无法删除笔记。')});}
-  finally{setDeletingId('');}
+  try{
+   const change=await deleteLibraryNote(datasetId,paper.id,id,original);
+   if(!currentWrite(saveGeneration))return;
+   setResult({key,library:{...library,data:mergeLibraryChanges(library.data,change)}});onNoteDeleted?.(id);
+  }catch(error){
+   const refreshed=await refreshConflict(error,saveGeneration);
+   if(currentWrite(saveGeneration))setDeleteError({id,message:refreshed
+    ?label('This note changed. Review the latest text before deleting it.','这条笔记已更新，请核对最新正文后再决定是否删除。')
+    :error instanceof Error?error.message:label('Could not delete note.','无法删除笔记。')});
+  }finally{if(currentWrite(saveGeneration))setDeletingId('');}
  };
+ const cancelEdit=()=>{setEditing(undefined);setEditError('');};
+ const missingEdit=editing&&library&&(!writable||paper?.id!==editing.paperId||!notes.some(note=>note.id===editing.id));
  return <aside className="paper-reader-details" aria-label={label('Paper details','论文资料')}>
   <header><h2>{documentVocabulary?label('Notes & vocabulary','笔记和生词'):label('Notes','笔记')}</h2></header>
    {documentVocabulary&&<div role="tablist" aria-label={label('Notes & vocabulary','笔记和生词')}>
@@ -92,7 +124,13 @@ export default function PaperReaderDetails({datasetId,documentId,canWrite,draftR
   <div className="paper-reader-details__content">
    <div hidden={tab==='vocabulary'} role={documentVocabulary?'tabpanel':undefined} id={`${tabId}-notes-panel`} aria-labelledby={documentVocabulary?`${tabId}-notes-tab`:undefined}>
    {result?.key===key&&result.error?<div role="alert"><p>{result.error}</p><button onClick={()=>{setResult(undefined);setRevision(value=>value+1);}}>{label('Retry','重试')}</button></div>:!library?<p role="status">{label('Loading paper details…','正在加载论文资料…')}</p>:<>
+    {missingEdit&&<div role="alert">
+      <p>{label('This note is no longer editable. Copy your draft before closing.','原笔记已删除或无法编辑，请在关闭前复制草稿。')}</p>
+      <textarea readOnly rows={5} aria-label={label('Unsaved draft','未保存的草稿')} value={editing.body}/>
+      <button type="button" onClick={cancelEdit}>{label('Discard draft','放弃草稿')}</button>
+    </div>}
     {!paper?<p>{label('This document is not linked to a paper in this library.','此文档尚未关联到论文库中的论文条目。')}</p>:<>
+     {writable&&<p className="paper-reader-details__muted">{label('Anyone who can view this library can read saved notes.','能查看本库的人都能看到已保存的笔记。')}</p>}
      {!notes.length&&<p className="paper-reader-details__empty">{label('No notes yet. Select text to add one.','暂无笔记，划选正文即可添加。')}</p>}
      {!!notes.length&&<ol className="paper-reader-details__notes" aria-label={label('Saved notes','已保存的笔记')}>{notes.map(note=>{
        const readable=readableNote(note.content);const displayed=readable.body||label('Highlighted passage','仅高亮');
@@ -118,14 +156,33 @@ export default function PaperReaderDetails({datasetId,documentId,canWrite,draftR
          </span>}
        </>;
        const selected=note.id===selectedNoteId;
-       return <li ref={selected?selectedNoteRef:undefined} tabIndex={selected?-1:undefined} aria-current={selected?'true':undefined} className={`paper-reader-details__note${selected?' is-selected':''}`} key={note.id}><div className="paper-reader-details__note-row">{navigate&&!damaged?<button type="button" className="paper-reader-details__note-source" onClick={navigate}>{content}</button>:<div className="paper-reader-details__note-static">{content}</div>}{writable&&<button type="button" className="paper-reader-details__note-edit" aria-label={label('Edit note','编辑笔记')} disabled={!!editing||!!deletingId||saving} onClick={()=>{setEditing({id:note.id,body:readable.body,prefix:readable.prefix});setEditError('');}}>{label('Edit','编辑')}</button>}{writable&&<button type="button" className="paper-reader-details__note-delete" aria-label={label('Delete note','删除笔记')} disabled={!!deletingId||!!editing} onClick={()=>void removeNote(note.id)}>{deletingId===note.id?label('Deleting…','正在删除…'):label('Delete','删除')}</button>}</div>{writable&&editing?.id===note.id&&<form className="paper-reader-details__edit-note" onSubmit={event=>{event.preventDefault();void saveEdit();}}><label htmlFor={`${tabId}-edit-note`}>{label('Edit note','编辑笔记')}</label><textarea autoFocus id={`${tabId}-edit-note`} value={editing.body} disabled={editSaving} onChange={event=>setEditing({...editing,body:event.target.value})} rows={5}/>{editError&&<p role="alert">{editError}</p>}<button type="submit" disabled={editSaving||saving||!editing.body.trim()}>{editSaving?label('Saving…','正在保存…'):label('Save changes','保存修改')}</button><button type="button" className="paper-reader-details__edit-cancel" disabled={editSaving} onClick={()=>{setEditing(undefined);setEditError('');}}>{label('Cancel editing','取消编辑')}</button></form>}{deleteError?.id===note.id&&<p role="alert">{deleteError.message}</p>}</li>;
+       const conflict=editing?.id===note.id&&editing.original!==note.content;
+       return <li ref={selected?selectedNoteRef:undefined} tabIndex={selected?-1:undefined} aria-current={selected?'true':undefined} className={`paper-reader-details__note${selected?' is-selected':''}`} key={note.id}><div className="paper-reader-details__note-row">{navigate&&!damaged?<button type="button" className="paper-reader-details__note-source" onClick={navigate}>{content}</button>:<div className="paper-reader-details__note-static">{content}</div>}{writable&&<button type="button" className="paper-reader-details__note-edit" aria-label={label('Edit note','编辑笔记')} disabled={!!editing||!!deletingId||saving} onClick={()=>{setEditing({id:note.id,paperId:paper.id,body:readable.body,original:note.content});setEditError('');setDeleteError(undefined);}}>{label('Edit','编辑')}</button>}{writable&&<button type="button" className="paper-reader-details__note-delete" aria-label={label('Delete note','删除笔记')} disabled={!!deletingId||!!editing||saving} onClick={()=>void removeNote(note.id,note.content)}>{deletingId===note.id?label('Deleting…','正在删除…'):label('Delete','删除')}</button>}</div>
+       {writable&&!missingEdit&&editing?.id===note.id&&<form className="paper-reader-details__edit-note" onSubmit={event=>{
+        event.preventDefault();
+        if(!conflict)void saveEdit(editing.original);
+       }}>
+        {conflict&&<p role="alert">{label('This note changed elsewhere. The latest text is above. Review it before saving your draft.','其他地方已修改此笔记。上方是最新正文，请核对后再保存草稿。')}</p>}
+        <label htmlFor={`${tabId}-edit-note`}>{conflict?label('Your draft','你的草稿'):label('Edit note','编辑笔记')}</label>
+        <textarea autoFocus id={`${tabId}-edit-note`} value={editing.body} disabled={editSaving} onChange={event=>setEditing({...editing,body:event.target.value})} rows={5}/>
+        {editError&&<p role="alert">{editError}</p>}
+        {conflict?<button type="button" disabled={editSaving||saving||!editing.body.trim()} onClick={()=>void saveEdit(note.content)}>
+         {editSaving?label('Saving…','正在保存…'):label('Replace latest with draft','用草稿替换最新正文')}
+        </button>:<button type="submit" disabled={editSaving||saving||!editing.body.trim()}>
+         {editSaving?label('Saving…','正在保存…'):label('Save changes','保存修改')}
+        </button>}
+        <button type="button" className="paper-reader-details__edit-cancel" disabled={editSaving} onClick={cancelEdit}>
+         {conflict?label('Keep latest','保留最新正文'):label('Cancel editing','取消编辑')}
+        </button>
+       </form>}
+       {deleteError?.id===note.id&&<p role="alert">{deleteError.message}</p>}</li>;
      })}</ol>}
      {!!annotations.length&&<section className="paper-reader-details__annotations"><h4>{label('Saved annotations','已保存的批注')}</h4><ol className="paper-reader-details__notes" aria-label={label('Saved annotations','已保存的批注')}>{annotations.map(item=>{
        const color=PDF_NOTE_COLORS.find(candidate=>candidate.key===item.color);
        const content=<><span className="paper-reader-details__note-body">{item.quote||item.comment||label('Highlighted passage','仅高亮')}</span>{item.quote&&item.comment&&<span className="paper-reader-details__note-body">{item.comment}</span>}{!item.pdfRects?.length&&<span className="paper-reader-details__muted">{label('Highlight position unavailable; the page highlight cannot be displayed. Re-import from Zotero to restore its position.','缺少高亮位置，无法显示页面高亮；可重新从 Zotero 导入以恢复位置。')}</span>}{(item.page!==undefined||color)&&<span className="paper-reader-details__note-meta">{color&&<span className="paper-reader-details__note-color" style={{background:color.swatch}} aria-label={label(noteColorEnglish[color.key],color.label)}/>} {item.page!==undefined&&<span>{label(`Page ${item.page}`,`第 ${item.page} 页`)}</span>}</span>}</>;
        return <li ref={item.id===selectedNoteId?selectedNoteRef:undefined} tabIndex={item.id===selectedNoteId?-1:undefined} aria-current={item.id===selectedNoteId?'true':undefined} className={`paper-reader-details__note${item.id===selectedNoteId?' is-selected':''}`} key={item.id}>{item.page!==undefined&&onNavigatePage?<button type="button" className="paper-reader-details__note-source" onClick={()=>onNavigatePage(item.page!)}>{content}</button>:<div className="paper-reader-details__note-static">{content}</div>}</li>;
      })}</ol></section>}
-     {writable?<details className="paper-reader-details__new-note" ref={editorRef}><summary>{label('Write a note','写笔记')}</summary><form onSubmit={event=>{event.preventDefault();void save();}}><label htmlFor="paper-reader-new-note">{label('New note','新笔记')}</label><textarea id="paper-reader-new-note" value={draft} disabled={saving} onChange={event=>{setDraft(event.target.value);noteId.current='';}} rows={5} placeholder={label('What would you like to remember?','想记住什么？')}/>{saveError&&<p role="alert">{saveError}</p>}<button type="submit" disabled={saving||editSaving||!draft.trim()}>{saving?label('Saving…','正在保存…'):label('Save note','保存笔记')}</button></form></details>:<p className="paper-reader-details__muted">{label('You have read-only access to these notes.','你可以查看这些笔记，当前没有编辑权限。')}</p>}
+     {writable?<details className="paper-reader-details__new-note" ref={editorRef}><summary>{label('Write a note','写笔记')}</summary><form onSubmit={event=>{event.preventDefault();void save();}}><label htmlFor="paper-reader-new-note">{label('New note','新笔记')}</label><textarea id="paper-reader-new-note" value={draft} disabled={saving} onChange={event=>{setDraft(event.target.value);noteId.current='';}} rows={5} placeholder={label('What would you like to remember?','想记住什么？')}/>{saveError&&<p role="alert">{saveError}</p>}<button type="submit" disabled={saving||editSaving||!!deletingId||!draft.trim()}>{saving?label('Saving…','正在保存…'):label('Save note','保存笔记')}</button></form></details>:<p className="paper-reader-details__muted">{label('You have read-only access to these notes.','你可以查看这些笔记，当前没有编辑权限。')}</p>}
     </>}
    </>}
    </div>

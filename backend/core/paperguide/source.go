@@ -31,10 +31,10 @@ func BuildSourceSnapshotWithFigureProofs(d pdfir.Document, identity SourceIdenti
 // Empty catalogVersion is the original frozen catalog. Keep its construction
 // rules intact so existing guides and exact selections remain verifiable.
 func buildSourceSnapshot(d pdfir.Document, identity SourceIdentity, catalogVersion string, proofs ...pdfir.OriginalFigureProof) (GuideSourceSnapshot, error) {
-	if catalogVersion != "" && catalogVersion != "paper-guide-source-v1" && catalogVersion != "paper-guide-source-v2" && catalogVersion != "paper-guide-source-v3" && catalogVersion != "paper-guide-source-v4" && catalogVersion != sourceCatalogV5 && catalogVersion != SourceCatalogVersion {
+	if catalogVersion != "" && catalogVersion != "paper-guide-source-v1" && catalogVersion != "paper-guide-source-v2" && catalogVersion != "paper-guide-source-v3" && catalogVersion != "paper-guide-source-v4" && catalogVersion != sourceCatalogV5 && !bindsFigureProofs(catalogVersion) {
 		return GuideSourceSnapshot{}, fmt.Errorf("%w: unknown catalog version", ErrInvalidSource)
 	}
-	v3Precision := catalogVersion == sourceCatalogV5 || catalogVersion == SourceCatalogVersion
+	v3Precision := catalogVersion == sourceCatalogV5 || bindsFigureProofs(catalogVersion)
 	current := v3Precision || catalogVersion == "paper-guide-source-v4" || catalogVersion == "paper-guide-source-v2" || catalogVersion == "paper-guide-source-v3"
 	var s GuideSourceSnapshot
 	if !validSHA(identity.SourceSHA256) || identity.SourceSHA256 != d.SourceSHA256 ||
@@ -94,7 +94,7 @@ func buildSourceSnapshot(d pdfir.Document, identity SourceIdentity, catalogVersi
 				if (!v3Precision && catalogVersion != "paper-guide-source-v4") || r.Table == nil || len(r.Spans) != 0 || !validBBox(r.Table.BBox) || len(r.Table.PageSize) != 2 {
 					return GuideSourceSnapshot{}, fmt.Errorf("%w: table fragment payload", ErrInvalidSource)
 				}
-				if len(r.Table.CellMerge) != 0 && catalogVersion != SourceCatalogVersion {
+				if len(r.Table.CellMerge) != 0 && !bindsFigureProofs(catalogVersion) {
 					return GuideSourceSnapshot{}, fmt.Errorf("%w: historical table fragment cell merge", ErrInvalidSource)
 				}
 				rows, text, err := pdfir.ParseSourceTable(r.Table.HTML)
@@ -132,7 +132,7 @@ func buildSourceSnapshot(d pdfir.Document, identity SourceIdentity, catalogVersi
 	}
 	seen := make(map[string]bool, len(s.Blocks))
 	var original func(pdfir.Block, string, bool) *GuideOriginalDisplay
-	if catalogVersion == SourceCatalogVersion {
+	if bindsFigureProofs(catalogVersion) {
 		var err error
 		original, err = originalDisplayBuilder(frozen, proofs)
 		if err != nil {
@@ -284,7 +284,11 @@ func buildSourceSnapshot(d pdfir.Document, identity SourceIdentity, catalogVersi
 			delete(regions, b.ID)
 		}
 		s.Evidence = append(s.Evidence, entries...)
-		title, kind := SourceHeading(b)
+		previous := ""
+		if section >= 0 {
+			previous = s.Sections[section].Kind
+		}
+		title, kind := sourceHeading(b, previous, catalogVersion == SourceCatalogVersion)
 		if kind != "" || section == -1 || (s.Sections[section].Kind == "page_group" && s.Sections[section].Pages[0] != b.Page) {
 			if kind == "" {
 				title, kind = fmt.Sprintf("Page %d", b.Page+1), "page_group"
@@ -394,6 +398,14 @@ var numberedHeading = regexp.MustCompile(`^(?:[0-9]+\.)*[0-9]+\.?\s+`)
 
 // SourceHeading identifies section boundaries in the original PDF reading order.
 func SourceHeading(b pdfir.Block) (string, string) {
+	return sourceHeading(b, "", true)
+}
+
+// Lettered titles can look like ordinary sentences. Only infer this structure
+// after the bibliography or within an appendix, never from the cover or TOC.
+var appendixHeading = regexp.MustCompile(`^([A-Z])[.]?[ \t]+[A-Z][[:alnum:] &():’'/-]*[[:alpha:])]$`)
+
+func sourceHeading(b pdfir.Block, previous string, extended bool) (string, string) {
 	text := strings.TrimSpace(b.Text)
 	if b.Type == "text" && inlineAbstract.MatchString(text) {
 		if strings.HasPrefix(text, "摘要") {
@@ -409,6 +421,17 @@ func SourceHeading(b pdfir.Block) (string, string) {
 	// or explicit headings from an IR that supplies them.
 	if b.Type != "text" && b.Type != "title" && b.Type != "heading" {
 		return "", ""
+	}
+	if extended {
+		switch key {
+		case "conclusion and future work", "conclusions and future work", "discussion and conclusion", "discussion and conclusions", "conclusion and outlook", "conclusions and outlook":
+			return text, "conclusion"
+		}
+		if previous == "references" || previous == "appendix" {
+			if m := appendixHeading.FindStringSubmatch(text); m != nil && (previous == "appendix" || m[1] == "A") {
+				return text, "appendix"
+			}
+		}
 	}
 	switch key {
 	case "abstract", "摘要":

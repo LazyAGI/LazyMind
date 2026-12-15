@@ -46,3 +46,12 @@ describe('original table page clicks',()=>{
   expect(select).not.toHaveBeenCalled();
  });
 });
+
+it('puts table actions in the outer margin instead of over column headings', () => {
+ const view = render(<PdfTableLayer blocks={[block]} onSelect={vi.fn()}/>);
+ expect(screen.getByRole('button')).toHaveAttribute('data-side','right');
+ view.rerender(<PdfTableLayer blocks={[{...block,bbox:[.1,.1,.49,.7]}]} onSelect={vi.fn()}/>);
+ expect(screen.getByRole('button')).toHaveAttribute('data-side','left');
+ view.rerender(<PdfTableLayer blocks={[{...block,bbox:[.01,.1,.99,.7]}]} onSelect={vi.fn()}/>);
+ expect(screen.getByRole('button')).toHaveAttribute('data-side','compact');
+});

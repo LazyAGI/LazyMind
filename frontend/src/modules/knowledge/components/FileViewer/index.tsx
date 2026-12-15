@@ -1,3 +1,4 @@
+import { computeBufferSha256 } from "../../utils/fileHash";
 import type { PdfScrollSyncEndpoint } from "@/components/ui/pdfScrollSync";
 import {
   forwardRef,
@@ -71,14 +72,17 @@ interface FileViewerProps {
   onPdfOutlineChange?: (outline: import("@/modules/knowledge/api/pdfOutline").PdfNativeOutlineItem[]) => void;
   pdfNavigateTo?: {id: string; requestId: number};
   pdfQuoteRequest?: {quote: string; requestId: number};
-  pdfNavigateToPage?: {page: number; requestId: number};
+  pdfNavigateToPage?: import("@/components/ui/RenderPdf").PdfPageRequest;
   pdfNavigateToPosition?: {page:number;progress:number;requestId:number;sourceLocator?:boolean;bbox?:number[]};
+  citationIRTarget?: import("@/modules/knowledge/api/pdfIR").PdfIRTarget;
   pdfIRTarget?: import("@/modules/knowledge/api/pdfIR").PdfIRTarget;
   renderMarkdown?: (markdown: string) => ReactNode;
   data?: ArrayBuffer;
   onPreviewError?: () => void;
   file?: string;
   fileName: string;
+  originalExtension?: "pdf" | "md" | "markdown" | "txt";
+  expectedSha256?: string;
   segment?: Segment;
   onExportReadyChange?: (ready: boolean) => void;
   onPdfKindDetected?: (kind: "image_only" | "native_text" | "mixed") => void;
@@ -136,14 +140,17 @@ const MEDIA_MIME_TYPES: Record<string, string> = {
 };
 
 const FileViewer = forwardRef<FileViewerRef, FileViewerProps>((props, ref) => {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   const { file, segment, onExportReadyChange } = props;
   const resolvedFileUrl = useMemo(() => normalizeProxyableUrl(file), [file]);
   const errorCallback = useRef(props.onPreviewError);
   errorCallback.current = props.onPreviewError;
   const onPreviewError = useCallback(() => errorCallback.current?.(), []);
   const [loading, setLoading] = useState(false);
-  const [fileData, setFileData] = useState<ArrayBuffer | null>(null);
+  const [loadedData, setFileData] = useState<ArrayBuffer | null>(null);
+  const [pdfFingerprint, setPdfFingerprint] = useState<{data: ArrayBuffer; hash: string}>();
+  const fileData = !props.expectedSha256 || (pdfFingerprint?.data === loadedData && pdfFingerprint.hash === props.expectedSha256)
+    ? loadedData : null;
   const [meta, setMeta] = useState<Record<string, unknown> | null>(null);
   const [content, setContent] = useState<string | null>(null);
   const [previewError, setPreviewError] = useState<string | null>(null);
@@ -201,10 +208,11 @@ const FileViewer = forwardRef<FileViewerRef, FileViewerProps>((props, ref) => {
   }, [segment?.meta, segment?.content]);
 
   const fileSuffix = useMemo(() => {
+    if (props.originalExtension) return props.originalExtension;
     const suffixFromUrl = FileUtils.getFileTypeFromURI(resolvedFileUrl || (file as string));
     const suffixFromName = FileUtils.getFileTypeFromURI(props.fileName || "");
     return suffixFromUrl || suffixFromName;
-  }, [file, props.fileName, resolvedFileUrl]);
+  }, [file, props.fileName, props.originalExtension, resolvedFileUrl]);
 
   const fileType = useMemo(() => {
     if (["md", "markdown"].includes(fileSuffix)) {
@@ -327,11 +335,11 @@ const FileViewer = forwardRef<FileViewerRef, FileViewerProps>((props, ref) => {
       setFileData(null); setLoading(false); setPreviewError(null);
       return;
     }
-    if (props.data !== undefined) {
+    if (props.data !== undefined && !props.expectedSha256) {
       setFileData(props.data); setLoading(false); setPreviewError(null);
       return;
     }
-    if (!resolvedFileUrl) {
+    if (!resolvedFileUrl && props.data === undefined) {
       setFileData(null);
       setPreviewError(null);
       return;
@@ -340,9 +348,24 @@ const FileViewer = forwardRef<FileViewerRef, FileViewerProps>((props, ref) => {
     setLoading(true);
     setFileData(null);
     setPreviewError(null);
-    getFileData(resolvedFileUrl as string | ArrayBuffer | File | Blob)
-      .then((data) => {
+    getFileData(props.data ?? (resolvedFileUrl as string | ArrayBuffer | File | Blob))
+      .then(async (data) => {
         if (cancelled) return;
+        if (props.expectedSha256) {
+          // Bind the actual bytes before any renderer, export or PDF selection
+          // sees them. :detail and the original download are separate reads.
+          const hash = await computeBufferSha256(data);
+          if (cancelled) return;
+          if (hash !== props.expectedSha256) {
+            onPreviewError();
+            setPreviewError(i18n?.language?.startsWith("en")
+              ? "Original changed. This version was not opened."
+              : "原件版本与记录不一致，已停止打开。");
+            setLoading(false);
+            return;
+          }
+          setPdfFingerprint({data, hash});
+        }
         setFileData(data);
         setLoading(false);
       })
@@ -356,7 +379,7 @@ const FileViewer = forwardRef<FileViewerRef, FileViewerProps>((props, ref) => {
         setFileData(null);
       });
     return () => { cancelled = true; };
-  }, [resolvedFileUrl, getFileData, props.data, onPreviewError, useParsedFallback]);
+  }, [resolvedFileUrl, getFileData, props.data, props.expectedSha256, i18n?.language, onPreviewError, useParsedFallback]);
 
   useEffect(() => {
     if (!fileData || (fileType !== "image" && fileType !== "video" && fileType !== "audio")) {
@@ -403,17 +426,17 @@ const FileViewer = forwardRef<FileViewerRef, FileViewerProps>((props, ref) => {
     }
   }, [fileData, fileType]);
 
-  const [pdfFingerprint, setPdfFingerprint] = useState<{data: ArrayBuffer; hash: string}>();
   useEffect(() => {
+    if (props.expectedSha256) return;
     let cancelled = false;
-    if (props.pdfIRTarget && fileType === "pdf" && fileData && globalThis.crypto?.subtle) {
+    if ((props.pdfIRTarget || props.citationIRTarget) && fileType === "pdf" && fileData && globalThis.crypto?.subtle) {
       const source = fileData;
       void crypto.subtle.digest("SHA-256", source.slice(0)).then(digest => {
         if (!cancelled) setPdfFingerprint({data: source, hash: Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, "0")).join("")});
       }).catch(() => { if (!cancelled) setPdfFingerprint(undefined); });
     }
     return () => { cancelled = true; };
-  }, [fileData, fileType, props.pdfIRTarget?.dataset, props.pdfIRTarget?.document]);
+  }, [fileData, fileType, props.expectedSha256, props.pdfIRTarget?.dataset, props.pdfIRTarget?.document, props.citationIRTarget?.dataset, props.citationIRTarget?.document]);
 
   const renderFile = useMemo(() => {
     if (!fileData) {
@@ -439,6 +462,7 @@ const FileViewer = forwardRef<FileViewerRef, FileViewerProps>((props, ref) => {
             key={`${props.pdfIRTarget?.dataset || ""}:${props.pdfIRTarget?.document || ""}:${props.file || ""}`}
             onStudyOpenChange={props.onPdfStudyOpenChange}
             pdfIRTarget={props.pdfIRTarget}
+            citationIRTarget={props.citationIRTarget}
             studyResultsHost={props.studyResultsHost} onOpenStudyResults={props.onOpenStudyResults}
             onPdfIRDocumentChange={props.onPdfIRDocumentChange}
             onPdfOutlineChange={props.onPdfOutlineChange}
@@ -563,6 +587,7 @@ const FileViewer = forwardRef<FileViewerRef, FileViewerProps>((props, ref) => {
     pdfPreviewData,
     pdfFingerprint,
     props.pdfIRTarget,
+    props.citationIRTarget,
     props.pdfScrollSync,
     props.pdfToolbarMode,
     props.pdfSelectableText,

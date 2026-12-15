@@ -39,16 +39,17 @@ type pdfIRPayload struct {
 type pdfIRResult struct {
 	IRPath  string `json:"ir_path"`
 	RawPath string `json:"raw_path"`
-	// Held only for the guide request that selected this shared archive.
+	// Held only for the read-only request that selected this shared archive.
 	archive []byte
 }
 type pdfIRResponse struct {
-	Artifact     pdfIRResult     `json:"-"`
-	Status       string          `json:"status"`
-	SourceSHA256 string          `json:"source_sha256,omitempty"`
-	ErrorMessage string          `json:"error_message,omitempty"`
-	ErrorCode    string          `json:"error_code,omitempty"`
-	Document     *pdfir.Document `json:"document,omitempty"`
+	EvidencePages []evidenceRegion `json:"evidence_pages,omitempty"`
+	Artifact      pdfIRResult      `json:"-"`
+	Status        string           `json:"status"`
+	SourceSHA256  string           `json:"source_sha256,omitempty"`
+	ErrorMessage  string           `json:"error_message,omitempty"`
+	ErrorCode     string           `json:"error_code,omitempty"`
+	Document      *pdfir.Document  `json:"document,omitempty"`
 }
 
 func pdfIRResource(dataset, document string) string { return pdfir.Digest(dataset + "\x00" + document) }
@@ -278,10 +279,14 @@ func GetPDFIR(w http.ResponseWriter, r *http.Request) {
 		common.ReplyOK(w, pdfIRResponse{Status: "unavailable", ErrorMessage: e.Error()})
 		return
 	}
-	s, e := pdfIRStatus(r.Context(), row, hash)
+	evidence := r.URL.Query().Get("evidence_pages") == "true"
+	s, e := pdfIRStatusWithProjection(r.Context(), row, hash, !evidence)
 	if e != nil {
 		common.ReplyErr(w, "PDF IR status unavailable", 500)
 		return
+	}
+	if evidence {
+		s.addEvidencePages()
 	}
 	common.ReplyOK(w, s)
 }

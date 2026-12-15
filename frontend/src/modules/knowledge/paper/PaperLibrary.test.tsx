@@ -682,8 +682,8 @@ describe('paper library behavior', () => {
     it("groups search, filter, export and import notifications in the document toolbar", async () => {
         await renderLibrary();
         const tools = libraryTools();
-        expect(tools.getAllByRole("button")).toHaveLength(5);
-        for (const name of ["搜索", "筛选", "导出", "预设 / AI 阅读准备"])
+        expect(tools.getAllByRole("button")).toHaveLength(6);
+        for (const name of ["查找原文", "搜索", "筛选", "导出", "预设 / AI 阅读准备"])
             expect(tools.getByRole("button", { name })).toBeInTheDocument();
         expect(tools.getByRole("button", { name: /通知/ })).toHaveAttribute("aria-expanded", "false");
         expect(screen.queryByRole("textbox", { name: "搜索文献" })).not.toBeInTheDocument();
@@ -1327,4 +1327,25 @@ it('keeps PDF identifiers outside the title and author confirmation form', async
     openUploadDetail(dialog);
     await within(dialog).findByRole('textbox', { name: '题名' });
     expect(within(dialog).queryByRole('textbox', { name: 'DOI' })).not.toBeInTheDocument();
+});
+
+it('selects a verified original in the paper list even when the search term hid its title', async () => {
+    const {axiosInstance} = await import('@/components/request');
+    const post = vi.spyOn(axiosInstance, 'post').mockResolvedValue({data:{
+        dataset_id:datasetId, results:[{document_id:'stored-pdf-a', status:'ready', count:1,
+            source_sha256:'c'.repeat(64), matches:[{page:3,kind:'text',snippet:'baseline'}]}],
+    }});
+    try {
+        await renderLibrary();
+        fireEvent.click(libraryTools().getByRole('button', {name:'搜索'}));
+        fireEvent.change(await screen.findByRole('textbox', {name:'搜索文献'}), {target:{value:'baseline'}});
+        expect(screen.queryByRole('heading', {name:'Folder paper'})).toBeNull();
+        fireEvent.click(libraryTools().getByRole('button', {name:'查找原文'}));
+        const panel = within(await screen.findByRole('dialog', {name:'查找论文原文'}));
+        fireEvent.click(panel.getByRole('button', {name:/^查\s*找$/}));
+        fireEvent.click(await panel.findByRole('checkbox'));
+        fireEvent.click(panel.getByRole('button', {name:/在论文列表中选中/}));
+        await waitFor(()=>expect(screen.getByRole('checkbox', {name:'选择 Folder paper'})).toBeChecked());
+        expect(screen.getByRole('region', {name:'已选论文'})).toBeInTheDocument();
+    } finally { post.mockRestore(); }
 });

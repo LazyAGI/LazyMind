@@ -164,7 +164,7 @@ it('focuses a clicked highlight note and removes it from the saved list',async()
  fireEvent.click(screen.getByRole('tab',{name:'Vocabulary'}));
  fireEvent.click(screen.getByRole('tab',{name:'Notes'}));
  fireEvent.click(within(entry).getByRole('button',{name:'Delete note'}));
- await waitFor(()=>expect(api.remove).toHaveBeenCalledWith('dataset','paper','n'));
+ await waitFor(()=>expect(api.remove).toHaveBeenCalledWith('dataset','paper','n','Read the evaluation.'));
  await waitFor(()=>expect(screen.queryByText('Read the evaluation.')).not.toBeInTheDocument());
 });
 it('refreshes the saved note list after an external popup save without replacing the panel',async()=>{
@@ -231,7 +231,7 @@ it('edits a saved note while preserving its anchor and separate new-note draft a
  fireEvent.click(screen.getByRole('tab',{name:'Vocabulary'}));fireEvent.click(screen.getByRole('tab',{name:'Notes'}));expect(screen.getByRole('textbox',{name:'Edit note'})).toHaveValue('Updated insight');
  fireEvent.click(screen.getByRole('button',{name:'Save changes'}));await screen.findByText('Edit offline');expect(screen.getByRole('textbox',{name:'Edit note'})).toHaveValue('Updated insight');
  fireEvent.click(screen.getByRole('button',{name:'Save changes'}));await waitFor(()=>expect(screen.queryByRole('textbox',{name:'Edit note'})).not.toBeInTheDocument());
- expect(api.edit).toHaveBeenLastCalledWith('dataset','paper','n','Updated insight');expect(screen.getByRole('textbox',{name:'New note'})).toHaveValue('Separate draft');
+ expect(api.edit).toHaveBeenLastCalledWith('dataset','paper','n','Updated insight','Read the evaluation.');expect(screen.getByRole('textbox',{name:'New note'})).toHaveValue('Separate draft');
  fireEvent.click(screen.getByRole('button',{name:/Updated insight/}));expect(navigate).toHaveBeenCalledWith(source);
 });
 
@@ -241,7 +241,7 @@ it('preserves legacy quote location when editing and lets cancellation discard o
  fireEvent.click(screen.getByRole('button',{name:'Edit note'}));expect(screen.getByRole('textbox',{name:'Edit note'})).toHaveValue('My thought');
  fireEvent.change(screen.getByRole('textbox',{name:'Edit note'}),{target:{value:'Discard'}});fireEvent.click(screen.getByRole('button',{name:'Cancel editing'}));expect(api.edit).not.toHaveBeenCalled();
  fireEvent.click(screen.getByRole('button',{name:'Edit note'}));expect(screen.getByRole('textbox',{name:'Edit note'})).toHaveValue('My thought');fireEvent.change(screen.getByRole('textbox',{name:'Edit note'}),{target:{value:'Revised'}});fireEvent.click(screen.getByRole('button',{name:'Save changes'}));
- await waitFor(()=>expect(api.edit).toHaveBeenCalledWith('dataset','paper','n','> Evidence (page 4)\n\nRevised'));
+ await waitFor(()=>expect(api.edit).toHaveBeenCalledWith('dataset','paper','n','> Evidence (page 4)\n\nRevised',value.data.notes[0].content));
 });
 
 it('ignores pending edit completion after switching documents',async()=>{
@@ -249,4 +249,67 @@ it('ignores pending edit completion after switching documents',async()=>{
  const view=render(<PaperReaderDetails {...props} initialTab="notes"/>);await screen.findByText('Read the evaluation.');fireEvent.click(screen.getByRole('button',{name:'Edit note'}));fireEvent.change(screen.getByRole('textbox',{name:'Edit note'}),{target:{value:'Old edit'}});fireEvent.click(screen.getByRole('button',{name:'Save changes'}));
  view.rerender(<PaperReaderDetails {...props} documentId="other" initialTab="notes"/>);await screen.findByText(/not linked to a paper/);
  await act(async()=>complete({data:library().data}));expect(screen.queryByText('Old edit')).not.toBeInTheDocument();expect(screen.getByText(/not linked to a paper/)).toBeVisible();
+});
+
+async function enterEdit(){
+ await screen.findByText('Read the evaluation.');
+ fireEvent.click(screen.getByRole('button',{name:'Edit note'}));
+ fireEvent.change(screen.getByRole('textbox',{name:'Edit note'}),{target:{value:'Local draft'}});
+}
+it('preserves the draft and compares against each newly reviewed version before replacing',async()=>{
+ const remote=library();remote.data.notes[0].content='> Citation (page 4)\n\nRemote version';
+ const newer=library();newer.data.notes[0].content='Another change';
+ api.get.mockResolvedValueOnce({data:library()}).mockResolvedValueOnce({data:remote}).mockResolvedValueOnce({data:newer});
+ api.edit.mockRejectedValue({response:{status:409}});
+ render(<PaperReaderDetails {...props}/>);
+ await enterEdit();
+ fireEvent.click(screen.getByRole('button',{name:'Save changes'}));
+ expect(await screen.findByText('Remote version')).toBeVisible();
+ expect(screen.getByRole('textbox',{name:'Your draft'})).toHaveValue('Local draft');
+ expect(api.edit).toHaveBeenCalledTimes(1);
+ fireEvent.click(screen.getByRole('button',{name:'Replace latest with draft'}));
+ expect(await screen.findByText('Another change')).toBeVisible();
+ expect(api.edit).toHaveBeenLastCalledWith('dataset','paper','n','> Citation (page 4)\n\nLocal draft',remote.data.notes[0].content);
+ expect(screen.getByRole('textbox',{name:'Your draft'})).toHaveValue('Local draft');
+ fireEvent.click(screen.getByRole('button',{name:'Keep latest'}));
+ expect(screen.queryByRole('textbox',{name:'Your draft'})).toBeNull();
+ expect(api.edit).toHaveBeenCalledTimes(2);
+});
+it('compares an in-progress edit with a background refresh before saving',async()=>{
+ const remote=library();remote.data.notes[0].content='Changed while typing';
+ api.get.mockResolvedValueOnce({data:library()}).mockResolvedValueOnce({data:remote});
+ const view=render(<PaperReaderDetails {...props}/>);
+ await enterEdit();
+ view.rerender(<PaperReaderDetails {...props} refreshToken={2}/>);
+ await screen.findByText('Changed while typing');
+ expect(screen.getByRole('textbox',{name:'Your draft'})).toHaveValue('Local draft');
+ expect(screen.queryByRole('button',{name:'Save changes'})).toBeNull();
+ expect(api.edit).not.toHaveBeenCalled();
+});
+it('leaves a copyable draft when a note was deleted elsewhere',async()=>{
+ const remote=library();remote.data.notes=[];remote.data.papers[0].noteIds=[];
+ api.get.mockResolvedValueOnce({data:library()}).mockResolvedValueOnce({data:remote});
+ api.edit.mockRejectedValue({response:{status:404}});
+ render(<PaperReaderDetails {...props}/>);
+ await enterEdit();
+ fireEvent.click(screen.getByRole('button',{name:'Save changes'}));
+ expect(await screen.findByRole('textbox',{name:'Unsaved draft'})).toHaveValue('Local draft');
+ expect(api.add).not.toHaveBeenCalled();
+});
+it('requires explicit confirmation again after a stale delete',async()=>{
+ const remote=library();remote.data.notes[0].content='Device B';
+ api.get.mockResolvedValueOnce({data:library()}).mockResolvedValueOnce({data:remote});
+ api.remove.mockRejectedValue({response:{status:409}});
+ render(<PaperReaderDetails {...props}/>);
+ fireEvent.click(await screen.findByRole('button',{name:'Delete note'}));
+ expect(await screen.findByText('Device B')).toBeVisible();
+ expect(api.remove).toHaveBeenCalledTimes(1);
+ expect(screen.getByRole('alert')).toHaveTextContent('Review the latest text');
+ fireEvent.click(screen.getByRole('button',{name:'Delete note'}));
+ await waitFor(()=>expect(api.remove).toHaveBeenLastCalledWith('dataset','paper','n','Device B'));
+});
+it('requests the paper graph for the current document without the library archive or processing status',async()=>{
+ render(<PaperReaderDetails {...props} initialTab="notes"/>);
+ await screen.findByText('Read the evaluation.');
+ expect(api.get.mock.calls[0][1].params).toEqual({target_dataset_id:'dataset',include_processing:false});
 });

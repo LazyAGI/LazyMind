@@ -111,6 +111,7 @@ const getFixturePdf = () => fixturePdfData.slice(0);
 const getDifferentPdf = () => Uint8Array.of(1,2,3,4).buffer;
 
 function Harness({
+  initialSourcePage,
   inlineSwitch = false,
   document = "doc",
   title = "Paper",
@@ -120,6 +121,7 @@ function Harness({
   getPdfVersion,
   sourceHash = "hash",
 }: {
+  initialSourcePage?: number;
   inlineSwitch?: boolean;
   document?: string;
   title?: string;
@@ -132,6 +134,7 @@ function Harness({
   const [tab, setTab] = useState<string>();
   return (
     <PaperReadingWorkspace
+      initialSourcePage={initialSourcePage}
       dataset="ds"
       document={document}
       title={title}
@@ -246,6 +249,22 @@ it("shows the mode switch with the PDF toolbar before guide status arrives", asy
   state.value = ready;
   view.rerender(<Harness inlineSwitch />);
   expect(await screen.findByRole("article")).toBeVisible();
+});
+
+it("opens evidence in the original through guide loading without changing preferences or locking the switch", async () => {
+  localStorage.setItem("paper-guide-mode/u/ds/doc", "article");
+  const ready = state.value;
+  state.value = { ...ready, status: undefined, revision: undefined, loading: true };
+  const view = render(<Harness inlineSwitch initialSourcePage={14} />);
+  expect(screen.getByText("PDF viewer")).toBeVisible();
+  state.value = ready;
+  view.rerender(<Harness inlineSwitch initialSourcePage={14} />);
+  expect(screen.getByRole("button", { name: "Original" })).toHaveAttribute("aria-pressed", "true");
+  expect(localStorage.getItem("paper-guide-mode/u/ds/doc")).toBe("article");
+  fireEvent.click(screen.getByRole("button", { name: "Guide" }));
+  expect(await screen.findByRole("article")).toBeVisible();
+  view.rerender(<Harness inlineSwitch initialSourcePage={15} />);
+  expect(screen.getByRole("button", { name: "Original" })).toHaveAttribute("aria-pressed", "true");
 });
 
 it("restores a saved guide before status arrives and mounts the original only on request", async () => {

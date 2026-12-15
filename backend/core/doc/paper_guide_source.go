@@ -240,8 +240,7 @@ func (paperGuideSource) Read(ctx context.Context, path string) (paperguide.Guide
 		return paperguide.GuideSourceSnapshot{}, paperguide.ErrEvidence
 	}
 	name := filepath.Base(path)
-	boundPath := strings.Contains(name, "-"+paperguide.SourceCatalogVersion+"-")
-	if (boundPath || snap.CatalogVersion == paperguide.SourceCatalogVersion) && name != snap.SnapshotFilename() {
+	if !snap.MatchesSnapshotFilename(name) {
 		return paperguide.GuideSourceSnapshot{}, paperguide.ErrEvidence
 	}
 	return snap, nil
