@@ -19,11 +19,6 @@
     "path": "workflows/bid_tech_proposal_writer",
     "updated_at": "2026-12-02T16:40:31+08:00"
   },
-  "876378be3d2f445fe140197388ecc8c82609e517676057e41275e6cfc73eec4e": {
-    "commit": "ee688a6023e8d6e11f778f8fd18b5334ca3e0e95",
-    "path": "workflows/ppt-workflow",
-    "updated_at": "2026-12-14T16:31:06+08:00"
-  },
   "95c88dc7f614f494d6cfb00d59ef21a68ac5fb4c4d2133ed8198e3a67b84370a": {
     "commit": "d18096c85126abc8198480952b43ae952b5391a0",
     "path": "workflows/image-workflow",
@@ -38,6 +33,11 @@
     "commit": "b1cc4bef8c81410755ae6109d69161ade3e17a4e",
     "path": "workflows/academic_research_pipeline",
     "updated_at": "2026-12-02T16:40:31+08:00"
+  },
+  "b1969d5d2f75f199a3a0e4e3ea77b2bb65472a80d6a4cf3f7b606aaf77de58c7": {
+    "commit": "3cc3ff4fe8129af50bd180b9f200c7d32eb1c773",
+    "path": "workflows/ppt-workflow",
+    "updated_at": "2026-12-15T16:49:22+08:00"
   },
   "c180309d804e1a43a5ef27cad362e572dc7214e353bc03a9520e79e24b9eba97": {
     "commit": "3b2fa99c203e2c101d50457cf0a48bff292e738a",
