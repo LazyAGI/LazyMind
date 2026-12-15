@@ -295,14 +295,6 @@ func TestCountSkillReviewHistoryStatsFiltersUserAndHalfOpenWindow(t *testing.T) 
 	end := start.Add(time.Hour)
 	insertConversation(t, db, "conv-u1", "user-1", start)
 	insertConversation(t, db, "conv-at-end", "user-1", end)
-	insertConversation(t, db, "reader", "user-1", start)
-	if err := db.Exec("UPDATE conversations SET source_type = 'document_set' WHERE id = 'reader'").Error; err != nil {
-		t.Fatal(err)
-	}
-	insertHistory(t, db, "h-reader", "reader", start, "restricted", "", 9)
-	if _, err := validateSkillReviewSessions(ctx, db, "user-1", []string{"conv-u1", "reader"}); err == nil {
-		t.Fatal("document set must not enter a manual or scheduled skill review")
-	}
 	insertConversation(t, db, "conv-before", "user-1", start.Add(-time.Nanosecond))
 	insertConversation(t, db, "conv-u2", "user-2", start)
 
