@@ -552,3 +552,70 @@ def test_saved_bibliography_recovers_column_abstract_and_dated_preprint(monkeypa
     assert result['abstract'].startswith('Creating interactive courseware')
     assert 'edit interactive lessons' in result['abstract']
     assert result['abstract'].endswith('stronger learning outcomes.')
+
+
+@pytest.mark.parametrize(('mode', 'expected'), [
+    ('vertical', '2205.14135v2'), ('body', ''), ('references', ''), ('conflict', ''), ('invalid', ''),
+])
+def test_saved_bibliography_only_trusts_first_page_margin_stamp(monkeypatch, mode, expected):
+    import base64
+    import fitz
+
+    stamp = 'arXiv:2205.14135v2  [cs.LG]  23 Jun 2022'
+    document = fitz.open()
+    page = document.new_page(width=600, height=800)
+    page.insert_text((90, 88), 'A private first page')
+    if mode == 'body':
+        page.insert_text((90, 138), stamp)
+    else:
+        if mode == 'references':
+            page = document.new_page(width=600, height=800)
+        page.insert_text((22, 615), stamp.replace('2205', '2213') if mode == 'invalid' else stamp, rotate=90)
+        if mode == 'conflict':
+            page.insert_text((48, 615), stamp.replace('v2', 'v1'), rotate=90)
+    raw = document.tobytes()
+    document.close()
+    monkeypatch.setattr(ar, 'require_internal_token', lambda token: token)
+
+    async def capture(payload, token):
+        return {'kind': 'paper', 'printed_arxiv_stamp': '1234.12345v2', 'source_sha256': 'wrong'}
+
+    monkeypatch.setattr(ar, 'extract_metadata', capture)
+    result = asyncio.run(ar.extract_saved_bibliography(
+        ar.BibliographyPdfRequest(pdf_base64=base64.b64encode(raw).decode()), 'internal'))
+    assert result['printed_arxiv_stamp'] == expected
+    assert result['source_sha256'] == hashlib.sha256(raw).hexdigest()
+    assert 'private first page' not in str(result)
+
+
+def test_saved_bibliography_single_column_does_not_absorb_figure_labels():
+    import fitz
+    from lazymind.chat.service.pdf_metadata import printed_pdf_bibliography
+
+    document = fitz.open()
+    page = document.new_page(width=600, height=800)
+    page.insert_text((280, 100), 'Abstract')
+    page.insert_text((65, 122), 'In this work we address memory and time requirements for computing exact IO-\n'
+                     'aware atten-\ntion and confirm a reduction in memory requirements.', fontsize=10)
+    page.insert_text((135, 232), 'Figure 1: Other information')
+    result = printed_pdf_bibliography(document)
+    document.close()
+    assert 'IO-aware attention' in result['abstract']
+    assert result['abstract'].endswith('memory requirements.')
+
+
+def test_abstract_footnote_requires_superscript_and_note_below():
+    from lazymind.chat.service.pdf_metadata import _without_footnote
+
+    class Page:
+        def get_text(self, *args, **kwargs):
+            return {'blocks': [{'lines': [{'spans': [{'text': 'result.'}, {'text': '1', 'flags': flag}],
+                                           'bbox': (10, 40, 300, 50)}]}]}
+
+    note = [((10, 120, 300, 130), '1 Source code is available.')]
+    flag = 1
+    assert _without_footnote(Page(), 'A result.1', note) == 'A result.'
+    assert _without_footnote(Page(), 'A result.1', []) == 'A result.1'
+    assert _without_footnote(Page(), 'Accuracy 70.1', note) == 'Accuracy 70.1'
+    flag = 0
+    assert _without_footnote(Page(), 'A result.1', note) == 'A result.1'

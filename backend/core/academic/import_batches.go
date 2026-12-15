@@ -204,6 +204,8 @@ func operationStates(db *gorm.DB, user, dataset string, batchIDs, itemIDs []stri
  CASE WHEN state.library_removed_at IS NOT NULL THEN 'removed'
  WHEN COALESCE(state.effective_document_id,'')<>'' AND state.document_available=0 THEN 'deleted'
  WHEN state.stage='awaiting_association' THEN 'awaiting_association'
+ WHEN state.stage='original_saved' AND state.status='skipped' THEN 'skipped'
+ WHEN state.stage='original_saved' AND state.status='succeeded' THEN 'ready'
  WHEN state.result_kind='metadata_only' THEN 'metadata_only'
  WHEN state.status='failed' AND state.batch_status IN ('pending','running') THEN 'importing'
  WHEN state.status='failed' AND state.document_available=1 AND state.processing_state='processing' THEN 'processing'

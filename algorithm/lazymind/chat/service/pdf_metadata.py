@@ -13,12 +13,76 @@ _PUBLICATION = re.compile(r'\b(?:journal|conference|proceedings|published|volume
                           r'学报|期刊|出版|年\s*第?\s*\d+\s*期', re.I)
 
 
+_PRINTED_STAMP = re.compile(
+    r'arXiv:(\d{2}(?:0[1-9]|1[0-2])\.\d{4,5}v[1-9]\d{0,3})'
+    r'\s+\[[A-Za-z][\w.-]{0,31}\]\s+(?:[1-9]|[12]\d|3[01])'
+    r'\s+(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)\s+(20\d\d)', re.I,
+)
+
+
+def _margin_stamp(blocks, width):
+    # Restrict identity to an isolated vertical stamp in the first page's
+    # left margin. arXiv links in the abstract or a reference are not proof.
+    stamps = set()
+    for box, value in blocks:
+        match = _PRINTED_STAMP.fullmatch(value)
+        if not match:
+            continue
+        if not (0 <= box[0] < box[2] <= width * .12 and box[3] - box[1] > 3 * (box[2] - box[0])):
+            return ''
+        stamps.add(match[1].lower())
+    return stamps.pop() if len(stamps) == 1 else ''
+
+
+def _join_abstract_lines(text):
+    def join(match):
+        first, second = match.groups()
+        compound = f'{first}-{second}'
+        # Keep a printed compound if it recurs unbroken or follows an
+        # acronym. Join lexical hyphenations such as "atten-\ntion".
+        in_url = re.search(r'https?://\S*$', text[max(0, match.start() - 1024):match.start()])
+        if first.isupper() or second[0].isupper() or compound in text or in_url:
+            return compound
+        return first + second
+
+    return re.sub(r'(\w+)-[ \t]*\n\s*(\w+)', join, text)
+
+
+def _without_footnote(page, abstract, blocks):
+    """Remove a final superscript only if a matching note exists below it."""
+    import fitz
+    marker = re.search(r'(?<=[.!?。！？])([1-9]\d?)$', abstract)
+    if not marker:
+        return abstract
+    note = marker[1]
+    # Never strip a decimal, ordinary number or exponent based on text alone.
+    flags = fitz.TEXTFLAGS_DICT & ~(fitz.TEXT_PRESERVE_IMAGES | fitz.TEXT_PRESERVE_LIGATURES)
+    for block in page.get_text('dict', flags=flags)['blocks']:
+        for line in block.get('lines', []):
+            spans = line['spans']
+            if len(spans) < 2 or not spans[-1]['flags'] & fitz.TEXT_FONT_SUPERSCRIPT:
+                continue
+            if spans[-1]['text'].strip() != note:
+                continue
+            tail = ' '.join(''.join(s['text'] for s in spans).split())
+            if not abstract.endswith(tail):
+                continue
+            if any(box[1] > line['bbox'][3] and re.match(note + r'(?!\d)\s*\S.{8}', value)
+                   for box, value in blocks):
+                return abstract[:marker.start()]
+    return abstract
+
+
 def printed_pdf_bibliography(document):
     """Read an abstract in column order and a dated arXiv stamp from PDF evidence."""
-    fields = {'abstract': '', 'year': 0}
+    import fitz
+    fields = {'abstract': '', 'year': 0, 'printed_arxiv_stamp': ''}
     for page_index in range(min(len(document), 2)):
         page = document[page_index]
-        blocks = [(box, value.strip()) for *box, value, _, _ in page.get_text('blocks') if value.strip()]
+        flags = fitz.TEXTFLAGS_BLOCKS & ~fitz.TEXT_PRESERVE_LIGATURES
+        blocks = [(box, value.strip()) for *box, value, _, _ in page.get_text('blocks', flags=flags) if value.strip()]
+        if page_index == 0:
+            fields['printed_arxiv_stamp'] = _margin_stamp(blocks, page.rect.width)
         for _, value in blocks:
             stamp = re.search(r'arXiv:(\d{2})\d{2}\.\d{4,5}(?:v\d+)?[^\n]{0,80}\b((?:19|20)\d{2})\b', value, re.I)
             if stamp and int(stamp.group(2)) % 100 == int(stamp.group(1)):
@@ -29,8 +93,22 @@ def printed_pdf_bibliography(document):
         if heading is None:
             continue
         threshold = page.rect.width / 2
+        # A centered heading followed by a wide paragraph is a
+        # single-column abstract. Stop before the first section heading.
+        centered = abs((heading[0][0] + heading[0][2]) / 2 - threshold) < page.rect.width * .1
         columns = [[], []]
-        for box, value in blocks:
+        if centered:
+            # Stop at the first gap/column change. A diagram's labels, a
+            # vertical arXiv stamp and the page number are not paragraphs.
+            bottom = heading[0][3]
+            for box, value in sorted(blocks, key=lambda block: block[0][1]):
+                if box[1] <= heading[0][1] or box[0] < 0 or box[2] <= page.rect.width * .12:
+                    continue
+                if box[1] - bottom > 16 or box[2] - box[0] < page.rect.width * .5:
+                    break
+                columns[0].append((box[1], value))
+                bottom = box[3]
+        for box, value in (() if centered else blocks):
             if box[1] <= heading[0][1] or box[0] < 0 or box[2] - box[0] > page.rect.width * .7:
                 continue
             column = int(box[0] >= threshold)
@@ -41,7 +119,7 @@ def printed_pdf_bibliography(document):
             for _, value in sorted(columns[column]):
                 if re.match(
                     r'^(?:permission to |copyright|©|ccs concepts|keywords|conference acronym|'
-                    r'https?://doi\.org/|\d+\s+introduction\b)', value, re.I,
+                    r'https?://doi\.org/|(?:\d+[.)]?\s+)?introduction\b|\d+$)', value, re.I,
                 ):
                     break
                 if column == 0 and value.lower().startswith('abstract'):
@@ -50,10 +128,10 @@ def printed_pdf_bibliography(document):
             return ' '.join(parts)
         left = paragraph(0)
         right = paragraph(1) if left and not re.search(r'[.!?。！？]\s*$', left) else ''
-        abstract = re.sub(r'(?<=\w)-\s+(?=\w)', '', left + ' ' + right)
+        abstract = _join_abstract_lines(left + ' ' + right)
         abstract = re.sub(r'\s+', ' ', abstract).strip()
         if 80 <= len(abstract) <= 5000:
-            fields['abstract'] = abstract
+            fields['abstract'] = _without_footnote(page, abstract, blocks)
     return fields
 
 

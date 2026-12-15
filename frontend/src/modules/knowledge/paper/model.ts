@@ -1,3 +1,5 @@
+import { conferencePaper, displayName, publication, type Publication } from './publication.ts';
+import { arxivReference, bibKeys, citationArxiv, citationVenue, paperReference, preprintOnly, primaryReference } from './paperVersion.ts';
 import { v4 as uuidv4 } from 'uuid';
 export type ReadingStatus = "unread" | "reading" | "read";
 export type LibraryView = "all" | "important" | "incomplete" | "directory";
@@ -14,6 +16,8 @@ export interface PaperFolder {
     zoteroSources?: string[];
 }
 export interface PaperMetadata {
+    citationKeys?: string[];
+    bibtex?: Publication;
     title: string;
     authors: string[];
     titleSource?: 'filename' | 'pdf' | 'manual';
@@ -208,32 +212,118 @@ export function classifyIdentifier(raw: string): {
         return { kind: "arxiv", value: arxiv };
     return null;
 }
-export function duplicateOf(existing: PaperRecord[], item: PaperRecord) {
-    const doi = normalizeDoi(item.metadata.identifiers.doi || ''), arxiv = normalizeArxiv(item.metadata.identifiers.arxiv || '');
-    return existing.find(paper => {
-        const otherDoi = normalizeDoi(paper.metadata.identifiers.doi || ''), otherArxiv = normalizeArxiv(paper.metadata.identifiers.arxiv || '');
-        if (arxiv && otherArxiv)
-            return arxiv === otherArxiv;
-        if (doi && otherDoi)
-            return doi === otherDoi;
-        return !!item.academicWorkId && item.academicWorkId === paper.academicWorkId;
-    });
+function paperIdentifiers(item: PaperRecord) {
+    const doi = normalizeDoi(item.metadata.identifiers.doi || '');
+    const arxiv = normalizeArxiv(item.metadata.identifiers.arxiv || '') ||
+        (doi.startsWith('10.48550/arxiv.') ? doi.match(arxivSearchPattern)?.[1] : undefined);
+    return { doi, arxiv, work: item.academicWorkId };
 }
+
+type PaperIDs = ReturnType<typeof paperIdentifiers>;
+function samePaper(a: PaperIDs, b: PaperIDs) {
+    if (a.arxiv && b.arxiv) return a.arxiv === b.arxiv;
+    if (a.doi && b.doi) return a.doi === b.doi;
+    return !!a.work && a.work === b.work;
+}
+
+export function duplicateOf(existing: PaperRecord[], item: PaperRecord) {
+    const ids = paperIdentifiers(item);
+    return existing.find(paper => samePaper(ids, paperIdentifiers(paper)));
+}
+
 export function planImport(existing: PaperRecord[], incoming: PaperRecord[]): ImportPlan {
     const fresh: PaperRecord[] = [];
     const skipped: PaperRecord[] = [];
-    incoming.forEach((item) => {
-        const hit = duplicateOf([...existing, ...fresh], item);
-        if (hit)
-            skipped.push(hit);
-        else
-            fresh.push(item);
-    });
+    const index = new Map<string, { paper: PaperRecord; ids: PaperIDs }[]>();
+    function keys(ids: PaperIDs) {
+        return Object.entries(ids).filter(([, value]) => value).map(([kind, value]) => kind + ':' + value);
+    }
+    function add(paper: PaperRecord, ids: PaperIDs) {
+        for (const key of keys(ids)) {
+            const bucket = index.get(key) || [];
+            bucket.push({ paper, ids });
+            index.set(key, bucket);
+        }
+    }
+    for (const paper of existing) add(paper, paperIdentifiers(paper));
+    for (const paper of incoming) {
+        const ids = paperIdentifiers(paper);
+        const hit = keys(ids).flatMap(key => index.get(key) || []).find(other => samePaper(ids, other.ids));
+        if (hit) skipped.push(hit.paper);
+        else {
+            fresh.push(paper);
+            add(paper, ids);
+        }
+    }
     return { fresh, skipped };
 }
+function searchText(value: string) {
+    return value.normalize('NFKC').toLowerCase().replace(/[‐‑‒–—−]/g, '-').replace(/\s+/g, ' ');
+}
+
+// Build once per bibliography snapshot. Keep identifiers separate so that a
+// pasted link cannot match a different paper with a longer identifier.
+const arxivSearchPattern = /^(?:https?:\/\/(?:www\.)?arxiv\.org\/(?:abs|pdf|html)\/|arxiv:|10\.48550\/arxiv\.)?((?:\d{4}\.\d{4,5}|[a-z-]+\/\d{7}))(?:v\d+)?(?:\.pdf)?(?:[?#].*)?$/;
+
+type PrimaryMap = ReadonlyMap<string, { primary?: PaperLibraryData['attachments'][number] }>;
+function paperSearchEntry(item: PaperRecord, materials?: PrimaryMap) {
+    const { metadata: m, tags } = item;
+    const ref = paperReference(item);
+    const primary = materials?.get(item.id)?.primary;
+    const doi = normalizeDoi(m.identifiers.doi || '');
+    return {
+        compactTitle: searchText(m.title).replace(/([a-z])[- ]+(?=\d)/g, '$1'),
+        text: searchText([m.title, ...m.authors, m.venue, m.year || '', ...tags,
+            ...(Array.isArray(m.citationKeys) ? m.citationKeys : []), ...Object.values(m.identifiers)].join(' ')),
+        doi,
+        arxiv: ref?.base || normalizeArxiv(m.identifiers.arxiv || '') || doi.match(arxivSearchPattern)?.[1],
+        // Clicking a title opens the primary; don't equate it with another edition.
+        edition: primary ? primaryReference(item, primary) : ref?.version ? ref.base + ref.version : undefined,
+    };
+}
+
+type SearchEntry = ReturnType<typeof paperSearchEntry>;
+function searchTerm(token: string) {
+    const doi = /^(?:https?:\/\/(?:dx\.)?doi\.org\/|doi:)?10\.\d{4,9}\//.test(token) ? normalizeDoi(token) : '';
+    const ref = arxivReference(token);
+    const arxiv = ref?.base || (doi || token).match(arxivSearchPattern)?.[1];
+    // A standalone version or year must not match a digit buried in an identifier.
+    const number = /^\d+$/.test(token) ? new RegExp(`(?:^|[^a-z0-9.])${token}(?![a-z0-9]|[.]\\d)`) : null;
+    const version = /^[a-z]+-?\d+$/.test(token) ? new RegExp(`${token.replace('-', '')}(?![0-9])`) : null;
+    return {
+        term: token,
+        identifier: !!(arxiv || doi),
+        arxiv,
+        versionBase: ref?.version ? ref.base : undefined,
+        matches: (entry: SearchEntry) => ref?.version ? entry.edition === ref.base + ref.version : arxiv ? entry.arxiv === arxiv : doi ? entry.doi === doi :
+            number ? number.test(entry.text) : version ? version.test(entry.compactTitle) ||
+                entry.text.split(/\s+/).includes(token) : entry.text.includes(token),
+    };
+}
+
+export function indexPaperQuery(items: PaperRecord[], materials?: PrimaryMap) {
+    const entries = items.map(item => paperSearchEntry(item, materials));
+    return (keyword: string) => {
+        const query = searchText(keyword).trim().replace(/(^|\s)(doi|arxiv):\s+/g, '$1$2:');
+        // Keep quoted phrases intact, including a line break copied from a PDF.
+        // An unfinished quote still lets the reader see results while typing.
+        const tokens = Array.from(query.matchAll(/"([^"]*)"?|“([^”]*)”?|([^\s"“”]+)/g),
+            m => (m[1] ?? m[2] ?? m[3]).trim()).filter(Boolean);
+        const terms = [...new Set(tokens)].map(searchTerm);
+        const papers = !terms.length ? items : items.filter((_, i) => terms.every(({ matches }) => matches(entries[i])));
+        const allVersions = terms.some(term => term.versionBase)
+            ? terms.map(t => t.versionBase || (/\s/.test(t.term) ? '"' + t.term + '"' : t.term)).join(' ') : undefined;
+        return { papers, allVersions, showEdition: terms.some(t => !!t.arxiv) };
+    };
+}
+
+export function indexPaperSearch(items: PaperRecord[]) {
+    const search = indexPaperQuery(items);
+    return (keyword: string) => search(keyword).papers;
+}
+
 export function filterPapers(items: PaperRecord[], keyword = '') {
-    const needle = keyword.trim().toLowerCase();
-    return needle ? items.filter(paper => [paper.metadata.title, ...paper.metadata.authors, paper.metadata.venue, paper.metadata.identifiers.doi, paper.metadata.identifiers.arxiv, ...paper.tags].join(' ').toLowerCase().includes(needle)) : items;
+    return indexPaperSearch(items)(keyword);
 }
 export function isUserPaperTag(tag: string): boolean {
     return !!tag.trim() && tag !== 'paper' && !tag.startsWith('arxiv:');
@@ -248,14 +338,15 @@ export function venueName(item: PaperRecord) {
 }
 export function requireCitationFields(papers: PaperRecord[], language: 'zh' | 'en' = 'zh') {
     const issues: string[] = [];
-    for (const { metadata, id } of papers) {
+    for (const item of papers) {
+        const { metadata, id } = item;
         const fields: string[] = [];
         if (!metadata.title.trim()) fields.push(language === 'zh' ? '题名' : 'title');
         if (!metadata.authors.length || metadata.authors.some(author => !author.trim() || /^(?:佚名|待补全|CNKI|中国知网)$/i.test(author.trim()))) {
             fields.push(language === 'zh' ? '作者' : 'authors');
         }
         if (!metadata.year) fields.push(language === 'zh' ? '发表年份' : 'year');
-        if (!metadata.venue?.trim() || /^(未标注|待补全)$/.test(metadata.venue.trim())) fields.push(language === 'zh' ? '期刊／会议' : 'publication');
+        if (!citationVenue(item)?.trim() || /^(未标注|待补全)$/.test(citationVenue(item).trim())) fields.push(language === 'zh' ? '期刊／会议' : 'publication');
         if (fields.length) issues.push(language === 'zh'
             ? `《${metadata.title || id}》缺少${fields.join('、')}`
             : `${metadata.title || id} is missing ${fields.join(', ')}`);
@@ -266,18 +357,23 @@ export function formatCitation(item: PaperRecord, style: CitationStyle) {
     requireCitationFields([item]);
     const authors = item.metadata.authors.join("、");
     const title = item.metadata.title;
-    const venue = venueName(item);
+    const preprint = preprintOnly(item);
+    const venue = preprint ? citationVenue(item) : venueName(item);
+    const reference = paperReference(item);
+    const doi = item.metadata.identifiers.doi;
+    const suffix = doi && !arxivReference(doi) ? ' https://doi.org/' + normalizeDoi(doi) :
+        reference ? ' https://arxiv.org/abs/' + citationArxiv(item) : '';
     if (style === "gbt")
-        return `${authors}. ${title}[J]. ${venue}, ${item.metadata.year}.`;
+        return `${authors}. ${title}[${conferencePaper(item.metadata.bibtex) ? "C" : preprint ? "EB/OL" : "J"}]. ${venue}, ${item.metadata.year}.${suffix}`;
     if (style === "apa")
-        return `${authors} (${item.metadata.year}). ${title}. ${venue}.`;
-    return `${authors}. "${title}." ${venue}, ${item.metadata.year}.`;
+        return `${authors} (${item.metadata.year}). ${title}. ${venue}.${suffix}`;
+    return `${authors}. "${title}." ${venue}, ${item.metadata.year}.${suffix}`;
 }
 export function paperLink(item: PaperRecord) {
-    if (item.metadata.identifiers.doi)
+    if (item.metadata.identifiers.doi && !arxivReference(item.metadata.identifiers.doi))
         return `https://doi.org/${normalizeDoi(item.metadata.identifiers.doi)}`;
-    if (item.metadata.identifiers.arxiv)
-        return `https://arxiv.org/abs/${normalizeArxiv(item.metadata.identifiers.arxiv)}`;
+    if (paperReference(item))
+        return `https://arxiv.org/abs/${citationArxiv(item)}`;
     return null;
 }
 export function movePapers(papers: PaperRecord[], ids: string[], folderId: string | null) {
@@ -412,6 +508,8 @@ function bibRecords(text: string): Map<string, string>[] {
         }
         if (!fields.get("title"))
             throw new Error(`BibTeX 第 ${records.length + 1} 条缺少标题，导入已停止`);
+        fields.set('@type', start[1].toLowerCase());
+        fields.set('@key', key[0].slice(0, -1).trim());
         records.push(fields);
     }
     if (!records.length)
@@ -451,13 +549,17 @@ function bibAuthors(value: string): string[] {
 export function parseBibTeX(text: string, source: ImportSource): PaperRecord[] {
     return bibRecords(text).map((fields, index) => {
         const year = Number(fields.get("year")) || 0;
-        const arxiv = normalizeArxiv(fields.get("eprint") || fields.get("arxiv") || "");
+        const raw = fields.get("eprint") || fields.get("arxiv") || "";
+        const arxiv = normalizeArxiv(raw);
         return draftPaper({
             sourceUrl: safePaperUrl(fields.get("url")),
+            arxivVersion: arxivReference(raw)?.version,
             metadata: {
-                title: fields.get("title")!,
+                citationKeys: [fields.get('@key')!],
+                bibtex: publication({ ...Object.fromEntries(fields), type: fields.get('@type')! }, index + 1),
+                title: displayName(fields.get("title")!),
                 authors: bibAuthors(fields.get("author") || ""),
-                venue: fields.get("journal") || fields.get("booktitle") || "",
+                venue: displayName(fields.get("journal") || fields.get("booktitle") || ""),
                 year: year,
                 identifiers: { doi: fields.get("doi") || undefined, arxiv: arxiv || undefined }
             }
@@ -468,10 +570,28 @@ function bibEscape(value: string) {
     return value.replace(/[{}]/g, "");
 }
 export function toBibTeX(items: PaperRecord[]) {
+    const keys = bibKeys(items);
     return items.map((item, index) => {
-        const doi = item.metadata.identifiers.doi ? `,\n  doi = {${bibEscape(item.metadata.identifiers.doi)}}` : "";
-        const eprint = item.metadata.identifiers.arxiv ? `,\n  eprint = {${bibEscape(item.metadata.identifiers.arxiv)}}` : "";
-        return `@article{paper${index + 1},\n  title = {${bibEscape(item.metadata.title)}},\n  author = {${item.metadata.authors.map(bibEscape).join(" and ")}},\n  journal = {${bibEscape(item.metadata.venue)}},\n  year = {${item.metadata.year}}${doi}${eprint}\n}`;
+        const meta = item.metadata;
+        const extra = publication(meta.bibtex);
+        const type = extra?.type || (preprintOnly(item) ? "misc" : "article");
+        const container = conferencePaper(extra) || type === "incollection" ? "booktitle" : "journal";
+        const entries: [string, string | undefined][] = [
+            ["title", meta.title], ["author", meta.authors.join(" and ")],
+            [container, citationVenue(item)], ["year", String(meta.year)], ["doi", meta.identifiers.doi],
+        ];
+        const arxiv = citationArxiv(item);
+        if (arxiv) entries.push(["eprint", arxiv], ["archivePrefix", "arXiv"]);
+        if (extra) {
+            for (const [field, text] of Object.entries(extra))
+                if (field !== "type") entries.push([field, text]);
+        }
+        const body = entries.filter(([, text]) => text).map(([field, text]) => {
+            let value = bibEscape(text!);
+            if (field === "title" && extra) value = value.replace(/\b[A-Z][A-Z0-9]{1,}\b/g, "{$&}");
+            return "  " + field + " = {" + value + "}";
+        });
+        return "@" + type + "{" + keys[index] + ",\n" + body.join(",\n") + "\n}";
     }).join("\n\n");
 }
 export function parseRIS(text: string, source: ImportSource): PaperRecord[] {
@@ -518,9 +638,11 @@ export function parseRIS(text: string, source: ImportSource): PaperRecord[] {
         const arxiv = normalizeArxiv((fields.get("UR") || []).join(" ") || fields.get("AN")?.[0] || "");
         return draftPaper({
             sourceUrl: (fields.get("UR") || []).map(safePaperUrl).find(Boolean),
+            arxivVersion: [...(fields.get("UR") || []), fields.get("AN")?.[0]].map(arxivReference).find(ref => ref?.base === arxiv)?.version,
             tags: (fields.get("KW") || []).flatMap((value) => value.split(/[;；]/)).map((tag) => tag.trim()).filter(Boolean),
             metadata: {
                 title: title,
+                ...(["CPAPER", "CONF"].includes(fields.get("TY")?.[0] || "") ? { bibtex: {type:"inproceedings"} } : {}),
                 authors: fields.get("AU") || [],
                 venue: fields.get("JO")?.[0] || fields.get("T2")?.[0] || "",
                 year: Number((fields.get("PY")?.[0] || "").slice(0, 4)) || 0,
@@ -531,13 +653,13 @@ export function parseRIS(text: string, source: ImportSource): PaperRecord[] {
 }
 export function toRIS(items: PaperRecord[]) {
     return items.map((item) => [
-        "TY  - JOUR",
+        conferencePaper(item.metadata.bibtex) ? "TY  - CPAPER" : preprintOnly(item) ? "TY  - UNPB" : "TY  - JOUR",
         `TI  - ${item.metadata.title}`,
         ...item.metadata.authors.map((author) => `AU  - ${author}`),
-        `JO  - ${item.metadata.venue}`,
+        `${conferencePaper(item.metadata.bibtex) ? "T2" : "JO"}  - ${citationVenue(item)}`,
         `PY  - ${item.metadata.year}`,
         item.metadata.identifiers.doi ? `DO  - ${item.metadata.identifiers.doi}` : "",
-        item.metadata.identifiers.arxiv ? `UR  - https://arxiv.org/abs/${item.metadata.identifiers.arxiv}` : "",
+        citationArxiv(item) ? `UR  - https://arxiv.org/abs/${citationArxiv(item)}` : "",
         ...item.tags.map((tag) => `KW  - ${tag}`),
         "ER  - ",
     ].filter(Boolean).join("\n")).join("\n\n");
@@ -616,6 +738,7 @@ export function parseCSV(text: string, source: ImportSource = "local"): {
         const folder = cells[indexOf("文件夹", "folder")] || "";
         papers.push(draftPaper({
             sourceUrl: safePaperUrl(cells[indexOf("链接", "url")]),
+            arxivVersion: arxivReference(cells[indexOf("arxiv")])?.version,
             tags: (cells[indexOf("标签", "tags")] || "").split(/[;；]/).map((tag) => tag.trim()).filter(Boolean),
             metadata: {
                 title: title,
@@ -633,10 +756,10 @@ export function toCSV(items: PaperRecord[], folders: PaperFolder[]) {
     const rows = items.map((item) => [
         item.metadata.title,
         item.metadata.authors.join("; "),
-        item.metadata.venue,
+        citationVenue(item),
         String(item.metadata.year),
         item.metadata.identifiers.doi || "",
-        item.metadata.identifiers.arxiv || "",
+        citationArxiv(item) || "",
         item.tags.join(";"),
         paperFolderPath(folders, item.folderId),
     ].map(csvCell).join(","));

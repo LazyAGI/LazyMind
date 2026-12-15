@@ -46,7 +46,20 @@ func sourceItemUpdate(ctx context.Context, job asyncjob.Job, b orm.PaperImportBa
 	})
 }
 func completePresentImport(ctx context.Context, job asyncjob.Job, b orm.PaperImportBatch, item orm.PaperImportItem, workID, documentID string) error {
+	if isLibraryPDFRequest(b) {
+		if item.AcademicWorkID != workID {
+			return paperlibrary.ErrConflict
+		}
+		if err := authorizeLibraryPDFWorker(ctx, b); err != nil {
+			return err
+		}
+	}
 	return common.TransactionWithSQLiteBusyRetry(ctx, store.DB(), func(tx *gorm.DB) error {
+		if isLibraryPDFRequest(b) {
+			if _, err := lockSourceTarget(ctx, tx, sourceImportCaller(b), b.TargetDatasetID); err != nil {
+				return err
+			}
+		}
 		if e := sourceJobFence(tx, job, b.ID); e != nil {
 			return e
 		}
@@ -81,6 +94,11 @@ func completePresentImport(ctx context.Context, job asyncjob.Job, b orm.PaperImp
 		id, e := registerRecognizedLibraryDocument(ctx, tx, d, work, !isMetadataEnrichmentBatch(b), policy.FolderID, item.ID, paperlibrary.ImportMethod(b.EntryType))
 		if e != nil {
 			return e
+		}
+		if isLibraryPDFRequest(b) {
+			if err := requireAcquisitionBinding(tx, b, item, id, d.ID); err != nil {
+				return err
+			}
 		}
 		return tx.Model(&orm.PaperImportItem{}).Where("id=? AND batch_id=?", item.ID, b.ID).Updates(map[string]any{"academic_work_id": workID, "document_id": documentID, "library_paper_id": id, "status": presentImportStatus(b), "stage": "done", "error_code": "already_present", "updated_at": time.Now().UTC()}).Error
 	})
@@ -189,6 +207,11 @@ func sourceImportFilename(tx *gorm.DB, dataset, parent, name string) (string, er
 var errExternalCodeReference = errors.New("external code reference")
 
 func handleImportBatchJob(ctx context.Context, job asyncjob.Job, reporter asyncjob.Reporter, b orm.PaperImportBatch, itemIDs []string) (result asyncjob.Result, jobErr error) {
+	// A stale or manually requeued job must never turn a terminal local
+	// save into a network request or mark the saved entries as failed.
+	if isSaveOnlyBibliography(b) {
+		return asyncjob.Result{Permanent: true, ErrorCode: "bibliography_save_only"}, errors.New("仅保存题录的批次不执行后台补全")
+	}
 	activeItems := func(db *gorm.DB) *gorm.DB {
 		q := db.Where("batch_id=? AND status IN ?", b.ID, []string{"pending", "running"})
 		if len(itemIDs) != 0 {
@@ -337,6 +360,16 @@ func handleImportBatchJob(ctx context.Context, job asyncjob.Job, reporter asyncj
 	return asyncjob.Result{ResultJSON: mustSourceJSON(summary)}, err
 }
 func processImportItem(ctx context.Context, job asyncjob.Job, b orm.PaperImportBatch, item orm.PaperImportItem, caller doc.DatasetCatalogCaller, originals *doc.OriginalService) error {
+	requestedPDF := isLibraryPDFRequest(b)
+	if requestedPDF {
+		if job.CreateUserID != b.CreatedBy {
+			return errors.New("任务与请求账号不一致")
+		}
+		if err := authorizeLibraryPDFWorker(ctx, b); err != nil {
+			return err
+		}
+		caller = sourceImportCaller(b)
+	}
 	ctx, err := prepareSourceTarget(ctx, caller, b.TargetDatasetID)
 	if err != nil {
 		return err
@@ -448,7 +481,7 @@ func processImportItem(ctx context.Context, job asyncjob.Job, b orm.PaperImportB
 			}
 		}
 	}
-	pdfOnly := b.EntryType == "conversation_sources"
+	pdfOnly := b.EntryType == "conversation_sources" || requestedPDF
 	var metadata WorkInput
 	if selected.VerifiedPaper != nil {
 		metadata, err = verifiedImportMetadata(selected, item.AcademicWorkID)
@@ -518,6 +551,14 @@ func processImportItem(ctx context.Context, job asyncjob.Job, b orm.PaperImportB
 		if err = sourceItemUpdate(ctx, job, b, item.ID, map[string]any{"stage": "download"}); err != nil {
 			return err
 		}
+		if requestedPDF {
+			if e := authorizeLibraryPDFWorker(ctx, b); e != nil {
+				return e
+			}
+			if e := checkEnrichmentMembership(store.DB().WithContext(ctx), b, item); e != nil {
+				return e
+			}
+		}
 		var original doc.OriginalRef
 		if selected.ConversationOriginal != nil {
 			original, e = acquireSavedConversationOriginal(ctx, originals, caller, b, selected)
@@ -581,6 +622,11 @@ func processImportItem(ctx context.Context, job asyncjob.Job, b orm.PaperImportB
 				_ = originals.CleanupPreparedBinding(prepared)
 			}
 		}()
+		if requestedPDF {
+			if e := authorizeLibraryPDFWorker(ctx, b); e != nil {
+				return e
+			}
+		}
 		ctx, e = doc.PrepareResourceAuthorization(ctx, caller, append(prepared.AuthorizationRequests(), doc.ResourceAuthorizationRequest{DatasetID: b.TargetDatasetID, Action: acl.PermissionDatasetWrite}))
 		if e != nil {
 			return e
@@ -651,6 +697,11 @@ func processImportItem(ctx context.Context, job asyncjob.Job, b orm.PaperImportB
 			if e != nil {
 				return e
 			}
+			if requestedPDF {
+				if err := requireAcquisitionBinding(tx, b, item, libraryID, bound.Document.ID); err != nil {
+					return err
+				}
+			}
 			updates := map[string]any{"document_id": bound.Document.ID, "document_task_id": bound.Task.ID, "content_sha256": original.ContentSHA256, "stage": "processing", "updated_at": now, "library_paper_id": libraryID}
 			if bound.Skipped {
 				updates["error_code"] = "already_present"
@@ -676,7 +727,7 @@ func processImportItem(ctx context.Context, job asyncjob.Job, b orm.PaperImportB
 }
 
 func presentImportStatus(b orm.PaperImportBatch) string {
-	if b.EntryType == "conversation_sources" {
+	if b.EntryType == "conversation_sources" || isLibraryPDFRequest(b) {
 		return "succeeded"
 	}
 	return "skipped"

@@ -1,3 +1,4 @@
+import AddToPapers, {type TransferFile} from "./AddToPapers";
 import {
   type MouseEvent,
   useEffect,
@@ -167,6 +168,15 @@ const DocumentStageTagColorMap = {
   [DocDocumentStageEnum.DocumentParsingCancelled]: "warning",
 } as const;
 
+function transferFile(record: TreeNode): TransferFile {
+  const pdf = record.type === DocTypeEnum.Pdf || /\.pdf$/i.test(record.display_name || "");
+  return {
+    id: record.document_id!,
+    name: record.display_name || "—",
+    kind: !record.isLeaf ? "folder" : pdf ? "pdf" : "other",
+  };
+}
+
 const KnowledgeTable = forwardRef<IKnowledgeListRef, Props>((props, ref) => {
   const {
     detail,
@@ -175,7 +185,7 @@ const KnowledgeTable = forwardRef<IKnowledgeListRef, Props>((props, ref) => {
     getDetail,
     getImportingTotal,
   } = props;
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   const { availability: ragAvailability } = useRAGComponent();
   const navigate = useNavigate();
   const [tableData, setTableData] = useState<TreeNode[]>([]);
@@ -222,6 +232,20 @@ const KnowledgeTable = forwardRef<IKnowledgeListRef, Props>((props, ref) => {
   const hasUploadPermission = useDatasetPermissionStore((state) =>
     state.hasUploadPermission(),
   );
+  const [transfer, setTransfer] = useState<{dataset: string; files: TransferFile[]}>();
+  const readable = hasWritePermission || hasOnlyReadPermission || hasUploadPermission;
+  const activeDataset = useRef<string | undefined>(undefined);
+  useEffect(() => {
+    activeDataset.current = readable ? detail.dataset_id : undefined;
+    setTransfer(undefined);
+    return () => { activeDataset.current = undefined; };
+  }, [detail.dataset_id, readable]);
+  const openTransfer = (records: TreeNode[]) => {
+    if (!detail.dataset_id || !readable || !records.length || records.some(row => !row.document_id)) return;
+    setTransfer({dataset: detail.dataset_id, files: records.map(transferFile)});
+  };
+  const zh = i18n?.language?.startsWith("zh") ?? true;
+  const transferLabel = zh ? "加入论文集" : "Add to papers";
   const isDocumentParsingUnavailable = documentParsingEnabled !== true;
 
   useEffect(() => {
@@ -993,17 +1017,18 @@ const KnowledgeTable = forwardRef<IKnowledgeListRef, Props>((props, ref) => {
     {
       title: t("common.actions"),
       key: "action",
-      width: 110,
+      width: 210,
       fixed: "right",
       render: (record: TreeNode) => {
         const canDownload =
           hasWritePermission || hasOnlyReadPermission || hasUploadPermission;
         if (!canDownload) return null;
 
-        const downloadBtn = (
+        const downloadBtn = (<>
+          {transferFile(record).kind === "pdf" && <Button type="link" size="small" onClick={() => openTransfer([record])}>{transferLabel}</Button>}
           <Button type="link" size="small" onClick={() => onDownload(record)}>
             {t("knowledge.download")}
-          </Button>
+          </Button></>
         );
         const importBtn = (
           <Button
@@ -1485,6 +1510,14 @@ const KnowledgeTable = forwardRef<IKnowledgeListRef, Props>((props, ref) => {
 
   return (
     <div style={{ width: "100%", minWidth: 0 }}>
+      {readable && selectedRowKeys.length > 0 && <Button onClick={() => openTransfer(selectedRowKeys.flatMap(id => {
+        const row = TreeUtils.findNode(tableData, (node: TreeNode) => node.document_id === id);
+        return row ? [row] : [];
+      }))}>{transferLabel} ({selectedRowKeys.length})</Button>}
+      {transfer && readable && transfer.dataset === detail.dataset_id &&
+        <AddToPapers source={transfer.dataset} files={transfer.files} current={() => activeDataset.current === transfer.dataset}
+          zh={zh} denied={() => { setTransfer(undefined); void getDetail(); }}
+          close={() => setTransfer(undefined)}/>}
       <Table<TreeNode>
         columns={columns as ColumnType<TreeNode>[]}
         dataSource={tableData}

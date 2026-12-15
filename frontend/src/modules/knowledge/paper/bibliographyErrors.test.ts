@@ -41,3 +41,22 @@ describe("bibliography import validation", () => {
         expect(parseRIS(toRIS([paperFixture()]), "local")).toHaveLength(1);
     });
 });
+
+it("retains proceedings and page range while keeping the editable title authoritative", () => {
+    const [paper] = parseBibTeX('@inproceedings{sample:2024, title="{IR} for libraries", author="Lee, Ada and Shen, Lin", year=2024, booktitle="The {N}ew {IR} Conference", pages="71--94", month=jan, publisher="Library Press"}', "local");
+    expect(paper.metadata.title).toBe("IR for libraries");
+    expect(paper.metadata.venue).toBe("The New IR Conference");
+    paper.metadata.title = "IR for researchers";
+    const bib = toBibTeX([paper]);
+    expect(bib).toContain("@inproceedings{sample:2024,");
+    expect(bib).toContain("booktitle = {The New IR Conference}");
+    expect(bib).not.toContain("journal =");
+    const read = parseBibTeX(bib, "local")[0].metadata;
+    expect(read).toMatchObject({title:"IR for researchers", bibtex:{type:"inproceedings", pages:"71--94", publisher:"Library Press",month:"jan"}});
+    expect(parseRIS(toRIS([paper]),"local")[0].metadata.bibtex?.type).toBe("inproceedings");
+});
+it("rejects malformed publication fields before staging and never emits arbitrary attributes", () => {
+    expect(()=>parseBibTeX('@book{x,title={Title},pages={'+"x".repeat(129)+'}}', "local")).toThrow(/pages/);
+    const [paper]=parseBibTeX('@book{x,title={Title},unknown={ignored}}', "local");
+    expect(toBibTeX([paper])).not.toContain("ignored");
+});

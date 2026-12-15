@@ -536,14 +536,8 @@ func findOrCreateWork(ctx context.Context, tx *gorm.DB, in WorkInput) (orm.Acade
 		err := tx.WithContext(ctx).Where("id = ?", in.WorkID).Take(&row).Error
 		return row, "id", err
 	}
-	in.DOI = NormalizeDOI(in.DOI)
-	if strings.HasPrefix(in.DOI, "10.48550/arxiv.") {
-		derived, _ := NormalizeArxivID(strings.TrimPrefix(in.DOI, "10.48550/arxiv."))
-		provided, _ := NormalizeArxivID(in.ArxivID)
-		if provided != "" && derived != "" && provided != derived {
-			return orm.AcademicWork{}, "", errConflictingPaperIdentifiers
-		}
-		in.ArxivID = firstNonEmpty(provided, derived)
+	if err := normalizeWorkIdentifiers(&in); err != nil {
+		return orm.AcademicWork{}, "", err
 	}
 	// A provider can connect two identifiers already owned by separate works.
 	// Keep that hit as a conflicting lead instead of violating a unique index.
@@ -1426,6 +1420,17 @@ func PreviewImport(w http.ResponseWriter, r *http.Request) {
 			if err != nil {
 				replyError(w, 500, "IMPORT_QUERY_FAILED", err.Error())
 				return
+			}
+		}
+		if work.ID == linkedWorkID && len(p.CurrentDataset) == 0 && ref.SourceProvider == "arxiv" && ref.SourceVersion != "" {
+			copy, _, e := printedCopyPresence(store.DB().WithContext(r.Context()), req.TargetDatasetID, work.ArxivIDBase, ref.SourceVersion, ref.Title)
+			if e != nil {
+				replyError(w, 500, "IMPORT_QUERY_FAILED", "无法核对论文集中的 PDF")
+				return
+			}
+			if copy.DocumentID != "" {
+				p.CurrentDataset = []PresenceDocument{copy}
+				p.Status, p.MetadataOnly = "current_dataset", false
 			}
 		}
 		disposition := "downloadable"

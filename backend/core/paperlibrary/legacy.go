@@ -543,11 +543,16 @@ func convertSnapshot(ctx context.Context, tx *gorm.DB, ds orm.Dataset, user stri
 	if err != nil {
 		return err
 	}
-	state := orm.PaperLibraryLegacyState{DatasetID: ds.ID, ExtrasJSON: json.RawMessage(`{}`), UpdatedAt: now}
+	return mergeDatasetExtras(tx, ds.ID, remapped, now)
+}
+
+func mergeDatasetExtras(tx *gorm.DB, dataset string, remapped json.RawMessage, now time.Time) error {
+	var err error
+	state := orm.PaperLibraryLegacyState{DatasetID: dataset, ExtrasJSON: json.RawMessage(`{}`), UpdatedAt: now}
 	if err = tx.Clauses(clause.OnConflict{DoNothing: true}).Create(&state).Error; err != nil {
 		return err
 	}
-	if err = tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("dataset_id=?", ds.ID).Take(&state).Error; err != nil {
+	if err = tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("dataset_id=?", dataset).Take(&state).Error; err != nil {
 		return err
 	}
 	state.ExtrasJSON, err = mergeAuxiliary(state.ExtrasJSON, remapped)

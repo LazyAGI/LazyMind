@@ -1,0 +1,21 @@
+.add-to-papers {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 12px;
+  color: var(--color-text-secondary, #526174);
+
+  section { max-height: 42vh; overflow: auto; }
+  .add-to-papers-row {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 10px 0;
+    border-top: 1px solid #e8ecf2;
+    overflow-wrap: anywhere;
+    label { flex: 1; min-width: 0; }
+    label > span:last-child { color: var(--color-text, #1f2937); }
+    > span { max-width: 54%; font-size: 13px; }
+    > a { flex: none; font-size: 13px; }
+    .problem { color: #9a4800; }
+  }
+}

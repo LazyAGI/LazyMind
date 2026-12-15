@@ -2,7 +2,9 @@ package academic
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"io"
@@ -28,9 +30,11 @@ import (
 const bibliographyCompletionJob = "academic.bibliography_completion"
 
 type bibliographyCompletionInput struct {
-	DatasetID  string `json:"dataset_id"`
-	PaperID    string `json:"paper_id"`
-	DocumentID string `json:"document_id"`
+	CopySHA256   string `json:"copy_sha256,omitempty"`
+	CopyRevision int64  `json:"copy_revision,omitempty"`
+	DatasetID    string `json:"dataset_id"`
+	PaperID      string `json:"paper_id"`
+	DocumentID   string `json:"document_id"`
 }
 
 func init() { asyncjob.Register(bibliographyCompletionJob, runBibliographyCompletion) }
@@ -40,10 +44,14 @@ func bibliographyJobKey(dataset, paper, document string) string {
 }
 
 func enqueueBibliographyCompletion(ctx context.Context, tx *gorm.DB, dataset, paper, document, user, name string) error {
+	return queueBibliographyCompletion(ctx, tx, bibliographyCompletionInput{DatasetID: dataset, PaperID: paper, DocumentID: document}, user, name)
+}
+
+func queueBibliographyCompletion(ctx context.Context, tx *gorm.DB, input bibliographyCompletionInput, user, name string) error {
 	_, err := asyncjob.EnqueueInTransaction(ctx, tx, asyncjob.EnqueueRequest{
-		JobType: bibliographyCompletionJob, ResourceType: "paper_library_entry", ResourceID: paper,
-		IdempotencyKey: bibliographyJobKey(dataset, paper, document),
-		Payload:        bibliographyCompletionInput{DatasetID: dataset, PaperID: paper, DocumentID: document},
+		JobType: bibliographyCompletionJob, ResourceType: "paper_library_entry", ResourceID: input.PaperID,
+		IdempotencyKey: bibliographyJobKey(input.DatasetID, input.PaperID, input.DocumentID),
+		Payload:        input,
 		CreateUserID:   user, CreateUserName: name, MaxAttempts: 3,
 	})
 	return err
@@ -74,9 +82,9 @@ func runBibliographyCompletion(ctx context.Context, job asyncjob.Job, _ asyncjob
 		return asyncjob.Result{Permanent: true}, err
 	}
 	initialRevision := entry.Revision
-	var attachment orm.PaperLibraryAttachment
-	if err := db.Where("dataset_id=? AND paper_id=? AND document_id=? AND kind='pdf' AND detached_at IS NULL", input.DatasetID, input.PaperID, input.DocumentID).Take(&attachment).Error; err != nil {
-		return asyncjob.Result{Permanent: true}, err
+	document, err := paperlibrary.BibliographyDocument(db, entry)
+	if err != nil || document == "" || document != input.DocumentID {
+		return asyncjob.Result{}, err
 	}
 	var work orm.AcademicWork
 	if err := db.Where("id=?", entry.AcademicWorkID).Take(&work).Error; err != nil {
@@ -115,7 +123,11 @@ func runBibliographyCompletion(ctx context.Context, job asyncjob.Job, _ asyncjob
 			recognized = matched
 		}
 	}
-	var fromPDF pdfRecognition
+	var fromPDF struct {
+		pdfRecognition
+		Stamp  string `json:"printed_arxiv_stamp"`
+		Digest string `json:"source_sha256"`
+	}
 	if missingPdfTitle(metadata) || missingPdfAuthors(metadata) || recognized.Year == 0 || recognized.Venue == "" || recognized.Abstract == "" {
 		var uploaded orm.UploadedFile
 		if err := db.Where("dataset_id=? AND document_id=? AND deleted_at IS NULL", input.DatasetID, input.DocumentID).Take(&uploaded).Error; err != nil {
@@ -137,6 +149,12 @@ func runBibliographyCompletion(ctx context.Context, job asyncjob.Job, _ asyncjob
 		if len(bytes) > 32<<20 {
 			return asyncjob.Result{Permanent: true}, errors.New("PDF exceeds bibliography extraction limit")
 		}
+		if input.CopySHA256 != "" {
+			actual := sha256.Sum256(bytes)
+			if hex.EncodeToString(actual[:]) != input.CopySHA256 || uploaded.ContentHash != input.CopySHA256 {
+				return asyncjob.Result{Permanent: true}, errors.New("copied PDF changed before bibliography extraction")
+			}
+		}
 		config, err := modelconfig.LoadLLMConfig(ctx, db, job.CreateUserID)
 		if err != nil {
 			return asyncjob.Result{}, err
@@ -146,7 +164,7 @@ func runBibliographyCompletion(ctx context.Context, job asyncjob.Job, _ asyncjob
 			return asyncjob.Result{}, err
 		}
 		if fromPDF.Kind != "paper" || paperlibrary.IdentityConflict(metadata.Identifiers, paperlibrary.Identifiers{DOI: fromPDF.DOI, Arxiv: fromPDF.ArxivID}) {
-			fromPDF = pdfRecognition{}
+			fromPDF.pdfRecognition = pdfRecognition{}
 		}
 		recognized.Abstract = firstNonEmpty(recognized.Abstract, fromPDF.Abstract)
 		recognized.Venue = firstNonEmpty(recognized.Venue, fromPDF.Venue)
@@ -168,12 +186,10 @@ func runBibliographyCompletion(ctx context.Context, job asyncjob.Job, _ asyncjob
 		if current.AcademicWorkID != entry.AcademicWorkID {
 			return nil
 		}
-		var live int64
-		if err := tx.Model(&orm.PaperLibraryAttachment{}).Where("dataset_id=? AND paper_id=? AND document_id=? AND detached_at IS NULL", input.DatasetID, input.PaperID, input.DocumentID).Count(&live).Error; err != nil {
+		// A previous primary may still be attached as a supplement.
+		document, err := paperlibrary.BibliographyDocument(tx, current)
+		if err != nil || document != input.DocumentID {
 			return err
-		}
-		if live == 0 {
-			return nil
 		}
 		var linked orm.AcademicWork
 		if err := tx.Where("id=?", current.AcademicWorkID).Take(&linked).Error; err != nil {
@@ -207,7 +223,16 @@ func runBibliographyCompletion(ctx context.Context, job asyncjob.Job, _ asyncjob
 		if reflect.DeepEqual(updated, m) {
 			return nil
 		}
-		return tx.Model(&current).Updates(map[string]any{"metadata_json": confirmedMetadata(updated), "revision": gorm.Expr("revision + 1"), "updated_at": time.Now().UTC()}).Error
+		if input.CopySHA256 != "" && input.CopyRevision == current.Revision && fromPDF.Kind == "paper" && fromPDF.Digest == input.CopySHA256 {
+			if err := publishCopyIdentity(tx, input, &current, linked, &updated, fromPDF.Stamp, fromPDF.WorkInput); err != nil {
+				return err
+			}
+		}
+		fields := confirmedMetadata(updated)
+		if current.ArxivVersion != "" && linked.ArxivIDBase == "" && updated.Identifiers.Arxiv != "" {
+			fields = privateCopyMetadata(updated)
+		}
+		return tx.Model(&current).Updates(map[string]any{"metadata_json": fields, "arxiv_version": current.ArxivVersion, "revision": gorm.Expr("revision + 1"), "updated_at": time.Now().UTC()}).Error
 	})
 }
 
@@ -233,19 +258,16 @@ func BibliographyCompletion(w http.ResponseWriter, r *http.Request) {
 		replyError(w, 404, "NOT_FOUND", "paper unavailable")
 		return
 	}
-	var documents []string
-	if err := db.Model(&orm.PaperLibraryAttachment{}).
-		Where("dataset_id=? AND paper_id=? AND kind='pdf' AND document_id<>'' AND detached_at IS NULL", dataset, paper).
-		Order("is_primary DESC,created_at,id").Pluck("document_id", &documents).Error; err != nil {
+	document, err := paperlibrary.BibliographyDocument(db, entry)
+	if err != nil {
 		replyLibraryError(w, err)
 		return
 	}
 	if r.Method == http.MethodPost {
-		if len(documents) == 0 {
+		if document == "" {
 			replyError(w, 409, "PDF_REQUIRED", "paper has no PDF")
 			return
 		}
-		document := documents[0]
 		err := store.DB().Transaction(func(tx *gorm.DB) error {
 			_, err := asyncjob.EnqueueInTransaction(r.Context(), tx, asyncjob.EnqueueRequest{
 				JobType: bibliographyCompletionJob, ResourceType: "paper_library_entry", ResourceID: paper,
@@ -260,13 +282,12 @@ func BibliographyCompletion(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	keys := make([]string, 0, len(documents))
-	for _, document := range documents {
-		keys = append(keys, bibliographyJobKey(dataset, paper, document))
-	}
 	var latest orm.AsyncJob
-	err := db.Where("job_type=? AND idempotency_key IN ?", bibliographyCompletionJob, keys).
-		Order("updated_at DESC,created_at DESC").Take(&latest).Error
+	err = gorm.ErrRecordNotFound
+	if document != "" {
+		err = db.Where("job_type=? AND idempotency_key=?", bibliographyCompletionJob, bibliographyJobKey(dataset, paper, document)).
+			Order("updated_at DESC,created_at DESC").Take(&latest).Error
+	}
 	if errors.Is(err, gorm.ErrRecordNotFound) {
 		common.ReplyOK(w, map[string]string{"status": "idle", "task_name": "补充完整题录"})
 		return

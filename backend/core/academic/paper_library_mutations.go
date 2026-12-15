@@ -42,6 +42,9 @@ func validateLibraryMetadata(m *paperlibrary.Metadata) error {
 }
 func resolveLibraryWork(ctx context.Context, tx *gorm.DB, dataset, id string, m paperlibrary.Metadata) (orm.AcademicWork, error) {
 	input := WorkInput{Title: m.Title, Authors: m.Authors, Year: m.Year, Venue: m.Venue, Abstract: m.Abstract, DOI: m.Identifiers.DOI, ArxivID: m.Identifiers.Arxiv}
+	if err := normalizeWorkIdentifiers(&input); err != nil {
+		return orm.AcademicWork{}, invalidLibraryMutation("PAPER_IDENTITY_CONFLICT", err.Error())
+	}
 	if input.DOI != "" || input.ArxivID != "" {
 		if tx.Dialector.Name() == "postgres" {
 			keys := []string{}
@@ -139,6 +142,13 @@ func validateAttachedWork(tx *gorm.DB, dataset, paperID string, work orm.Academi
 	return nil
 }
 func applyLibraryMetadata(ctx context.Context, tx *gorm.DB, row *orm.PaperLibraryEntry, metadata paperlibrary.Metadata) error {
+	// Editing the title of a privately identified PDF must not promote a
+	// printed identifier into the shared work index or change reading identity.
+	var previous paperlibrary.Metadata
+	if row.ArxivVersion != "" && isCopyWork(*row) && metadata.Identifiers.Arxiv != "" && json.Unmarshal(row.MetadataJSON, &previous) == nil && previous.Identifiers == metadata.Identifiers {
+		row.MetadataJSON = privateCopyMetadata(metadata)
+		return nil
+	}
 	work, e := resolveLibraryWork(ctx, tx, row.DatasetID, row.ID, metadata)
 	if e != nil {
 		return e

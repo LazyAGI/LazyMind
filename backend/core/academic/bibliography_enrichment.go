@@ -18,11 +18,38 @@ import (
 	"lazymind/core/store"
 )
 
+type bibliographyMode string
+
+const bibliographySaveOnly bibliographyMode = "save_only"
+
+// An unknown or null mode must not accidentally enable online processing.
+func (m *bibliographyMode) UnmarshalJSON(raw []byte) error {
+	var value *string
+	if err := json.Unmarshal(raw, &value); err != nil || value == nil ||
+		(*value != "" && *value != string(bibliographySaveOnly)) || (*m != "" && *value != string(*m)) {
+		return errors.New("invalid bibliography_mode")
+	}
+	*m = bibliographyMode(*value)
+	return nil
+}
+
+// Historical bibliography batches wrote background_enrichment=false even
+// though they queued enrichment. Only a new, explicit mode opts out.
+func isSaveOnlyBibliography(b orm.PaperImportBatch) bool {
+	if b.EntryType != "bibliography" {
+		return false
+	}
+	var policy struct {
+		Mode string `json:"bibliography_mode"`
+	}
+	return json.Unmarshal(b.PolicySnapshotJSON, &policy) == nil && policy.Mode == string(bibliographySaveOnly)
+}
+
 // The policy flag identifies metadata-first DOI imports without changing old
 // link-import batches that already carry verified download candidates.
 func isMetadataEnrichmentBatch(b orm.PaperImportBatch) bool {
 	if b.EntryType == "bibliography" {
-		return true
+		return !isSaveOnlyBibliography(b)
 	}
 	if b.EntryType != "paper_link" && b.EntryType != "conversation_sources" {
 		return false
@@ -42,6 +69,9 @@ func checkEnrichmentMembership(tx *gorm.DB, b orm.PaperImportBatch, item orm.Pap
 	var entry orm.PaperLibraryEntry
 	if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("dataset_id=? AND id=? AND academic_work_id=? AND removed_at IS NULL", b.TargetDatasetID, item.LibraryPaperID, item.AcademicWorkID).Take(&entry).Error; err != nil {
 		return fmt.Errorf("题录已移除或合并，停止后台补全: %w", err)
+	}
+	if isLibraryPDFRequest(b) {
+		return checkAcquisitionEntry(tx, b, item, entry)
 	}
 	return nil
 }
@@ -93,6 +123,14 @@ func enrichBibliographyItem(ctx context.Context, job asyncjob.Job, b orm.PaperIm
 	if err := db.Where("dataset_id=? AND id=? AND removed_at IS NULL", b.TargetDatasetID, item.LibraryPaperID).Take(&entry).Error; err != nil {
 		return err
 	}
+	if isLibraryPDFRequest(b) {
+		if entry.AcademicWorkID != item.AcademicWorkID {
+			return paperlibrary.ErrConflict
+		}
+		if err := checkAcquisitionEntry(db, b, *item, entry); err != nil {
+			return err
+		}
+	}
 	if err := db.Where("id=?", item.AcademicWorkID).Take(&work).Error; err != nil {
 		return err
 	}
@@ -114,6 +152,11 @@ func enrichBibliographyItem(ctx context.Context, job asyncjob.Job, b orm.PaperIm
 		matchedWork, err := resolveSelectedTitle(ctx, caller.UserID, capability.PaperSelection{Title: m.Title, Authors: m.Authors, Year: m.Year, Venue: venue})
 		if err != nil {
 			return err
+		}
+		if isLibraryPDFRequest(b) {
+			if err := authorizeLibraryPDFWorker(ctx, b); err != nil {
+				return err
+			}
 		}
 		// Resolve a discovered identity only while the imported entry is unchanged.
 		err = db.Transaction(func(tx *gorm.DB) error {
@@ -146,7 +189,14 @@ func enrichBibliographyItem(ctx context.Context, job asyncjob.Job, b orm.PaperIm
 			if err := tx.Model(&current).Updates(map[string]any{"academic_work_id": matched.ID, "metadata_json": confirmedMetadata(m), "revision": gorm.Expr("revision + 1"), "updated_at": time.Now().UTC()}).Error; err != nil {
 				return err
 			}
-			if err := tx.Model(&orm.PaperImportItem{}).Where("id=?", item.ID).Update("academic_work_id", matched.ID).Error; err != nil {
+			changes := map[string]any{"academic_work_id": matched.ID}
+			if isLibraryPDFRequest(b) {
+				if err := advanceAcquisitionRevision(item, entry.Revision+1); err != nil {
+					return err
+				}
+				changes["presence_snapshot_json"] = item.PresenceSnapshotJSON
+			}
+			if err := tx.Model(&orm.PaperImportItem{}).Where("id=?", item.ID).Updates(changes).Error; err != nil {
 				return err
 			}
 			item.AcademicWorkID = matched.ID
@@ -167,6 +217,11 @@ func enrichBibliographyItem(ctx context.Context, job asyncjob.Job, b orm.PaperIm
 	metadataCtx, cancel := context.WithTimeout(ctx, 12*time.Second)
 	resolved, metadataErr := lookupPaperLinkMetadata(metadataCtx, identifier)
 	cancel()
+	if isLibraryPDFRequest(b) {
+		if err := authorizeLibraryPDFWorker(ctx, b); err != nil {
+			return err
+		}
+	}
 	if metadataErr == nil {
 		if paperlibrary.IdentityConflict(m.Identifiers, paperlibrary.Identifiers{DOI: resolved.DOI, Arxiv: resolved.ArxivID}) {
 			return errors.New("在线元信息与题录标识不一致，未修改题录")
@@ -186,8 +241,17 @@ func enrichBibliographyItem(ctx context.Context, job asyncjob.Job, b orm.PaperIm
 				return err
 			}
 			// Do not overwrite edits made while the external request was running.
-			if err := tx.Model(&orm.PaperLibraryEntry{}).Where("dataset_id=? AND id=? AND revision=? AND removed_at IS NULL", b.TargetDatasetID, entry.ID, entry.Revision).Updates(map[string]any{"metadata_json": confirmedMetadata(updated), "revision": gorm.Expr("revision + 1"), "updated_at": time.Now().UTC()}).Error; err != nil {
-				return err
+			write := tx.Model(&orm.PaperLibraryEntry{}).Where("dataset_id=? AND id=? AND revision=? AND removed_at IS NULL", b.TargetDatasetID, entry.ID, entry.Revision).Updates(map[string]any{"metadata_json": confirmedMetadata(updated), "revision": gorm.Expr("revision + 1"), "updated_at": time.Now().UTC()})
+			if write.Error != nil {
+				return write.Error
+			}
+			if isLibraryPDFRequest(b) {
+				if write.RowsAffected != 1 {
+					return paperlibrary.ErrConflict
+				}
+				if err := advanceAcquisitionRevision(item, entry.Revision+1); err != nil {
+					return err
+				}
 			}
 			return tx.Model(&orm.PaperImportItem{}).Where("id=?", item.ID).Update("presence_snapshot_json", snapshot(map[string]any{"metadata_provider": resolved.Provider, "retrieved_metadata": resolved, "original_metadata": m})).Error
 		}); err != nil {

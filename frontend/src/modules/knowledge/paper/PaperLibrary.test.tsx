@@ -692,6 +692,23 @@ describe('paper library behavior', () => {
         expect(screen.queryByRole("combobox", { name: "排序" })).not.toBeInTheDocument();
         expect(screen.queryByRole("button", { name: /添加筛选|添加条件|加上这条/ })).not.toBeInTheDocument();
     });
+    it("distinguishes arXiv editions and offers a way back to all versions", async () => {
+        const data = readLibrary(datasetId);
+        data.papers[0].metadata.identifiers = { arxiv: "2205.14135" };
+        data.papers[0].arxivVersion = "v1";
+        data.attachments = [];
+        writeLibrary(datasetId, data);
+        await renderLibrary();
+        fireEvent.click(libraryTools().getByRole("button", { name: "搜索" }));
+        const search = await screen.findByRole("textbox", { name: "搜索文献" });
+        fireEvent.change(search, { target: { value: "2205.14135v1" } });
+        expect(screen.getByText("题录 · 2205.14135v1")).toBeInTheDocument();
+        fireEvent.change(search, { target: { value: "2205.14135v2" } });
+        expect(screen.queryByRole("heading", { name: "Folder paper" })).not.toBeInTheDocument();
+        fireEvent.click(screen.getByRole("button", { name: "查看所有版本" }));
+        expect(screen.getByRole("heading", { name: "Folder paper" })).toBeInTheDocument();
+        expect(screen.queryByRole("heading", { name: "Other favorite" })).not.toBeInTheDocument();
+    });
     it("replaces the search button inline and keeps the query active after it closes", async () => {
         await renderLibrary();
         fireEvent.click(libraryTools().getByRole("button", { name: "搜索" }));
@@ -887,12 +904,17 @@ describe('paper library behavior', () => {
         expect(within(dialog).getByRole('status')).toHaveTextContent('已识别 10 篇文献，可立即入库');
         expect(within(dialog).getByRole('button', { name: '加入论文库' })).toBeEnabled();
         expect(previewPaperPDF).not.toHaveBeenCalled();
+        if (format === "BibTeX") {
+            fireEvent.click(within(dialog).getByRole("checkbox", { name: /仅保存题录/ }));
+            expect(within(dialog).queryByText("补全信息与 PDF")).toBeNull();
+        }
         vi.mocked(importLibraryPapers).mockResolvedValueOnce({ data: emptyLibrary() });
         fireEvent.click(within(dialog).getByRole('button', { name: '加入论文库' }));
         await waitFor(() => expect(importLibraryPapers).toHaveBeenCalledOnce());
         const args = vi.mocked(importLibraryPapers).mock.calls[0];
         expect(args[1]).toHaveLength(10);
         expect(args[4]).toBe(format === 'BibTeX' ? 'bib' : format.toLowerCase());
+        expect(args[6]).toBe(format === "BibTeX");
         await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
     });
     it("shows synchronous bibliography parse errors without leaving a candidate to save", async () => {
@@ -1327,4 +1349,27 @@ it('keeps PDF identifiers outside the title and author confirmation form', async
     openUploadDetail(dialog);
     await within(dialog).findByRole('textbox', { name: '题名' });
     expect(within(dialog).queryByRole('textbox', { name: 'DOI' })).not.toBeInTheDocument();
+});
+
+it('never submits skipped aliases or creates folders for skipped CSV records', async () => {
+    const library = seedLibrary();
+    library.papers[0].metadata.identifiers = { arxiv: '2603.05451' };
+    writeLibrary(datasetId, library);
+    await renderLibrary();
+    const dialog = within(await openImportDialog('BibTeX / RIS / CSV', '导入文献题录'));
+    fireEvent.click(dialog.getByRole('radio', { name: 'CSV' }));
+    const input = dialog.getByRole('textbox', { name: '文献题录内容' });
+    const duplicate = 'title,doi,arxiv,folder\nOriginal,,2603.05451v2,Orphan\nAlias,10.48550/arXiv.2603.05451,,Orphan';
+    fireEvent.change(input, { target: { value: duplicate } });
+    fireEvent.click(dialog.getByRole('button', { name: '识别题录' }));
+    expect(await dialog.findByText('全部 2 条题录均已在库中，无需导入')).toBeVisible();
+    expect(dialog.queryByRole('button', { name: '确认导入' })).toBeNull();
+    expect(importLibraryPapers).not.toHaveBeenCalled();
+    fireEvent.change(input, { target: { value: duplicate + '\nNew,,1706.03762,Useful' } });
+    fireEvent.click(dialog.getByRole('button', { name: '识别题录' }));
+    fireEvent.click(await dialog.findByRole('button', { name: '加入论文库' }));
+    await waitFor(() => expect(importLibraryPapers).toHaveBeenCalledOnce());
+    const [, papers, folders] = vi.mocked(importLibraryPapers).mock.calls[0];
+    expect(papers.map(paper => paper.metadata.title)).toEqual(['New']);
+    expect(folders.map(folder => folder.name)).toEqual(['Useful']);
 });

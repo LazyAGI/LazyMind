@@ -26,17 +26,20 @@ import (
 const paperImportJobType = "academic.paper_import"
 
 type selectedImportItem struct {
-	ReplaceAttachmentID string              `json:"replace_attachment_id,omitempty"`
-	Paper               *paperlibrary.Paper `json:"paper,omitempty"`
-	DocumentID          string              `json:"document_id,omitempty"`
-	Revision            int64               `json:"revision,omitempty"`
-	Confirmed           bool                `json:"confirmed,omitempty"`
-	WorkID              string              `json:"work_id"`
-	ReferenceIDs        []string            `json:"reference_ids,omitempty"`
-	Candidate           FulltextCandidate   `json:"candidate"`
+	BibTeX              paperlibrary.BibTeXFields `json:"bibtex,omitempty"`
+	CitationKey         string                    `json:"citation_key,omitempty"`
+	ReplaceAttachmentID string                    `json:"replace_attachment_id,omitempty"`
+	Paper               *paperlibrary.Paper       `json:"paper,omitempty"`
+	DocumentID          string                    `json:"document_id,omitempty"`
+	Revision            int64                     `json:"revision,omitempty"`
+	Confirmed           bool                      `json:"confirmed,omitempty"`
+	WorkID              string                    `json:"work_id"`
+	ReferenceIDs        []string                  `json:"reference_ids,omitempty"`
+	Candidate           FulltextCandidate         `json:"candidate"`
 }
 
 type createImportRequest struct {
+	BibliographyMode  bibliographyMode            `json:"bibliography_mode,omitempty"`
 	FolderID          string                      `json:"folder_id,omitempty"`
 	Folders           []paperlibrary.Folder       `json:"folders,omitempty"`
 	Format            string                      `json:"format,omitempty"`
@@ -72,6 +75,19 @@ func CreateImport(w http.ResponseWriter, r *http.Request) {
 	if !parseJSON(r, &req) {
 		replyError(w, 400, "INVALID_REQUEST", "invalid request")
 		return
+	}
+	if req.BibliographyMode != "" && (req.EntryType != "bibliography" || req.SourceContext != nil) {
+		replyError(w, http.StatusBadRequest, "INVALID_REQUEST", "仅题录导入可指定仅保存模式")
+		return
+	}
+	for _, item := range req.Items {
+		if item.CitationKey == "" && item.BibTeX == nil {
+			continue
+		}
+		if req.SourceContext != nil || req.EntryType != "bibliography" || req.Format != "bib" || (item.CitationKey != "" && !bibTeXKeyPattern.MatchString(item.CitationKey)) {
+			replyError(w, http.StatusBadRequest, "INVALID_REQUEST", "仅 BibTeX 导入可指定有效的引用键和出版信息")
+			return
+		}
 	}
 	if req.SourceContext != nil {
 		createSourceImport(w, r, userID, req)
@@ -239,11 +255,37 @@ func CreateImport(w http.ResponseWriter, r *http.Request) {
 				return nil
 			}
 		}
+		// A version-pinned link may refer to a copied upload. Keep both
+		// identities independent and record the skip without reassigning it.
+		if batch.EntryType == "paper_link" && len(items) == 1 && preview != nil {
+			item := &items[0]
+			var selected savedImportCandidate
+			if err := json.Unmarshal(item.SelectedCandidateJSON, &selected); err != nil {
+				return err
+			}
+			if ref := selected.VerifiedPaper; ref != nil && selected.SourceProvider == "arxiv" && selected.Version != "" && ref.PaperID == item.AcademicWorkID {
+				if _, err := verifiedImportMetadata(selected, item.AcademicWorkID); err != nil {
+					return err
+				}
+				copy, paperID, err := printedCopyPresence(tx, batch.TargetDatasetID, ref.ArxivID, selected.Version, ref.Title)
+				if err != nil {
+					return err
+				}
+				if copy.DocumentID != "" {
+					item.DocumentID, item.LibraryPaperID, item.ContentSHA256 = copy.DocumentID, paperID, copy.ContentSHA256
+					item.Status, item.Stage, item.ResultKind = "skipped", "original_saved", "already_present"
+					batch.Status, batch.SkippedItems = "succeeded", 1
+				}
+			}
+		}
 		if err := tx.Create(&batch).Error; err != nil {
 			return err
 		}
 		if err := tx.Create(&items).Error; err != nil {
 			return err
+		}
+		if batch.Status == "succeeded" {
+			return nil
 		}
 		queued, err := asyncjob.EnqueueInTransaction(r.Context(), tx, asyncjob.EnqueueRequest{JobType: paperImportJobType, ResourceType: "paper_import_batch", ResourceID: batch.ID, IdempotencyKey: "paper-import:" + batch.ID, Payload: paperImportPayload{BatchID: batch.ID, UserID: userID, UserName: store.UserName(r)}, CreateUserID: userID, CreateUserName: store.UserName(r)})
 		if err != nil {
@@ -365,6 +407,10 @@ func CancelImport(w http.ResponseWriter, r *http.Request) {
 		replyError(w, 404, "IMPORT_NOT_FOUND", "import batch not found")
 		return
 	}
+	if isSaveOnlyBibliography(batch) {
+		replyError(w, http.StatusConflict, "IMPORT_ALREADY_COMPLETED", "题录已保存，没有待取消的任务")
+		return
+	}
 	if batch.AsyncJobID != "" {
 		_, _ = asyncjob.CancelResourceJobs(r.Context(), store.DB(), paperImportJobType, "paper_import_batch", batch.ID, "user canceled paper import")
 	}
@@ -388,15 +434,33 @@ func RetryImport(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if isSaveOnlyBibliography(batch) {
+		replyError(w, http.StatusConflict, "NO_FAILED_ITEMS", "已按选择仅保存题录，没有可重试的下载任务")
+		return
+	}
 	if !isMetadataEnrichmentBatch(batch) {
 		retrySourceImport(w, r, batch)
 		return
+	}
+	ctx := r.Context()
+	if isLibraryPDFRequest(batch) {
+		var err error
+		ctx, err = prepareSourceTarget(ctx, sourceCaller(r), batch.TargetDatasetID)
+		if err != nil || !doc.HasDatasetPermission(r, batch.TargetDatasetID, acl.PermissionDatasetWrite) {
+			replyError(w, 403, "TARGET_DATASET_FORBIDDEN", "没有目标论文库的编辑权限")
+			return
+		}
 	}
 	var failed int64
 	var jobID string
 	noFailed := errors.New("there are no failed items to retry")
 	activeBatch := errors.New("batch is already processing")
-	err := store.DB().WithContext(r.Context()).Transaction(func(tx *gorm.DB) error {
+	err := store.DB().WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		if isLibraryPDFRequest(batch) {
+			if err := recheckLibraryPDFRetry(ctx, tx, batch, sourceCaller(r)); err != nil {
+				return err
+			}
+		}
 		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("id = ? AND created_by = ?", batch.ID, userID).Take(&batch).Error; err != nil {
 			return err
 		}
@@ -438,6 +502,10 @@ func RetryImport(w http.ResponseWriter, r *http.Request) {
 			code = "IMPORT_ALREADY_PROCESSING"
 		}
 		replyError(w, http.StatusConflict, code, err.Error())
+		return
+	}
+	if err != nil && isLibraryPDFRequest(batch) {
+		replyLibraryError(w, err)
 		return
 	}
 	if err != nil {
