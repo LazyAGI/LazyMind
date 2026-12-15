@@ -12542,6 +12542,7 @@ const zhCN = {
     "previewFailed": "入库条件检查失败，请重试",
     "submitFailed": "提交失败，请检查提示后重试，已保留本次选择。",
     "retry": "重试",
+    "importAlreadyQueued": "所选文献已在导入队列中",
     "importSubmitted": "已提交入库，请查看入库状态",
     "canImport": "可入库",
     "paperAnalysis": {

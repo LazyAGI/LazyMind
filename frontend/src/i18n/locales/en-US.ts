@@ -12807,6 +12807,7 @@ const enUS = {
     "previewFailed": "Unable to check import availability. Please retry.",
     "submitFailed": "Submission failed. Your selection has been kept. Check the error and retry.",
     "retry": "Retry",
+    "importAlreadyQueued": "These references are already queued.",
     "importSubmitted": "Papers submitted. Check their import status.",
     "canImport": "Available to import",
     "paperAnalysis": {

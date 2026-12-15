@@ -7,7 +7,7 @@ beforeEach(() => vi.resetAllMocks());
 
 it('passes the server preview receipt through selected items into asynchronous import', async () => {
   const candidate = { url: 'https://arxiv.org/pdf/2404.06654v2', source_provider: 'arxiv', version: 'v2' };
-  vi.mocked(axiosInstance.post).mockResolvedValueOnce({ data: { preview_token: 'server-receipt', items: [{ work_id: 'a', reference_ids: [], fulltext_candidates: [candidate] }] } }).mockResolvedValueOnce({ data: { batch_id: 'batch' } });
+  vi.mocked(axiosInstance.post).mockResolvedValueOnce({ data: { preview_token: 'server-receipt', items: [{ work_id: 'a', reference_ids: [], fulltext_candidates: [candidate] }] } }).mockResolvedValueOnce({ data: { batch_id: 'batch', status: 'pending', total_items: 1 } });
   const items = await previewPaperImport(['a'], 'papers', 'expansion', 1, true);
   expect(axiosInstance.post).toHaveBeenCalledWith('/api/core/academic/imports:preview', { work_ids: ['a'], target_dataset_id: 'papers', expansion_id: 'expansion', expansion_version: 1, resolve_external: false }, { silentError: true });
   await startReferenceImport('papers', [], items, 'request', true);
@@ -59,4 +59,14 @@ it('treats an already present citation as added even when no new PDF candidate e
   }] } });
   await expect(addCitationToPaperLibrary('papers', 'ref-12')).resolves.toEqual({ status: 'already_present' });
   expect(axiosInstance.post).toHaveBeenCalledTimes(1);
+});
+
+it('accepts a deduplicated receipt without a batch and rejects incomplete confirmations', async () => {
+  const queued = { status: 'already_queued', total_items: 0 };
+  vi.mocked(axiosInstance.post).mockResolvedValueOnce({ data: { data: queued } });
+  await expect(startReferenceImport('papers', [], [], 'retry')).resolves.toEqual(queued);
+  for (const data of [{ status: 'pending', total_items: 1 }, { batch_id: 'id' }, { ...queued, total_items: 1 }]) {
+    vi.mocked(axiosInstance.post).mockResolvedValueOnce({ data });
+    await expect(startReferenceImport('papers', [], [], 'retry')).rejects.toThrow('Invalid reference import receipt');
+  }
 });

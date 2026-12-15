@@ -1,3 +1,4 @@
+import { message } from "antd";
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { installDesktopTestDOM } from "@/test/desktopResourceFixtures";
@@ -20,9 +21,9 @@ beforeEach(() => {
   installDesktopTestDOM();
   api.current.mockReturnValue(true);
   api.preview.mockResolvedValue([row("A"), row("B"), row("C", "already_present"), row("D", "importing"), row("E", "metadata_only")]);
-  api.send.mockResolvedValue({ batch_id: "batch", total_items: 1 });
+  api.send.mockResolvedValue({ status: "pending", batch_id: "batch", total_items: 1 });
 });
-afterEach(cleanup);
+afterEach(() => { cleanup(); vi.restoreAllMocks(); });
 it("requires an explicit decision and preserves checked references through filtering", async () => {
   open();
   expect((await screen.findByLabelText("C") as HTMLInputElement).disabled).toBe(true);
@@ -61,4 +62,25 @@ it("refreshes an expired preview without silently reselecting any works", async 
   fireEvent.click(await screen.findByText("重新预览"));
   expect((await screen.findByLabelText("A") as HTMLInputElement).checked).toBe(false);
   expect(api.send).toHaveBeenCalledOnce();
+});
+
+it("reports only the accepted count after server deduplication", async () => {
+  const success = vi.spyOn(message, "success");
+  open();
+  fireEvent.click(await screen.findByLabelText("A"));
+  fireEvent.click(screen.getByLabelText("B"));
+  fireEvent.click(screen.getByText("导入所选（2）"));
+  await waitFor(() => expect(success).toHaveBeenCalledWith(expect.stringContaining("已提交 1 篇")));
+});
+
+it("acknowledges an already queued selection without reporting a new submission", async () => {
+  api.send.mockResolvedValueOnce({ status: "already_queued", total_items: 0 });
+  const info = vi.spyOn(message, "info");
+  const success = vi.spyOn(message, "success");
+  open();
+  fireEvent.click(await screen.findByLabelText("A"));
+  fireEvent.click(screen.getByText("导入所选（1）"));
+  await waitFor(() => expect(api.close).toHaveBeenCalledOnce());
+  expect(info).toHaveBeenCalledWith("所选文献已在导入队列中");
+  expect(success).not.toHaveBeenCalled();
 });

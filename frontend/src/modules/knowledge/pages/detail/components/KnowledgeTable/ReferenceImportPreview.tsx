@@ -70,8 +70,7 @@ export default function ReferenceImportPreview({ dataset, name, documents, curre
       if (result.status === "already_queued") {
         message.info(zh ? "所选文献已在导入队列中" : "These references are already queued.");
       } else {
-        if (!result.batch_id) throw new Error("Missing import receipt");
-        const count = result.total_items ?? chosen.length;
+        const count = result.total_items;
         message.success(zh ? `已提交 ${count} 篇，下载完成后可在「${name}」中查看` :
           `Submitted ${count} references. Check ${name} after download.`);
       }

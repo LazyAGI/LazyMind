@@ -44,7 +44,7 @@ beforeEach(() => {
     vi.mocked(getExpansion).mockResolvedValue(detail);
     vi.mocked(getPaperImportStatus).mockResolvedValue('pending');
     vi.mocked(previewPaperImport).mockResolvedValue([preview('a'), preview('b')]);
-    vi.mocked(startReferenceImport).mockResolvedValue({ batch_id: 'batch' } as Awaited<ReturnType<typeof startReferenceImport>>);
+    vi.mocked(startReferenceImport).mockResolvedValue({ batch_id: 'batch', status: 'pending', total_items: 1 });
 });
 afterEach(() => { vi.useRealTimers(); });
 const submit = async () => {
@@ -968,7 +968,7 @@ describe('result list actions', () => {
         expect(screen.getByText('已选 0 篇')).toBeInTheDocument();
     });
     it('confirms one row, prevents double submission, and refreshes after completion', async () => {
-        let finish!: (value: { batch_id: string }) => void;
+        let finish!: (value: Awaited<ReturnType<typeof startReferenceImport>>) => void;
         vi.mocked(startReferenceImport).mockReturnValueOnce(new Promise(resolve => { finish = resolve; }));
         vi.mocked(getPaperImportStatus).mockResolvedValue('succeeded');
         mount(undefined, '?expansion_id=r');
@@ -978,7 +978,7 @@ describe('result list actions', () => {
         confirmImport();
         confirmImport();
         expect(startReferenceImport).toHaveBeenCalledTimes(1);
-        await act(async () => { finish({ batch_id: 'batch' }); });
+        await act(async () => { finish({ batch_id: 'batch', status: 'pending', total_items: 1 }); });
         expect(startReferenceImport).toHaveBeenCalledWith('d', [], [preview('b')], expect.any(String), false);
         await waitFor(() => expect(importsChanged).toHaveBeenCalledTimes(2));
         expect(vi.mocked(getExpansion).mock.calls.length).toBeGreaterThanOrEqual(3);
@@ -996,6 +996,15 @@ describe('result list actions', () => {
         confirmImport();
         await waitFor(() => expect(startReferenceImport).toHaveBeenCalledTimes(2));
         expect(vi.mocked(startReferenceImport).mock.calls[1][3]).not.toEqual(vi.mocked(startReferenceImport).mock.calls[0][3]);
+    });
+    it('refreshes without polling a nonexistent batch when all papers are queued', async () => {
+        vi.mocked(startReferenceImport).mockResolvedValueOnce({ status: 'already_queued', total_items: 0 });
+        mount(undefined, '?expansion_id=r');
+        await waitFor(() => expect(rowImport('B')).toBeEnabled());
+        fireEvent.click(rowImport('B'));
+        confirmImport();
+        await waitFor(() => expect(importsChanged).toHaveBeenCalledOnce());
+        expect(getPaperImportStatus).not.toHaveBeenCalled();
     });
     it('keeps single-paper import request keys when submission fails', async () => {
         vi.mocked(startReferenceImport).mockRejectedValueOnce(new Error('offline'));

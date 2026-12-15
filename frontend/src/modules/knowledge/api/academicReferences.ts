@@ -166,7 +166,11 @@ export async function previewDocumentReferencesImport(sourceDocumentIds: string[
   return previewItems(response.data);
 }
 
-export async function startReferenceImport(targetDatasetId: string, sourceDocumentIds: string[], items: ImportPreviewItem[], idempotencyKey: string = crypto.randomUUID(), silentError = false): Promise<{ batch_id: string }> {
+export type ReferenceImportReceipt =
+  | { status: "already_queued"; total_items: 0; batch_id?: never }
+  | { status: string; total_items: number; batch_id: string };
+
+export async function startReferenceImport(targetDatasetId: string, sourceDocumentIds: string[], items: ImportPreviewItem[], idempotencyKey: string = crypto.randomUUID(), silentError = false): Promise<ReferenceImportReceipt> {
   const response = await axiosInstance.post(`${core}/imports`, {
     entry_type: items.length === 1 ? "single_reference" : "paper_references",
     preview_token: items[0]?.preview_token,
@@ -179,7 +183,16 @@ export async function startReferenceImport(targetDatasetId: string, sourceDocume
       candidate: item.fulltext_candidates[0],
     })),
   }, { silentError } as never);
-  return unwrap<{ batch_id: string }>(response.data);
+  const receipt = unwrap<ReferenceImportReceipt>(response.data);
+  // A fully deduplicated request creates no batch. A retry may return an existing one.
+  if (receipt?.status === "already_queued") {
+    if (receipt.total_items === 0 && receipt.batch_id === undefined) return receipt;
+  } else if (typeof receipt?.batch_id === "string" && receipt.batch_id.trim() &&
+    typeof receipt.status === "string" && receipt.status.trim() &&
+    Number.isSafeInteger(receipt.total_items) && receipt.total_items > 0) {
+    return receipt;
+  }
+  throw new Error("Invalid reference import receipt");
 }
 
 export async function enqueueReferenceImport(targetDatasetId: string, sourceDocumentIds: string[], referenceIds: string[]): Promise<{ batch_id: string; total_items: number }> {
