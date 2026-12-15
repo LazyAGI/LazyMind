@@ -1,7 +1,68 @@
 import json
+import asyncio
 from pathlib import Path
+from unittest.mock import AsyncMock
+
+import pytest
+from fastapi import HTTPException
 
 from lazymind.chat.api import workflow_routes
+
+
+@pytest.mark.parametrize('policy', ['paginate', 'preserve', 'strict'])
+def test_export_passes_overflow_policy_and_returns_post_delivery_choice(tmp_path, monkeypatch, policy):
+    cli = tmp_path / 'export.mjs'
+    cli.write_text('')
+    monkeypatch.setenv('LAZYMIND_PPT_EXPORT_CLI', str(cli))
+    monkeypatch.setenv('LAZYMIND_SUBAGENT_WORKSPACE', str(tmp_path))
+    monkeypatch.setattr(workflow_routes, 'editable_pptx_enabled', lambda: True)
+    monkeypatch.setattr(workflow_routes, '_resolve_executable', lambda _: '/test/node')
+
+    async def spawn(*args, **kwargs):
+        assert args[args.index('--table-overflow') + 1] == policy
+        deck = Path(args[args.index('--deck-dir') + 1])
+        (deck / 'result.pptx').write_bytes(b'exported-file')
+        process = AsyncMock()
+        process.returncode = 0
+        process.communicate.return_value = (json.dumps({
+            'success': True, 'readabilityChoiceAvailable': policy == 'preserve',
+            'continuationPages': 3 if policy == 'paginate' else 0,
+        }).encode(), b'')
+        return process
+
+    monkeypatch.setattr(asyncio, 'create_subprocess_exec', spawn)
+    request = workflow_routes.PptExportRequest(
+        pages=[workflow_routes.PptExportPage(html='<table><tr><td>Content</td></tr></table>')],
+        table_overflow=policy)
+    result = asyncio.run(workflow_routes.export_ppt_from_html(request))
+    assert Path(result.path).read_bytes() == b'exported-file'
+    assert result.headers['x-pptx-readability-choice'] == ('available' if policy == 'preserve' else 'none')
+    assert result.headers['x-pptx-continuation-pages'] == ('3' if policy == 'paginate' else '0')
+    asyncio.run(result.background())
+
+
+@pytest.mark.parametrize('readability', [True, False])
+def test_export_reports_content_constraint_separately_from_process_failure(tmp_path, monkeypatch, readability):
+    cli = tmp_path / 'export.mjs'
+    cli.write_text('')
+    monkeypatch.setenv('LAZYMIND_PPT_EXPORT_CLI', str(cli))
+    monkeypatch.setenv('LAZYMIND_SUBAGENT_WORKSPACE', str(tmp_path))
+    monkeypatch.setattr(workflow_routes, 'editable_pptx_enabled', lambda: True)
+    monkeypatch.setattr(workflow_routes, '_resolve_executable', lambda _: '/test/node')
+    detail = (b'PPTX_READABILITY: table cannot fit at 14pt within the fixed page count'
+              if readability else b'process failed')
+    process = AsyncMock()
+    process.returncode = 1
+    process.communicate.return_value = (b'', detail)
+    spawn = AsyncMock(return_value=process)
+    monkeypatch.setattr(asyncio, 'create_subprocess_exec', spawn)
+    req = workflow_routes.PptExportRequest(pages=[workflow_routes.PptExportPage(html='<div>Slide</div>')])
+    with pytest.raises(HTTPException) as error:
+        asyncio.run(workflow_routes.export_ppt_from_html(req))
+    assert error.value.status_code == (422 if readability else 502)
+    assert detail.decode() in error.value.detail
+    assert spawn.await_count == 1
+    assert list((tmp_path / '.ppt_on_demand').iterdir()) == []
 
 
 def _write_local_bundle(root: Path, monkeypatch) -> None:

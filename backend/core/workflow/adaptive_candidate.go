@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"strings"
 	"time"
 
@@ -43,12 +44,15 @@ func commitAdaptiveChange(ctx context.Context, db *gorm.DB, expected orm.Workflo
 			return errAdaptiveConflict
 		}
 		if err := validateAdaptiveRuntime(ctx, tx, s, proposal); err != nil {
-			return err
+			return fmt.Errorf("validate adjustment for session %s: %w", s.ID, err)
 		}
 		if !answering {
 			if err := reserveAdaptiveAdjustment(tx, s, proposal); err != nil {
 				return err
 			}
+		}
+		if len(proposal.Operations) == 1 && (proposal.Operations[0].Kind == "repair_artifacts" || proposal.Operations[0].Kind == "repair_inputs") {
+			return commitAdaptiveArtifactRepair(ctx, tx, s, parent, proposal)
 		}
 		latestLabel, err := adaptiveLatestLabel(tx, s, parent.BaseResourceID)
 		if err != nil {
@@ -88,7 +92,7 @@ func commitAdaptiveChange(ctx context.Context, db *gorm.DB, expected orm.Workflo
 		changeSummary := strings.Join(descriptions, "；")
 		rev, err := saveAdaptiveRevision(tx, &resource, files, changeSummary, s.CreateUserID)
 		if err != nil {
-			return err
+			return fmt.Errorf("save adjustment revision for session %s: %w", s.ID, err)
 		}
 		var trial *adaptiveTrial
 		if answering && parent.Selection == "trial" {
@@ -100,14 +104,21 @@ func commitAdaptiveChange(ctx context.Context, db *gorm.DB, expected orm.Workflo
 		} else if proposal.Feedback != nil {
 			checkpoint, err := captureAdaptiveTrial(tx, s, proposal)
 			if err != nil {
-				return err
+				return fmt.Errorf("capture adjustment baseline for session %s: %w", s.ID, err)
 			}
 			trial = &checkpoint
 		}
 		var attempts []orm.WorkflowSessionStep
+		if trial != nil {
+			retained, err := captureAdaptiveRetainedOutputs(ctx, tx, s, proposal, affected)
+			if err != nil {
+				return err
+			}
+			trial.RetainedOutputs = retained
+		}
 		reuse, err := captureAdaptiveReuse(ctx, tx, s, files, affected)
 		if err != nil {
-			return err
+			return fmt.Errorf("capture reuse for session %s: %w", s.ID, err)
 		}
 		if err := tx.Where("session_id=? AND step_id IN ? AND validity='effective'", s.ID, affected).Find(&attempts).Error; err != nil {
 			return err

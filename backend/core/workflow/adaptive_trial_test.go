@@ -169,6 +169,10 @@ func TestAdaptiveTrialComparisonAndDurableRestore(t *testing.T) {
 				}
 				// Another valid change receives a unique increasing version despite restored parent.
 				if choice == "tie" {
+					// The next quality round is reserved for final delivery.
+					if err := db.Model(&orm.WorkflowAdaptiveRun{}).Where("session_id=?", s.ID).Update("final_evaluations", 1).Error; err != nil {
+						t.Fatal(err)
+					}
 					var parent orm.WorkflowConversationVersion
 					db.First(&parent, "id=?", s.AdaptiveVersionID)
 					p := updateProposal()
@@ -235,6 +239,10 @@ func TestAdaptiveTrialWaitsAndHonorsUserChanges(t *testing.T) {
 
 func TestAdaptiveNoImprovementStopsAndKeepsBestSnapshot(t *testing.T) {
 	db, s, v := adaptiveTrialFixture(t)
+	// Exercise final repair rounds; intermediate rounds now preserve that allowance.
+	if err := db.Model(&orm.WorkflowAdaptiveRun{}).Where("session_id=?", s.ID).Update("final_evaluations", 1).Error; err != nil {
+		t.Fatal(err)
+	}
 	completeAdaptiveTrialStep(t, db, s)
 	comparisons := 0
 	reject := func(_ context.Context, _ adaptiveEvaluation) (adaptiveProposal, error) {
@@ -493,6 +501,10 @@ func TestAdaptiveRollbackOfFailedBaselineSettlesWithoutNewCallback(t *testing.T)
 
 func TestAdaptiveUnavailableJudgeDoesNotCountAsNoImprovement(t *testing.T) {
 	db, s, _ := adaptiveTrialFixture(t)
+	// Exercise final repair rounds; intermediate rounds now preserve that allowance.
+	if err := db.Model(&orm.WorkflowAdaptiveRun{}).Where("session_id=?", s.ID).Update("final_evaluations", 1).Error; err != nil {
+		t.Fatal(err)
+	}
 	for i := 0; i < 2; i++ {
 		if i > 0 {
 			var parent orm.WorkflowConversationVersion
@@ -585,5 +597,72 @@ func TestAdaptiveTrialSkipsEvidenceReadsBeforeComparableBoundary(t *testing.T) {
 				t.Fatal("ineligible callback changed budgets")
 			}
 		})
+	}
+}
+
+func TestAdaptiveComparisonUsesSameEvidenceForRegression(t *testing.T) {
+	for _, outcome := range []string{"shared_unknown", "regression_unknown", "regression_unmet", "explicit_regression"} {
+		t.Run(outcome, func(t *testing.T) {
+			db, s, v := adaptiveTrialFixture(t)
+			completeAdaptiveTrialStep(t, db, s)
+			trial, err := decodeAdaptiveTrial(v)
+			if err != nil {
+				t.Fatal(err)
+			}
+			// Earlier assessment had more confident evidence. Today's A/B judge
+			// cannot establish the same criterion on either side.
+			historical, _ := json.Marshal(testAdaptiveVerdict("passed", 2).Checks)
+			if err := db.Model(&orm.WorkflowAdaptiveAssessment{}).Where("id=?", trial.BaselineID).Update("checks_json", string(historical)).Error; err != nil {
+				t.Fatal(err)
+			}
+			_, err = optimizeAdaptiveBoundary(t.Context(), db, s.ID, "candidate-task", "a", "succeeded", "done", func(_ context.Context, request adaptiveEvaluation) (adaptiveProposal, error) {
+				before, after := testAdaptiveVerdict("unknown", 0), testAdaptiveVerdict("unknown", 0)
+				if outcome == "regression_unknown" {
+					before = testAdaptiveVerdict("passed", 2)
+				}
+				if outcome == "regression_unmet" {
+					before, after = testAdaptiveVerdict("passed", 2), testAdaptiveVerdict("needs_improvement", 1)
+				}
+				c := &adaptiveComparison{Preferred: "b", Reason: "Observed local content improvement", ImprovedGapIDs: []string{"g1"}, A: before, B: after}
+				if outcome == "explicit_regression" {
+					c.RegressedRequirementIDs = []string{"criterion:a:0"}
+				}
+				if strings.Contains(string(request.Comparison.A), "concise facts") {
+					c.Preferred, c.A, c.B = "a", after, before
+				}
+				return adaptiveProposal{Comparison: c}, nil
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := db.First(&v, "id=?", v.ID).Error; err != nil {
+				t.Fatal(err)
+			}
+			if (v.Selection == "adopted") != (outcome == "shared_unknown") {
+				t.Fatalf("wrong selection for %s: %s %s", outcome, v.Selection, v.ComparisonJSON)
+			}
+			if outcome == "shared_unknown" && adaptiveResult(t, db, s).Acceptance != "unknown" {
+				t.Fatal("local adoption falsely promoted unknown acceptance to passed")
+			}
+		})
+	}
+}
+
+func TestAdaptiveCompletenessCountsPublishedOutputsNotCorrectedInputs(t *testing.T) {
+	original := adaptiveArtifact{ID: "published", SlotID: "source", Value: json.RawMessage(`"original"`)}
+	corrected := adaptiveArtifact{ID: "input", SlotID: "source", InputFor: []string{"consumer"}, Value: json.RawMessage(`"corrected"`)}
+	before := string(mustJSON([]adaptiveArtifact{original, corrected}))
+	for _, test := range []struct {
+		after    []adaptiveArtifact
+		complete bool
+	}{
+		{[]adaptiveArtifact{original}, true},
+		{[]adaptiveArtifact{corrected}, false},
+		{[]adaptiveArtifact{original, corrected}, true},
+	} {
+		complete, err := adaptiveComparableArtifacts(before, string(mustJSON(test.after)))
+		if err != nil || complete != test.complete {
+			t.Fatalf("detached input confused with delivery: complete=%v err=%v", complete, err)
+		}
 	}
 }

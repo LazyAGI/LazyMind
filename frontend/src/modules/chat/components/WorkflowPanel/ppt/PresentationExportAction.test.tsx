@@ -58,9 +58,31 @@ it.each([true, false])('exports editable PPTX with font embedding set to %s', as
   fireEvent.click(screen.getByRole('button', { name: '可编辑 PPTX' }));
   await waitFor(() => expect(axiosInstance.post).toHaveBeenCalledWith(
     BASE_URL + '/api/core/exporters/presentation:export',
-    expect.objectContaining({ format: 'editable-pptx', embed_fonts: embedFonts }),
+    expect.objectContaining({ format: 'editable-pptx', embed_fonts: embedFonts, table_overflow: 'paginate' }),
     expect.objectContaining({ responseType: 'blob' }),
   ));
+});
+
+it.each([true, false])('delivers compact PPTX before asking and only paginates when approved (%s)', async paginate => {
+  vi.mocked(axiosInstance.post).mockResolvedValue({ data: new Blob(['pptx']), headers: { 'x-pptx-readability-choice': 'available' } });
+  render(<ConfigProvider theme={{ token: { motion: false } }}><MemoryRouter>
+    <PresentationExportAction action={action} tab={tab} session={{ ...session, approval_mode: 'dynamic' }} rows={[1]} />
+  </MemoryRouter></ConfigProvider>);
+  fireEvent.click(screen.getByRole('button', { name: '导出测试' }));
+  fireEvent.click(await screen.findByRole('button', { name: '可编辑 PPTX' }));
+  await screen.findByRole('button', { name: '优化为清晰的续表分页' }, { timeout: 5000 });
+  expect(HTMLAnchorElement.prototype.click).toHaveBeenCalledTimes(1);
+  expect(axiosInstance.post).toHaveBeenCalledTimes(1);
+  expect(vi.mocked(axiosInstance.post).mock.calls[0][1]).toEqual(expect.objectContaining({ table_overflow: 'preserve' }));
+  fireEvent.click(screen.getByRole('button', { name: paginate ? '优化为清晰的续表分页' : '保留当前小表，不修改' }));
+  fireEvent.click(screen.getByRole('button', { name: /提\s*交/ }));
+  await waitFor(() => expect(screen.queryByRole('button', { name: '优化为清晰的续表分页' })).toBeNull());
+  expect(axiosInstance.post).toHaveBeenCalledTimes(paginate ? 2 : 1);
+  if (paginate) {
+    expect(vi.mocked(axiosInstance.post).mock.calls[1][1]).toEqual(expect.objectContaining({
+      table_overflow: 'paginate', pages: (vi.mocked(axiosInstance.post).mock.calls[0][1] as { pages: unknown }).pages,
+    }));
+  }
 });
 
 it('hands the exported PPTX to the embedded host save window', async () => {

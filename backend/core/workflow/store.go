@@ -1603,11 +1603,12 @@ func WriteSlotRevisionWithHumanArtifact(
 }
 
 type slotWriteOptions struct {
-	writerCheckpoint     bool
-	outlineScope         bool
-	numberingOnly        bool
-	preserveNotesFile    bool
-	restoredFromRevision *int
+	verifiedAdaptiveRepair bool
+	writerCheckpoint       bool
+	outlineScope           bool
+	numberingOnly          bool
+	preserveNotesFile      bool
+	restoredFromRevision   *int
 }
 
 func writeSlotRevisionWithHumanArtifact(
@@ -1738,7 +1739,7 @@ func writeSlotRevisionWithHumanArtifact(
 		if err != nil {
 			return err
 		}
-		if opts.numberingOnly || preserveConsumers && slotID == "target_document" && changeSource == "provider_sync" {
+		if opts.verifiedAdaptiveRepair || opts.numberingOnly || preserveConsumers && slotID == "target_document" && changeSource == "provider_sync" {
 			err = artifactgraph.CheckConsumers(ctx, tx, sessionID, replacedRevisionIDs...)
 		} else if preservedProducer == nil {
 			err = artifactgraph.InvalidateConsumers(ctx, tx, sessionID, replacedRevisionIDs...)

@@ -1,5 +1,5 @@
 import { embedSlideAssetsForExport } from './slideAssets';
-import { useCallback, useEffect, useState } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useState } from 'react';
 import { Checkbox, message, Modal } from 'antd';
 import { useTranslation } from 'react-i18next';
 import { axiosInstance, BASE_URL } from '@/components/request';
@@ -11,6 +11,7 @@ import type {
 } from '@/modules/chat/store/workflowPanel';
 import { resolveCoreAssetUrl, resolveMarkdownImageUrlAsync, isExpiredSignedUrl } from '@/modules/knowledge/utils/imageUrl';
 import { downloadWorkflowFile, getWorkflowDownloadHost, WorkflowDownloadCancelled } from '@/modules/chat/utils/workflowDownload';
+const AskCard = lazy(() => import('@/modules/chat/components/AskCard'));
 import {
   declaredSlideFontFamilies,
   extractHtmlFromArtifact,
@@ -174,6 +175,9 @@ export function PresentationExportAction({
   const [choiceOpen, setChoiceOpen] = useState(false);
   const [embedFonts, setEmbedFonts] = useState(true);
   const [fontFamilies, setFontFamilies] = useState<string[]>([]);
+  const [readabilityChoice, setReadabilityChoice] = useState<{
+    askId: string; pages: { html: string; notes?: string }[]; filename: string; embed_fonts: boolean;
+  } | null>(null);
   const formatIds = action.formats?.length
     ? action.formats.filter((format) => FORMAT_MODES[format])
     : ['raster-pptx', 'pdf', 'editable-pptx'];
@@ -221,10 +225,16 @@ export function PresentationExportAction({
         })));
         const response = await axiosInstance.post(
           `${BASE_URL}/api/core/exporters/${encodeURIComponent(action.provider)}:export`,
-          { format: 'editable-pptx', pages: exportPages, filename, embed_fonts: embedFonts },
+          { format: 'editable-pptx', pages: exportPages, filename, embed_fonts: embedFonts,
+            table_overflow: (session.approval_mode ?? session.workflow_mode) === 'auto' ? 'paginate' : 'preserve' },
           { responseType: 'blob', timeout: 20 * 60 * 1000 },
         );
         await downloadWorkflowFile({ blob: response.data as Blob, filename });
+        // This is an optional improvement to an already delivered file. It does
+        // not answer/reopen any workflow step, nor withhold the original export.
+        if (session.status === 'completed' && response.headers?.['x-pptx-readability-choice'] === 'available') {
+          setReadabilityChoice({ askId: crypto.randomUUID(), pages: exportPages, filename, embed_fonts: embedFonts });
+        }
       }
       if (saveInHost) message.success(t('chat.workflowExportSaved'));
     } catch (error) {
@@ -258,6 +268,42 @@ export function PresentationExportAction({
         </button>
         {exportError && <span className='composite-toolbar__error'>{exportError}</span>}
       </div>
+      <Modal open={readabilityChoice !== null} footer={null} onCancel={() => setReadabilityChoice(null)}>
+        {readabilityChoice && <Suspense fallback={null}><AskCard
+          askPending={{
+            ask_id: `pptx-readability:${session.session_id}:${readabilityChoice.askId}`,
+            title: t('chat.workflowExportReadabilityTitle'),
+            description: t('chat.workflowExportReadabilityDelivered'),
+            questions: [{ id: 'paginate', text: t('chat.workflowExportReadabilityQuestion'), type: 'boolean',
+              choices: ['__ask_user_yes__', '__ask_user_no__'],
+              required: true, boolean_labels: { yes: t('chat.workflowExportPaginate'), no: t('chat.workflowExportKeepCompact') } }],
+          }}
+          disabled={exporting}
+          onSubmit={async payload => {
+            if (payload.structured.questions[0]?.answer?.value !== '__ask_user_yes__') {
+              setReadabilityChoice(null);
+              return;
+            }
+            setExporting(true);
+            try {
+              const filename = readabilityChoice.filename.replace(/\.pptx$/i, '_readable.pptx');
+              const response = await axiosInstance.post(
+                `${BASE_URL}/api/core/exporters/${encodeURIComponent(action.provider)}:export`,
+                { pages: readabilityChoice.pages, embed_fonts: readabilityChoice.embed_fonts,
+                  filename, format: 'editable-pptx', table_overflow: 'paginate' },
+                { responseType: 'blob', timeout: 20 * 60 * 1000 },
+              );
+              await downloadWorkflowFile({ blob: response.data as Blob, filename });
+              setReadabilityChoice(null);
+            } catch (error) {
+              if (!(error instanceof WorkflowDownloadCancelled)) {
+                setExportError(await resolveExportError(error, t('chat.workflowExportFailed')));
+              }
+              return false;
+            } finally { setExporting(false); }
+          }}
+        /></Suspense>}
+      </Modal>
       <Modal
         open={choiceOpen}
         onCancel={() => setChoiceOpen(false)}

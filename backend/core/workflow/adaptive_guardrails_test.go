@@ -154,7 +154,7 @@ func TestAdaptiveAcceptanceSeparatesCompletionFromSuccess(t *testing.T) {
 	}
 }
 
-func TestAdaptiveLongRunUsesExistingEvaluationTimeout(t *testing.T) {
+func TestAdaptiveLongRunUsesDedicatedEvaluationBudget(t *testing.T) {
 	db, s := adaptiveEvaluatorFixture(t)
 	run, err := ensureAdaptiveRun(db, s)
 	if err != nil {
@@ -166,8 +166,8 @@ func TestAdaptiveLongRunUsesExistingEvaluationTimeout(t *testing.T) {
 	changed, err := optimizeAdaptiveBoundary(t.Context(), db, s.ID, "late", "a", "succeeded", "done", func(ctx context.Context, e adaptiveEvaluation) (adaptiveProposal, error) {
 		deadline, ok := ctx.Deadline()
 		remaining := time.Until(deadline)
-		if !ok || remaining > workflowEvaluationTimeout || remaining < workflowEvaluationTimeout-time.Second {
-			t.Fatal("optimizer diverged from existing DriverAgent timeout")
+		if !ok || remaining > adaptiveEvaluationTimeout || remaining < adaptiveEvaluationTimeout-time.Second {
+			t.Fatal("optimizer diverged from the independent acceptance budget")
 		}
 		return updateProposal(), nil
 	})

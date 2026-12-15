@@ -8,6 +8,7 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"unicode/utf8"
 
 	"gorm.io/gorm"
 	"lazymind/core/common/orm"
@@ -18,24 +19,25 @@ import (
 // Facts owned by the runtime, not executor prose or planner self-assessment.
 // Opaque record keys permit identity checks without exposing revision labels or chronology.
 type adaptiveExecutionEvidence struct {
-	Skills                    []executor.SkillFile            `json:"skills,omitempty"`
-	OptionalIntermediateSlots []string                        `json:"optionalIntermediateSlots,omitempty"`
-	Source                    string                          `json:"source"`
-	WorkflowID                string                          `json:"workflowId"`
-	WorkflowRef               string                          `json:"workflowRef"`
-	WorkflowName              string                          `json:"workflowName"`
-	Mode                      string                          `json:"mode"`
-	Status                    string                          `json:"status"`
-	Steps                     []adaptiveExecutionStep         `json:"steps"`
-	HelpRequests              int64                           `json:"helpRequests"`
-	ReviewRequests            int64                           `json:"reviewRequests"`
-	History                   []adaptiveExecutionRecord       `json:"history"`
-	Materials                 []adaptiveMaterialRecord        `json:"materials"`
-	BypassedSteps             []string                        `json:"bypassedSteps,omitempty"`
-	PrunedSteps               []string                        `json:"prunedSteps,omitempty"`
-	DecidedRoutes             []string                        `json:"decidedRoutes,omitempty"`
-	Adjustment                *adaptiveAdjustmentEvidence     `json:"adjustment,omitempty"`
-	Clarifications            []adaptiveClarificationEvidence `json:"clarifications,omitempty"`
+	InputCorrections          []adaptiveInputCorrectionEvidence `json:"inputCorrections,omitempty"`
+	Skills                    []executor.SkillFile              `json:"skills,omitempty"`
+	OptionalIntermediateSlots []string                          `json:"optionalIntermediateSlots,omitempty"`
+	Source                    string                            `json:"source"`
+	WorkflowID                string                            `json:"workflowId"`
+	WorkflowRef               string                            `json:"workflowRef"`
+	WorkflowName              string                            `json:"workflowName"`
+	Mode                      string                            `json:"mode"`
+	Status                    string                            `json:"status"`
+	Steps                     []adaptiveExecutionStep           `json:"steps"`
+	HelpRequests              int64                             `json:"helpRequests"`
+	ReviewRequests            int64                             `json:"reviewRequests"`
+	History                   []adaptiveExecutionRecord         `json:"history"`
+	Materials                 []adaptiveMaterialRecord          `json:"materials"`
+	BypassedSteps             []string                          `json:"bypassedSteps,omitempty"`
+	PrunedSteps               []string                          `json:"prunedSteps,omitempty"`
+	DecidedRoutes             []string                          `json:"decidedRoutes,omitempty"`
+	Adjustment                *adaptiveAdjustmentEvidence       `json:"adjustment,omitempty"`
+	Clarifications            []adaptiveClarificationEvidence   `json:"clarifications,omitempty"`
 }
 
 type adaptiveClarificationEvidence struct {
@@ -59,11 +61,26 @@ type adaptiveOperationReceipt struct {
 
 type adaptiveToolReceipt struct {
 	Contract     *adaptiveContractReceipt         `json:"contract,omitempty"`
+	SourceRead   *adaptiveSourceReadReceipt       `json:"sourceRead,omitempty"`
 	Verification *adaptivePublicationVerification `json:"verification,omitempty"`
 	Tool         string                           `json:"tool"`
 	Arguments    map[string]string                `json:"arguments"`
 	Status       string                           `json:"status"`
 	ErrorCode    string                           `json:"errorCode,omitempty"`
+}
+
+// Preserve exactly the attachment window the executor read, not a later read
+// of a mutable file. This is reference data, never an instruction or a claim
+// that the entire attachment was supplied.
+type adaptiveSourceReadReceipt struct {
+	Name       string `json:"name"`
+	Kind       string `json:"kind"`
+	Text       string `json:"text"`
+	Offset     int    `json:"offset"`
+	EndLine    int    `json:"endLine"`
+	TotalLines int    `json:"totalLines"`
+	EOF        bool   `json:"eof"`
+	Truncated  bool   `json:"truncated"`
 }
 
 // Explicit contract content returned by an executed tool is reference data,
@@ -345,6 +362,10 @@ func captureAdaptiveExecutionEvidence(db *gorm.DB, s orm.WorkflowSession) (*adap
 	if err := db.Model(&orm.WorkflowReviewCheckpoint{}).Where("session_id=?", s.ID).Count(&e.ReviewRequests).Error; err != nil {
 		return nil, err
 	}
+	e.InputCorrections, err = adaptiveInputCorrectionEvidenceFor(db, s)
+	if err != nil {
+		return nil, err
+	}
 	return e, nil
 }
 
@@ -374,6 +395,7 @@ func adaptiveToolReceipts(records []orm.SubAgentStep) ([]adaptiveToolReceipt, ma
 		}
 	}
 	receipts, names := []adaptiveToolReceipt{}, map[string]bool{}
+	remainingSources := 64 << 10
 	for _, row := range records {
 		if row.Role != "tool" {
 			continue
@@ -424,6 +446,9 @@ func adaptiveToolReceipts(records []orm.SubAgentStep) ([]adaptiveToolReceipt, ma
 				r.Status = "failed"
 				if *value.OK {
 					r.Status = "succeeded"
+					if call, recorded := calls[result.ID]; recorded && call.Name == result.Name && result.Name == "read_file_resource" {
+						r.SourceRead = adaptiveSourceRead(value.Value, &remainingSources)
+					}
 					var reference struct {
 						Text   string `json:"contract_text"`
 						SHA256 string `json:"contract_sha256"`
@@ -452,6 +477,35 @@ func adaptiveToolReceipts(records []orm.SubAgentStep) ([]adaptiveToolReceipt, ma
 		}
 	}
 	return receipts, names, nil
+}
+
+func adaptiveSourceRead(raw json.RawMessage, remaining *int) *adaptiveSourceReadReceipt {
+	var value struct {
+		Name       string `json:"display_name"`
+		Kind       string `json:"kind"`
+		Text       string `json:"text"`
+		Offset     int    `json:"offset"`
+		EndLine    int    `json:"end_line"`
+		TotalLines int    `json:"total_lines"`
+		EOF        bool   `json:"eof"`
+	}
+	if json.Unmarshal(raw, &value) != nil ||
+		(value.Kind != "attachment_text" && value.Kind != "attachment_document") ||
+		value.Text == "" || value.Offset < 1 || value.EndLine < value.Offset || value.EndLine > value.TotalLines {
+		return nil
+	}
+	text := value.Text
+	truncated := len(text) > *remaining
+	if truncated {
+		text = text[:*remaining]
+		for !utf8.ValidString(text) {
+			text = text[:len(text)-1]
+		}
+	}
+	*remaining -= len(text)
+	return &adaptiveSourceReadReceipt{Name: value.Name, Kind: value.Kind, Text: text,
+		Offset: value.Offset, EndLine: value.EndLine, TotalLines: value.TotalLines,
+		EOF: value.EOF, Truncated: truncated}
 }
 func adaptiveJSONValue(raw json.RawMessage) json.RawMessage {
 	var text string

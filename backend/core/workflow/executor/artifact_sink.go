@@ -182,6 +182,11 @@ func (sink DBArtifactSink) Save(ctx context.Context, attempt AttemptContext, art
 		if err != nil {
 			return err
 		}
+	}
+	// Adaptive retention and comparison need immutable files from native hosts
+	// too. Materialize alone only handles already-inline external payloads and
+	// leaves a native {path, filename, size} publication unfrozen.
+	if controlled || transactionalOutputs || sessionInfo.AdaptiveEnabled {
 		storedValue, cleanupDirectory, err = artifactfile.Snapshot(attempt.SessionID, valueID, artifact.ContentType, artifact.Value)
 	} else {
 		storedValue, cleanupDirectory, err = artifactfile.Materialize(attempt.SessionID, valueID, artifact.Value)

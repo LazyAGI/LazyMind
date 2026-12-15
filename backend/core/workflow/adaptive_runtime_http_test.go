@@ -1,11 +1,13 @@
 package workflow
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestAdaptiveOptimizerDistinguishesInvalidOutputFromServiceFailure(t *testing.T) {
@@ -16,6 +18,7 @@ func TestAdaptiveOptimizerDistinguishesInvalidOutputFromServiceFailure(t *testin
 		want   string
 	}{
 		{"invalid_output", 422, `{"detail":{"code":"WORKFLOW_OPTIMIZER_INVALID_OUTPUT","message":"PRIVATE_MODEL_TEXT"}}`, "模型返回的调整方案格式不符合要求，本次方案未应用"},
+		{"evaluation_timeout", 504, `{"detail":{"code":"WORKFLOW_OPTIMIZER_TIMEOUT"}}`, "动态评估证据准备或模型调用超时，评估未完成"},
 		{"unreadable_evidence", 422, `{"detail":{"code":"WORKFLOW_OPTIMIZER_EVIDENCE_UNAVAILABLE"}}`, "产物内容无法完整读取或未配置可用视觉模型，本次未判定通过或采用调整"},
 		{"invalid_request", 422, `{"detail":[{"msg":"invalid request"}]}`, "workflow optimizer returned HTTP 422"},
 		{"unavailable", 503, `PRIVATE_PROVIDER_DIAGNOSTIC`, "workflow optimizer returned HTTP 503"},
@@ -40,6 +43,37 @@ func TestAdaptiveOptimizerDistinguishesInvalidOutputFromServiceFailure(t *testin
 			}
 			if calls != 1 {
 				t.Fatalf("invalid output triggered unbudgeted calls: %d", calls)
+			}
+		})
+	}
+}
+
+func TestAdaptiveOptimizerPropagatesRemainingBudget(t *testing.T) {
+	for _, budget := range []time.Duration{adaptiveEvaluationTimeout, 40 * time.Second, time.Second} {
+		t.Run(budget.String(), func(t *testing.T) {
+			calls := 0
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				calls++
+				var request adaptiveEvaluation
+				if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
+					t.Error(err)
+				}
+				if request.TimeoutSeconds > budget.Seconds()-5 || request.TimeoutSeconds < budget.Seconds()-6 {
+					t.Errorf("remaining budget not propagated: %v", request.TimeoutSeconds)
+				}
+				_, _ = w.Write([]byte(`{"comparison":{"preferred":"tie","reason":"same"}}`))
+			}))
+			defer server.Close()
+			t.Setenv("LAZYMIND_CHAT_SERVICE_URL", server.URL)
+			ctx, cancel := context.WithTimeout(t.Context(), budget)
+			defer cancel()
+			_, err := evaluateAdaptive(ctx, adaptiveEvaluation{Comparison: &adaptiveComparisonInput{}})
+			if budget <= 5*time.Second {
+				if calls != 0 || err == nil {
+					t.Fatalf("expired budget dispatched: calls=%d, err=%v", calls, err)
+				}
+			} else if err != nil || calls != 1 {
+				t.Fatalf("evaluation failed: calls=%d, err=%v", calls, err)
 			}
 		})
 	}

@@ -152,7 +152,7 @@ func exportHTMLPresentation(w http.ResponseWriter, r *http.Request) {
 		common.ReplyErr(w, message, resp.StatusCode)
 		return
 	}
-	for _, key := range []string{"Content-Type", "Content-Disposition"} {
+	for _, key := range []string{"Content-Type", "Content-Disposition", "X-Pptx-Readability-Choice", "X-Pptx-Continuation-Pages"} {
 		if value := resp.Header.Get(key); value != "" {
 			w.Header().Set(key, value)
 		}

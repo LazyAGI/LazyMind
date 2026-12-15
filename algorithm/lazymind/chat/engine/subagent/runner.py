@@ -927,7 +927,10 @@ def _build_subagent_plan(
             'The declared output slots are publisher-owned. The Workflow package tool '
             'writes them at the correct list_index and revision automatically. Do not call '
             'save_artifacts, patch_artifact, or any generic artifact write for these slots. '
-            'After the package publisher tool succeeds, stop and return a short summary.'
+            'Generation and editing tools may publish automatically as part of their documented operation; '
+            'such an editor is also a publisher. Read the available tool contracts rather than requiring '
+            'a separate publish tool or explicit output-slot argument. Complete every required output '
+            '(including any unchanged outputs already carried by Core), then return a short summary.'
         )
     elif required_keys:
         output_lines.append(
