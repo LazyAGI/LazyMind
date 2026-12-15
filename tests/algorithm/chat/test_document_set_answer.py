@@ -157,3 +157,9 @@ def test_cross_page_result_links_to_physical_page(monkeypatch, projection):
     monkeypatch.setattr(reader, 'download_document_file', download)
     passages = reader._read(dict(PDF, source_sha256=digest), 'reader')
     assert [p.page for p in passages if '1.70' in p.text] == [15]
+
+
+def test_numerical_error_is_not_displaced_by_throughput():
+    setup = reader.Passage('FP8 kernel speedup by 2x compared to FP8 baseline.', 1)
+    accuracy = reader.Passage('FP8 has 3x lower numerical error.', 1)
+    assert reader._matches([setup, accuracy], 'FP8 误差降低多少倍？', 1) == [accuracy]

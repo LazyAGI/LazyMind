@@ -148,12 +148,18 @@ def _matches(passages, query, limit):
         if re.search(r'平均|average|mean', query, re.I):
             qualified = [c for c in contexts if re.search(r'平均|average|mean', c.text, re.I)]
             groups.extend(([c for c in qualified if c.page == 1], qualified))
+        # A throughput result and a numerical error reduction can occur
+        # in consecutive windows with the same model and precision names.
+        if re.search(r'误差|error', query, re.I):
+            errors = [c for c in contexts if c.page == 1 and re.search(r'误差|error', c.text, re.I)]
+            if errors:
+                groups.append(errors)
         groups.append([c for c in contexts if c.page == 1])
         groups.append(list(contexts))
         claims = []
         for group in groups:
             if group:
-                claims = _rank(group, query, limit=1)
+                claims = _rank(group, query + (' error' if '误差' in query else ''), limit=1)
                 if claims:
                     break
         if claims:

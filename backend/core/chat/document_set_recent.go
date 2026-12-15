@@ -131,7 +131,7 @@ func listRecentDocumentSets(w http.ResponseWriter, r *http.Request, db *gorm.DB,
 	params := r.URL.Query()
 	dataset := strings.TrimSpace(params.Get("dataset_id"))
 	if dataset == "" || len(dataset) > 255 {
-		common.ReplyErr(w, "dataset_id required", 400)
+		common.ReplyErr(w, "missing dataset", 400)
 		return
 	}
 	limit := recentPageSize
@@ -208,7 +208,7 @@ func listRecentDocumentSets(w http.ResponseWriter, r *http.Request, db *gorm.DB,
 			continue
 		}
 		if err != nil {
-			common.ReplyErr(w, "query history failed", 500)
+			common.ReplyErr(w, "query conversations failed", 500)
 			return
 		}
 		var meta struct {
