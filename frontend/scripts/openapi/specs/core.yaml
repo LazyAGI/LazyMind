@@ -11194,6 +11194,10 @@ components:
                     items:
                         type: string
                     type: array
+                collectionIds:
+                    items:
+                        type: string
+                    type: array
                 folderId:
                     nullable: true
                     type: string
@@ -11263,6 +11267,8 @@ components:
                 pdf_attachment_count:
                     format: int64
                     type: integer
+                summary_only:
+                    type: boolean
             required:
                 - data
                 - can_write
@@ -22135,6 +22141,21 @@ paths:
                   schema:
                     type: string
                 - in: query
+                  name: summary_only
+                  required: false
+                  schema:
+                    type: boolean
+                - in: query
+                  name: include_archive
+                  required: false
+                  schema:
+                    type: boolean
+                - in: query
+                  name: document_id
+                  required: false
+                  schema:
+                    type: string
+                - in: query
                   name: include_processing
                   required: false
                   schema:
@@ -22147,6 +22168,45 @@ paths:
                                 $ref: '#/components/schemas/PaperLibraryResponse'
                     description: Read paper entries, logical folders and active materials; include_processing=false skips independent processing status for note reads
             summary: Read paper entries, logical folders and active materials; include_processing=false skips independent processing status for note reads
+            tags:
+                - AcademicWorkflows
+    /api/core/academic/library/notes:read:
+        post:
+            parameters:
+                - in: query
+                  name: target_dataset_id
+                  required: true
+                  schema:
+                    type: string
+            requestBody:
+                content:
+                    application/json:
+                        schema:
+                            properties:
+                                paper_ids:
+                                    items:
+                                        type: string
+                                    type: array
+                            required:
+                                - paper_ids
+                            type: object
+                required: true
+            responses:
+                "200":
+                    content:
+                        application/json:
+                            schema:
+                                properties:
+                                    dataset_id:
+                                        type: string
+                                    selection:
+                                        $ref: '#/components/schemas/PaperLibraryData'
+                                required:
+                                    - dataset_id
+                                    - selection
+                                type: object
+                    description: Read notes for selected papers after checking library access
+            summary: Read notes for selected papers after checking library access
             tags:
                 - AcademicWorkflows
     /api/core/academic/library/folders:
@@ -22383,6 +22443,47 @@ paths:
             summary: Add a note idempotently by stable note ID
             tags:
                 - AcademicWorkflows
+    /api/core/academic/library/papers/{library_paper_id}/notes/{note_id}:
+        patch:
+            parameters:
+                - in: query
+                  name: target_dataset_id
+                  required: true
+                  schema:
+                    type: string
+                - in: path
+                  name: library_paper_id
+                  required: true
+                  schema:
+                    type: string
+                - in: path
+                  name: note_id
+                  required: true
+                  schema:
+                    type: string
+            requestBody:
+                content:
+                    application/json:
+                        schema:
+                            properties:
+                                content:
+                                    type: string
+                                expected_content_sha256:
+                                    type: string
+                            required:
+                                - content
+                            type: object
+                required: true
+            responses:
+                "200":
+                    content:
+                        application/json:
+                            schema:
+                                $ref: '#/components/schemas/PaperLibraryChanges'
+                    description: Update a saved note with an optional prior content hash
+            summary: Update a saved note with an optional prior content hash
+            tags:
+                - AcademicWorkflows
     /api/core/academic/library/papers/{library_paper_id}/notes/{note_id}:delete:
         post:
             parameters:
@@ -22405,7 +22506,9 @@ paths:
                 content:
                     application/json:
                         schema:
-                            properties: {}
+                            properties:
+                                expected_content_sha256:
+                                    type: string
                             type: object
                 required: false
             responses:
@@ -22443,6 +22546,8 @@ paths:
                                     items:
                                         $ref: '#/components/schemas/PaperLibraryTarget'
                                     type: array
+                                source_folder_id:
+                                    type: string
                             required:
                                 - items
                                 - folder_id
