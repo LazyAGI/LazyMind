@@ -3945,6 +3945,8 @@ components:
                     type: integer
                 is_pinned:
                     type: boolean
+                library_scope_unavailable:
+                    type: boolean
                 metadata_pending:
                     type: boolean
                 models:
@@ -10861,6 +10863,21 @@ components:
                     type: string
                 error_message:
                     type: string
+                evidence_pages:
+                    items:
+                        properties:
+                            page:
+                                type: integer
+                            parent_block_id:
+                                type: string
+                            text:
+                                type: string
+                        required:
+                            - parent_block_id
+                            - page
+                            - text
+                        type: object
+                    type: array
                 source_sha256:
                     type: string
                 status:
@@ -28931,6 +28948,11 @@ paths:
     /api/core/datasets/{dataset}/documents/{document}/pdf-ir:
         get:
             parameters:
+                - description: Include verified physical page fragments of merged body paragraphs when available. Pages are zero-based. The original document is unchanged.
+                  in: query
+                  name: evidence_pages
+                  schema:
+                    type: boolean
                 - in: path
                   name: dataset
                   required: true

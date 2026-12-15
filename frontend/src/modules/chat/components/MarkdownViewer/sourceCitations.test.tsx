@@ -121,3 +121,27 @@ describe("MarkdownViewer source citation AST transform", () => {
     expect(paragraph?.querySelector(".md-source-chip")).toHaveTextContent("+1");
   });
 });
+
+it('names the evidence and uses only verified physical PDF pages, without leaking stale citations', () => {
+  const source = { index:'1.1', file_name:'paper.pdf', group_name:'block', dataset_id:'d', document_id:'doc', segement_id:'s', page:16 };
+  const message = "**口径提醒：**这里比较两种方法 [1.1]";
+  const view = render(<MarkdownViewer sources={[source]}>{message}</MarkdownViewer>);
+  expect(view.container.querySelector('.md-source-chip-label')?.textContent).toBe('1.1 · paper.pdf');
+  expect(view.container.querySelector('strong')).toHaveTextContent('口径提醒');
+  view.rerender(<MarkdownViewer sources={[{ ...source, pdf_page:17 }]}>{message}</MarkdownViewer>);
+  expect(view.container.querySelector('.md-source-chip-label')?.textContent).toBe('1.1 · p. 17 · paper.pdf');
+  view.rerender(<MarkdownViewer sources={[]}>{message}</MarkdownViewer>);
+  expect(view.container.querySelector('.md-source-chip')).toBeNull();
+});
+
+it("keeps adjacent paper claims independently linked to the right original", () => {
+  const papers = ['FA3', 'FA4'].map((name, i) => ({
+    index: `${i+1}.1`, file_name: name+'.pdf', document_id: name, group_name: 'document', dataset_id: 'papers',
+  }));
+  const {container} = render(<MarkdownViewer sources={papers}>{"H100 [[1.1]]。B200 [[2.1]]。"}</MarkdownViewer>);
+  const links = container.querySelectorAll("a.md-source-chip");
+  expect(links).toHaveLength(2);
+  expect(links[0].getAttribute("href")).toContain("/papers/FA3?");
+  expect(links[1].getAttribute("href")).toContain("/papers/FA4?");
+  expect(links[0].nextSibling?.textContent).toContain("B200");
+});

@@ -3,7 +3,7 @@ import { useEffect, useMemo, useState, type KeyboardEvent } from "react";
 import { Alert, Button, Pagination, Popover } from "antd";
 import { CloseOutlined, DownOutlined, FileTextOutlined, LeftOutlined, RightOutlined } from "@ant-design/icons";
 import { useTranslation } from "react-i18next";
-import { type ChatSource, type ChatSourceCollection, getCitationSources, getSourceDedupKey, getSourceEvidenceText, getSourceFaviconUrl, getSourceOriginalHref, getSourceLabel, getSourceSubtitle, isExternalSource } from "../../utils/sourceAdapter";
+import { type ChatSource, type ChatSourceCollection, getCitationSources, getSourceCitationId, getSourceDedupKey, getSourceEvidenceText, getSourceFaviconUrl, getSourceOriginalHref, getSourceLabel, getSourceSubtitle, isExternalSource } from "../../utils/sourceAdapter";
 import { SourceImportActions, useSourceImports, findInspectedSource, uniquePapers } from "./index";
 import type { InspectedSource } from "./api";
 import "../AssistantMessage/index.scss";
@@ -11,13 +11,28 @@ import "../AssistantMessage/index.scss";
 const SOURCE_ICON_TONES = 6;
 const SOURCES_PER_PAGE = 4;
 
+function documentKey(source: ChatSource) {
+  return !isExternalSource(source) && source.dataset_id && source.document_id
+    ? JSON.stringify([source.dataset_id, source.document_id]) : undefined;
+}
+
+function passageLabel(source: ChatSource) {
+  const page = source.metadata?.page;
+  const location = source.pdf_page && source.pdf_page > 0 ? tr("physicalPage", {page:source.pdf_page})
+    : source.group_name === "paper_ir" && typeof page === "number" && Number.isSafeInteger(page) && page >= 0
+      ? tr("parsedPage", {page:page+1}) : tr("libraryDocument");
+  return [getSourceCitationId(source), location].filter(Boolean).join(" · ");
+}
+
 function groupPaperSources(sources: ChatSource[], inspections: InspectedSource[] = []) {
   const groups = new Map<string, { key: string; sources: ChatSource[]; paper?: InspectedSource }>();
   sources.forEach((source, index) => {
     const paper = findInspectedSource(inspections, source);
     // Only server-confirmed identities can merge references. Keep every original
     // source intact so citation IDs, versions and evidence remain available.
-    const key = paper?.eligible && paper.paper_key ? `paper:${paper.paper_key}` : `source:${index}`;
+    const document = documentKey(source);
+    const key = document ? `document:${document}`
+      : paper?.eligible && paper.paper_key ? `paper:${paper.paper_key}` : `source:${index}`;
     const group = groups.get(key);
     if (group) {
       group.sources.push(source);
@@ -96,7 +111,8 @@ export function ChatSourcePanel({ sources, onClose, embedded = false, hideListCo
   const start = (currentPage - 1) * SOURCES_PER_PAGE;
   const showList = !versions && !selected;
   const showPagination = groups.length > SOURCES_PER_PAGE;
-  const backLabel = selected && versions ? tr("backToVersions") : t("chat.contextPanel.backToSources");
+  const passages = versions && documentKey(versions[0]);
+  const backLabel = selected && versions ? tr(passages ? "backToPassages" : "backToVersions") : t("chat.contextPanel.backToSources");
   const available = uniquePapers(groups.flatMap(group => group.paper || []));
 
   useEffect(() => {
@@ -111,7 +127,7 @@ export function ChatSourcePanel({ sources, onClose, embedded = false, hideListCo
           else setVersions(null);
         }} />}
         <h2 className="chat-source-panel-title">
-          {selected ? tr("sourceDetails") : versions ? tr("sourceVersions") : t("chat.references")}
+          {selected ? tr("sourceDetails") : versions ? tr(passages ? "passages" : "sourceVersions") : t("chat.references")}
           {showList && groups.length > 0 && <span className="chat-source-panel-count">{groups.length}</span>}
         </h2>
       </div>
@@ -125,21 +141,21 @@ export function ChatSourcePanel({ sources, onClose, embedded = false, hideListCo
     <div className={`chat-source-panel-body${showList ? " chat-source-page-body" : ""}`}>
       {selected ? <div className="chat-source-detail">
         <h3>{getSourceLabel(selected)}</h3>
-        <small>{getSourceSubtitle(selected)}</small>
+        <small>{documentKey(selected) ? passageLabel(selected) : getSourceSubtitle(selected)}</small>
         <p>{getSourceEvidenceText(selected) || t("chat.contextPanel.noExcerpt")}</p>
         <SourceImportActions source={selected} />
       </div> : versions ? <>
         <div className="source-versions-summary">
           <h3>{getSourceLabel(versions[0])}</h3>
-          <small>{versions.length}{tr("sourcesSuffix")}</small>
+          <small>{versions.length}{tr(passages ? "passageSuffix" : "sourcesSuffix")}</small>
         </div>
         <ul className="source-version-list" aria-label={tr("sourceGroup", { v0: getSourceLabel(versions[0]) })}>
           {versions.map((source, index) => <li key={`${getSourceDedupKey(source, index)}:${index}`}>
             <button type="button" className="chat-source-item source-version-item" onClick={() => setSelected(source)}>
               <SourceFavicon source={source} />
               <span className="chat-source-item-copy">
-                <strong>{getSourceLabel(source)}</strong>
-                <small>{getSourceOriginalHref(source) || getSourceSubtitle(source)}</small>
+                <strong>{passages ? passageLabel(source) : getSourceLabel(source)}</strong>
+                <small>{passages ? getSourceEvidenceText(source).slice(0, 240) || t("chat.contextPanel.noExcerpt") : getSourceOriginalHref(source) || getSourceSubtitle(source)}</small>
               </span>
               <RightOutlined className="chat-source-item-arrow" aria-hidden="true" />
             </button>
@@ -156,8 +172,8 @@ export function ChatSourcePanel({ sources, onClose, embedded = false, hideListCo
             <SourceFavicon source={source} />
             <span className="chat-source-item-copy">
               <span className="chat-source-item-heading">
-                <span className="chat-source-item-domain">{getSourceSubtitle(source) || t("chat.references")}</span>
-                {multiple && <span className="source-version-count">{groupSources.length}{tr("sourcesSuffix")}</span>}
+                <span className="chat-source-item-domain">{documentKey(source) ? tr("libraryDocument") : getSourceSubtitle(source) || t("chat.references")}</span>
+                {multiple && <span className="source-version-count">{groupSources.length}{tr(documentKey(source) ? "passageSuffix" : "sourcesSuffix")}</span>}
               </span>
               <strong className="chat-source-item-title">{getSourceLabel(source)}</strong>
               <span className="chat-source-item-content">{getSourceEvidenceText(source)}</span>

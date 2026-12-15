@@ -50,7 +50,10 @@ func registerForkableHistoryRun(ctx context.Context, db *gorm.DB, convID, histor
 			}
 		}
 		now := time.Now().UTC()
-		return tx.Create(&orm.ChatHistory{ID: historyID, ConversationID: convID, Seq: target.Seq, RawContent: query, Content: query, RunID: runID, RunStatus: "generating", Ext: ext, TimeMixin: orm.TimeMixin{CreateTime: now, UpdateTime: now}}).Error
+		if err := tx.Create(&orm.ChatHistory{ID: historyID, ConversationID: convID, Seq: target.Seq, RawContent: query, Content: query, RunID: runID, RunStatus: "generating", Ext: ext, TimeMixin: orm.TimeMixin{CreateTime: now, UpdateTime: now}}).Error; err != nil {
+			return err
+		}
+		return persistLibrarySelection(tx, conversation, target.LibrarySelection)
 	})
 	if err == nil {
 		subagent.EventHooks.CallConversationEvent(ctx, store.State(), convID, historyID, "task_run_updated", map[string]any{})

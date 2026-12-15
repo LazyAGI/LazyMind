@@ -77,11 +77,12 @@ interface RenderPdfProps {
   onPdfOutlineChange?: (outline: PdfNativeOutlineItem[]) => void;
   pdfNavigateTo?: {id: string; requestId: number};
   pdfQuoteRequest?: {quote: string; requestId: number};
-  pdfNavigateToPage?: {page:number;requestId:number};
+  pdfNavigateToPage?: PdfPageRequest;
   pdfNavigateToPosition?: {page:number;progress:number;requestId:number;sourceLocator?:boolean;bbox?:number[]};
   savedNoteHighlights?: PdfNoteHighlight[];
   onNoteHighlightClick?: (id:string) => void;
   pdfIRTarget?: PdfIRTarget;
+  citationIRTarget?: PdfIRTarget;
   pdfSourceHash?: string;
   onPreviewError?: () => void;
   fileData: string | ArrayBuffer | File | null;
@@ -112,6 +113,12 @@ interface RenderPdfProps {
   referenceActions?: PdfReferenceAction[];
   viewPosition?: PdfViewPosition;
   onViewPositionChange?: (position: PdfViewPosition) => void;
+}
+
+export interface PdfPageRequest {
+  page: number;
+  requestId: number;
+  onHandled?: () => void;
 }
 
 export interface PdfViewPosition {
@@ -179,6 +186,7 @@ export default function RenderPdf({
   savedNoteHighlights = [],
   onNoteHighlightClick,
   pdfIRTarget,
+  citationIRTarget,
   pdfSourceHash,
   fileData,
   metadata,
@@ -236,9 +244,12 @@ export default function RenderPdf({
   const readerFrame=useRef<HTMLDivElement>(null);
   const [visualPreview,setVisualPreview]=useState<string>();
   const lastRequestedNavigation=useRef("");
-  const pdfIR = usePdfIR(pdfIRTarget);
-  const formulaDocument = usablePdfIR(pdfIR.state, pdfSourceHash);
-  useEffect(()=>{onPdfIRDocumentChange?.(formulaDocument);return()=>onPdfIRDocumentChange?.(undefined);},[formulaDocument,onPdfIRDocumentChange]);
+  // A regular library PDF may have a parsed citation. Only load its read-only
+  // location data, without enabling paper study tools or starting preparation.
+  const pdfIR = usePdfIR(pdfIRTarget ?? citationIRTarget);
+  const verifiedDocument = usablePdfIR(pdfIR.state, pdfSourceHash);
+  const formulaDocument = pdfIRTarget ? verifiedDocument : undefined;
+  useEffect(()=>{onPdfIRDocumentChange?.(verifiedDocument);return()=>onPdfIRDocumentChange?.(undefined);},[verifiedDocument,onPdfIRDocumentChange]);
   const imageBlocks=useMemo(()=>(formulaDocument?.blocks || []).filter(block=>isPaperFigure(block.type)),[formulaDocument]);
   const studyReaderRef = useRef<HTMLDivElement>(null);
   const studyLayout = usePdfStudyLayout(studyReaderRef);
@@ -745,12 +756,23 @@ export default function RenderPdf({
     onViewPositionChange?.({page,progress:0});
   };
   useEffect(() => {
-    if (!pdfNavigateToPage || !Number.isFinite(pdfNavigateToPage.page) || !pdfLoaded || pdfDocument.current?.source !== fileData) return;
-    const key = `${pdfNavigateToPage.requestId}:${pdfNavigateToPage.page}`;
+    if (!pdfNavigateToPage || !pdfLoaded || pdfDocument.current?.source !== fileData || !containerRef.current || pageTops.length !== numPages) return;
+    const {page, requestId, onHandled} = pdfNavigateToPage;
+    const key = `${requestId}:${page}`;
     if (lastPageNavigation.current === key) return;
     lastPageNavigation.current = key;
-    jumpPage(pdfNavigateToPage.page);
-  }, [pdfNavigateToPage?.page,pdfNavigateToPage?.requestId,pdfLoaded,pageTops,numPages,fileData]);
+    if (Number.isSafeInteger(page) && page >= 1 && page <= numPages) {
+      // A fresh page request supersedes the saved progress arriving in this
+      // same render. Do not let restoration jump back after the PDF loads.
+      if (viewPosition) reportedScrollPositions.current.add(viewPosition);
+      jumpPage(page);
+    } else {
+      message.info(readerLanguage === "zh"
+        ? `无法跳转到第 ${page} 页，当前 PDF 共 ${numPages} 页。`
+        : `Page ${page} is unavailable. This PDF has ${numPages} pages.`);
+    }
+    onHandled?.();
+  }, [pdfNavigateToPage,pdfLoaded,pageTops,numPages,fileData,viewPosition,readerLanguage]);
   useEffect(() => {
     const loaded = pdfDocument.current;
     if (!pdfQuoteRequest || !loaded || loaded.source !== fileData || !pdfLoaded) return;

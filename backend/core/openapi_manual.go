@@ -1024,6 +1024,7 @@ func conversationItemSchema(includeSourceContext bool) map[string]any {
 		prop("parent_display_name", strSchema()),
 	}
 	if includeSourceContext {
+		properties = append(properties, prop("library_scope_unavailable", boolSchema()))
 		message := map[string]any{"type": "object", "additionalProperties": true}
 		properties = append(properties,
 			prop("source_history_id", nullableSchema(strSchema())),

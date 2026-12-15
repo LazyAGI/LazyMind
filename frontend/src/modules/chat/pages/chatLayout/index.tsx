@@ -192,12 +192,14 @@ const ChatLayout: FC<IChatLayoutProps> = (props) => {
   const [savingForkThinkingDepthFor, setSavingForkThinkingDepthFor] = useState<string[]>([]);
   const forkThinkingDepthSavesRef = useRef(new Set<string>());
   const [loadError, setLoadError] = useState(false);
+  const [blockedLibraryChat, setBlockedLibraryChat] = useState("");
+  const libraryUnavailable = Boolean(activeConversationId && blockedLibraryChat === activeConversationId);
   const [historyWindow, setHistoryWindow] = useState(EMPTY_HISTORY_WINDOW);
   const [windowLoading, setWindowLoading] = useState(false);
   const windowRequestRef = useRef<AbortController | null>(null);
 
   const [chatConfig, setChatConfig] = useState<ChatConfig>(
-    initchatConfig || {},
+    routeConversationId ? { knowledgeBaseId: [] } : initchatConfig || {},
   );
   // Pending workflow settings from the chat config popover before a conversation is created.
   // Initialised from the welcome-screen selection when provided.
@@ -439,7 +441,7 @@ const ChatLayout: FC<IChatLayoutProps> = (props) => {
         "WORKFLOW_DEFINITION_CHANGED"
       : false,
   );
-  const chatEnabled = canChat && !workflowDefinitionChanged && !isRestoringConversation && !savingForkThinkingDepthFor.includes(sessionId);
+  const chatEnabled = canChat && !loadError && !libraryUnavailable && !workflowDefinitionChanged && !isRestoringConversation && !savingForkThinkingDepthFor.includes(sessionId);
 
   const changeWorkflowKnowledgeSelection = (nextConfig: ChatConfig) => {
     setChatConfig(nextConfig);
@@ -558,6 +560,8 @@ const ChatLayout: FC<IChatLayoutProps> = (props) => {
   const dragCounterRef = useRef(0);
 
   useEffect(() => {
+    // A routed chat owns its scope. Ignore delayed welcome-screen defaults.
+    if (routeConversationId) return;
     setChatConfigFn(initchatConfig);
     setChatConfig(initchatConfig);
   }, [initchatConfig]);
@@ -849,6 +853,7 @@ const ChatLayout: FC<IChatLayoutProps> = (props) => {
   const loadConversation = useCallback(async (conversationId: string) => {
     const requestId = ++loadConversationRequestRef.current;
     setIsRestoringConversation(true);
+    setChatConfig({ knowledgeBaseId: [] });
     setLoadError(false);
     setWindowLoading(false);
     setHistoryWindow(EMPTY_HISTORY_WINDOW);
@@ -879,14 +884,20 @@ const ChatLayout: FC<IChatLayoutProps> = (props) => {
         newer: historyRes.data.newer_page_token || "",
         next: historyRes.data.next_page_token || "",
       });
+      // Match the server's legacy dataset_ids precedence. An existing chat
+      // without a selection must never inherit the user's pinned defaults.
+      const legacyIds = (conversation?.search_config as { dataset_ids?: string[] } | undefined)?.dataset_ids;
       const tempData = {
-        knowledgeBaseId: conversation?.search_config?.dataset_list
-          ?.map((dataset: any) => dataset.id)
-          .filter((id: string) => !!id),
+        knowledgeBaseId: Array.isArray(legacyIds) && legacyIds.length
+          ? legacyIds.filter(Boolean)
+          : conversation?.search_config?.dataset_list
+              ?.map((dataset: any) => dataset.id)
+              .filter((id: string) => !!id) ?? [],
         creators: conversation?.search_config?.creators,
         tags: conversation?.search_config?.tags,
         databaseBaseId: conversation?.search_config?.database_ids?.[0],
       };
+      setBlockedLibraryChat((conversation as { library_scope_unavailable?: boolean })?.library_scope_unavailable ? conversationId : "");
       setChatConfig(tempData);
       setChatConfigFn(tempData);
       setKnowledgeRefreshKey((key) => key + 1);
@@ -1250,6 +1261,7 @@ const ChatLayout: FC<IChatLayoutProps> = (props) => {
             multimodalEmbeddingReady={multimodalEmbeddingReady}
             rerankReady={rerankReady}
             disabledReason={
+              libraryUnavailable ? t("chat.libraryUnavailable", "此对话使用的资料库已删除或无法访问") :
               workflowDefinitionChanged
                 ? t("chat.workflowDefinitionChanged")
                 : autoRunning
@@ -1257,11 +1269,23 @@ const ChatLayout: FC<IChatLayoutProps> = (props) => {
                   : chatDisabledReason
             }
             disabledDescription={
+              libraryUnavailable ? t("chat.libraryHistoryProtected", "历史已保留。新对话不带入旧资料。") :
               autoRunning || workflowDefinitionChanged
                 ? undefined
                 : chatDisabledDescription
             }
             disabledAction={
+              libraryUnavailable ? <Space>
+                <Button size="small" disabled={isRestoringConversation} onClick={() => loadConversation(activeConversationId)}>
+                  {t("chat.recheckLibrary", "重新检查")}
+                </Button>
+                <Button size="small" type="primary" onClick={() => {
+                  // Reset via the existing new-chat path. An explicit [] only
+                  // suppresses pinned defaults for this one fresh composer.
+                  setIsChatContent(false);
+                  setChatConfigFn({ knowledgeBaseId: [] });
+                }}>{t("chat.startWithoutLibrary", "新建空白对话")}</Button>
+              </Space> :
               autoRunning || workflowDefinitionChanged
                 ? undefined
                 : chatDisabledAction

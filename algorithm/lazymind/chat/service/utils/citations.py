@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import re
 import threading
 import uuid
@@ -94,28 +95,119 @@ def _extract_static_files_ref(url: str) -> str:
 
 
 def build_citation_key(item: dict[str, Any]) -> Optional[str]:
+    # Native blocks are identified by source hash and offsets. Identical
+    # uploads therefore share UIDs, but must retain their own source links.
+    document = build_document_citation_key(item)
+    return _chunk_key(item, document) if document else None
+
+
+def _chunk_key(item: dict[str, Any], document: str) -> Optional[str]:
+    scope = f'chunk:{len(document)}:{document}'
     uid = item.get('uid') or item.get('segement_id')
     if uid:
-        return f'uid:{uid}'
-    docid = item.get('docid') or item.get('document_id')
+        return f'{scope}:uid:{uid}'
     group = item.get('group') or item.get('group_name')
-    number = item.get('number') or item.get('segment_number')
-    if docid and group and number is not None:
-        return f'node:{docid}:{group}:{number}'
+    number = item.get('number') if item.get('number') is not None else item.get('segment_number')
+    if group == 'paper_ir' and number is not None and isinstance(item.get('metadata'), dict):
+        return f"{scope}:ir:{item['metadata'].get('source_sha256')}:{number}"
+    if group and number is not None:
+        return f'{scope}:node:{group}:{number}'
     text = item.get('text') or item.get('content')
-    if docid and text:
-        return f'text:{docid}:{str(text)[:80]}'
+    if text:
+        return f'{scope}:text:{str(text)[:80]}'
     return None
 
 
-def build_document_citation_key(item: dict[str, Any]) -> Optional[str]:
-    metadata = item.get('metadata') if isinstance(item.get('metadata'), dict) else {}
+def _citation_identity(item: dict[str, Any]) -> tuple[str, str, str, str]:
     global_md = item.get('global_metadata') if isinstance(item.get('global_metadata'), dict) else {}
-    docid = item.get('docid') or item.get('document_id') or global_md.get('docid')
-    if not docid:
+    metadata = item.get('metadata') if isinstance(item.get('metadata'), dict) else {}
+    document_id = item.get('docid') or item.get('document_id') or global_md.get('docid') or ''
+    dataset_id = (item.get('kb_id') or item.get('dataset_id') or global_md.get('kb_id')
+                  or global_md.get('dataset_id') or '')
+    # Segment metadata can distinguish old groups, but cannot set a Core route.
+    raw = (dataset_id or metadata.get('kb_id') or '', document_id)
+    core_document_id = global_md.get('core_document_id')
+    # Citation links use the stable Core identity supplied with versioned imports.
+    if (isinstance(document_id, str) and document_id.startswith('prebuiltv_')
+            and isinstance(core_document_id, str) and core_document_id.strip()):
+        document_id = core_document_id.strip()
+        core_dataset_id = global_md.get('dataset_id')
+        if isinstance(core_dataset_id, str) and core_dataset_id.strip():
+            dataset_id = core_dataset_id.strip()
+    return (*raw, dataset_id, document_id)
+
+
+def build_document_citation_key(item: dict[str, Any]) -> Optional[str]:
+    identity = _citation_identity(item)
+    # Use a separate namespace. Escaping a delimiter alone can collide with
+    # literal percent sequences from snapshots written before escaping.
+    return 'doc-v2:' + json.dumps(identity, separators=(',', ':')) if identity[1] else None
+
+
+def _resume_citation(item: dict[str, Any], config: dict[str, Any], doc_key: str,
+                     document_only: bool) -> Optional[str]:
+    refs = config[CITATION_REFS_KEY]
+    key_map = config[CITATION_KEY_MAP_KEY]
+    groups = config[CITATION_DOC_KEY_MAP_KEY]
+    counters = config[CITATION_DOC_CHUNK_NEXT_KEY]
+    raw_kb, raw_doc, dataset, doc = _citation_identity(item)
+    escaped_kb = str(raw_kb).replace('%', '%25').replace(':', '%3A')
+    legacy = f'doc:{raw_kb}:{raw_doc}'
+    escaped = f'doc:{escaped_kb}:{raw_doc}'
+    uid = item.get('uid') or item.get('segement_id')
+
+    def matches(index):
+        source = refs.get(index)
+        return (isinstance(source, dict) and source.get('source_type') == 'knowledge_base'
+                and (source.get('dataset_id'), source.get('document_id')) == (dataset, doc))
+
+    # The old group map can itself be ambiguous. Validate the persisted route
+    # before inheriting either its document number or its next chunk counter.
+    if doc_key not in groups:
+        for old in dict.fromkeys((legacy, escaped)):
+            group = groups.get(old)
+            if not group or not matches(f'{group}.1'):
+                continue
+            if legacy != escaped and (raw_doc != doc or raw_kb != dataset):
+                # A prebuilt route may hide the raw library. Require evidence
+                # of the writer's key format rather than guessing from %3A.
+                prefix = f'chunk:{len(old)}:{old}:'
+                keys = [k for k, i in key_map.items() if split_citation_index(i)[0] == group]
+                scoped = any(k.startswith(prefix) for k in keys)
+                unscoped = any(k.startswith(('uid:', 'node:', 'text:')) for k in keys)
+                if scoped == unscoped or scoped != (old == escaped):
+                    continue
+            # Do not inherit a mixed group or overwrite an existing chunk if
+            # the old snapshot omitted its next-chunk counter.
+            indices = [i for i in refs if split_citation_index(i)[0] == group]
+            if not all(matches(i) for i in indices):
+                continue
+            groups[doc_key] = group
+            next_chunk = max(split_citation_index(i)[1] or 0 for i in indices) + 1
+            counters[doc_key] = max(int(counters.get(old) or 1), next_chunk)
+            break
+    group = groups.get(doc_key)
+    if not group:
         return None
-    dataset_id = item.get('kb_id') or item.get('dataset_id') or global_md.get('kb_id') or metadata.get('kb_id') or ''
-    return f'doc:{dataset_id}:{docid}'
+    if document_only:
+        candidates = [f'read:{escaped}', f'read:{legacy}']
+    else:
+        candidates = [_chunk_key(item, escaped)]
+        if uid:
+            candidates.append(f'uid:{uid}')
+        else:
+            group_name = item.get('group') or item.get('group_name')
+            number = item.get('number') or item.get('segment_number')
+            if group_name and number is not None:
+                candidates.append(f'node:{raw_doc}:{group_name}:{number}')
+            else:
+                text = item.get('text') or item.get('content')
+                candidates.append(f'text:{raw_doc}:{str(text)[:80]}')
+    for candidate in candidates:
+        index = key_map.get(candidate)
+        if index and split_citation_index(index)[0] == group and matches(index):
+            return index
+    return None
 
 
 def normalize_external_url(value: Any) -> str:
@@ -452,16 +544,7 @@ def build_source_node_from_item(index: Any, item: dict[str, Any]) -> dict[str, A
     global_md = item.get('global_metadata') if isinstance(item.get('global_metadata'), dict) else {}
     content = item.get('text') if item.get('text') is not None else item.get('content', '')
     document_index, chunk_index = split_citation_index(index)
-    document_id = item.get('docid') or item.get('document_id') or global_md.get('docid', '')
-    dataset_id = item.get('kb_id') or item.get('dataset_id') or global_md.get('kb_id', '')
-    core_document_id = global_md.get('core_document_id')
-    # Citation links use the stable Core identity supplied with versioned imports.
-    if (isinstance(document_id, str) and document_id.startswith('prebuiltv_')
-            and isinstance(core_document_id, str) and core_document_id.strip()):
-        document_id = core_document_id.strip()
-        core_dataset_id = global_md.get('dataset_id')
-        if isinstance(core_dataset_id, str) and core_dataset_id.strip():
-            dataset_id = core_dataset_id.strip()
+    _, _, dataset_id, document_id = _citation_identity(item)
     source = {
         'source_type': 'knowledge_base',
         'file_id': '',
@@ -475,17 +558,20 @@ def build_source_node_from_item(index: Any, item: dict[str, Any]) -> dict[str, A
         'chunk_index': item.get('chunk_index') if item.get('chunk_index') is not None else chunk_index,
         'content': content or '',
         'group_name': item.get('group') or item.get('group_name') or '',
-        'segment_number': (
-            metadata.get('store_num')
-            or metadata.get('lazyllm_store_num')
-            or item.get('number')
-            or item.get('segment_number')
-            or -1
-        ),
+        'segment_number': next((n for n in (
+            metadata.get('store_num'), metadata.get('lazyllm_store_num'),
+            item.get('number'), item.get('segment_number'),
+        ) if n is not None and n != ''), -1),
         'page': metadata.get('page', -1),
         'bbox': metadata.get('bbox', []),
         'metadata': metadata,
     }
+    display_name = global_md.get('display_name')
+    if isinstance(display_name, str) and display_name.strip():
+        source['display_name'] = display_name.strip()
+    pdf_page = item.get('pdf_page')
+    if type(pdf_page) is int and pdf_page > 0:
+        source['pdf_page'] = pdf_page
     image_url = metadata.get('image_url') or item.get('image_url')
     if isinstance(image_url, str) and image_url.strip():
         source['image_url'] = static_file_url_from_any(image_url.strip()) or image_url.strip()
@@ -499,12 +585,14 @@ def register_citation_item(
     item: dict[str, Any],
     config: dict[str, Any],
     roles: Any = (),
+    *,
+    document_only: bool = False,
 ) -> dict[str, Any]:
     text = item.get('text') if item.get('text') is not None else item.get('content')
-    if not text:
+    doc_key = build_document_citation_key(item)
+    if not doc_key or (not document_only and not text):
         return item
-
-    key = build_citation_key(item)
+    key = f'read:{doc_key}' if document_only else _chunk_key(item, doc_key)
     if not key:
         return item
 
@@ -515,12 +603,15 @@ def register_citation_item(
         doc_chunk_next_map = config[CITATION_DOC_CHUNK_NEXT_KEY]
         index = key_map.get(key)
         if index is None:
-            doc_key = build_document_citation_key(item)
-            if not doc_key:
-                return item
+            index = _resume_citation(item, config, doc_key, document_only)
+            if index is not None:
+                key_map[key] = index
+        if index is None:
             document_index = doc_key_map.get(doc_key)
             if document_index is None:
                 document_index = int(config.get(CITATION_NEXT_DOC_KEY) or 1)
+                while f'{document_index}.1' in refs:
+                    document_index += 1
                 config[CITATION_NEXT_DOC_KEY] = document_index + 1
                 doc_key_map[doc_key] = document_index
             chunk_index = int(doc_chunk_next_map.get(doc_key) or 1)
@@ -528,7 +619,7 @@ def register_citation_item(
             index = f'{document_index}.{chunk_index}'
             key_map[key] = index
             refs[index] = build_source_node_from_item(index, item)
-            signed = static_file_url_from_any(str(text))
+            signed = None if document_only else static_file_url_from_any(str(text))
             if signed:
                 register_image_url(config, signed)
 

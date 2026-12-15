@@ -328,6 +328,8 @@
     }
 
     .input-field {
+      position: relative;
+      min-width: 0;
       flex: 1;
       display: flex;
       flex-direction: column;
@@ -755,7 +757,6 @@
           position: relative;
         }
 
-        .chat-add-resource-hidden-selector,
         .chat-add-resource-hidden-upload {
           position: absolute;
           left: 0;
@@ -764,12 +765,6 @@
           overflow: hidden;
           opacity: 0;
           clip: rect(0, 0, 0, 0);
-        }
-
-        .chat-add-resource-hidden-selector {
-          bottom: 100%;
-          // Selector is opened via imperative API; block accidental hit-testing.
-          pointer-events: none;
         }
 
         .chat-add-resource-hidden-upload {

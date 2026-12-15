@@ -382,6 +382,10 @@ def _tool_preview_value(value: Any) -> str:
 
 
 def _tool_call_preview_value(tool_name: str, arguments: Any, language: str = 'en') -> str:
+    # These calls can include private queries, identifiers and unpublished filenames.
+    # Keep the tool payload intact, but never cache a representative value for the preview.
+    if (_resolve_tool_key(tool_name, TOOL_RENDER_PROFILES) or {}).get('library_result'):
+        return ''
     preview = _tool_preview_value(_representative_tool_argument(tool_name, arguments))
     return preview
 
@@ -642,10 +646,63 @@ def _tool_result_count(value: Any) -> int | None:
     )
 
 
+def _library_result_preview(tool_name: str, profile: dict, payload: Any, language: str) -> str:
+    """Only static states and validated counts belong in library progress messages."""
+    lang = 'zh' if language == 'zh' else 'en'
+
+    def render(state: str, count: int = 0) -> str:
+        return _ensure_trailing_newline(profile[state][lang].format(count=f'**{count}**'))
+
+    # The knowledge manager wraps list/aggregate results in an MCP envelope.
+    # Check its error flag before trusting any structured output.
+    for _ in range(2):
+        if not isinstance(payload, dict):
+            break
+        if (payload.get('ok') is False or payload.get('isError') is True or payload.get('error')
+                or payload.get('status') in ('failed', 'error', 'cancelled')):
+            return render('failure')
+        if 'structuredContent' not in payload:
+            break
+        payload = payload['structuredContent']
+    data = payload if isinstance(payload, dict) else {}
+    kind = profile['library_result']
+    if kind == 'read':
+        content = data.get('content')
+        text = content.get('text') if isinstance(content, dict) else None
+        if isinstance(text, str) and text.strip():
+            return render('excerpts' if content.get('truncated') else 'success')
+        passages = data.get('passages')
+        if isinstance(passages, list) and any(
+            isinstance(item, dict) and isinstance(item.get('text'), str) and item['text'].strip()
+            for item in passages
+        ):
+            return render('excerpts')
+        return render('empty')
+
+    if kind == 'aggregate':
+        count = data.get('total_count')
+    elif isinstance(data.get('items'), list):
+        count = len(data['items'])
+    else:
+        count = data.get('total') if kind == 'segments' else None
+    if type(count) is not int or not 0 <= count < 2**63:
+        return _ensure_trailing_newline('未能确认本次查询结果。' if lang == 'zh' else 'Query results were not confirmed.')
+    if count == 0:
+        if 'empty' in profile:
+            return render('empty')
+        return _ensure_trailing_newline(_resolve_tool_key(tool_name, _KB_EMPTY_RESULT_MESSAGES)[lang])
+    if count == 1 and lang == 'en' and profile.get('singular_en'):
+        return _ensure_trailing_newline(profile['singular_en'])
+    return render('success', count)
+
+
 def _tool_result_preview(tool_name: str, result: Any, value: str = '', language: str = 'en') -> str:
     if _tool_name_is(tool_name, 'search_tools') or _tool_name_is(tool_name, 'load_tools'):
         result = _normalized_success_business_value(result)
     business_value = _normalized_success_business_value(result)
+    profile = _resolve_tool_key(tool_name, TOOL_RENDER_PROFILES) or {}
+    if profile.get('library_result'):
+        return _library_result_preview(tool_name, profile, business_value, language)
     if (isinstance(business_value, dict)
             and business_value.get('ok') is not False
             and business_value.get('status') == 'needs_input'

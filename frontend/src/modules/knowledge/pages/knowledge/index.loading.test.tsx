@@ -124,6 +124,22 @@ it('routes paper quick explanation to the assistant without a Local learning cap
   expect(container.querySelector('.paper-chat-pane.is-collapsed')).toBeNull();
 });
 
+it.each(["14", "0", "1.5", "-3", "2e2", "9007199254740993", "3&evidencePage=4"])("issues only a single valid evidence page command for %s", async value => {
+  useDatasetPermissionStore.getState().setCurrentDataset({dataset_id:"library",scene:"academic_papers"} as Dataset);
+  axiosInstance.defaults.adapter = config => config.url?.endsWith("/documents/paper")
+    ? Promise.resolve({config,status:200,statusText:"OK",headers:{},data:{display_name:"paper.pdf"}})
+    : new Promise(()=>{});
+  renderDocument(`/doc/library/paper?evidencePage=${value}`);
+  await screen.findByTestId("file-viewer");
+  if (value === "14") {
+    await waitFor(() => expect(surfaces.viewer.pdfNavigateToPage).toMatchObject({page:14}));
+    const request = surfaces.viewer.pdfNavigateToPage as {onHandled: () => void};
+    act(() => request.onHandled());
+    act(() => (surfaces.viewer.onPdfViewPositionChange as (position:{page:number;progress:number})=>void)({page:7, progress:0}));
+  }
+  expect(surfaces.viewer.pdfNavigateToPage).toBeUndefined();
+});
+
 it('persists same-page reading progress without rerendering the PDF workspace',async()=>{
  useDatasetPermissionStore.getState().setCurrentDataset({dataset_id:'library',scene:'academic_papers'} as Dataset);
  axiosInstance.defaults.adapter=config=>config.url?.endsWith('/documents/paper')
@@ -558,4 +574,35 @@ it('opens and closes document actions without rerendering the PDF workspace', as
   expect(surfaces.viewerRenders).toBe(renders);
   fireEvent.click(trigger);
   expect(surfaces.viewerRenders).toBe(renders);
+});
+
+it.each(["", "&pdf_page=4", "&pdf_page=17&pdf_page=17", "&pdf_page=17"])("only highlights PDF chat citations with corroborating page data (%s)", async query => {
+  useDatasetPermissionStore.getState().setCurrentDataset({dataset_id: "library", scene: "general"} as Dataset);
+  const segment = { segment_id: "s1", content: "Original excerpt", meta: JSON.stringify({type: "table", page: 16, bbox: [1,2,3,4]}) };
+  axiosInstance.defaults.adapter = config => {
+    const path = new URL(config.url || "", window.location.origin).pathname;
+    const data = path.endsWith("/segments/s1") ? segment : path.endsWith("/documents/paper") ? {display_name: "paper.pdf"} : null;
+    return data ? Promise.resolve({ config, status: 200, statusText: "OK", headers: {}, data }) : new Promise(() => {});
+  };
+  renderDocument("/doc/library/paper?from=chat&group_name=block&segement_id=s1"+query);
+  await screen.findByTestId("file-viewer");
+  if (query === "&pdf_page=17") {
+    await waitFor(() => expect(surfaces.viewer.segment).toMatchObject({segment_id: "s1"}));
+  } else {
+    expect(await screen.findByText("Original excerpt")).toBeInTheDocument();
+    expect(surfaces.viewer.segment).toBeUndefined();
+  }
+});
+
+it("uses the PDF metadata for a renamed ordinary document with no extension",async()=>{
+  useDatasetPermissionStore.getState().setCurrentDataset({dataset_id:"library",scene:"general"} as Dataset);
+  axiosInstance.defaults.adapter = config => config.url?.endsWith("/documents/paper")
+    ? Promise.resolve({config,status:200,statusText:"OK",headers:{},data:{
+      display_name:"Renamed document", type:"PDF", file_url:"/preview", download_file_url:"/original",
+    }}) : new Promise(()=>{});
+  renderDocument("/doc/library/paper?evidencePage=9");
+  await waitFor(()=>expect(surfaces.viewer.pdfNavigateToPage).toMatchObject({page:9}));
+  expect(surfaces.viewer.originalExtension).toBe("pdf");
+  expect(surfaces.viewer.file).toMatch(/\/original$/);
+  expect(surfaces.viewer.fileName).toBe("Renamed document");
 });

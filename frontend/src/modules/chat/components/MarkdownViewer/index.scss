@@ -71,6 +71,8 @@
 }
 
 .md-source-chip-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
   font-weight: 400;
 }
 

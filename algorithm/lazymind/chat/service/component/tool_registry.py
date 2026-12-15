@@ -305,7 +305,16 @@ KNOWLEDGE_SEARCH_TOOL_POLICY_APPENDIX: SystemPromptAppendix = {
         "with the selected IDs, then KBToolkit_read_document with the returned document ID. "
         "Read the original content before summarizing methods, findings, or experimental results. "
         "Direct reading starts on-demand parsing and does not require semantic chunks or embeddings.\n"
-        "For open-ended questions across indexed documents, use KBToolkit_kb_search. For exact "
+        "For open-ended questions across indexed documents, use KBToolkit_kb_search. "
+        "For a focused comparison of named papers or experiments, first search in this conversation "
+        "with comparison_queries (one per target, including the name and metric). This gives the "
+        "answer directly citable passages. A delegated task's sources may only appear on its task card. "
+        "Check each result's document, conditions, units and evidence separately. Search missing "
+        "targets in the paper's language. When checking specific PDF results with KBToolkit_read_document, "
+        "set evidence_query to the terms and conditions in that paper's language. Prefer the ref of "
+        "the passage supporting the claim over a whole-document ref. Omit evidence_query for full "
+        "reads or if more context is needed. Do not use a document title alone "
+        "as evidence, or assume the filename matches the title. For exact "
         "phrases in indexed documents, use KBToolkit_kb_keyword_search with a short keyword. "
         "If search returns no results or indexing is unavailable, inspect metadata and read the "
         "relevant document directly before concluding that the library lacks evidence. "
@@ -565,7 +574,7 @@ def _kb_prompt_appendix() -> SystemPromptAppendix:
             policy['tool_policy'] + '\nSelected Core knowledge-base IDs: '
             + json.dumps(kb_ids, ensure_ascii=False)
             + '. Use these IDs for knowledge.document.list; do not infer the selection '
-            'from library names, recency, or knowledge.list ordering. For a named paper or '
+            'from library names, recency, or knowledge.list ordering. For a full-paper summary or '
             'a request to read a library document, list its metadata in this scope, then call '
             'KBToolkit_read_document with the returned document ID. This direct read works '
             'without semantic chunks or an embedding model. A zero-result search does not '

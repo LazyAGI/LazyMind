@@ -674,8 +674,8 @@ def test_instance_toolkit_method_with_class_prefix_uses_kb_template():
         preview_value,
     )
 
-    assert '正在用 kb_search 检索 **LazyMind**。' in call_text
-    assert 'kb_search 完成，共找到 **1** 条相关内容。' in result_text
+    assert '正在检索资料库…' in call_text
+    assert '资料库检索返回 **1** 条结果。' in result_text
 
 
 def test_nested_cloud_supplier_method_with_class_prefix_uses_supplier_template():
@@ -872,7 +872,7 @@ def test_kb_empty_preview_uses_wrapped_business_result():
         '没有匹配内容的问题',
     )
 
-    assert '知识库搜索已完成，但没有找到匹配结果' in result_text
+    assert '资料库检索未返回匹配结果。' in result_text
     assert '已查询到' not in result_text
 
 
@@ -882,8 +882,8 @@ def test_kb_empty_preview_uses_wrapped_business_result():
         (
             'KBToolkit_kb_search',
             {'query': 'LazyMind'},
-            '正在用 kb_search 检索 **LazyMind**。',
-            'kb_search 完成，共找到 **3** 条相关内容。',
+            '正在检索资料库…',
+            '资料库检索返回 **3** 条结果。',
         ),
         (
             'KBToolkit_kb_tmp_search',
@@ -894,24 +894,24 @@ def test_kb_empty_preview_uses_wrapped_business_result():
         (
             'KBToolkit_kb_get_parent_node',
             {'node_id': 'node-parent'},
-            '正在加载 **node-parent** 的相关上下文。',
-            '已加载 **3** 条上级上下文。',
+            '正在读取片段所在的上下文…',
+            '已读取片段所在的上下文。',
         ),
         (
             'KBToolkit_kb_get_window_nodes',
             {'node_id': 'node-window', 'before': 2, 'after': 2},
-            '正在扩展 **node-window** 附近的相关片段。',
-            '已加载 **3** 条邻近知识库片段。',
+            '正在读取相邻片段…',
+            '已读取 **3** 条相邻片段。',
         ),
         (
             'KBToolkit_kb_keyword_search',
             {'keyword': '工具调用'},
-            '正在用 kb_keyword_search 搜索 **工具调用**。',
-            'kb_keyword_search 完成，共找到 **3** 条文档片段。',
+            '正在按关键词检索资料库…',
+            '关键词检索返回 **3** 条文档片段。',
         ),
     ],
 )
-def test_kb_tools_use_input_for_calls_and_structured_total_for_success(
+def test_kb_tools_use_localized_calls_and_structured_total_for_success(
     tool_name,
     arguments,
     expected_call,
@@ -939,10 +939,10 @@ def test_kb_tools_use_input_for_calls_and_structured_total_for_success(
 @pytest.mark.parametrize(
     ('tool_name', 'expected'),
     [
-        ('KBToolkit_kb_search', '知识库搜索已完成，但没有找到匹配结果'),
+        ('KBToolkit_kb_search', '资料库检索未返回匹配结果。'),
         ('KBToolkit_kb_tmp_search', '附件检索已完成，但没有找到匹配结果'),
-        ('KBToolkit_kb_get_parent_node', '未找到请求节点的上级上下文'),
-        ('KBToolkit_kb_get_window_nodes', '未找到附近的知识库片段'),
+        ('KBToolkit_kb_get_parent_node', '未返回片段所在的上下文。'),
+        ('KBToolkit_kb_get_window_nodes', '未返回相邻片段。'),
         ('KBToolkit_kb_keyword_search', '关键词搜索已完成，但没有找到匹配的文档片段'),
     ],
 )
@@ -985,7 +985,7 @@ def test_kb_total_normalizes_json_string_and_nested_result_value():
         'LazyMind',
     )
 
-    assert 'completed with **4** relevant items' in result_text
+    assert 'Library search returned **4** results.' in result_text
 
 
 def test_plugin_preflight_result_renders_user_facing_outcome_in_chinese():
@@ -1179,3 +1179,91 @@ def test_execution_preview_uses_business_outcome(name, language, status, outcome
     preview = tool_rendering._tool_result_preview(name, result, language=language)
     assert (expected_zh if language == 'zh' else expected_en) in preview
     assert '已启动' not in preview and 'launched' not in preview
+
+
+@pytest.mark.parametrize('lang', ['en', 'zh'])
+@pytest.mark.parametrize(('tool', 'payload', 'zh', 'en'), [
+    ('mcp_kbmanager_document_list', {'structuredContent': {
+        'items': [{'name': 'secret.pdf'}, {'name': 'private folder'}], 'page': {'total': 500}}},
+     '本页返回 **2** 个条目。', 'Returned **2** entries on this page.'),
+    ('knowledge.document.list', {'structuredContent': {'items': [{'name': 'secret'}]}},
+     '本页返回 **1** 个条目。', 'Returned one entry on this page.'),
+    ('mcp_kbmanager_document_list', {'structuredContent': {'items': []}},
+     '本页没有匹配的条目。', 'No entries on this page.'),
+    ('mcp_kbmanager_list', {'items': [{'name': 'secret'}]},
+     '本页返回 **1** 个资料库。', 'Returned one library on this page.'),
+    ('mcp_kbmanager_document_aggregate', {'structuredContent': {'total_count': 5}},
+     '统计范围内共有 **5** 份文档。', 'Counted **5** documents.'),
+    ('KBToolkit_read_document', {'content': {'text': 'secret text'}, 'file_name': 'secret.pdf'},
+     '已获取文档正文。', 'Received document text.'),
+    ('KBToolkit_read_document', {'content': {'text': 'secret text', 'truncated': True}},
+     '已获取文档摘录。', 'Received document excerpts.'),
+    ('KBToolkit_read_document', {'passages': [{'text': 'secret excerpt', 'parsed_page': 3}]},
+     '已获取文档摘录。', 'Received document excerpts.'),
+    ('KBToolkit_read_document', {'passages': [], 'content': {'text': '  '}},
+     '本次未返回可读正文。', 'No readable text was returned.'),
+    ('KBToolkit_kb_search', {'items': [{'text': 'secret text'}], 'total': 100},
+     '资料库检索返回 **1** 条结果。', 'Library search returned one result.'),
+    ('KBToolkit_kb_keyword_search', {'total': 'secret count'},
+     '未能确认本次查询结果。', 'Query results were not confirmed.'),
+])
+def test_library_previews_hide_private_arguments_and_use_only_confirmed_fields(tool, payload, zh, en, lang):
+    args = {'sort_by': 'display_name asc', 'document_id': 'doc_secret', 'query': 'secret query',
+            'evidence_query': 'secret intent', 'title': 'secret.pdf', 'node_id': 'secret'}
+    name = 'Group_' + tool
+    call, value = _tool_call_frame_text({
+        'id': 'retrieval-call', 'function': {'name': name, 'arguments': json.dumps(args)},
+    }, lang)
+    preview, raw = _preview_and_payload(call, 'tp', 'tool_call')
+    assert raw['arguments'] == args
+    assert not value
+    if tool == 'mcp_kbmanager_document_list':
+        assert preview == ('正在查看资料库中的文档和文件夹…' if lang == 'zh'
+                           else 'Listing library documents and folders…')
+    if tool == 'KBToolkit_read_document':
+        assert preview == ('正在读取资料库文档…' if lang == 'zh' else 'Reading a library document…')
+    for forbidden in ('secret', 'display_name', 'asc', 'doc_', 'kb_', 'mcp_'):
+        assert forbidden not in preview
+    result = {'ok': True, 'value': json.dumps(payload)}
+    frame = _tool_result_frame_text({'id': 'retrieval-call', 'name': name, 'result': result}, lang, 'secret')
+    preview, raw = _preview_and_payload(frame, 'trp', 'tool_result')
+    assert raw['result'] == result
+    assert preview == (zh if lang == 'zh' else en)
+
+
+@pytest.mark.parametrize('tool', ['mcp_kbmanager_document_list', 'KBToolkit_read_document', 'KBToolkit_kb_search'])
+@pytest.mark.parametrize('failure', [
+    {'ok': False, 'value': 'secret'},
+    {'ok': True, 'value': '{"isError":true,"structuredContent":{"items":[],"message":"secret"}}'},
+    {'result': {'ok': False, 'message': 'secret', 'outcome': 'workflow_input_required', 'user_notice': 'secret'}},
+])
+def test_library_errors_do_not_expose_details_or_claim_success(tool, failure):
+    frame = _tool_result_frame_text({'id': 'retrieval-call', 'name': tool, 'result': failure}, 'zh', 'secret')
+    preview, _ = _preview_and_payload(frame, 'trp', 'tool_result')
+    assert preview in {'未能获取资料库条目。', '未能读取资料库文档。', '资料库检索失败。'}
+
+
+def test_library_listing_does_not_override_file_listing():
+    call, _ = _tool_call_frame_text({
+        'id': 'retrieval-call', 'function': {'name': 'list', 'arguments': {'path': 'workspace'}},
+    }, 'zh')
+    preview, _ = _preview_and_payload(call, 'tp', 'tool_call')
+    assert preview == '正在查看目录 **workspace**。'
+
+
+@pytest.mark.parametrize('lang', ['en', 'zh'])
+def test_intent_progress_does_not_echo_requirements_or_internal_names(lang):
+    args = {'scope': 'conversation', 'operations': [{'evidence': 'private question'}]}
+    call, value = _tool_call_frame_text({
+        'id': 'retrieval-call', 'function': {'name': 'intentwrite', 'arguments': json.dumps(args)},
+    }, lang)
+    preview, raw = _preview_and_payload(call, 'tp', 'tool_call')
+    assert raw['arguments'] == args
+    assert preview == ('正在更新任务要求…' if lang == 'zh' else 'Updating task requirements…')
+    for ok in (True, False):
+        result = {'ok': ok, 'value': 'private question'}
+        frame = _tool_result_frame_text({'id': 'retrieval-call', 'name': 'intentwrite', 'result': result}, lang, value)
+        preview, raw = _preview_and_payload(frame, 'trp', 'tool_result')
+        assert raw['result'] == result
+        assert preview == (('已更新任务要求。' if ok else '未能更新任务要求。') if lang == 'zh'
+                           else ('Task requirements updated.' if ok else 'Could not update task requirements.'))

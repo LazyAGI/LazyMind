@@ -29,7 +29,7 @@ function cleanTextBoundary(left: MarkdownNode, right: MarkdownNode) {
   }
 }
 
-function collectSourceLinks(node: MarkdownNode, collected: CollectedCitation) {
+function collectSourceLinks(node: MarkdownNode, collected: CollectedCitation, inline: ReadonlySet<string>) {
   if (!node.children || node.type === "code" || node.type === "inlineCode") {
     return;
   }
@@ -37,6 +37,12 @@ function collectSourceLinks(node: MarkdownNode, collected: CollectedCitation) {
   const nextChildren: MarkdownNode[] = [];
   for (const child of node.children) {
     const ids = sourceIds(child);
+    // Keep each document next to its claim. Grouping distinct papers at the
+    // end of a paragraph would make only the first directly accessible.
+    if (ids.length && ids.every(id => inline.has(id))) {
+      for (const id of ids) nextChildren.push({ ...child, url: `#source-${id}` });
+      continue;
+    }
     if (ids.length) {
       collected.link ??= child;
       for (const id of ids) {
@@ -46,7 +52,7 @@ function collectSourceLinks(node: MarkdownNode, collected: CollectedCitation) {
       }
       continue;
     }
-    collectSourceLinks(child, collected);
+    collectSourceLinks(child, collected, inline);
     const previous = nextChildren[nextChildren.length - 1];
     if (previous) {
       cleanTextBoundary(previous, child);
@@ -90,27 +96,27 @@ function linkKnownMarkers(node: MarkdownNode, ids: ReadonlySet<string>) {
   });
 }
 
-function transformNode(node: MarkdownNode) {
+function transformNode(node: MarkdownNode, inline: ReadonlySet<string>) {
   if (node.type === "paragraph" || node.type === "heading") {
     const collected: CollectedCitation = { ids: [] };
-    collectSourceLinks(node, collected);
+    collectSourceLinks(node, collected, inline);
     appendCollectedLink(node, collected);
     return;
   }
 
   if (node.type === "tableCell") {
     const collected: CollectedCitation = { ids: [] };
-    collectSourceLinks(node, collected);
+    collectSourceLinks(node, collected, inline);
     appendCollectedLink(node, collected);
     return;
   }
 
-  node.children?.forEach(transformNode);
+  node.children?.forEach(child => transformNode(child, inline));
 }
 
-export default function remarkSourceCitations(ids?: ReadonlySet<string>) {
+export default function remarkSourceCitations(ids?: ReadonlySet<string>, inline: ReadonlySet<string> = new Set()) {
   return (tree: MarkdownNode) => {
     if (ids?.size) linkKnownMarkers(tree, ids);
-    transformNode(tree);
+    transformNode(tree, inline);
   };
 }

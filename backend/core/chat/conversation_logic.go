@@ -915,6 +915,7 @@ const (
 )
 
 type chatPersistTarget struct {
+	LibrarySelection map[string]any
 	BackgroundTaskID string // Internal admission only; never populated from request JSON.
 	HistoryID        string
 	Seq              int
@@ -2416,6 +2417,15 @@ func handleStreamChat(
 	}
 	if dualReply {
 		if err := conversationCheckpoint(chatCtx, db, convID, func(tx *gorm.DB) error {
+			if target.LibrarySelection != nil {
+				var conversation orm.Conversation
+				if err := tx.Select("id", "search_config").Where("id = ?", convID).Take(&conversation).Error; err != nil {
+					return err
+				}
+				if err := persistLibrarySelection(tx, conversation, target.LibrarySelection); err != nil {
+					return err
+				}
+			}
 			if target.IsRegeneration && target.Existing != nil {
 				var previous orm.ChatHistory
 				if err := tx.Where("id = ? AND conversation_id = ?", target.Existing.ID, convID).Take(&previous).Error; err != nil {

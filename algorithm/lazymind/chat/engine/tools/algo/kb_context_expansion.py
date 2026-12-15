@@ -3,12 +3,14 @@ from typing import List, Optional, Set, Tuple
 from lazyllm import LOG, Document, ModuleBase
 from lazyllm.tools.rag import DocNode
 
+from lazymind.chat.engine.tools.infra.kb_ownership import block_identity, document_identity
+
 _RPC_RETRIES = 2
 _RPC_RETRY_DELAY = 0.3
 
 
 def _get_doc_id(node: DocNode) -> Optional[str]:
-    return (node.global_metadata or {}).get('docid')
+    return document_identity(node)[1] or None
 
 
 def _estimate_tokens(text: str) -> int:
@@ -35,8 +37,8 @@ def _get_node_type(node: DocNode) -> Optional[str]:
         return None
 
 
-def _relevance_key(n: DocNode) -> Tuple:
-    return (-(getattr(n, 'relevance_score', 0.0) or 0.0), n.uid)
+def _relevance(n: DocNode) -> float:
+    return (getattr(n, 'relevance_score', 0.0) or 0.0)
 
 
 class ContextExpansionComponent(ModuleBase):
@@ -51,9 +53,9 @@ class ContextExpansionComponent(ModuleBase):
         self.max_seeds = max_seeds
         self.max_new_nodes_per_seed = max(1, int(max_new_nodes_per_seed))
 
-    def _fetch_neighbors(self, node: DocNode, existing_uids: Set[str]) -> List[DocNode]:
-        doc_id = _get_doc_id(node)
-        if not doc_id:
+    def _fetch_neighbors(self, node: DocNode, existing: Set[Tuple[str, str, str]]) -> List[DocNode]:
+        origin = document_identity(node)
+        if not origin[1]:
             return []
         span = (-2, 2) if (_get_node_type(node) or '').lower() == 'table' else (-1, 1)
         window = None
@@ -70,7 +72,7 @@ class ContextExpansionComponent(ModuleBase):
         window = window if isinstance(window, list) else ([window] if window else [])
         neighbors = [
             n for n in window
-            if n.uid != node.uid and n.uid not in existing_uids and _get_doc_id(n) == doc_id
+            if document_identity(n) == origin and block_identity(n) not in existing
         ]
         neighbors.sort(key=_node_sort_key)
         return neighbors
@@ -78,17 +80,18 @@ class ContextExpansionComponent(ModuleBase):
     def forward(self, nodes: List[DocNode], **kwargs) -> List[DocNode]:
         if not nodes:
             return nodes
-        seeds = sorted(nodes, key=_relevance_key)
+        ranked = sorted(nodes, key=_relevance, reverse=True)
+        seeds = ranked
         if self.max_seeds is not None and self.max_seeds > 0:
             seeds = seeds[: self.max_seeds]
-        existing_uids: Set[str] = {n.uid for n in nodes}
+        existing: Set[Tuple[str, str, str]] = {block_identity(n) for n in nodes}
         all_added: List[DocNode] = []
         added_tokens = 0
         for seed in seeds:
             is_table = (_get_node_type(seed) or '').lower() == 'table'
-            if added_tokens >= self.token_budget and not is_table:
-                continue
-            neighbors = self._fetch_neighbors(seed, existing_uids)
+            if added_tokens >= self.token_budget:
+                break
+            neighbors = self._fetch_neighbors(seed, existing)
             seed_score = getattr(seed, 'relevance_score', 0.0) or 0.0
             added_for_seed = 0
             cap = max(self.max_new_nodes_per_seed, 4) if is_table else self.max_new_nodes_per_seed
@@ -96,19 +99,18 @@ class ContextExpansionComponent(ModuleBase):
                 if added_for_seed >= cap:
                     break
                 nb_tok = _estimate_tokens(nb.text or '')
-                if not is_table and added_tokens + nb_tok > self.token_budget:
+                if block_identity(nb) in existing or added_tokens + nb_tok > self.token_budget:
                     continue
-                existing_uids.add(nb.uid)
+                existing.add(block_identity(nb))
                 try:
-                    nb.relevance_score = seed_score * self.score_decay
+                    nb.relevance_score = min(seed_score * self.score_decay, _relevance(ranked[-1]))
                 except (AttributeError, TypeError):
                     pass
                 all_added.append(nb)
-                if not is_table:
-                    added_tokens += nb_tok
+                added_tokens += nb_tok
                 added_for_seed += 1
         if all_added:
             LOG.info('[CtxExpand] Expanded +%d nodes (+%d tokens)', len(all_added), added_tokens)
-        result = list(nodes) + all_added
-        result.sort(key=_relevance_key)
-        return result
+        # Neighbors inherit a heuristic score. They must not displace actual
+        # matches when downstream consumers truncate the list to top_k.
+        return ranked + all_added

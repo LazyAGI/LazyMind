@@ -99,6 +99,7 @@ vi.mock("react-router-dom", () => ({
 
 vi.mock("antd", async () => ({
   Popover: (await vi.importActual<typeof import("antd/es/popover")>("antd/es/popover")).default,
+  Alert: ({ message, action }: any) => <div role="alert">{message}{action}</div>,
   Badge: ({ children }: any) => <span>{children}</span>,
   Button: ({ children, loading, ...props }: any) => <button {...props} disabled={loading || props.disabled}>{children}</button>,
   Dropdown: ({ children, menu }: any) => (
@@ -337,6 +338,45 @@ describe("ChatLayout conversation loading", () => {
     mocks.getConversationHistory.mockImplementation(({ name }: { name: string }) =>
       Promise.resolve({ data: { history: [{ conversation: name }] } }),
     );
+  });
+
+  it("offers an isolated composer or permission recheck when a saved library is unavailable", async () => {
+    mocks.getConversationDetail.mockResolvedValueOnce({ data: { conversation: {
+      conversation_id: "source", library_scope_unavailable: true, search_config: { dataset_list: [{ id: "remaining" }] },
+    } } });
+    const props = { setIsChatContent: vi.fn(), setChatConfigFn: vi.fn(), canChat: true };
+    render(<ChatLayout {...props} conversationId="source" initchatConfig={{}} />);
+    await waitFor(() => expect(mocks.latestChatContainerProps.disabledReason).toBe("chat.libraryUnavailable"));
+    expect(mocks.latestChatContainerProps.canChat).toBe(false);
+    render(mocks.latestChatContainerProps.disabledAction);
+    fireEvent.click(screen.getByRole("button", { name: "chat.startWithoutLibrary" }));
+    expect(props.setIsChatContent).toHaveBeenLastCalledWith(false);
+    expect(props.setChatConfigFn).toHaveBeenLastCalledWith({ knowledgeBaseId: [] });
+    expect(mocks.syncSessionSearchConfig).not.toHaveBeenCalled();
+    mocks.getConversationDetail.mockRejectedValueOnce(new Error("offline"));
+    fireEvent.click(screen.getByRole("button", { name: "chat.recheckLibrary" }));
+    await screen.findByRole("alert");
+    expect(mocks.latestChatContainerProps.canChat).toBe(false);
+    expect(mocks.latestChatContainerProps.disabledReason).toBe("chat.libraryUnavailable");
+    fireEvent.click(screen.getByRole("button", { name: "chat.fork.retryRead" }));
+    await waitFor(() => expect(mocks.latestChatContainerProps.canChat).toBe(true));
+    expect(mocks.latestChatContainerProps.disabledAction).toBeUndefined();
+  });
+
+  it.each([{}, { dataset_list: [] }])("keeps restored scope empty across chat switches with %j", async (search_config) => {
+    const delayed = deferred<any>();
+    mocks.getConversationDetail.mockResolvedValueOnce({ data: { conversation: {
+      conversation_id: "source", search_config: { dataset_ids: ["infra"], dataset_list: [{ id: "old" }] },
+    } } }).mockReturnValueOnce(delayed.promise);
+    const props = { setIsChatContent: vi.fn(), setChatConfigFn: vi.fn(), canChat: true };
+    const { rerender } = render(<ChatLayout {...props} conversationId="source" initchatConfig={{}} />);
+    await waitFor(() => expect(mocks.latestChatContainerProps.chatConfig.knowledgeBaseId).toEqual(["infra"]));
+    rerender(<ChatLayout {...props} conversationId="ordinary" initchatConfig={{ knowledgeBaseId: ["pinned"] }} />);
+    expect(mocks.latestChatContainerProps.chatConfig.knowledgeBaseId).toEqual([]);
+    await act(async () => delayed.resolve({ data: { conversation: { conversation_id: "ordinary", search_config } } }));
+    expect(props.setChatConfigFn).toHaveBeenLastCalledWith(expect.objectContaining({ knowledgeBaseId: [] }));
+    rerender(<ChatLayout {...props} conversationId="ordinary" initchatConfig={{ knowledgeBaseId: ["pinned"] }} />);
+    expect(mocks.latestChatContainerProps.chatConfig.knowledgeBaseId).toEqual([]);
   });
 
   it("opens a stopped workflow without persisting its restored knowledge selection", async () => {

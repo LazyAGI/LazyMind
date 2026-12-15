@@ -565,3 +565,24 @@ def test_kb_search_preserves_explicit_text_only_request(monkeypatch):
     KBToolkit().kb_search('text', image_topk=0)
     assert calls['include_images'] is False
     assert calls['image_topk'] == 0
+
+
+def test_lazy_kb_comparison_keeps_dataset_and_separate_experiment_queries(monkeypatch):
+    init_session()
+    lazyllm_locals['_lazyllm_agent'] = {'workspace': {}}
+    lazyllm.globals['agentic_config'] = {'filters': {}}
+    calls = []
+
+    def search(*args, **kwargs):
+        calls.append((args[-1], kwargs['comparison_queries']))
+        return {'items': []}
+
+    monkeypatch.setattr(LazyKBToolkit, '_toolkit', lambda self: SimpleNamespace(kb_search=search))
+    manager = ToolManager([LazyKBToolkit()])
+    manager.sync_active_groups('请检索知识库')
+    targets = ['Paper A H100 FP16 throughput', 'Paper B B200 BF16 throughput']
+    result = manager([{'function': {'name': 'KBToolkit_kb_search', 'arguments': {
+        'query': 'compare throughput', 'kb_ids': ['ds_example'], 'comparison_queries': targets,
+    }}}])
+    assert result[0]['ok'] is True
+    assert calls == [(['ds_example'], targets)]

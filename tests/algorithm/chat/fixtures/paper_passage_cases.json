@@ -1,0 +1,233 @@
+[
+  {
+    "id": "H01",
+    "title": "FA3",
+    "sha256": "3d05ca102802e6b8ebbae5181efe777b7d258cd75e2fe9cca209efd2f5e6c6cb",
+    "block": "3036cbc1e20ee610196dc3ad",
+    "category": "反例",
+    "question": "三阶段流水的示意图能证明两次 WGMMA 都和 softmax 重叠吗？作者检查 SASS 后发现了什么，能确定原因吗？",
+    "answer": "不能。只观察到第一次重叠，第二次没有。编译器为何重排尚不明确。",
+    "markers": {
+      "20": [
+        "SASS code shows that only the first WGMMA",
+        "second WGMMA is not",
+        "not clear why the compiler"
+      ]
+    }
+  },
+  {
+    "id": "H02",
+    "title": "FA3",
+    "sha256": "3d05ca102802e6b8ebbae5181efe777b7d258cd75e2fe9cca209efd2f5e6c6cb",
+    "block": "0012c5794fdf9419a7038984",
+    "category": "机制",
+    "question": "两阶段流水线为何可能妨碍加大 block？每个线程块为哪一项中间结果多留了多少寄存器空间？",
+    "answer": "还要保留下一步的 S_next，每个线程块额外占 Br × Bc × sizeof(float)，而大块也争用寄存器。",
+    "markers": {
+      "7": [
+        "extra $S_{next}$",
+        "sizeof(float)",
+        "per threadblock",
+        "larger block sizes"
+      ]
+    }
+  },
+  {
+    "id": "H03",
+    "title": "FA4",
+    "sha256": "7c053b2b45a9d7da93b21f7dbe16ff8a927a9dc7e92537a034ca58a4eb5f10eb",
+    "block": "b337958fe0012865269b9f2d",
+    "category": "反例",
+    "question": "因果掩码下按 LPT 从最长的任务开始就够了吗？论文指出这会如何影响 L2，又是怎样安排 batch 和 heads 的？",
+    "answer": "不够。跨 batch 的 KV 读取难以命中，全部头一同装入可能导致 L2 抖动。batch 放最外层，将头按不超过 L2 的容量分段。",
+    "markers": {
+      "13": [
+        "naive LPT order",
+        "loads won’t hit in L2 cache",
+        "thrash the L2 cache",
+        "batches as the outermost",
+        "sections that don’t overflow L2"
+      ]
+    }
+  },
+  {
+    "id": "H04",
+    "title": "mHC",
+    "sha256": "d849f4709ed29bfb2751f51e24dc836403f31271d1764dddfba0768d326a75d9",
+    "block": "fc0fdba3525520be2711333b",
+    "category": "机制",
+    "question": "为什么还要改 DualPipe？mHC 在流水线阶段边界新增加的两类代价是什么？",
+    "answer": "多流残差增加跨阶段通信延迟，阶段边界重算多层 mHC 内核也耗时，因此需要增强计算与通信重叠。",
+    "markers": {
+      "11": [
+        "communication latency across pipeline stages",
+        "recomputation of mHC kernels",
+        "extend the DualPipe",
+        "overlapping of communication and computation"
+      ]
+    }
+  },
+  {
+    "id": "H05",
+    "title": "mHC",
+    "sha256": "d849f4709ed29bfb2751f51e24dc836403f31271d1764dddfba0768d326a75d9",
+    "block": "33d00ade08efe305da345922",
+    "category": "反例",
+    "question": "双随机约束是否就保证实现中的增益严格等于 1？图 7 的复合映射最大增益和 HC 的上限各约为多少？",
+    "answer": "不是，归一化只能有限迭代近似实现。图中观测到 mHC 复合增益最大约 1.6，对照 HC 接近 3000，均非理论上界。",
+    "markers": {
+      "14": [
+        "approximate solution",
+        "composite case",
+        "approximately 1.6",
+        "nearly 3000 in HC"
+      ]
+    }
+  },
+  {
+    "id": "H06",
+    "title": "FlexMoE",
+    "sha256": "27e0fccdda644f1b4f8048171bb01ed826a5a229d691c555df2c82352eed8937",
+    "block": "f3ef42f4800577179d097eba",
+    "category": "定量",
+    "question": "复现 FlexMoE 时，每台 Azure 虚拟机配了多少 CPU 核、多少张什么型号的 GPU？节点互联用了几张多少速率的网卡？",
+    "answer": "192 核 AMD、8 张 A100、8 张 200 Gbps InfiniBand 网卡。",
+    "markers": {
+      "13": [
+        "192-core AMD",
+        "8 NVIDIA Ampere A100",
+        "8 InfiniBand NICs",
+        "200 Gbps"
+      ]
+    }
+  },
+  {
+    "id": "H07",
+    "title": "FlexMoE",
+    "sha256": "27e0fccdda644f1b4f8048171bb01ed826a5a229d691c555df2c82352eed8937",
+    "block": "fd8ffbf76ff5a51055f6c5ca",
+    "category": "机制",
+    "question": "算法 3 的 token 路由优先送到哪里？剩余部分是给其他 GPU 平均分吗？",
+    "answer": "先给本地 GPU，再按其他 GPU 的可用容量比例分配余量，不要求平均。",
+    "markers": {
+      "12": [
+        "greedy policy as Algorithm 3"
+      ],
+      "13": [
+        "tokens to the local GPU",
+        "in proportion to their available capacity"
+      ]
+    }
+  },
+  {
+    "id": "H08",
+    "title": "DynaPipe",
+    "sha256": "3785ae32daedab678ccf74140fa30bbacba7a14237083f1f13bcbe35c21aee84",
+    "block": "d7f6184f582262acaa8581f8",
+    "category": "限制",
+    "question": "packing 能减少 padding，为什么序列变得很长后仍会浪费大量计算？浪费量按什么规律增长？",
+    "answer": "同一长序列中无关样本之间也做了注意力，浪费随序列长度呈二次增长。",
+    "markers": {
+      "2": [
+        "Packing can be",
+        "wasted among unrelated samples",
+        "grows quadratically with sequence length"
+      ]
+    }
+  },
+  {
+    "id": "H09",
+    "title": "DynaPipe",
+    "sha256": "3785ae32daedab678ccf74140fa30bbacba7a14237083f1f13bcbe35c21aee84",
+    "block": "b67e5438e57efc451dee7c0f",
+    "category": "定量",
+    "question": "图 16b 中 GPT 最佳配置用了几个流水阶段？全局批量为 16384 和 65536 时，吞吐相对 1F1B 分别提高多少？",
+    "answer": "4 个阶段，两个批量分别提高 10.1%、7.4%。",
+    "markers": {
+      "13": [
+        "4 pipeline stages",
+        "10.1% and 7.4%",
+        "over 1F1B",
+        "16384 and 65536"
+      ]
+    }
+  },
+  {
+    "id": "H10",
+    "title": "DynaPipe",
+    "sha256": "3785ae32daedab678ccf74140fa30bbacba7a14237083f1f13bcbe35c21aee84",
+    "block": "3f94170f5443abbf57cdc0a2",
+    "category": "限制",
+    "question": "图 18 中 GPT 的迭代耗时为什么有预测离群点？T5 和 GPT 的显存平均预测误差都低于多少？",
+    "answer": "未建模数据并行的 all-reduce。两模型显存平均预测误差均低于 6%。",
+    "markers": {
+      "13": [
+        "prediction error for GPT",
+        "out-liners"
+      ],
+      "14": [
+        "all-reduce operation in data parallelism",
+        "we do not model",
+        "lower than 6% mean prediction error for both T5 and GPT"
+      ]
+    }
+  },
+  {
+    "id": "H11",
+    "title": "Alpa",
+    "sha256": "cd1dea70769571a5e9298ba0610e04cc514a06ab12018dd7f19a457fd00cd474",
+    "block": "879fa5d8865cf0b6a7474b3d",
+    "category": "机制",
+    "question": "Alpa 的 driver 会在执行时逐条调度 worker 吗？实际如何减少协调开销？",
+    "answer": "根据指定流水调度预先生成指令，执行前将整份指令列表发给各 worker，避免运行时协调。",
+    "markers": {
+      "9": [
+        "pipeline schedule, Alpa uses a driver"
+      ],
+      "10": [
+        "instructions in advance",
+        "whole instruction lists to each worker before execution",
+        "coordination overheads during runtime"
+      ]
+    }
+  },
+  {
+    "id": "H12",
+    "title": "DISTFLASHATTN",
+    "sha256": "798488f9efdc5bf4bf6ecb86c7815fa1552ac85bc40fb9fe56805a5bcfe06f3f",
+    "block": "fad160ea5e4563f58b2e6030",
+    "category": "限制",
+    "question": "当 GPU 比注意力头还多时，Megatron-LM 改做数据并行为什么不能延长序列？换成流水并行又有什么显存问题？",
+    "answer": "数据并行不降低单序列显存；流水各阶段显存不均，限制能支持的最长序列。",
+    "markers": {
+      "7": [
+        "number of GPUs exceeds the number of attention heads",
+        "Megatron-LM"
+      ],
+      "8": [
+        "does not reduce per sequence memory usage",
+        "memory usage at each stage",
+        "not evenly distributed"
+      ]
+    }
+  },
+  {
+    "id": "H13",
+    "title": "CUDA Agent",
+    "sha256": "a6b960d87a15bcac85dd97266d021832d03017b519cb0dcfb760358089fed23e",
+    "block": "99977f125990be6f1828420b",
+    "category": "机制",
+    "question": "预训练 critic 时，轨迹上的 outcome reward 是给每个 token 还是只给部分位置？目标值用什么方法计算？",
+    "answer": "仅最后一个 token 获得结果奖励，此前为 0。用广义优势估计 GAE 算目标值。",
+    "markers": {
+      "6": [
+        "Critic Initialization",
+        "outcome reward assigned at the final token",
+        "r _ { t } = 0"
+      ],
+      "7": [
+        "target values using Generalized Advantage Estimation"
+      ]
+    }
+  }
+]

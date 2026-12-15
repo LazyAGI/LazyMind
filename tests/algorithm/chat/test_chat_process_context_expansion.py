@@ -110,7 +110,8 @@ def test_context_expansion_returns_seed_when_rpc_retries_exhausted(monkeypatch):
     assert component([seed]) == [seed]
 
 
-def test_context_expansion_table_seed_uses_larger_span_and_ignores_budget():
+@pytest.mark.parametrize('budget, count', [(1, 0), (50, 2), (100, 4)])
+def test_context_expansion_table_seed_uses_larger_span_within_budget(budget, count):
     seed = DummyNode(
         'table',
         text='table',
@@ -132,12 +133,12 @@ def test_context_expansion_table_seed_uses_larger_span_and_ignores_budget():
             return [seed] + neighbors
 
     document = FakeDocument()
-    component = ContextExpansionComponent(document, token_budget=1, max_new_nodes_per_seed=1)
+    component = ContextExpansionComponent(document, token_budget=budget, max_new_nodes_per_seed=1)
 
     result = component([seed])
 
     assert document.span == (-2, 2)
-    assert len(result) == 5
+    assert result == [seed] + neighbors[:count]
 
 
 def test_context_expansion_limits_seeds_and_skips_neighbors_over_budget():

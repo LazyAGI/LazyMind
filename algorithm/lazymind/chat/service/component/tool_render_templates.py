@@ -5,14 +5,32 @@ from typing import Any
 # A tool selector and its localized state templates live together so additions
 # and renames cannot silently update only one of several parallel maps.
 TOOL_RENDER_PROFILES: dict[str, dict[str, Any]] = (
-{'kb_search': {'argument': 'query',  # noqa: E122
-               'call': {'en': 'Using kb_search for {value}.',
-                        'zh': '正在用 kb_search 检索 {value}。'},
-               'success': {'en': 'kb_search completed with '
-                                 '{result.total} relevant items.',
-                           'zh': 'kb_search 完成，共找到 {result.total} 条相关内容。'},
-               'failure': {'en': 'kb_search failed for {value}.',
-                           'zh': 'kb_search 检索失败：{value}。'}},
+{'kb_search': {'library_result': 'segments',  # noqa: E122
+               'call': {'en': 'Searching the library…', 'zh': '正在检索资料库…'},
+               'singular_en': 'Library search returned one result.',
+               'success': {'en': 'Library search returned {count} results.', 'zh': '资料库检索返回 {count} 条结果。'},
+               'failure': {'en': 'Library search failed.', 'zh': '资料库检索失败。'}},
+ 'mcp_kbmanager_list': {
+     'library_result': 'list',
+     'call': {'en': 'Listing available libraries…', 'zh': '正在查看可用资料库…'},
+     'singular_en': 'Returned one library on this page.',
+     'success': {'en': 'Returned {count} libraries on this page.', 'zh': '本页返回 {count} 个资料库。'},
+     'empty': {'en': 'No libraries on this page.', 'zh': '本页没有可用资料库。'},
+     'failure': {'en': 'Could not list libraries.', 'zh': '未能获取资料库列表。'}},
+ 'mcp_kbmanager_document_list': {
+     'library_result': 'list',
+     'call': {'en': 'Listing library documents and folders…', 'zh': '正在查看资料库中的文档和文件夹…'},
+     'singular_en': 'Returned one entry on this page.',
+     'success': {'en': 'Returned {count} entries on this page.', 'zh': '本页返回 {count} 个条目。'},
+     'empty': {'en': 'No entries on this page.', 'zh': '本页没有匹配的条目。'},
+     'failure': {'en': 'Could not list library items.', 'zh': '未能获取资料库条目。'}},
+ 'mcp_kbmanager_document_aggregate': {
+     'library_result': 'aggregate',
+     'call': {'en': 'Counting library documents…', 'zh': '正在统计资料库文档…'},
+     'singular_en': 'Counted one document.',
+     'success': {'en': 'Counted {count} documents.', 'zh': '统计范围内共有 {count} 份文档。'},
+     'empty': {'en': 'No documents matched.', 'zh': '统计范围内没有匹配的文档。'},
+     'failure': {'en': 'Could not count library documents.', 'zh': '资料库文档统计失败。'}},
  'search_tools': {
      'argument': 'query',
      'call': {'en': 'Searching for tools related to {value}…', 'zh': '正在检索与 {value} 相关的工具…'},
@@ -62,40 +80,38 @@ TOOL_RENDER_PROFILES: dict[str, dict[str, Any]] = (
                                       'zh': '已完成 {result.total} 个上传文档的解析。'},
                           'failure': {'en': 'Uploaded documents could not be parsed.',
                                       'zh': '未能完成上传文档解析。'}},
- 'kb_get_parent_node': {'argument': 'node_id',
-                        'call': {'en': 'Loading surrounding context for {value} '
-                                       'before continuing now.',
-                                 'zh': '正在加载 {value} 的相关上下文。'},
-                        'success': {'en': 'Loaded {result.total} parent context '
-                                          'items.',
-                                    'zh': '已加载 {result.total} 条上级上下文。'},
-                        'failure': {'en': 'Surrounding context for {value} could '
-                                          'not be loaded.',
-                                    'zh': '未能加载 {value} 的相关上下文。'}},
- 'kb_get_window_nodes': {'argument': 'node_id',
-                         'call': {'en': 'Expanding nearby related segments around '
-                                        '{value} for review.',
-                                  'zh': '正在扩展 {value} 附近的相关片段。'},
-                         'success': {'en': 'Loaded {result.total} nearby knowledge '
-                                           'base segments.',
-                                     'zh': '已加载 {result.total} 条邻近知识库片段。'},
-                         'failure': {'en': 'Nearby related segments around {value} '
-                                           'could not be expanded.',
-                                     'zh': '未能扩展 {value} 附近的相关片段。'}},
- 'kb_keyword_search': {'argument': 'keyword',
-                       'call': {'en': 'Using kb_keyword_search for {value}.',
-                                'zh': '正在用 kb_keyword_search 搜索 {value}。'},
-                       'success': {'en': 'kb_keyword_search completed with '
-                                         '{result.total} document segments.',
-                                   'zh': 'kb_keyword_search 完成，共找到 {result.total} '
-                                         '条文档片段。'},
-                       'failure': {'en': 'kb_keyword_search failed for {value}.',
-                                   'zh': 'kb_keyword_search 检索失败：{value}。'}},
+ 'kb_get_parent_node': {
+     'library_result': 'segments',
+     'call': {'en': 'Loading the surrounding context…', 'zh': '正在读取片段所在的上下文…'},
+     'success': {'en': 'Loaded the surrounding context.', 'zh': '已读取片段所在的上下文。'},
+     'failure': {'en': 'Could not load the surrounding context.', 'zh': '未能读取片段所在的上下文。'}},
+ 'kb_get_window_nodes': {
+     'library_result': 'segments',
+     'call': {'en': 'Loading adjacent passages…', 'zh': '正在读取相邻片段…'},
+     'singular_en': 'Loaded one adjacent passage.',
+     'success': {'en': 'Loaded {count} adjacent passages.', 'zh': '已读取 {count} 条相邻片段。'},
+     'failure': {'en': 'Could not load adjacent passages.', 'zh': '未能读取相邻片段。'}},
+ 'kb_keyword_search': {
+     'library_result': 'segments',
+     'call': {'en': 'Searching the library by keyword…', 'zh': '正在按关键词检索资料库…'},
+     'singular_en': 'Keyword search returned one passage.',
+     'success': {'en': 'Keyword search returned {count} passages.', 'zh': '关键词检索返回 {count} 条文档片段。'},
+     'failure': {'en': 'Keyword search failed.', 'zh': '关键词检索失败。'}},
  'KBToolkit_read_document': {
-     'argument': 'document_id',
-     'call': {'en': 'Reading knowledge base document {value}.', 'zh': '正在读取知识库文档 {value}。'},
-     'success': {'en': 'Read knowledge base document {value}.', 'zh': '已读取知识库文档 {value}。'},
-     'failure': {'en': 'Could not read knowledge base document {value}.', 'zh': '未能读取知识库文档 {value}。'}},
+     'library_result': 'read',
+     'call': {'en': 'Reading a library document…', 'zh': '正在读取资料库文档…'},
+     'success': {'en': 'Received document text.', 'zh': '已获取文档正文。'},
+     'excerpts': {'en': 'Received document excerpts.', 'zh': '已获取文档摘录。'},
+     'empty': {'en': 'No readable text was returned.', 'zh': '本次未返回可读正文。'},
+     'failure': {'en': 'Could not read the document.', 'zh': '未能读取资料库文档。'}},
+ 'search_selected_material': {
+     'call': {'en': 'Checking selected sources…', 'zh': '正在核对所选材料…'},
+     'success': {'en': 'Checked selected sources.', 'zh': '已核对所选材料。'},
+     'failure': {'en': 'Unable to check selected sources.', 'zh': '未能核对所选材料。'}},
+ 'intentwrite': {
+     'call': {'en': 'Updating task requirements…', 'zh': '正在更新任务要求…'},
+     'success': {'en': 'Task requirements updated.', 'zh': '已更新任务要求。'},
+     'failure': {'en': 'Could not update task requirements.', 'zh': '未能更新任务要求。'}},
  'calculator': {'argument': 'expression',
                 'call': {'en': 'Evaluating the expression {value}.',
                          'zh': '正在计算表达式 {value}。'},
@@ -1224,6 +1240,14 @@ TOOL_RENDER_PROFILES.update({
     },
 })
 
+# The MCP wire name and its registered chat name represent the same read-only operation.
+for _wire, _name in (
+    ('knowledge.list', 'mcp_kbmanager_list'),
+    ('knowledge.document.list', 'mcp_kbmanager_document_list'),
+    ('knowledge.document.aggregate', 'mcp_kbmanager_document_aggregate'),
+):
+    TOOL_RENDER_PROFILES[_wire] = TOOL_RENDER_PROFILES[_name]
+
 # Both Drive read entry points use a path and share the same preview.
 TOOL_RENDER_PROFILES['GoogleDriveFS_read_file'] = TOOL_RENDER_PROFILES['GoogleDriveFS_read']
 
@@ -1240,16 +1264,16 @@ TOOL_RENDER_FALLBACKS: dict[str, dict[str, str]] = (
 KB_EMPTY_RESULT_MESSAGES: dict[str, dict[str, str]] = (
     {
         'kb_search': {
-            'en': 'Knowledge base search finished with no matching results',
-            'zh': '知识库搜索已完成，但没有找到匹配结果',
+            'en': 'Library search returned no results',
+            'zh': '资料库检索未返回匹配结果。',
         },
         'kb_get_parent_node': {
-            'en': 'No parent context was found for the requested node',
-            'zh': '未找到请求节点的上级上下文',
+            'en': 'No surrounding context was returned.',
+            'zh': '未返回片段所在的上下文。',
         },
         'kb_get_window_nodes': {
-            'en': 'No nearby knowledge base segments were found',
-            'zh': '未找到附近的知识库片段',
+            'en': 'No adjacent passages were returned.',
+            'zh': '未返回相邻片段。',
         },
         'kb_keyword_search': {
             'en': 'Keyword search finished with no matching document segments',
