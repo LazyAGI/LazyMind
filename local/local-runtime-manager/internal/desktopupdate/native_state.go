@@ -459,6 +459,52 @@ func NativeComponentLock(runtimeRoot string) (*os.File, error) {
 }
 func ReleaseNativeLock(file *os.File) { releaseLock(file) }
 
+// AwaitingHandoff describes the persisted intent, not permission to roll it
+// back. Only the live source can also attest that it never called the installer.
+func (r *NativeRecord) AwaitingHandoff() bool {
+	return r != nil && r.Phase == "installing" && r.SourceActor != nil && r.HandoffActor == nil &&
+		r.TargetActor == nil && r.RepairTarget == nil && !r.WindowsInstallVerified &&
+		len(r.Activation) == 0 && r.Owner == "" && r.Reason == ""
+}
+
+// CancelFailedStop compares the source-verified record again under the same
+// lock used by handoff workers. A startup inspection cannot authorize this.
+func CancelFailedStop(ctx context.Context, root string, expected *NativeRecord) error {
+	lock, err := nativeStateLock(ctx, root)
+	if err != nil {
+		return err
+	}
+	defer releaseLock(lock)
+	r, err := ReadNativeRecord(root)
+	if err != nil {
+		return err
+	}
+	if !r.AwaitingHandoff() || !reflect.DeepEqual(r, expected) {
+		return failure("update_transaction_conflict", nil)
+	}
+	if len(r.WantedComponents) == 0 {
+		component, err := NativeComponentLock(r.RuntimeRoot)
+		if err != nil {
+			return failure("update_transaction_busy", err)
+		}
+		defer releaseLock(component)
+	}
+	return cancelNativeRecord(ctx, root, r)
+}
+
+// Caller holds the native state lock and has authorized this exact record.
+func cancelNativeRecord(ctx context.Context, root string, r *NativeRecord) error {
+	if err := discardCancelledUnsignedInstall(root, r); err != nil {
+		return err
+	}
+	if err := removeNativeRecord(root, r.TransactionID); err != nil {
+		return failure("update_record_write", err)
+	}
+	releaseNativeComponentFiles(r, nil)
+	releaseWindowsDeltaStage(ctx, root, r)
+	return nil
+}
+
 // The caller owns signature, process identity and live-peer verification. This
 // boundary owns the single atomic record and enforces immutable transitions.
 func NativeUpdateStateCommand(ctx context.Context, root, action string, input []byte) ([]byte, error) {
@@ -611,14 +657,9 @@ func runNativeUpdateState(ctx context.Context, root, action string, input []byte
 		if r.Phase != "pending" {
 			return blocked("native_handoff_unknown")
 		}
-		if err := discardCancelledUnsignedInstall(root, r); err != nil {
+		if err := cancelNativeRecord(ctx, root, r); err != nil {
 			return blocked(ErrorCode(err))
 		}
-		if removeNativeRecord(root, r.TransactionID) != nil {
-			return blocked("update_record_write")
-		}
-		releaseNativeComponentFiles(r, nil)
-		releaseWindowsDeltaStage(ctx, root, r)
 		return result("cancelled", "")
 	case "prepared":
 		if (r.Phase != "pending" && r.Phase != "repair") || req.Stage == nil || req.Stage.Status != "prepared" {

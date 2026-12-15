@@ -198,6 +198,9 @@ function Invoke-NativeWithRetry(
 }
 
 function Invoke-WindowsPackagingWithRetry([ValidateSet('zip', 'nsis', 'dir')][string]$Target, [string]$Prepackaged) {
+    if ($Target -eq 'nsis') {
+        Assert-WindowsGUISubsystem (Join-Path $env:LAZYMIND_DESKTOP_INSTALLER_RESOURCES 'lazymind-installer-maintenance.exe')
+    }
     $maximumAttempts = 3
     for ($attempt = 1; $attempt -le $maximumAttempts; $attempt++) {
         try {
@@ -669,7 +672,7 @@ for (const [file, token] of [
             ''
         ) -join "`r`n"
         Set-Content -LiteralPath (Join-Path $installerResourcesRoot 'lazymind-installer-metadata.nsh') -Value $installerMetadata -NoNewline
-        Build-GoBinary (Join-Path $repoRoot 'local\local-runtime-manager') (Join-Path $installerResourcesRoot 'lazymind-installer-maintenance.exe') @('.\cmd\installer-maintenance')
+        Build-GoBinary (Join-Path $repoRoot 'local\local-runtime-manager') (Join-Path $installerResourcesRoot 'lazymind-installer-maintenance.exe') @('.\cmd\installer-maintenance') -WindowsGUI
         $env:LAZYMIND_DESKTOP_RUNTIME_STAGE = New-DeferredPythonRuntimeStage
         if ($windowsPolicy) {
             Invoke-WindowsPackagingWithRetry 'dir'

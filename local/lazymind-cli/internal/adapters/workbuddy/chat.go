@@ -51,8 +51,9 @@ func NewChatRunner(binary string) (*ChatRunner, error) {
 	}, nil
 }
 
-func (r *ChatRunner) Availability() (bool, string) {
-	return availability(r.auth)
+func (r *ChatRunner) Availability(context.Context) chatagent.Availability {
+	ready, reason := availability(r.auth)
+	return chatagent.Availability{Ready: ready, Reason: reason}
 }
 
 func Probe(binary string) (bool, bool, string) {

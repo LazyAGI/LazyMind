@@ -563,7 +563,7 @@ func (s *Server) executableBindingChanged(target agentexec.BindingTarget) {
 		delete(s.logins, agent)
 	}
 	s.loginMu.Unlock()
-	s.policy.Recheck()
+	s.policy.InvalidateProbe(agent)
 }
 
 func (s *Server) handleExecutorPolicies(writer http.ResponseWriter, request *http.Request) {
@@ -855,7 +855,7 @@ func (s *Server) startAgentLogin(agent string, login func(context.Context) error
 
 	go func() {
 		defer cancel()
-		defer s.policy.Recheck()
+		defer s.policy.InvalidateProbe(agent)
 		var err error
 		if override != nil {
 			err = override(loginCtx, agent)

@@ -88,6 +88,8 @@ function collectRuntimeMachOBinaries(root) {
 }
 
 async function codesignWithRetry(args, binary) {
+  // Host defaults (4 KiB vs 16 KiB) otherwise change every signed file in a delta.
+  if (macSigningMode === "adhoc") args = ["--pagesize", "4096", ...args];
   const maximumAttempts = 3;
   for (let attempt = 1; attempt <= maximumAttempts; attempt += 1) {
     try {
@@ -495,6 +497,7 @@ module.exports = {
   extraResources,
   mac: {
     category: "public.app-category.productivity",
+    minimumSystemVersion: "14.0",
     icon: "assets/LazyMind.icns",
     target: ["dir"],
     // electron-builder 24 treats "-" as a keychain identity instead of ad-hoc.

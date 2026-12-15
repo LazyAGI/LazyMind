@@ -27,13 +27,14 @@ type Store interface {
 	GetBinding(ctx context.Context, sourceID, bindingID string) (store.Binding, error)
 	GetDocumentState(ctx context.Context, sourceID, bindingID, objectKey string) (store.DocumentState, error)
 	GetDocument(ctx context.Context, sourceID, bindingID, objectKey string) (store.Document, error)
+	ListDocumentCreates(ctx context.Context, task store.ParseTask, since *time.Time) ([]store.ParseTask, error)
 	GetObject(ctx context.Context, sourceID, bindingID, objectKey string) (store.SourceObject, error)
 	UpsertObjects(ctx context.Context, objects []store.SourceObject) error
 	SaveParseTask(ctx context.Context, task store.ParseTask) error
 	SupersedeTask(ctx context.Context, taskID string, reason string) error
 	FailTask(ctx context.Context, taskID string, reason string) error
 	ReleaseTaskLease(ctx context.Context, taskID, workerID string, nextRunAt time.Time) (store.ParseTask, bool, error)
-	RetryOrDeadLetterTask(ctx context.Context, taskID, reason string, now time.Time, maxRetries int64, backoff time.Duration) (store.ParseTask, bool, error)
+	RetryOrDeadLetterTask(ctx context.Context, task store.ParseTask, reason string, now time.Time, maxRetries int64, backoff time.Duration) (store.ParseTask, bool, error)
 }
 
 type CoreResultStore interface {
@@ -52,7 +53,7 @@ type LeaseStore interface {
 	ClaimDueTask(ctx context.Context, workerID string, now time.Time, ttl time.Duration) (store.ParseTask, bool, error)
 	HeartbeatTaskLease(ctx context.Context, taskID, workerID string, now time.Time, ttl time.Duration) (store.ParseTask, bool, error)
 	ReleaseTaskLease(ctx context.Context, taskID, workerID string, nextRunAt time.Time) (store.ParseTask, bool, error)
-	RetryOrDeadLetterTask(ctx context.Context, taskID, reason string, now time.Time, maxRetries int64, backoff time.Duration) (store.ParseTask, bool, error)
+	RetryOrDeadLetterTask(ctx context.Context, task store.ParseTask, reason string, now time.Time, maxRetries int64, backoff time.Duration) (store.ParseTask, bool, error)
 }
 
 type StateReducer interface {

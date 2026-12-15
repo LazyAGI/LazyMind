@@ -140,6 +140,7 @@ type BatchDeleteDocumentsRequest struct {
 }
 
 type SubmitParseTaskRequest struct {
+	RetryCreate      bool      `json:"-"`
 	IdempotencyKey   string    `json:"idempotency_key"`
 	DatasetID        string    `json:"dataset_id"`
 	ParentDocumentID string    `json:"parent_document_id"`
@@ -155,6 +156,7 @@ type SubmitParseTaskRequest struct {
 }
 
 type SubmitParseTaskResponse struct {
+	BeforeCreate   bool   `json:"-"` // This attempt definitively created no document.
 	CoreTaskID     string `json:"core_task_id"`
 	CoreDocumentID string `json:"core_document_id"`
 	Status         string `json:"status"`
@@ -176,6 +178,7 @@ type GetCoreTaskResultRequest struct {
 }
 
 type CoreTaskResult struct {
+	needsStart     bool
 	Status         string `json:"status"`
 	CoreDocumentID string `json:"core_document_id"`
 	VersionID      string `json:"version_id"`

@@ -3,6 +3,7 @@ package coreclient
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -215,43 +216,58 @@ func (c *HTTPCoreClient) SubmitParseTask(ctx context.Context, req SubmitParseTas
 	}
 }
 
+// CreateTaskID lets a retry find the exact task even if the worker lost
+// the POST response. Use Core's task ID format without exposing file paths.
+func CreateTaskID(idempotencyKey string) string {
+	digest := sha256.Sum256([]byte(idempotencyKey))
+	return fmt.Sprintf("task_%x", digest[:16])
+}
+
 func (c *HTTPCoreClient) submitCreate(ctx context.Context, req SubmitParseTaskRequest) (SubmitParseTaskResponse, error) {
-	uploadID, err := c.uploadContent(ctx, req)
-	if err != nil {
-		return SubmitParseTaskResponse{}, err
-	}
-	taskID, documentID, created, err := c.createCoreTask(ctx, req.DatasetID, req.UserID, map[string]any{
-		"idempotency_key": req.IdempotencyKey,
-		"items": []map[string]any{{
-			"upload_file_id": uploadID,
-			"task": map[string]any{
-				"task_type":    "TASK_TYPE_PARSE_UPLOADED",
-				"document_pid": req.ParentDocumentID,
-				"display_name": uploadFileName(req),
-			},
-		}},
-	})
-	if err != nil {
-		return SubmitParseTaskResponse{}, err
-	}
-	if created {
-		if err := c.startCoreTask(ctx, req.DatasetID, taskID, req.UserID); err != nil {
+	name := uploadFileName(req)
+	single := !strings.EqualFold(path.Ext(name), ".zip")
+	taskID := CreateTaskID(req.IdempotencyKey)
+	if single && req.RetryCreate {
+		prior, err := c.GetCoreTaskResult(ctx, GetCoreTaskResultRequest{
+			DatasetID: req.DatasetID, CoreTaskID: taskID, UserID: req.UserID, IdempotencyKey: req.IdempotencyKey,
+		})
+		if err != nil {
 			return SubmitParseTaskResponse{}, err
 		}
+		if prior.Status != ResultStatusNotFound {
+			result := SubmitParseTaskResponse{CoreTaskID: taskID, CoreDocumentID: prior.CoreDocumentID, Status: StatusSubmitted}
+			if prior.needsStart {
+				err = c.startCoreTask(ctx, req.DatasetID, taskID, req.UserID)
+			}
+			return result, err
+		}
 	}
-	status := StatusSubmitted
-	if !created && taskID == "" {
-		status = StatusSucceeded
+	uploadID, err := c.uploadContent(ctx, req)
+	if err != nil {
+		return SubmitParseTaskResponse{BeforeCreate: true}, err
 	}
-	if taskID != "" && created {
-		status = StatusSubmitted
+	item := map[string]any{
+		"upload_file_id": uploadID,
+		"task": map[string]any{
+			"task_type":    "TASK_TYPE_PARSE_UPLOADED",
+			"document_pid": req.ParentDocumentID,
+			"display_name": name,
+		},
 	}
-	return SubmitParseTaskResponse{
-		CoreTaskID:     taskID,
-		CoreDocumentID: documentID,
-		Status:         status,
-		Created:        created,
-	}, nil
+	payload := map[string]any{
+		"idempotency_key": req.IdempotencyKey,
+		"items":           []map[string]any{item},
+	}
+	// ZIP imports can commit multiple members. Preserve their batch semantics.
+	if single {
+		item["task_id"] = taskID
+		payload["allow_partial"] = true
+	}
+	result, err := c.createCoreTask(ctx, req.DatasetID, req.UserID, payload)
+	if err == nil && result.Created {
+		err = c.startCoreTask(ctx, req.DatasetID, result.CoreTaskID, req.UserID)
+	}
+	return result, err
 }
 
 func (c *HTTPCoreClient) submitReparse(ctx context.Context, req SubmitParseTaskRequest) (SubmitParseTaskResponse, error) {
@@ -259,7 +275,7 @@ func (c *HTTPCoreClient) submitReparse(ctx context.Context, req SubmitParseTaskR
 	if err != nil {
 		return SubmitParseTaskResponse{}, err
 	}
-	taskID, documentID, created, err := c.createCoreTask(ctx, req.DatasetID, req.UserID, map[string]any{
+	result, err := c.createCoreTask(ctx, req.DatasetID, req.UserID, map[string]any{
 		"idempotency_key": req.IdempotencyKey,
 		"items": []map[string]any{{
 			"upload_file_id": uploadID,
@@ -273,26 +289,18 @@ func (c *HTTPCoreClient) submitReparse(ctx context.Context, req SubmitParseTaskR
 	if err != nil {
 		return SubmitParseTaskResponse{}, err
 	}
-	if created {
-		if err := c.startCoreTask(ctx, req.DatasetID, taskID, req.UserID); err != nil {
+	if result.Created {
+		if err := c.startCoreTask(ctx, req.DatasetID, result.CoreTaskID, req.UserID); err != nil {
 			return SubmitParseTaskResponse{}, err
 		}
 	}
-	if created && documentID != "" && documentID != req.SourceDocumentID {
+	if result.Created && result.CoreDocumentID != "" && result.CoreDocumentID != req.SourceDocumentID {
 		if err := c.DeleteDocument(ctx, DeleteDocumentRequest{DatasetID: req.DatasetID, DocumentID: req.SourceDocumentID, UserID: req.UserID}); err != nil {
 			return SubmitParseTaskResponse{}, err
 		}
 	}
-	status := StatusSubmitted
-	if !created && taskID == "" {
-		status = StatusSucceeded
-	}
-	return SubmitParseTaskResponse{
-		CoreTaskID:     taskID,
-		CoreDocumentID: firstNonEmpty(documentID, req.SourceDocumentID),
-		Status:         status,
-		Created:        created,
-	}, nil
+	result.CoreDocumentID = firstNonEmpty(result.CoreDocumentID, req.SourceDocumentID)
+	return result, nil
 }
 
 func (c *HTTPCoreClient) ResumeParseTask(ctx context.Context, req ResumeParseTaskRequest) (SubmitParseTaskResponse, error) {
@@ -350,7 +358,13 @@ func (c *HTTPCoreClient) GetCoreTaskResult(ctx context.Context, req GetCoreTaskR
 		}
 		return CoreTaskResult{}, err
 	}
+	// A reconstructed ID is only a lookup key. Require Core to confirm it.
+	reconstructed := req.IdempotencyKey != "" && req.CoreTaskID == CreateTaskID(req.IdempotencyKey)
+	if (reconstructed || out.TaskID != "") && out.TaskID != req.CoreTaskID {
+		return CoreTaskResult{}, &Error{Code: ErrCodeCoreSubmitFailed, Message: "Core returned a different task ID"}
+	}
 	result := CoreTaskResult{
+		needsStart:     strings.EqualFold(out.TaskState, "CREATING"),
 		Status:         mapCoreTaskStatus(out.TaskState),
 		CoreDocumentID: out.DocumentID,
 		ErrorMessage:   firstNonEmpty(out.ErrMsg, out.ConvertError),
@@ -428,33 +442,57 @@ func uploadFileName(req SubmitParseTaskRequest) string {
 	return name + strings.ToLower(ext)
 }
 
-func (c *HTTPCoreClient) createCoreTask(ctx context.Context, datasetID, userID string, payload map[string]any) (string, string, bool, error) {
+func (c *HTTPCoreClient) createCoreTask(ctx context.Context, datasetID, userID string, payload map[string]any) (SubmitParseTaskResponse, error) {
 	var out struct {
 		Tasks []struct {
 			TaskID     string `json:"task_id"`
 			DocumentID string `json:"document_id"`
 		} `json:"tasks"`
+		Outcomes []struct {
+			Status  string   `json:"status"`
+			Code    string   `json:"code"`
+			Message string   `json:"message"`
+			TaskIDs []string `json:"task_ids"`
+		} `json:"outcomes"`
 		TaskID     string `json:"task_id"`
 		DocumentID string `json:"document_id"`
 		Created    *bool  `json:"created"`
 	}
 	if err := c.doJSON(ctx, http.MethodPost, "/datasets/"+url.PathEscape(datasetID)+"/tasks", payload, &out, userID, ""); err != nil {
 		if resp, ok := recoverSubmitTaskConflict(err); ok {
-			return resp.CoreTaskID, resp.CoreDocumentID, false, nil
+			return resp, nil
 		}
-		return "", "", false, err
+		return SubmitParseTaskResponse{}, err
 	}
-	created := true
+	result := SubmitParseTaskResponse{
+		CoreTaskID:     strings.TrimSpace(out.TaskID),
+		CoreDocumentID: strings.TrimSpace(out.DocumentID),
+		Created:        true,
+		Status:         StatusSubmitted,
+	}
 	if out.Created != nil {
-		created = *out.Created
+		result.Created = *out.Created
 	}
-	if strings.TrimSpace(out.TaskID) != "" || strings.TrimSpace(out.DocumentID) != "" {
-		return strings.TrimSpace(out.TaskID), strings.TrimSpace(out.DocumentID), created, nil
+	if result.CoreTaskID != "" || result.CoreDocumentID != "" {
+		if !result.Created && result.CoreTaskID == "" {
+			result.Status = StatusSucceeded
+		}
+		return result, nil
+	}
+	// Generic HTTP errors and unconfirmed commits do not prove that the
+	// document was rejected. Only trust an explicit single-file validation failure.
+	if payload["allow_partial"] == true && len(out.Tasks) == 0 && len(out.Outcomes) == 1 {
+		item := out.Outcomes[0]
+		if item.Status == "FAILED" && item.Code != "" && len(item.TaskIDs) == 0 {
+			return SubmitParseTaskResponse{BeforeCreate: item.Code == "INVALID_ARGUMENT"}, &Error{Code: item.Code, Message: item.Message}
+		}
 	}
 	if len(out.Tasks) == 0 || strings.TrimSpace(out.Tasks[0].TaskID) == "" {
-		return "", "", false, fmt.Errorf("core create task returned empty task_id")
+		return SubmitParseTaskResponse{}, fmt.Errorf("core create task returned empty task_id")
 	}
-	return strings.TrimSpace(out.Tasks[0].TaskID), strings.TrimSpace(out.Tasks[0].DocumentID), created, nil
+	result.CoreTaskID = strings.TrimSpace(out.Tasks[0].TaskID)
+	result.CoreDocumentID = strings.TrimSpace(out.Tasks[0].DocumentID)
+	return result, nil
 }
 
 func (c *HTTPCoreClient) startCoreTask(ctx context.Context, datasetID, taskID, userID string) error {

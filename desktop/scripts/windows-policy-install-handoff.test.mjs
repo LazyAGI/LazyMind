@@ -1,11 +1,13 @@
 import assert from "node:assert/strict";
 import { createRequire } from "node:module";
+import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 
 const require = createRequire(import.meta.url);
 const { createUpdateInstallFlow } = require("../electron/src/update-install-flow");
+const { createCLIInstallIntentStore } = require("../electron/src/update-install-intent");
 const settle = () => new Promise(resolve => setImmediate(resolve));
 
 const sourceVersion = "1.2.3";
@@ -14,7 +16,7 @@ const profile = "format-v2-" + "f".repeat(64);
 const base = "https://modelscope.cn/datasets/fixture/updates/resolve/master/windows/stable/releases/" + releaseId;
 const installedManifest = { url: base + "/installed-manifest.json", size: 71, sha256: "c".repeat(64) };
 
-function fixture(t, { initial = "complete", final = installedManifest } = {}) {
+function fixture(t, { initial = "complete", final = installedManifest, platform = "windows", failure } = {}) {
   const release = {
     releaseId, version: "1.2.4", platform: "windows", arch: "amd64", signingIdentity: "LazyMind Windows Release",
     package: { url: base + "/package.exe", size: 128, sha256: "a".repeat(64) },
@@ -30,6 +32,26 @@ function fixture(t, { initial = "complete", final = installedManifest } = {}) {
   const offer = { status: "direct", next: release, route: [releaseId] };
   const calls = [];
   let intent, pausedEpoch, state = {};
+  const tx = "d".repeat(32);
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "stop-recovery-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const backend = createCLIInstallIntentStore(path.join(dir, "legacy.json"), {
+    invokeSync(action) {
+      assert.equal(action, "inspect-store");
+      return JSON.stringify(intent ?? { status: "allowed" });
+    },
+    async invoke(action, current, epoch) {
+      calls.push(action);
+      assert.equal(current, tx);
+      if (action === "cancel-failed-stop") {
+        if (failure === "refused") return JSON.stringify({ status: "blocked" });
+        intent = undefined;
+        return JSON.stringify({ status: "cancelled" });
+      }
+      intent = { phase: action, transactionId: current, epoch };
+      return JSON.stringify({ status: action });
+    },
+  });
   const runtime = {
     async prepareComponents() {
       calls.push("prepare-components");
@@ -47,6 +69,7 @@ function fixture(t, { initial = "complete", final = installedManifest } = {}) {
     async resume(epoch) {
       calls.push("resume");
       assert.equal(epoch, pausedEpoch);
+      if (failure === "stop-and-resume") throw new Error("Core offline");
       pausedEpoch = undefined;
     },
     async verifyComponents() {
@@ -58,14 +81,16 @@ function fixture(t, { initial = "complete", final = installedManifest } = {}) {
       assert.equal(epoch, pausedEpoch);
       assert.equal(intent.phase, "installing");
       assert.equal(intent.epoch, epoch);
+      if (failure && failure !== "installer") throw Object.assign(new Error(), { code: "runtime_stop_failed" });
     },
   };
   const flow = createUpdateInstallFlow({
     currentVersion: sourceVersion,
-    store: { read: () => intent, write: record => { intent = record; } },
+    store: failure ? backend : { read: () => intent, write: record => { intent = record; } },
+    clearDownloadIntent() { calls.push("clear-download"); },
     runtime,
     context: () => ({
-      configuration: { mode: "windows-policy", updaterProtocol: 2, platform: "windows", arch: "amd64" },
+      configuration: { mode: platform === "windows" ? "windows-policy" : "unsigned-test", updaterProtocol: 2, platform, arch: "amd64" },
       offer, receipt,
     }),
     download: async () => {},
@@ -81,7 +106,11 @@ function fixture(t, { initial = "complete", final = installedManifest } = {}) {
       dispose() {},
       async prepare() {
         calls.push("prepare-native");
-        return { async install() { calls.push("install"); return { handoff: true }; } };
+        return { async install() {
+          calls.push("install");
+          if (failure === "installer") throw Object.assign(new Error(), { code: "runtime_stop_failed" });
+          return { handoff: true };
+        } };
       },
     },
     clock: { setTimeout: setImmediate, clearTimeout: clearImmediate },
@@ -90,6 +119,7 @@ function fixture(t, { initial = "complete", final = installedManifest } = {}) {
   });
   t.after(() => flow.dispose());
   return {
+    flow, backend,
     calls, paused: () => pausedEpoch !== undefined, view: () => state,
     async install() {
       try { await flow.begin(releaseId); }
@@ -101,6 +131,36 @@ function fixture(t, { initial = "complete", final = installedManifest } = {}) {
       assert.fail("installation neither handed off nor rejected the offer");
     },
   };
+}
+
+for (const platform of ["windows", "darwin"]) {
+  for (const failure of ["stop", "stop-and-resume", "installer", "refused"]) {
+    test(platform + " v2 recovery at " + failure, async t => {
+      const f = fixture(t, { failure, platform });
+      assert.equal(await f.install(), undefined);
+      await settle();
+      assert.equal(f.calls.includes("install"), failure === "installer");
+      assert.equal(f.calls.includes("cancel-failed-stop"), failure !== "installer");
+      assert.equal(f.calls.includes("resume"), true);
+      if (failure === "installer" || failure === "refused") {
+        assert.ok(["repair", "installing"].includes(f.backend.read()?.phase));
+        assert.equal(f.calls.includes("clear-download"), false);
+        assert.throws(() => f.flow.assertReady(), { code: "update_incomplete" });
+      } else {
+        assert.equal(f.backend.read(), null);
+        assert.equal(f.calls.includes("repair"), false);
+        assert.equal(f.calls.includes("clear-download"), true);
+        assert.equal(f.view().pendingUpdate, false);
+        if (failure === "stop-and-resume") {
+          assert.throws(() => f.flow.assertReady(), { code: "update_incomplete" });
+          assert.equal(f.view().reason, "update_resume_failed");
+        } else {
+          f.flow.assertReady();
+          assert.equal(f.view().reason, "runtime_stop_failed");
+        }
+      }
+    });
+  }
 }
 
 test("an unchanged Windows policy manifest reaches the guarded handoff", async t => {

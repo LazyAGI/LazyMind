@@ -115,7 +115,9 @@ func (w *DefaultParseWorker) runClaimed(ctx context.Context, task store.ParseTas
 	if err := w.validateTaskFreshness(exec); err != nil {
 		return w.supersede(ctx, task, err.Error())
 	}
-	if task.CoreTaskID != "" || task.CoreDocumentID != "" || task.Status == TaskStatusSubmitted {
+	// A failed start can leave a CREATE with just a document ID. The
+	// submission path looks up its stable Core task ID before uploading.
+	if task.CoreTaskID != "" || task.Status == TaskStatusSubmitted || task.CoreDocumentID != "" && task.TaskAction != taskpkg.TaskActionCreate {
 		response, err := w.recoverCoreTask(ctx, task, exec.source)
 		if err != nil {
 			return w.handleFailureWithPhase(ctx, task, err, "parse")
@@ -137,11 +139,18 @@ func (w *DefaultParseWorker) runClaimed(ctx context.Context, task store.ParseTas
 		return w.finalize(ctx, task, response)
 	}
 	if task.TaskAction == taskpkg.TaskActionDelete {
+		documentID, err := w.deleteTarget(ctx, exec)
+		if err != nil {
+			return w.handleFailureWithPhase(ctx, task, err, "parse")
+		}
+		if documentID == "" {
+			return w.finalize(ctx, task, coreclient.SubmitParseTaskResponse{Status: coreclient.StatusSucceeded})
+		}
 		response, err := w.core.SubmitParseTask(ctx, coreclient.SubmitParseTaskRequest{
 			IdempotencyKey:   task.IdempotencyKey,
 			DatasetID:        exec.source.DatasetID,
 			ParentDocumentID: task.CoreParentDocumentID,
-			SourceDocumentID: exec.document.CoreDocumentID,
+			SourceDocumentID: documentID,
 			UserID:           exec.source.CreatedBy,
 			DisplayName:      exec.document.DisplayName,
 			Action:           task.TaskAction,
@@ -171,9 +180,64 @@ func (w *DefaultParseWorker) runClaimed(ctx context.Context, task store.ParseTas
 	}
 	response, err := w.submitToCore(ctx, exec, exported)
 	if err != nil {
+		if task.TaskAction == taskpkg.TaskActionCreate {
+			task.CoreDocumentID = firstNonEmpty(response.CoreDocumentID, task.CoreDocumentID)
+			task.LastError = store.JSON{"create_not_sent": response.BeforeCreate && noPriorSubmission(task)}
+		}
 		return w.handleFailureWithPhase(ctx, task, err, "parse")
 	}
 	return w.finalize(ctx, task, response)
+}
+
+// A rejected file only rules out creation for this attempt. Keep an
+// earlier submission with a lost response unresolved.
+func noPriorSubmission(task store.ParseTask) bool {
+	return task.CoreTaskID == "" && task.CoreDocumentID == "" &&
+		(task.LastError["create_not_sent"] == true || task.RetryCount == 0 && len(task.LastError) == 0)
+}
+
+func (w *DefaultParseWorker) deleteTarget(ctx context.Context, exec executionContext) (string, error) {
+	synced := exec.state.BaselineVersion != "" || exec.state.LastSyncedAt == nil && exec.document.CurrentVersionID != ""
+	if exec.document.CoreDocumentID != "" && (synced || exec.state.LastSyncedAt == nil) {
+		return exec.document.CoreDocumentID, nil
+	}
+	if synced {
+		return "", errors.New("source_document_id is required for delete")
+	}
+	// Older failed imports kept the link on the CREATE task only. Never
+	// use an earlier lifetime of the same path or guess between two IDs.
+	creates, err := w.store.ListDocumentCreates(ctx, exec.task, exec.state.LastSyncedAt)
+	if err != nil {
+		return "", err
+	}
+	var target string
+	for _, create := range creates {
+		id := create.CoreDocumentID
+		if id == "" && create.CoreTaskID == "" {
+			// A running retry may already have created the document even
+			// though the last completed attempt never reached Core.
+			if (create.Status == TaskStatusFailed || create.Status == TaskStatusPending) && create.LastError["create_not_sent"] == true {
+				continue
+			}
+			// A crash after POST /tasks can lose both returned IDs. Only a
+			// positive lookup permits deletion, even for an expired lease.
+			if create.IdempotencyKey != "" {
+				create.CoreTaskID = coreclient.CreateTaskID(create.IdempotencyKey)
+			}
+		}
+		if id == "" && create.CoreTaskID != "" {
+			result, err := w.recoverCoreTask(ctx, create, exec.source)
+			if err != nil {
+				return "", err
+			}
+			id = result.CoreDocumentID
+		}
+		if id == "" || target != "" && target != id {
+			return "", errors.New("source_document_id is required for delete")
+		}
+		target = id
+	}
+	return target, nil
 }
 
 type executionContext struct {
@@ -221,6 +285,9 @@ func (w *DefaultParseWorker) validateTaskFreshness(exec executionContext) error 
 		return fmt.Errorf("state generation changed")
 	}
 	if exec.task.TaskAction == taskpkg.TaskActionDelete {
+		if exec.document.DocumentID != exec.task.DocumentID {
+			return fmt.Errorf("document changed")
+		}
 		if !deleteTaskStillPending(exec.state) {
 			return fmt.Errorf("delete task is obsolete")
 		}
@@ -320,10 +387,11 @@ func (w *DefaultParseWorker) updateObjectMetadata(ctx context.Context, exec exec
 func (w *DefaultParseWorker) submitToCore(ctx context.Context, exec executionContext, exported connector.ExportedObject) (coreclient.SubmitParseTaskResponse, error) {
 	content, err := w.temp.Open(ctx, exported.ContentURI)
 	if err != nil {
-		return coreclient.SubmitParseTaskResponse{}, err
+		return coreclient.SubmitParseTaskResponse{BeforeCreate: true}, err
 	}
 	defer content.Close()
 	return w.core.SubmitParseTask(ctx, coreclient.SubmitParseTaskRequest{
+		RetryCreate:      exec.task.TaskAction == taskpkg.TaskActionCreate && !noPriorSubmission(exec.task),
 		IdempotencyKey:   exec.task.IdempotencyKey,
 		DatasetID:        exec.source.DatasetID,
 		ParentDocumentID: exec.task.CoreParentDocumentID,
@@ -416,7 +484,7 @@ func (w *DefaultParseWorker) handleFailure(ctx context.Context, task store.Parse
 func (w *DefaultParseWorker) handleFailureWithPhase(ctx context.Context, task store.ParseTask, err error, phase string) error {
 	reason := errorCode(err)
 	now := w.clock().UTC()
-	failed, deadLettered, storeErr := w.store.RetryOrDeadLetterTask(ctx, task.TaskID, reason, now, w.deadLetterAfter, w.backoff(task.RetryCount+1))
+	failed, deadLettered, storeErr := w.store.RetryOrDeadLetterTask(ctx, task, reason, now, w.deadLetterAfter, w.backoff(task.RetryCount+1))
 	if storeErr != nil {
 		return storeErr
 	}
@@ -436,7 +504,11 @@ func (w *DefaultParseWorker) handleNonRetryableFailureWithPhase(ctx context.Cont
 	reason := errorCode(err)
 	now := w.clock().UTC()
 	task.Status = TaskStatusFailed
+	beforeCreate := task.TaskAction == taskpkg.TaskActionCreate && phase == "download" && noPriorSubmission(task)
 	task.LastError = store.JSON{"reason": reason}
+	if beforeCreate {
+		task.LastError["create_not_sent"] = true
+	}
 	task.LeaseOwner = ""
 	task.LeaseUntil = nil
 	task.UpdatedAt = now

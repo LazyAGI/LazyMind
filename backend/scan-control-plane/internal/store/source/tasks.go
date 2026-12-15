@@ -17,6 +17,23 @@ func (r *SQLRepository) CreateParseTask(ctx context.Context, parseTask ParseTask
 	return mapSQLConstraint(db.Model(&ormParseTask{}).Create(parseTaskORMValues(parseTask)).Error)
 }
 
+func (r *SQLRepository) ListDocumentCreates(ctx context.Context, task ParseTask, since *time.Time) ([]ParseTask, error) {
+	query := r.ormDB(ctx).
+		Where("source_id = ? AND binding_id = ? AND object_key = ?", task.SourceID, task.BindingID, task.ObjectKey).
+		Where("binding_generation = ? AND document_id = ? AND task_action = ?", task.BindingGeneration, task.DocumentID, ParseTaskActionCreate)
+	var rows []ormParseTask
+	if err := query.Find(&rows).Error; err != nil {
+		return nil, mapSQLConstraint(err)
+	}
+	tasks := make([]ParseTask, 0, len(rows))
+	for _, row := range rows {
+		if since == nil || row.CreatedAt.After(*since) {
+			tasks = append(tasks, parseTaskFromORM(row))
+		}
+	}
+	return tasks, nil
+}
+
 func (r *SQLRepository) FindActiveTask(ctx context.Context, sourceID, bindingID, objectKey, targetVersionID, action string) (ParseTask, bool, error) {
 	db, err := r.sourceORM(ctx)
 	if err != nil {
@@ -166,6 +183,13 @@ func (r *SQLRepository) ClaimDueTask(ctx context.Context, workerID string, now t
 			return err
 		}
 		taskRow := parseTaskFromORM(model)
+		if taskRow.Status == ParseTaskStatusRunning && taskRow.TaskAction == ParseTaskActionCreate {
+			// The previous worker may have reached Core before losing its lease.
+			if taskRow.LastError == nil {
+				taskRow.LastError = JSON{}
+			}
+			taskRow.LastError["create_not_sent"] = false
+		}
 		taskRow.Status = ParseTaskStatusRunning
 		taskRow.LeaseOwner = workerID
 		taskRow.LeaseUntil = timePtr(now.Add(ttl))
@@ -269,17 +293,26 @@ func (r *SQLRepository) ReleaseTaskLease(ctx context.Context, taskID, workerID s
 	return parseTask, released, err
 }
 
-func (r *SQLRepository) RetryOrDeadLetterTask(ctx context.Context, taskID, reason string, now time.Time, maxRetries int64, backoff time.Duration) (ParseTask, bool, error) {
+func (r *SQLRepository) RetryOrDeadLetterTask(ctx context.Context, attempt ParseTask, reason string, now time.Time, maxRetries int64, backoff time.Duration) (ParseTask, bool, error) {
 	var parseTask ParseTask
 	var deadLettered bool
 	err := r.withORMTx(ctx, func(tx *gorm.DB) error {
 		var model ormParseTask
-		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("task_id = ?", taskID).First(&model).Error; err != nil {
+		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("task_id = ?", attempt.TaskID).First(&model).Error; err != nil {
 			return mapGORMError(err, ErrCodeTaskNotFound, "parse task not found")
 		}
 		taskRow := parseTaskFromORM(model)
 		taskRow.RetryCount++
 		taskRow.LastError = JSON{"reason": reason}
+		if attempt.TaskAction == ParseTaskActionCreate {
+			taskRow.LastError["create_not_sent"] = attempt.LastError["create_not_sent"] == true
+			if attempt.CoreDocumentID != "" && taskRow.CoreDocumentID == "" {
+				taskRow.CoreDocumentID = attempt.CoreDocumentID
+				if err := setDocumentCoreID(tx, taskRow, taskRow.CoreDocumentID); err != nil {
+					return err
+				}
+			}
+		}
 		taskRow.LeaseOwner = ""
 		taskRow.LeaseUntil = nil
 		taskRow.UpdatedAt = now
@@ -308,7 +341,18 @@ func (r *SQLRepository) RetryOrDeadLetterTask(ctx context.Context, taskID, reaso
 
 func (r *SQLRepository) SaveParseTask(ctx context.Context, parseTask ParseTask) error {
 	return r.withORMTx(ctx, func(tx *gorm.DB) error {
-		return updateParseTaskORM(tx, parseTask)
+		if err := updateParseTaskORM(tx, parseTask); err != nil {
+			return err
+		}
+		// The link and terminal DELETE must commit together so a failed
+		// commit leaves the same Core target available to the next worker.
+		if parseTask.TaskAction == ParseTaskActionDelete && parseTask.Status == ParseTaskStatusSucceeded {
+			return setDocumentCoreID(tx, parseTask, "")
+		}
+		if parseTask.TaskAction == ParseTaskActionCreate && parseTask.Status == ParseTaskStatusSubmitted && parseTask.CoreDocumentID != "" {
+			return setDocumentCoreID(tx, parseTask, parseTask.CoreDocumentID)
+		}
+		return nil
 	})
 }
 

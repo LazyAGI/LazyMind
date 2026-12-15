@@ -45,9 +45,9 @@ func NewChatRunnerWithContext(ctx context.Context, binary string) (*ChatRunner, 
 	return &ChatRunner{configured: binary, self: self, home: home}, nil
 }
 
-func (r *ChatRunner) Availability() (bool, string) {
-	status := Inspect(r.configured)
-	return status.Ready, status.Reason
+func (r *ChatRunner) Availability(ctx context.Context) chatagent.Availability {
+	status := inspect(ctx, r.configured)
+	return chatagent.Availability{Ready: status.Ready, Reason: status.Reason, TimedOut: status.timedOut}
 }
 
 func (r *ChatRunner) Sessions(ctx context.Context) ([]chatagent.NativeSession, error) {
