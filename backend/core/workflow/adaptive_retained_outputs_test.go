@@ -116,6 +116,9 @@ func TestAdaptiveLocalEditCarriesOnlyExplicitUntouchedRevisions(t *testing.T) {
 	index = 1
 	must(db.Create(&other).Error)
 	must(db.Create(&orm.WorkflowSlotOrder{SessionID: s.ID, SlotID: "source", OrderList: json.RawMessage(`[0,1]`)}).Error)
+	// Compare persisted snapshots: PostgreSQL jsonb normalizes JSON whitespace.
+	var original orm.WorkflowSlotRevision
+	must(db.First(&original, "id='source-old'").Error)
 	op := updateProposal().Operations[0]
 	op.RetainedArtifacts = []adaptiveRetainedArtifact{{ArtifactID: "source-old", Reason: "This page does not contain the corrected number"}}
 	p.Operations = []adaptiveOperation{op}
@@ -135,8 +138,8 @@ func TestAdaptiveLocalEditCarriesOnlyExplicitUntouchedRevisions(t *testing.T) {
 	if len(rows) != 1 || rows[0].ProducerAttemptID != next.ID || *rows[0].ListIndex != 0 || rows[0].ChangeSource != "reuse" {
 		t.Fatalf("untouched item lost or changed item inherited: %+v", rows)
 	}
-	if string(rows[0].ContentSnapshot) != `{"text":"Rate: 1.74761%. Preserve everything else."}` {
-		t.Fatal("retained bytes changed")
+	if string(rows[0].ContentSnapshot) != string(original.ContentSnapshot) {
+		t.Fatalf("retained snapshot changed: before=%s after=%s", original.ContentSnapshot, rows[0].ContentSnapshot)
 	}
 }
 
