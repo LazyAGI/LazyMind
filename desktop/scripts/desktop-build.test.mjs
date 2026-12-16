@@ -603,6 +603,8 @@ test("macOS distribution build signs packages while CI owns notarization sequenc
   assert.match(source, /--trusted-local-mode "\$\{TRUSTED_LOCAL_MODE\}"/);
   assert.match(source, /cmd\/desktop-launcher/);
   assert.match(source, /LAZYMIND_DESKTOP_MAC_LAUNCHER="\$\{DESKTOP_LAUNCHER\}"/);
+  assert.match(source, /export USE_HARD_LINKS=false[\s\S]*run "dist:mac:[\s\S]*run "pack:mac:/,
+    "both macOS packaging paths must copy resources independently for CDC");
   assert.doesNotMatch(source, /notarytool submit/);
   assert.match(source, /Authority=Developer ID Application:/);
   assert.match(source, /signature_info="\$\(codesign -dv --verbose=4/);
