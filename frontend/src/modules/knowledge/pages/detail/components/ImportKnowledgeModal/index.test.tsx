@@ -1,6 +1,7 @@
 import { createRef } from "react";
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import "@/i18n";
 import ImportKnowledgeModal, { type IImportKnowledgeModalRef } from "./index";
 
 const mocks = vi.hoisted(() => ({
@@ -10,7 +11,7 @@ const mocks = vi.hoisted(() => ({
   create: vi.fn().mockResolvedValue({ data: { tasks: [{ task_id: "task-1" }] } }),
   start: vi.fn().mockResolvedValue({ data: {} }),
 }));
-vi.mock("react-i18next", () => ({ useTranslation: () => ({ t: (key: string) => key }) }));
+vi.mock("react-i18next", async (load) => ({ ...await load<typeof import("react-i18next")>(), useTranslation: () => ({ t: (key: string) => key }) }));
 vi.mock("@/modules/modelProvider/contexts/RAGComponentContext", () => ({
   useRAGComponent: () => ({ availability: mocks.availability }),
 }));
@@ -40,6 +41,8 @@ vi.mock("../DragUpload", () => ({
   ALLOWED_FILE_TYPES: ["pdf"],
   default: ({ onChange }: { onChange: (files: unknown[]) => void }) => (
     <><button type="button" onClick={() => onChange([{ originFile: new File(["PDF"], "paper.pdf"), path: "paper.pdf" }])}>select PDF</button>
+    <button type="button" onClick={() => onChange([{ originFile: new File(["JPEG"], "photo.png"), path: "photo.png" }])}>select image</button>
+    <button type="button" onClick={() => onChange([])}>remove image</button>
     <button type="button" onClick={() => onChange(["first.txt", "broken.pdf", "last.txt"].map(name => ({originFile:new File(["content"],name),path:name})))}>select mixed</button><button type="button" onClick={() => onChange(["early.txt", "later.txt"].map(name => ({originFile:new File(["content"],name),path:`shared/${name}`})))}>select folder</button></>
   ),
 }));
@@ -189,4 +192,24 @@ it("localizes duplicate-name failures returned in batch outcomes", async () => {
   fireEvent.click(screen.getByRole("button",{name:"上传并保存"}));
   expect((await screen.findAllByText(/当前文件夹中已有同名文件/)).length).toBeGreaterThan(0);
   expect(screen.queryByText(/target already contains this name/)).toBeNull();
+});
+
+it("shows the actual image type and correction before retrying the rejected file", async () => {
+  mocks.availability = "missing";
+  mocks.create.mockResolvedValueOnce({ data: { tasks: [], outcomes: [{
+    input_index: 0, status: "FAILED", code: "INVALID_ARGUMENT",
+    message: "image format does not match filename: detected jpeg",
+  }] } });
+  const ref = createRef<IImportKnowledgeModalRef>();
+  const onOk = vi.fn();
+  render(<ImportKnowledgeModal ref={ref} onOk={onOk} />);
+  await act(async () => ref.current!.handleOpen({ dataset_id: "photos" }));
+  fireEvent.click(screen.getByText("select image"));
+  fireEvent.click(screen.getByRole("button", { name: "上传并保存" }));
+  expect(await screen.findByText(/photo\.png.*JPEG.*\.jpg.*重新/)).toBeInTheDocument();
+  expect(screen.queryByText(/image format does not match/)).toBeNull();
+  expect(onOk).not.toHaveBeenCalled();
+  expect(mocks.start).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByText("remove image"));
+  expect(screen.queryByText(/photo\.png.*JPEG/)).toBeNull();
 });

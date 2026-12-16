@@ -2666,12 +2666,19 @@ func createTaskFromContentHash(r *http.Request, ds *orm.Dataset, datasetID, user
 
 	now := time.Now().UTC()
 	tags := append([]string(nil), item.Task.DocumentTags...)
+	contentType := sourceExt.ContentType
+	if format := imageFormatByExtension[strings.ToLower(filepath.Ext(displayName))]; format != "" {
+		// A previous, rejected upload may have supplied a MIME type inferred from
+		// its wrong suffix. Reuse only the bytes. Binding still decodes the image
+		// and checks the actual format against the new filename.
+		contentType = "image/" + format
+	}
 	ext := uploadedFileExt{
 		StoredPath:       finalPath,
 		StoredName:       storedName,
 		OriginalFilename: displayName,
 		FileSize:         info.Size(),
-		ContentType:      sourceExt.ContentType,
+		ContentType:      contentType,
 		RelativePath:     relativePath,
 		DocumentPID:      strings.TrimSpace(item.Task.DocumentPID),
 		DocumentTags:     tags,

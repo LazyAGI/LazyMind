@@ -551,6 +551,12 @@ func writeOriginal(ctx context.Context, path, name, expectedMIME string, reader 
 	}
 	return n, digest, mime, nil
 }
+
+var imageFormatByExtension = map[string]string{
+	".jpg": "jpeg", ".jpeg": "jpeg", ".png": "png", ".gif": "gif", ".bmp": "bmp",
+	".webp": "webp", ".tif": "tiff", ".tiff": "tiff",
+}
+
 func validateOriginalBytes(f *os.File, size int64, name, expectedMIME string) (string, error) {
 	header := make([]byte, 512)
 	n, err := f.ReadAt(header, 0)
@@ -635,25 +641,6 @@ func validateOriginalBytes(f *os.File, size int64, name, expectedMIME string) (s
 			}
 		}
 		mime = map[string]string{".md": "text/markdown", ".html": "text/html", ".htm": "text/html", ".json": "application/json", ".xml": "application/xml", ".csv": "text/csv", ".tsv": "text/tab-separated-values", ".txt": "text/plain"}[ext]
-	case ".jpg", ".jpeg", ".png", ".gif", ".bmp", ".webp", ".tiff", ".tif":
-		if _, err := f.Seek(0, io.SeekStart); err != nil {
-			return "", err
-		}
-		_, format, err := image.DecodeConfig(f)
-		if err != nil {
-			return "", originalError(DatasetServiceInvalidArgument, "invalid image original")
-		}
-		expected := strings.TrimPrefix(ext, ".")
-		if expected == "jpg" {
-			expected = "jpeg"
-		}
-		if expected == "tif" {
-			expected = "tiff"
-		}
-		if format != expected {
-			return "", originalError(DatasetServiceInvalidArgument, "image format does not match filename")
-		}
-		mime = "image/" + format
 	case ".mp3":
 		if !bytes.HasPrefix(header, []byte("ID3")) && !(len(header) > 1 && header[0] == 0xff && header[1]&0xe0 == 0xe0) {
 			return "", originalError(DatasetServiceInvalidArgument, "invalid MP3 original")
@@ -670,7 +657,21 @@ func validateOriginalBytes(f *os.File, size int64, name, expectedMIME string) (s
 			return "", originalError(DatasetServiceInvalidArgument, "invalid Office original")
 		}
 	default:
-		return "", originalError("UNSUPPORTED_FORMAT", "unsupported original file format")
+		expected, ok := imageFormatByExtension[ext]
+		if !ok {
+			return "", originalError("UNSUPPORTED_FORMAT", "unsupported original file format")
+		}
+		if _, err := f.Seek(0, io.SeekStart); err != nil {
+			return "", err
+		}
+		_, format, err := image.DecodeConfig(f)
+		if err != nil {
+			return "", originalError(DatasetServiceInvalidArgument, "invalid image original")
+		}
+		if format != expected {
+			return "", originalError(DatasetServiceInvalidArgument, "image format does not match filename: detected "+format)
+		}
+		mime = "image/" + format
 	}
 	if mime == "" {
 		mime = "text/plain"

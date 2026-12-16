@@ -335,6 +335,9 @@ const ImportKnowledgeModal = (props: IProps, ref: Ref<unknown> | undefined) => {
         layout="vertical"
         colon={false}
         onFinish={submit}
+        onValuesChange={(changed) => {
+          if (changed.fileList?.length === 0) setImportError("");
+        }}
         scrollToFirstError
         initialValues={{
           dataSourceType: DataSourceType.LOCAL,
