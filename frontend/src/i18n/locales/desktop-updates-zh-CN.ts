@@ -1,5 +1,9 @@
 export default {
   title: "软件更新",
+  chooseVersion: "选择要更新到的版本",
+  recommended: "正式版（推荐）",
+  stable: "正式版",
+  preview: "预发布版",
   keywords: "软件更新 版本 下载 升级 update version",
   description: "检查适合当前版本的更新。下载期间可以继续使用应用。",
   desktopOnly: "请在桌面应用中检查软件更新。",

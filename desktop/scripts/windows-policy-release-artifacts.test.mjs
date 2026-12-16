@@ -7,7 +7,7 @@ import test from "node:test";
 import { execFileSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { prepareRelease } from "./prepare-update-release.mjs";
-import { archivedTree, checkArchives, checkDelta } from "./delta-release-test-helpers.mjs";
+import { checkCDCRelease } from "./cdc-release-test-helpers.mjs";
 
 const origin = "https://modelscope.cn";
 const base = `${origin}/datasets/fixture/updates/resolve/master/updates/windows/stable/`;
@@ -95,9 +95,9 @@ async function writeInstalledManifest(f, privateKey = f.privateKey) {
   return writeWindowsInstalledManifest({ appRoot: f.appRoot, configuration: f.configuration, keyId, privateKey });
 }
 
-function stage(f, deltaSources) {
+function stage(f) {
   return prepareRelease({
-    resources: f.resources, packagePath: f.packagePath, output: f.output, baseURL: base, minimumSystemVersion: "10.0.19045", deltaSources, packagingProof: f.packagingProof,
+    resources: f.resources, packagePath: f.packagePath, output: f.output, baseURL: base, minimumSystemVersion: "10.0.19045", packagingProof: f.packagingProof,
   });
 }
 
@@ -111,10 +111,12 @@ function packFixture(f) {
   const embedded = execFileSync("/usr/bin/unzip", ["-p", f.packagePath, manifestFile]);
   f.packagingProof = f.packagePath + ".build.json";
   fs.writeFileSync(f.packagingProof, JSON.stringify({ releaseId: f.configuration.releaseId,
-    packageSHA256: hashed(bytes), installedManifestSHA256: hashed(embedded) }));
+    packageSHA256: hashed(bytes), installedManifestSHA256: hashed(embedded),
+    emptyDirectories: fs.existsSync(path.join(f.resources, "empty")) ? ["resources/empty"] : [],
+    windowsUninstaller: { size: 42, sha256: "f".repeat(64) } }));
 }
 
-async function windowsDeltaPair(t) {
+async function windowsPackagePair(t) {
   const f = fixture(t);
   addReleaseHelperFixture(f);
   f.write("resources/retired.js", "old resource");
@@ -139,32 +141,73 @@ async function windowsDeltaPair(t) {
   return { f, sourceId, targetId, sourceDirectory };
 }
 
-test("Windows delta restores the archived signed file set and reuses identical runtime bytes", { skip: process.platform === "win32" }, async t => {
-  const { f, sourceId, targetId, sourceDirectory } = await windowsDeltaPair(t);
-  const record = await stage(f, [sourceDirectory]);
+test("CDC Windows full package CLI binds its own inventory, Python, installer and signed manifest", { skip: process.platform === "win32" }, async t => {
+  const f = fixture(t);
+  addReleaseHelperFixture(f);
+  fs.mkdirSync(path.join(f.resources, "empty"));
+  await writeInstalledManifest(f);
+  packFixture(f);
+  const proof = JSON.parse(fs.readFileSync(f.packagingProof));
+  const run = (output, withProof = true) => execFileSync(process.execPath,
+    [fileURLToPath(new URL("./prepare-update-release.mjs", import.meta.url)), "--resources", f.resources,
+      "--package", f.packagePath, "--output", output, "--base-url", base, "--minimum-system-version", "10.0.19045",
+      ...(withProof ? ["--packaging-proof", f.packagingProof] : [])], { stdio: "pipe" });
+  run(f.output);
+  const directory = path.join(f.output, f.configuration.releaseId);
+  checkCDCRelease(t, directory, f.packagePath);
+  assert.deepEqual(JSON.parse(fs.readFileSync(path.join(directory, "delta-build.json"))), proof);
+  for (const defect of ["missing proof", "missing uninstaller", "missing directories", "different installer", "changed Python"]) {
+    const output = f.output + "-" + defect;
+    if (defect === "missing uninstaller") fs.writeFileSync(f.packagingProof, JSON.stringify({ ...proof, windowsUninstaller: undefined }));
+    if (defect === "missing directories") fs.writeFileSync(f.packagingProof, JSON.stringify({ ...proof, emptyDirectories: undefined }));
+    if (defect === "different installer") fs.writeFileSync(f.packagingProof, JSON.stringify({ ...proof, packageSHA256: "0".repeat(64) }));
+    if (defect === "changed Python") {
+      fs.writeFileSync(f.packagingProof, JSON.stringify(proof));
+      f.write(pythonArchive, "modified after signing");
+    }
+    assert.throws(() => run(output, defect !== "missing proof"));
+    assert.ok(!fs.existsSync(path.join(output, f.configuration.releaseId)));
+  }
+  // Same release ID and valid signatures, but the packaged build is still A.
+  f.write(pythonArchive, f.files.get(pythonArchive));
+  f.write("resources/app.asar", "rebuilt desktop");
+  fs.unlinkSync(path.join(f.appRoot, manifestFile));
+  await writeInstalledManifest(f);
+  const { readVerifiedWindowsInstalledManifest } = await import("./windows-policy-release.mjs");
+  const rebuilt = await readVerifiedWindowsInstalledManifest(f.appRoot, f.configuration);
+  assert.equal(proof.packageSHA256, hashed(fs.readFileSync(f.packagePath)));
+  assert.notEqual(proof.installedManifestSHA256, hashed(rebuilt));
+  const output = f.output + "-different-build";
+  assert.throws(() => run(output));
+  assert.ok(!fs.existsSync(path.join(output, f.configuration.releaseId)));
+});
+
+test("Windows full release binds the signed file set without generating pair archives", { skip: process.platform === "win32" }, async t => {
+  const { f, targetId } = await windowsPackagePair(t);
+  const record = await stage(f);
   const directory = path.join(f.output, targetId), full = path.join(directory, "package.exe");
   assert.deepEqual(fs.readFileSync(full), fs.readFileSync(f.packagePath));
   assert.equal(record.release.package.sha256, hashed(fs.readFileSync(full)));
   const manifest = execFileSync("/usr/bin/unzip", ["-p", full, manifestFile]);
   assert.deepEqual(fs.readFileSync(path.join(directory, "installed-manifest.json")), manifest);
-  const tree = archive => archivedTree(t, archive, "", "windows");
-  checkDelta(directory, sourceDirectory, tree(path.join(sourceDirectory, "package.exe")), tree(full), "windows");
-  const repeatedOutput = f.output + "-repeat";
-  await stage({ ...f, output: repeatedOutput }, [sourceDirectory]);
-  assert.deepEqual(checkArchives(directory, [sourceId]), checkArchives(path.join(repeatedOutput, targetId), [sourceId]));
+  const feed = JSON.parse(fs.readFileSync(path.join(directory, "feed.json")));
+  assert.equal(feed.fileDelta, undefined);
+  assert.equal(feed.cdc.version, 1);
+  assert.deepEqual(feed.windowsInventory, { version: 1, targetReleaseId: targetId, targetPackageSHA256: record.release.package.sha256, emptyDirectories: [] });
+  assert.ok(!fs.existsSync(path.join(directory, "deltas")));
 });
 
-test("release command accepts an explicitly selected delta source", { skip: process.platform === "win32" }, async t => {
-  const { f, sourceId, sourceDirectory, targetId } = await windowsDeltaPair(t);
-  execFileSync(process.execPath, [fileURLToPath(new URL("./prepare-update-release.mjs", import.meta.url)),
+test("release command rejects retired delta sources before writing metadata", { skip: process.platform === "win32" }, async t => {
+  const { f, sourceDirectory, targetId } = await windowsPackagePair(t);
+  assert.throws(() => execFileSync(process.execPath, [fileURLToPath(new URL("./prepare-update-release.mjs", import.meta.url)),
     "--resources", f.resources, "--package", f.packagePath, "--output", f.output, "--base-url", base,
     "--minimum-system-version", "10.0.19045", "--delta-source", sourceDirectory, "--packaging-proof", f.packagingProof],
-    { stdio: "pipe" });
-  checkArchives(path.join(f.output, targetId), [sourceId]);
+    { stdio: "pipe" }), /delta|unsupported|unknown/i);
+  assert.ok(!fs.existsSync(path.join(f.output, targetId)));
 });
 
-test("Windows delta rejects a changed sealed tree or inconsistent packaging inputs", { skip: process.platform === "win32" }, async t => {
-  const { f, sourceDirectory, sourceId, targetId } = await windowsDeltaPair(t);
+test("Windows full release rejects a changed sealed tree or inconsistent packaging inputs", { skip: process.platform === "win32" }, async t => {
+  const { f, sourceDirectory, sourceId, targetId } = await windowsPackagePair(t);
   const original = fs.readFileSync(f.packagePath);
   const originalManifest = fs.readFileSync(path.join(f.appRoot, manifestFile));
   const item = "resources/new.js";
@@ -188,15 +231,15 @@ test("Windows delta rejects a changed sealed tree or inconsistent packaging inpu
         f.write(manifestFile, JSON.stringify({ keyId, payload: raw.toString("base64"), signature: sign(null, raw, f.keys.privateKey).toString("base64") }));
         packFixture(f);
       }
-      await assert.rejects(stage({ ...f, output }, [sourceDirectory]), /signed|manifest|digest|hash|package|file|duplicate|proof/i);
+      await assert.rejects(stage({ ...f, output }), /signed|manifest|digest|hash|package|file|duplicate|proof/i);
       assert.ok(!fs.existsSync(path.join(output, targetId, "release.json")));
       assert.ok(!fs.existsSync(path.join(output, targetId, "deltas", sourceId + ".zip")));
     });
   }
 });
 
-test("Windows delta rejects a different valid signed build of the same release paired with the original package", { skip: process.platform === "win32" }, async t => {
-  const { f, sourceDirectory, targetId } = await windowsDeltaPair(t);
+test("Windows full release rejects a different valid signed build of the same release paired with the original package", { skip: process.platform === "win32" }, async t => {
+  const { f, targetId } = await windowsPackagePair(t);
   const { readVerifiedWindowsInstalledManifest } = await import("./windows-policy-release.mjs");
   const manifestA = execFileSync("/usr/bin/unzip", ["-p", f.packagePath, manifestFile]);
   assert.deepEqual(await readVerifiedWindowsInstalledManifest(f.appRoot, f.configuration), manifestA);
@@ -211,7 +254,7 @@ test("Windows delta rejects a different valid signed build of the same release p
   assert.equal(receiptA.installedManifestSHA256, hashed(manifestA));
   assert.notEqual(hashed(manifestB), receiptA.installedManifestSHA256);
 
-  await assert.rejects(stage(f, [sourceDirectory]), /manifest|digest|hash|package|proof/i);
+  await assert.rejects(stage(f), /manifest|digest|hash|package|proof/i);
   const target = path.join(f.output, targetId);
   assert.ok(!fs.existsSync(path.join(target, "release.json")));
   const deltas = path.join(target, "deltas");
@@ -291,8 +334,11 @@ test("manifest generation rejects the wrong Ed25519 key and missing Python archi
 test("the real release stager describes one final EXE and its exact embedded manifest", { skip: process.platform === "win32" }, async t => {
   const f = fixture(t);
   addReleaseHelperFixture(f);
+  const helperName = "resources/runtime/bin/lazymind-update-helper";
+  f.files.set(helperName, fs.readFileSync(path.join(f.appRoot, helperName)));
   const manifest = signedManifestFixture(f);
   f.write(manifestFile, manifest);
+  packFixture(f);
   const record = await stage(f);
   const { releaseId } = f.configuration;
   const output = path.join(f.output, releaseId);
@@ -303,6 +349,7 @@ test("the real release stager describes one final EXE and its exact embedded man
   assert.deepEqual(staged, record);
   assert.deepEqual(staged.config, f.configuration);
   assert.equal(staged.release.releaseId, releaseId);
+  assert.equal(JSON.parse(fs.readFileSync(path.join(output, "feed.json"))).cdc.version, 1);
   const expected = (filename, raw) => ({ url: `${base}releases/${releaseId}/${filename}`, size: raw.length, sha256: hashed(raw) });
   const { unpackedBytes, ...packageArtifact } = staged.release.package;
   assert.ok(unpackedBytes > 0);

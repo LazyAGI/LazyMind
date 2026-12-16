@@ -112,7 +112,7 @@ jobs:
           name: desktop-format-evidence-${{ inputs.platform }}-${{ github.run_id }}${{ inputs.platform == 'macos' && format('-{0}', github.run_attempt) || '' }}
           path: verification
           digest-mismatch: error
-      - name: Attach verified file deltas before signing the release
+      - name: Verify native update metadata before signing the release
         shell: bash
         env:
           PLATFORM: ${{ inputs.platform }}

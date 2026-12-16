@@ -28,13 +28,13 @@ function createUnsignedTestInstaller({ profile, currentVersion, resourcesPath, s
       const { lazymind, updaterCacheDirName } = JSON.parse(fs.readFileSync(metadata, "utf8"));
       if (lazymind?.protocol !== 2 || updaterCacheDirName !== `LazyMind-${config.trustDomain}-${config.audience}-${config.channel}` ||
         ["mode", "version", "releaseId", "platform", "arch", "signingIdentity"].some(key => lazymind[key] !== config[key])) throw new Error();
-      return { supported: true, fileDelta: true };
+      return { supported: true, cdc: true };
     } catch { return { supported: false, reason: "native_install_unavailable" }; }
   };
   return {
     capability,
     async prepare({ configuration, release, receipt }) {
-      if (!capability(configuration).supported || receipt?.releaseId !== release?.releaseId) throw failure("native_install_unavailable");
+      if (!capability(configuration).supported || !receipt || receipt.releaseId !== release?.releaseId || Object.hasOwn(receipt, "fileDelta")) throw failure("native_install_unavailable");
       const bytes = fs.readFileSync(source), sha = hash(bytes);
       const helper = path.join(profile.updater, "helpers", sha, "unsigned-update-helper");
       assertTestPaths({ helper });

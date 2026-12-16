@@ -221,7 +221,7 @@ func checkWindowsPolicyHandoffArtifacts(ctx context.Context, root string, c Conf
 		if err != nil {
 			return err
 		}
-		extension = ".delta.zip"
+		extension = cdcManifestSuffix
 		if strings.HasSuffix(record.PackagePath, ".guarded.exe") {
 			extension = ".guarded.exe"
 		}
@@ -282,5 +282,5 @@ func markWindowsPolicyHandoffRepair(root string, record *NativeRecord, reason st
 }
 
 func isWindowsDeltaHandoff(name string) bool {
-	return strings.HasSuffix(name, ".delta.zip") || strings.HasSuffix(name, ".guarded.exe")
+	return IsWindowsFileSwitch(name) || strings.HasSuffix(name, ".guarded.exe")
 }

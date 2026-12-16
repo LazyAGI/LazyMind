@@ -29,17 +29,19 @@ type DownloadStats struct {
 }
 
 type DownloadReceipt struct {
-	TransferStats         *DownloadStats    `json:"transferStats,omitempty"`
-	Status                string            `json:"status"`
-	ReleaseID             string            `json:"releaseId"`
-	Version               string            `json:"version"`
-	PolicySequence        uint64            `json:"policySequence"`
-	PolicyDigest          string            `json:"policyDigest"`
-	PackagePath           string            `json:"packagePath,omitempty"`
-	FileDelta             *FileDeltaReceipt `json:"fileDelta,omitempty"`
-	FeedPath              string            `json:"feedPath"`
-	ComponentsPath        string            `json:"componentsPath"`
-	InstalledManifestPath string            `json:"installedManifestPath,omitempty"`
+	cdcManifestPath       string
+	cdcTarget             *CDCManifest
+	CDC                   *CDCReceipt    `json:"cdc,omitempty"`
+	TransferStats         *DownloadStats `json:"transferStats,omitempty"`
+	Status                string         `json:"status"`
+	ReleaseID             string         `json:"releaseId"`
+	Version               string         `json:"version"`
+	PolicySequence        uint64         `json:"policySequence"`
+	PolicyDigest          string         `json:"policyDigest"`
+	PackagePath           string         `json:"packagePath,omitempty"`
+	FeedPath              string         `json:"feedPath"`
+	ComponentsPath        string         `json:"componentsPath"`
+	InstalledManifestPath string         `json:"installedManifestPath,omitempty"`
 }
 
 func Discover(ctx context.Context, c Config, state LocalState, root string, client *http.Client, now time.Time) (Decision, error) {
@@ -82,30 +84,35 @@ func Download(ctx context.Context, c Config, state LocalState, root, expectedRel
 	return DownloadForInstallation(ctx, c, state, root, expectedReleaseID, client, now, progress, false)
 }
 
-// DownloadForInstallation selects a file delta only for an installer that can consume it.
-func DownloadForInstallation(ctx context.Context, c Config, state LocalState, root, expectedReleaseID string, client *http.Client, now time.Time, progress func(Progress), supportsDelta bool) (DownloadReceipt, error) {
-	return downloadWithStage(ctx, c, state, root, expectedReleaseID, client, now, progress, supportsDelta, "", nil)
+// DownloadForInstallation downloads without a native staging directory.
+func DownloadForInstallation(ctx context.Context, c Config, state LocalState, root, expectedReleaseID string, client *http.Client, now time.Time, progress func(Progress), supportsCDC bool) (DownloadReceipt, error) {
+	return downloadWithStage(ctx, c, state, root, expectedReleaseID, client, now, progress, supportsCDC, "", nil)
 }
 
 // DownloadForDesktop additionally prepares a platform-installable payload using
 // this signed client's packaged runtime resources while the old app is running.
-func DownloadForDesktop(ctx context.Context, c Config, state LocalState, root, releaseID string, client *http.Client, now time.Time, progress func(Progress), supportsDelta bool, runtimeResources string) (DownloadReceipt, error) {
+func DownloadForDesktop(ctx context.Context, c Config, state LocalState, root, releaseID string, client *http.Client, now time.Time, progress func(Progress), supportsCDC bool, runtimeResources string) (DownloadReceipt, error) {
 	if c.Mode == "windows-policy" && runtimeResources == "" {
 		return DownloadReceipt{}, failure("windows_source_inventory_unknown", nil)
 	}
-	return downloadWithStage(ctx, c, state, root, releaseID, client, now, progress, supportsDelta, runtimeResources, stageDesktopDelivery)
+	return downloadWithStage(ctx, c, state, root, releaseID, client, now, progress, supportsCDC, runtimeResources, stageDesktopDelivery)
 }
 
 type desktopDeliveryPreparer func(context.Context, Config, Decision, string, string, DownloadReceipt) (string, error)
 
 func stageDesktopDelivery(ctx context.Context, c Config, d Decision, cache, installation string, receipt DownloadReceipt) (string, error) {
-	if c.Mode == "windows-policy" && runtime.GOOS != "windows" {
+	if (c.Mode == "windows-policy" && runtime.GOOS != "windows") || (receipt.CDC != nil && (c.Platform == "darwin" && runtime.GOOS != "darwin" || c.Platform == "windows" && c.Mode != "windows-policy")) {
 		return "", failure("native_install_unavailable", nil)
 	}
-	return stagePlatformFileDelta(ctx, c, d, cache, installation, receipt)
+	result, err := stagePlatformDelivery(ctx, c, d, cache, installation, receipt)
+	// The native stage now owns everything needed to install or resume.
+	if err == nil && receipt.CDC != nil && receipt.cdcTarget != nil {
+		_ = removeCDCStore(ctx, filepath.Join(cache, receipt.CDC.Manifest.SHA256+".cdc"), receipt.cdcTarget)
+	}
+	return result, err
 }
 
-func downloadWithStage(ctx context.Context, c Config, state LocalState, root, expectedReleaseID string, client *http.Client, now time.Time, progress func(Progress), supportsDelta bool, runtimeResources string, prepare desktopDeliveryPreparer) (DownloadReceipt, error) {
+func downloadWithStage(ctx context.Context, c Config, state LocalState, root, expectedReleaseID string, client *http.Client, now time.Time, progress func(Progress), supportsCDC bool, runtimeResources string, prepare desktopDeliveryPreparer) (DownloadReceipt, error) {
 	started := time.Now()
 	if err := ValidateWindowsPolicyDownloadCache(root, c); err != nil {
 		return DownloadReceipt{}, err
@@ -118,6 +125,9 @@ func downloadWithStage(ctx context.Context, c Config, state LocalState, root, ex
 		return DownloadReceipt{}, failure("offer_changed", nil)
 	}
 	target := decision.Next
+	if c.UpdaterProtocol == 2 && c.Audience == "official" && isPrerelease(target.Version) && state.SelectedReleaseID != target.ID {
+		return DownloadReceipt{}, failure("offer_changed", nil)
+	}
 	dir := DownloadCacheDirectory(root, c)
 	if err := ValidateWindowsPolicyDownloadCache(root, c); err != nil {
 		return DownloadReceipt{}, err
@@ -140,6 +150,12 @@ func downloadWithStage(ctx context.Context, c Config, state LocalState, root, ex
 		return DownloadReceipt{}, failure("cache_read", err)
 	}
 	for _, entry := range entries {
+		if entry.IsDir() && strings.HasPrefix(entry.Name(), ".cdc-stage-") {
+			if err := cleanInterruptedCDC(ctx, dir, entry.Name()); err != nil {
+				return DownloadReceipt{}, failure("cache_write", err)
+			}
+			continue
+		}
 		if c.Platform == "darwin" && entry.IsDir() && strings.HasPrefix(entry.Name(), ".verify-app-") {
 			// All Mac staging uses the same cache lock, including signature checking.
 			if err := removeMacVerificationDir(filepath.Join(dir, entry.Name())); err != nil {
@@ -162,18 +178,32 @@ func downloadWithStage(ctx context.Context, c Config, state LocalState, root, ex
 	if guardWindows {
 		packageExtension = ".guarded.exe"
 	}
-	full := downloadArtifact{target.Package, packageExtension, &receipt.PackagePath}
-	artifacts := []downloadArtifact{full}
-	if supportsDelta && c.UpdaterProtocol == 2 {
+	artifacts := []downloadArtifact{{target.Package, packageExtension, &receipt.PackagePath}}
+	var index *Artifact
+	var macPin *PreparedMacPackage
+	var macPath string
+	if supportsCDC && c.UpdaterProtocol == 2 {
 		receipt.TransferStats = &DownloadStats{}
-		delta, feedPath, err := selectFileDelta(ctx, c, decision, dir, client, receipt.TransferStats)
+		feed, feedPath, err := selectDeliveryFeed(ctx, c, decision, dir, client, receipt.TransferStats)
 		if err != nil {
 			return DownloadReceipt{}, err
 		}
-		if delta != nil && (runtimeResources == "" || (c.Platform == "windows" && delta.WindowsInstall) || (c.Platform == "darwin" && delta.MacPackage != nil)) {
-			receipt.FileDelta = delta
+		if len(feed.CDC) != 0 && runtimeResources != "" && prepare != nil {
+			index, err = cdcIndex(c, decision, feed.CDC)
+			if err != nil {
+				return DownloadReceipt{}, err
+			}
 			receipt.FeedPath = feedPath
-			artifacts[0] = downloadArtifact{delta.Artifact, ".delta.zip", &delta.Path}
+			receipt.CDC = &CDCReceipt{SourceReleaseID: c.ReleaseID, TargetPackageSHA256: target.Package.SHA256}
+			receipt.CDC.Manifest.SHA256, receipt.CDC.Manifest.Size = index.SHA256, index.Size
+			artifacts[0] = downloadArtifact{*index, cdcManifestSuffix, &receipt.cdcManifestPath}
+			if macPin = feed.MacInstall; macPin != nil {
+				if c.Platform != "darwin" || !digestPattern.MatchString(macPin.SHA256) || macPin.Size <= 0 || macPin.Size > MaxCDCIndexBytes {
+					return DownloadReceipt{}, failure("delta_index_invalid", nil)
+				}
+				a := Artifact{Size: macPin.Size, SHA256: macPin.SHA256, URL: strings.TrimSuffix(index.URL, "cdc-manifest.json.gz") + "cdc-mac-install.json.gz"}
+				artifacts = append(artifacts, downloadArtifact{a, cdcMacSuffix, &macPath})
+			}
 		}
 	}
 	// V2 Electron builds generate their feed locally from the verified package.
@@ -188,8 +218,8 @@ func downloadWithStage(ctx context.Context, c Config, state LocalState, root, ex
 	retainStage := false
 	if guardWindows {
 		keep := guardedPath
-		if receipt.FileDelta != nil {
-			keep = filepath.Join(dir, receipt.FileDelta.Artifact.SHA256+".delta.zip")
+		if index != nil {
+			keep = filepath.Join(dir, index.SHA256+cdcManifestSuffix)
 		}
 		if err := pruneWindowsDeltaStages(root, c, runtimeResources, keep); err != nil {
 			return DownloadReceipt{}, err
@@ -214,58 +244,33 @@ func downloadWithStage(ctx context.Context, c Config, state LocalState, root, ex
 			return DownloadReceipt{}, err
 		}
 	}
-	// NSIS owns the complete old installation even when there is no usable
-	// target feed, delta index, or archive. Prove the source before requesting
-	// installer bytes and keep the native stage for the same admitted hop.
-	prepareGuardedFull := func() error {
+	// Prove ownership before requesting installer bytes.
+	if guardWindows && index == nil {
 		path, err := prepare(ctx, c, decision, dir, runtimeResources, receipt)
 		if err != nil {
-			return err
+			return DownloadReceipt{}, err
 		}
 		if path != guardedPath {
-			return failure("windows_source_inventory_unknown", nil)
+			return DownloadReceipt{}, failure("windows_source_inventory_unknown", nil)
 		}
 		receipt.PackagePath = path
-		return nil
 	}
-	if guardWindows && receipt.FileDelta == nil {
-		if err := prepareGuardedFull(); err != nil {
-			return DownloadReceipt{}, err
-		}
+	artifactProgress := progress
+	if index != nil {
+		artifactProgress = nil // CDC progress is based on the missing spans.
 	}
-	failed, err := downloadArtifacts(ctx, c, dir, client, artifacts, progress, receipt.TransferStats)
-	if err != nil && receipt.FileDelta != nil && failed == 0 && ErrorCode(err) == "release_missing" {
-		receipt.FileDelta, receipt.FeedPath = nil, ""
-		if guardWindows {
-			if err := prepareGuardedFull(); err != nil {
-				return DownloadReceipt{}, err
-			}
-		}
-		artifacts[0] = full
-		_, err = downloadArtifacts(ctx, c, dir, client, artifacts, progress, receipt.TransferStats)
-	}
-	if err != nil {
+	if err := downloadArtifacts(ctx, c, dir, client, artifacts, artifactProgress, receipt.TransferStats); err != nil {
 		return DownloadReceipt{}, err
 	}
-	if receipt.FileDelta != nil {
-		if err := verifyDeltaHeader(ctx, receipt.FileDelta, target); err != nil {
-			return DownloadReceipt{}, err
-		}
-	}
-	if receipt.FileDelta != nil && runtimeResources != "" {
-		receipt.PackagePath, err = prepare(ctx, c, decision, dir, runtimeResources, receipt)
-		guardedFull := guardWindows && err == nil && receipt.PackagePath == guardedPath
-		macFull := c.Platform == "darwin" && err != nil && (ErrorCode(err) == "delta_base_unavailable" || ErrorCode(err) == "native_space_insufficient")
-		if ctx.Err() == nil && (guardedFull || macFull) {
-			receipt.FileDelta, receipt.FeedPath = nil, ""
-			artifacts[0] = full
-			if guardedFull {
-				if e := pruneWindowsDeltaStages(root, c, runtimeResources, guardedPath); e != nil {
-					return DownloadReceipt{}, e
-				}
+	if index != nil {
+		if macPin != nil {
+			recipe, err := readCDCMacRecipe(dir, macPin, target)
+			if err != nil {
+				return DownloadReceipt{}, err
 			}
-			_, err = downloadArtifacts(ctx, c, dir, client, artifacts, progress, receipt.TransferStats)
+			receipt.CDC.MacPackage, receipt.CDC.recipe = &recipe.PreparedMacPackage, recipe
 		}
+		receipt.PackagePath, err = stageCDC(ctx, c, decision, root, dir, runtimeResources, receipt, *index, client, progress, prepare)
 		if err != nil {
 			return DownloadReceipt{}, err
 		}
@@ -276,7 +281,7 @@ func downloadWithStage(ctx context.Context, c Config, state LocalState, root, ex
 	if err := ctx.Err(); err != nil {
 		return DownloadReceipt{}, err
 	}
-	retainStage = receipt.FileDelta != nil || strings.HasSuffix(receipt.PackagePath, ".guarded.exe")
+	retainStage = receipt.CDC != nil || strings.HasSuffix(receipt.PackagePath, ".guarded.exe")
 	return receipt, nil
 }
 
@@ -314,13 +319,13 @@ type downloadArtifact struct {
 	path      *string
 }
 
-func downloadArtifacts(ctx context.Context, c Config, dir string, client *http.Client, artifacts []downloadArtifact, progress func(Progress), stats *DownloadStats) (int, error) {
+func downloadArtifacts(ctx context.Context, c Config, dir string, client *http.Client, artifacts []downloadArtifact, progress func(Progress), stats *DownloadStats) error {
 	var total, completed, reported int64
 	var lastSent time.Time
 	var lastDelivered int64
 	for _, a := range artifacts {
 		if a.Size > 9007199254740991-total {
-			return -1, failure("artifact_size", nil)
+			return failure("artifact_size", nil)
 		}
 		total += a.Size
 	}
@@ -343,19 +348,19 @@ func downloadArtifacts(ctx context.Context, c Config, dir string, client *http.C
 		}
 	}
 	report(0)
-	for i, a := range artifacts {
+	for _, a := range artifacts {
 		if err := ctx.Err(); err != nil {
-			return i, err
+			return err
 		}
 		destination, err := cacheDownloadArtifact(ctx, c, client, dir, a.Artifact, a.extension, report, stats)
 		if err != nil {
-			return i, err
+			return err
 		}
 		*a.path = destination
 		completed += a.Size
 		report(0)
 	}
-	return -1, ctx.Err()
+	return ctx.Err()
 }
 
 func cacheDownloadArtifact(ctx context.Context, c Config, client *http.Client, dir string, a Artifact, extension string, report func(int64), stats *DownloadStats) (string, error) {

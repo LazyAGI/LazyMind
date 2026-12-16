@@ -1,13 +1,11 @@
 package desktopupdate
 
 import (
-	"archive/zip"
 	"bytes"
 	"compress/zlib"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
-	"encoding/json"
 	"errors"
 	"io"
 	"io/fs"
@@ -19,31 +17,51 @@ import (
 	"syscall"
 )
 
-type macInstallRecipe struct {
-	PreparedMacPackage
-	Layout []byte `json:"layout"`
-	Files  []struct {
-		Path     string
-		At, Size int64
-	} `json:"files"`
+func stagePlatformDelivery(ctx context.Context, c Config, d Decision, cache, runtimeRoot string, receipt DownloadReceipt) (string, error) {
+	return stageMacCDC(ctx, c, d, cache, runtimeRoot, receipt, verifyMacTarget)
 }
 
-func stagePlatformFileDelta(ctx context.Context, c Config, d Decision, cache, runtimeRoot string, receipt DownloadReceipt) (path string, err error) {
+func stageMacCDC(ctx context.Context, c Config, d Decision, cache, runtimeRoot string, r DownloadReceipt, verify func(context.Context, string, Config) error) (string, error) {
+	if r.CDC == nil || r.CDC.recipe == nil || r.cdcTarget == nil {
+		return "", failure("delta_index_invalid", nil)
+	}
+	recipe := r.CDC.recipe
+	files := make(map[string]CDCFile, len(r.cdcTarget.Files))
+	for _, file := range r.cdcTarget.Files {
+		files[file.Path] = file
+	}
+	if len(recipe.Files) != len(files) {
+		return "", failure("delta_archive_invalid", nil)
+	}
+	return stageMacPackage(ctx, c, d, cache, runtimeRoot, recipe.PreparedMacPackage, verify, func(dst io.Writer) (int64, error) {
+		store, err := os.OpenRoot(filepath.Join(cache, r.CDC.Manifest.SHA256+".cdc"))
+		if err != nil {
+			return 0, err
+		}
+		defer store.Close()
+		return writeMacLayout(ctx, *recipe, dst, func(name string, size int64) (io.ReadCloser, error) {
+			file, ok := files[name]
+			if !ok || file.Size != size {
+				return nil, failure("delta_archive_invalid", nil)
+			}
+			delete(files, name)
+			return OpenCDCFile(store, file.SHA256)
+		})
+	})
+}
+
+func stageMacPackage(ctx context.Context, c Config, d Decision, cache, runtimeRoot string, pkg PreparedMacPackage, verify func(context.Context, string, Config) error, assemble func(io.Writer) (int64, error)) (path string, err error) {
 	// Filesystem capacity can change after preflight (including user quotas).
 	defer func() {
 		if errors.Is(err, syscall.ENOSPC) || errors.Is(err, syscall.EDQUOT) {
 			err = failure("native_space_insufficient", err)
 		}
 	}()
-	delta := receipt.FileDelta
-	if delta.MacPackage == nil {
-		return "", failure("delta_base_unavailable", nil)
-	}
 	app := filepath.Dir(filepath.Dir(filepath.Dir(runtimeRoot)))
 	if filepath.Base(app) != "LazyMind.app" || runtimeRoot != filepath.Join(app, "Contents", "Resources", "runtime") {
 		return "", failure("delta_base_unavailable", nil)
 	}
-	expected := Artifact{Size: delta.MacPackage.Size, SHA256: delta.MacPackage.SHA256}
+	expected := Artifact{Size: pkg.Size, SHA256: pkg.SHA256}
 	output := filepath.Join(cache, expected.SHA256+".mac.zip")
 	found, err := verifyCachedArtifact(ctx, output, expected)
 	if err != nil {
@@ -67,18 +85,13 @@ func stagePlatformFileDelta(ctx context.Context, c Config, d Decision, cache, ru
 	}
 	archive := output
 	if !found {
-		source, err := os.OpenRoot(app)
-		if err != nil {
-			return "", failure("delta_base_unavailable", err)
-		}
-		defer source.Close()
 		tmp, err := os.CreateTemp(cache, ".download-*.part")
 		if err != nil {
 			return "", err
 		}
 		defer os.Remove(tmp.Name())
 		hash := sha256.New()
-		n, writeErr := assembleMacDelta(ctx, source, delta, io.MultiWriter(tmp, hash))
+		n, writeErr := assemble(io.MultiWriter(tmp, hash))
 		if err := errors.Join(writeErr, tmp.Sync(), tmp.Close()); err != nil {
 			return "", err
 		}
@@ -106,7 +119,7 @@ func stagePlatformFileDelta(ctx context.Context, c Config, d Decision, cache, ru
 	candidate := filepath.Join(work, "LazyMind.app")
 	build := c
 	build.ReleaseID, build.Version = d.Next.ID, d.Next.Version
-	if err := verifyMacDeltaTarget(ctx, candidate, build); err != nil {
+	if err := verify(ctx, candidate, build); err != nil {
 		return "", err
 	}
 	if err := ctx.Err(); err != nil {
@@ -120,7 +133,7 @@ func stagePlatformFileDelta(ctx context.Context, c Config, d Decision, cache, ru
 	return output, nil
 }
 
-func verifyMacDeltaTarget(ctx context.Context, app string, c Config) error {
+func verifyMacTarget(ctx context.Context, app string, c Config) error {
 	if c.Mode == "unsigned-test" {
 		return VerifyUnsignedMacBundle(ctx, app, c)
 	}
@@ -144,36 +157,7 @@ func verifyMacDeltaTarget(ctx context.Context, app string, c Config) error {
 // The release builder hashed this exact installation ZIP before signing the
 // feed. Only regular file bodies are spliced in; all ZIP structure, link
 // records, permissions and AppleDouble metadata come from the signed recipe.
-func assembleMacDelta(ctx context.Context, source *os.Root, delta *FileDeltaReceipt, dst io.Writer) (int64, error) {
-	z, err := zip.OpenReader(delta.Path)
-	if err != nil {
-		return 0, err
-	}
-	defer z.Close()
-	members := map[string]*zip.File{}
-	for _, entry := range z.File {
-		if members[entry.Name] != nil {
-			return 0, failure("delta_archive_invalid", nil)
-		}
-		members[entry.Name] = entry
-	}
-	header := members["delta.json"]
-	if header == nil || header.UncompressedSize64 > 32<<20 {
-		return 0, failure("delta_archive_invalid", nil)
-	}
-	r, err := header.Open()
-	if err != nil {
-		return 0, err
-	}
-	defer r.Close()
-	var body struct{ MacInstall macInstallRecipe }
-	if err := json.NewDecoder(io.LimitReader(contextReader{ctx, r}, 32<<20)).Decode(&body); err != nil {
-		return 0, err
-	}
-	recipe := body.MacInstall
-	if recipe.PreparedMacPackage != *delta.MacPackage {
-		return 0, failure("delta_archive_invalid", nil)
-	}
+func writeMacLayout(ctx context.Context, recipe macInstallRecipe, dst io.Writer, open func(string, int64) (io.ReadCloser, error)) (int64, error) {
 	inflate, err := zlib.NewReader(bytes.NewReader(recipe.Layout))
 	if err != nil {
 		return 0, err
@@ -197,35 +181,13 @@ func assembleMacDelta(ctx context.Context, source *os.Root, delta *FileDeltaRece
 			return 0, err
 		}
 		previous = f.At
-		var input io.ReadCloser
-		entry := members["files/"+f.Path]
-		if entry != nil {
-			if entry.UncompressedSize64 != uint64(f.Size) {
-				return 0, failure("delta_archive_invalid", nil)
-			}
-			input, err = entry.Open()
-		} else {
-			info, statErr := source.Lstat(f.Path)
-			if statErr != nil || !info.Mode().IsRegular() || info.Size() != f.Size {
-				return 0, failure("delta_base_unavailable", statErr)
-			}
-			file, err := source.OpenFile(f.Path, os.O_RDONLY|syscall.O_NONBLOCK|syscall.O_NOFOLLOW, 0)
-			if err != nil {
-				return 0, failure("delta_base_unavailable", err)
-			}
-			opened, err := file.Stat()
-			if err != nil || !os.SameFile(info, opened) || opened.Size() != f.Size {
-				file.Close()
-				return 0, failure("delta_base_unavailable", err)
-			}
-			input = file
-		}
+		input, err := open(f.Path, f.Size)
 		if err != nil {
 			return 0, err
 		}
 		n, copyErr := io.CopyN(dst, contextReader{ctx, input}, f.Size)
 		closeErr := input.Close()
-		if entry == nil && (errors.Is(copyErr, io.EOF) || errors.Is(copyErr, io.ErrUnexpectedEOF)) {
+		if errors.Is(copyErr, io.EOF) || errors.Is(copyErr, io.ErrUnexpectedEOF) {
 			return 0, failure("delta_base_unavailable", copyErr)
 		}
 		if err := errors.Join(copyErr, closeErr); err != nil {

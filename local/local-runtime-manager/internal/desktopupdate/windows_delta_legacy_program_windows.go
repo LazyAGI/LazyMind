@@ -167,10 +167,10 @@ func verifiedBoundLegacyInventory(ctx context.Context, app, stage string) ([]byt
 
 // Manual full-package repair may legitimately replace the uninstaller and
 // regenerate the receipt. Authenticate the receipt against the installed
-// release rather than requiring the original delta's receipt bytes.
+// release rather than requiring the original update receipt bytes.
 func verifyWindowsRecoveryInventory(ctx context.Context, app string, r *NativeRecord, target *Release, files []installedManifestEntry) error {
 	var stage string
-	if strings.HasSuffix(r.PackagePath, ".delta.zip") {
+	if IsWindowsFileSwitch(r.PackagePath) {
 		stage = windowsDeliveryStage(r.PackagePath, r.InstallationRoot)
 	}
 	if isWindowsDeltaHandoff(r.PackagePath) {
@@ -234,13 +234,11 @@ func (p *windowsDeltaPlan) targetLegacyProgramInventory(ctx context.Context, app
 		case key == strings.ToLower(windowsUninstallerName):
 			retainedUninstaller = entry
 			if signed, ok := files[key]; ok && signed != entry {
-				return nil, failure("delta_archive_invalid", errors.New("file delta would change the retained uninstaller"))
+				return nil, failure("delta_archive_invalid", errors.New("CDC update would change the retained uninstaller"))
 			}
 			files[key] = entry
 		case strings.HasPrefix(key, "resources/runtime/runtimes/python/"), strings.HasPrefix(key, "resources/runtime/deps/python/"):
-			// A change to the bundled Python archive or its expanded paths
-			// already requires NSIS. The original expansion proof still applies.
-			if _, signed := files[key]; !signed {
+			if _, signed := files[key]; !signed && !p.pythonChanged() {
 				files[key] = entry
 			}
 		}
@@ -249,6 +247,16 @@ func (p *windowsDeltaPlan) targetLegacyProgramInventory(ctx context.Context, app
 		return nil, err
 	}
 	manifest := storagepath.ProgramManifest{Version: 1, PythonConfigs: previous.PythonConfigs, Files: make([]storagepath.ProgramFile, 0, len(files))}
+	if p.pythonChanged() {
+		if p.python == nil {
+			return nil, failure("delta_archive_invalid", nil)
+		}
+		manifest.PythonConfigs = p.python.Configs
+		for _, entry := range p.python.Files {
+			entry.Path = pythonRuntimePrefix + entry.Path
+			files[strings.ToLower(entry.Path)] = storagepath.ProgramFile(entry)
+		}
+	}
 	for _, file := range files {
 		manifest.Files = append(manifest.Files, file)
 	}

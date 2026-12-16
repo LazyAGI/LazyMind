@@ -18,6 +18,21 @@ function validWindowsFullDelivery(filename, artifact) {
     && path.basename(filename) === artifact.sha256 + ".guarded.exe";
 }
 
+function validCDCDelivery(config, release, receipt) {
+  const { cdc, packagePath, feedPath } = receipt;
+  const validPin = pin => typeof pin?.sha256 === "string" && /^[a-f0-9]{64}$/.test(pin.sha256)
+    && Number.isSafeInteger(pin.size) && pin.size > 0;
+  if (!cdc || config.updaterProtocol !== 2 || cdc.sourceReleaseId !== config.releaseId
+    || receipt.version !== release.version || receipt.releaseId !== release.releaseId
+    || !validPin(release.package) || cdc.targetPackageSHA256 !== release.package.sha256
+    || !validPin(cdc.manifest) || !validPin(release.feed) || !validInstalledManifestPath(packagePath)
+    || feedPath !== path.join(path.dirname(packagePath), release.feed.sha256 + ".feed.json")) return false;
+  if (config.mode === "windows-policy") return config.platform === "windows" && !cdc.macPackage
+    && path.basename(packagePath) === cdc.manifest.sha256 + ".cdc-manifest.json.gz";
+  return config.platform === "darwin" && validPin(cdc.macPackage)
+    && path.basename(packagePath) === cdc.macPackage.sha256 + ".mac.zip";
+}
+
 function targetComponentRevisions(plan) {
   if (typeof plan?.sourceHadRAG !== "boolean" || plan.componentMode !== (plan.sourceHadRAG ? "sync-target" : "absent")) return null;
   const missing = plan.unavailableComponents === undefined ? [] : plan.unavailableComponents;
@@ -104,6 +119,7 @@ function createUpdateRuntimeClient({ runSidecar, localWork, setAdmission, stopAu
     async prepareComponents(release, receipt) {
       const args = ["--release-id", release.releaseId,
         "--package", receipt.packagePath, "--components", receipt.componentsPath, "--control-stdin"];
+      if (receipt.selectedReleaseId) args.push("--selected-release-id", receipt.selectedReleaseId);
       if (release.installedManifest !== undefined) {
         if (!validInstalledManifest(release.installedManifest) || !validInstalledManifestPath(receipt.installedManifestPath)) {
           throw failure("installed_manifest_invalid");
@@ -119,7 +135,7 @@ function createUpdateRuntimeClient({ runSidecar, localWork, setAdmission, stopAu
     async cancelPreparation() { preparation?.stdin?.end("cancel\n"); },
     async verifyComponents(release, receipt, handoff, attemptId) {
       if (transactionId) {
-        const result = await bootstrap("verify-components");
+        const result = await bootstrap("verify-components", receipt.selectedReleaseId ? ["--selected-release-id", receipt.selectedReleaseId] : []);
         if (result?.status !== "compatible" || !/^[A-Za-z0-9._-]{1,128}$/.test(result.dataProfile || "")) throw failure("component_state_unknown");
         return result;
       }
@@ -164,4 +180,4 @@ function createUpdateRuntimeClient({ runSidecar, localWork, setAdmission, stopAu
     verifyStartup,
   };
 }
-module.exports = { createUpdateRuntimeClient, targetComponentRevisions, validInstalledManifest, validInstalledManifestPath, validWindowsFullDelivery };
+module.exports = { createUpdateRuntimeClient, targetComponentRevisions, validInstalledManifest, validInstalledManifestPath, validWindowsFullDelivery, validCDCDelivery };

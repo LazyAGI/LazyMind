@@ -1,6 +1,6 @@
 const { isTrustedNotificationSender } = require("./native-notifications");
 const { createUpdateInstallFlow } = require("./update-install-flow");
-const { validInstalledManifest, validInstalledManifestPath, validWindowsFullDelivery } = require("./update-runtime-client");
+const { validInstalledManifest, validInstalledManifestPath, validWindowsFullDelivery, validCDCDelivery } = require("./update-runtime-client");
 const clone = (value) => JSON.parse(JSON.stringify(value));
 const failure = (code) => Object.assign(new Error(code), { code });
 const reasonFor = (error) => /^[a-z_]{1,64}$/.test(error?.code || "") ? error.code : "check_failed";
@@ -13,13 +13,16 @@ function noticeIdFor({ phase, currentVersion, nextVersion, targetVersion, pendin
   if (phase === "available" && nextVersion) return `available:${nextVersion}:${targetVersion || nextVersion}`;
 }
 
-function createDesktopUpdater({ currentVersion, invokeHelper, readLocalState, revealPackage = () => {},
+function createDesktopUpdater({ currentVersion, invokeHelper, readLocalState, readDeveloperScope, revealPackage = () => {},
   downloadIntent, installIntent, nativeInstaller, runtime, clock = { setTimeout, clearTimeout }, random = Math.random, report = () => {} }) {
   let state = { revision: 0, phase: "idle", currentVersion, canInstall: false, route: [] };
   let config, checking, checkAbort, active, queued, offer, receipt, timer, started, disposed = false;
   let interrupted, resuming, recordFailure;
   let nextFocusCheckAt = 0;
   let installFlow;
+  let offerScope, selectedReleaseId, selecting;
+  const officialV2 = () => config?.config?.updaterProtocol === 2 && config.config.audience === "official";
+  const preview = version => officialV2() && version?.split("+")[0].includes("-");
   const listeners = new Set();
   const dismissedNotices = new Set();
   let lastNoticeId;
@@ -36,16 +39,18 @@ function createDesktopUpdater({ currentVersion, invokeHelper, readLocalState, re
   };
   const clearOffer = () => {
     offer = undefined; receipt = undefined;
-    return { releaseId: undefined, nextVersion: undefined, targetVersion: undefined, route: [], downloadedBytes: 0, totalBytes: 0 };
+    offerScope = undefined; selectedReleaseId = undefined;
+    return { releaseId: undefined, choices: undefined, nextVersion: undefined, targetVersion: undefined, route: [], downloadedBytes: 0, totalBytes: 0 };
   };
   const offerFields = () => offer ? { releaseId: offer.next.releaseId, nextVersion: offer.next.version,
+    choices: offer.choices?.map(({ releaseId, version }) => ({ releaseId, version })),
     targetVersion: offer.targetVersion || offer.next.version, route: [...offer.route], downloadedBytes: 0,
     totalBytes: offer.next.package.size + (offer.next.components?.size || 0)
       + (config?.config?.mode === "windows-policy" ? offer.next.installedManifest.size : 0)
       + (config?.config?.updaterProtocol === 2 ? 0 : offer.next.feed?.size || 0) } : clearOffer();
 
   const check = (continuing = false, explicit = false) => {
-    if (disposed || active || queued || receipt || (!continuing && (interrupted || resuming || installFlow?.pending()))) return Promise.resolve(getState());
+    if (disposed || active || queued || receipt || selecting || (!continuing && (interrupted || resuming || installFlow?.pending()))) return Promise.resolve(getState());
     if (checking) return checking;
     if (recordFailure && !continuing) {
       if (!explicit) return Promise.resolve(getState());
@@ -64,14 +69,21 @@ function createDesktopUpdater({ currentVersion, invokeHelper, readLocalState, re
         if (config.status !== "enabled" || !config.config) throw failure("helper_protocol");
         if (config.config.version && config.config.version !== currentVersion) throw failure("build_identity_mismatch");
         const local = await readLocalState();
+        offerScope = officialV2() ? await readDeveloperScope?.() : undefined;
+        if (signal.aborted) return getState();
+        if (offerScope) local.developerMode = true;
         const decision = await invokeHelper("discover", { state: local }, { signal });
-        if (disposed) return getState();
+        if (signal.aborted) return getState();
         if (resuming?.cancelled && recordFailure) throw failure(recordFailure);
         if (["direct", "bridge"].includes(decision.status)) {
           if (!decision.next || !/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/.test(decision.next.releaseId || "")
             || typeof decision.next.version !== "string" || !Array.isArray(decision.route) || decision.route[0] !== decision.next.releaseId
             || !Number.isSafeInteger(decision.next.package?.size) || decision.next.package.size <= 0) throw failure("helper_protocol");
           if (config.config.mode === "windows-policy" && !validInstalledManifest(decision.next.installedManifest)) throw failure("helper_protocol");
+          if (decision.choices && (!offerScope || !Array.isArray(decision.choices) || !decision.choices.length
+            || decision.choices[0].releaseId !== decision.next.releaseId
+            || decision.choices.some(item => typeof item?.version !== "string" || !/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/.test(item.releaseId)))) throw failure("helper_protocol");
+          if (preview(decision.next.version) && !decision.choices) throw failure("helper_protocol");
           offer = clone(decision);
           const fields = offerFields(); if (!Number.isSafeInteger(fields.totalBytes)) throw failure("helper_protocol");
           publish({ ...fields, phase: "available", reason: "compatible", channel: config.config.channel });
@@ -81,11 +93,53 @@ function createDesktopUpdater({ currentVersion, invokeHelper, readLocalState, re
         nextFocusCheckAt = Date.now() + minimumCheckInterval;
       } catch (error) {
         nextFocusCheckAt = Math.max(nextFocusCheckAt, Date.now() + focusRetryDelay);
-        if (!disposed) { const reason = reasonFor(error); publish({ ...clearOffer(), phase: "error", reason }); report(reason); }
-      } finally { checking = undefined; checkAbort = undefined; }
+        if (!signal.aborted) { const reason = reasonFor(error); publish({ ...clearOffer(), phase: "error", reason }); report(reason); }
+      } finally {
+        checking = undefined; checkAbort = undefined;
+        if (signal.aborted && !disposed) void check();
+      }
       return getState();
     })();
     return checking;
+  };
+
+  const verifyScope = async () => {
+    const scope = offerScope;
+    if (!scope || await readDeveloperScope?.() !== scope || scope !== offerScope) throw failure("offer_changed");
+  };
+  const selectedState = async (id = selectedReleaseId) => {
+    const local = await readLocalState();
+    if (id) {
+      await verifyScope();
+      return { ...local, developerMode: true, selectedReleaseId: id };
+    }
+    return local;
+  };
+  // A renderer can only nominate a listed ID. Resolve its signed descriptors
+  // afresh before creating either a reminder or a native transaction.
+  const select = async releaseId => {
+    const choice = offer.choices.find(item => item.releaseId === releaseId);
+    if (!choice || selecting || active || checking || disposed || interrupted || installFlow?.pending()) throw failure("offer_changed");
+    selecting = new AbortController();
+    try {
+      const local = await selectedState(releaseId);
+      const fresh = await invokeHelper("discover", { state: local }, { signal: selecting.signal });
+      if (selecting.signal.aborted || fresh.status !== "direct" || fresh.next?.releaseId !== releaseId || fresh.next.version !== choice.version
+        || fresh.route?.[0] !== releaseId || fresh.policyDigest !== offer.policyDigest || fresh.policySequence !== offer.policySequence) {
+        throw failure("offer_changed");
+      }
+      offer = clone(fresh);
+      delete offer.choices;
+      selectedReleaseId = releaseId;
+      publish(offerFields());
+    } catch (error) {
+      publish({ ...clearOffer(), phase: "error", reason: reasonFor(error) });
+      throw error;
+    } finally {
+      const aborted = selecting.signal.aborted;
+      selecting = undefined;
+      if (aborted && !disposed) void check();
+    }
   };
 
   const launchDownload = (releaseId) => {
@@ -99,33 +153,36 @@ function createDesktopUpdater({ currentVersion, invokeHelper, readLocalState, re
         catch { recordFailure = "update_record_write"; throw failure(recordFailure); }
         interrupted = undefined;
         publish({ phase: "downloading", reason: undefined, downloadedBytes: 0, pendingDownload: false });
-        const local = await readLocalState();
+        const local = await selectedState();
         if (operation.cancelled || disposed) return;
-        const useDelta = config.config.updaterProtocol === 2 && installFlow?.supported(config.config, true) === true;
-        const result = await invokeHelper("download", { releaseId, state: local, ...(useDelta ? { fileDelta: true } : {}) }, { signal: operation.abort.signal,
+        const useCDC = config.config.updaterProtocol === 2 && installFlow?.supported(config.config, true) === true;
+        const result = await invokeHelper("download", { releaseId, state: local, ...(useCDC ? { cdc: true } : {}) }, { signal: operation.abort.signal,
           onProgress: (progress) => { if (!disposed && active === operation && !operation.cancelled) publish({ phase: "downloading", downloadedBytes: progress.downloadedBytes, totalBytes: progress.totalBytes }); } });
         if (operation.cancelled || disposed) return;
-        if (result.status !== "downloaded" || result.releaseId !== releaseId) throw failure("helper_protocol");
-        if (result.fileDelta) {
-          const delta = result.fileDelta;
-          if (!useDelta || !installFlow?.supported(config.config, true) || typeof result.packagePath !== "string" || !result.packagePath || result.policyDigest !== offer.policyDigest || result.policySequence !== offer.policySequence
-            || delta.sourceReleaseId !== config.config.releaseId
-            || delta.sourcePackageSHA256 !== offer.source?.package?.sha256 || delta.targetPackageSHA256 !== offer.next.package.sha256
-            || typeof delta.path !== "string" || !delta.path || typeof result.feedPath !== "string" || !result.feedPath) throw failure("helper_protocol");
+        if (result.status !== "downloaded" || result.releaseId !== releaseId || Object.hasOwn(result, "fileDelta")) throw failure("helper_protocol");
+        // Standalone downloads have no install flow to recheck the selection.
+        if (selectedReleaseId && !installFlow?.pending()) {
+          await verifyScope();
+          if (operation.cancelled || disposed) return;
+        }
+        if (result.cdc) {
+          if (!useCDC || !installFlow?.supported(config.config, true) || offer.status !== "direct"
+            || result.policyDigest !== offer.policyDigest || result.policySequence !== offer.policySequence
+            || !validCDCDelivery(config.config, offer.next, result)) throw failure("helper_protocol");
         } else if (typeof result.packagePath !== "string" || !result.packagePath) throw failure("helper_protocol");
         if (config.config.mode === "windows-policy" && (!validInstalledManifestPath(result.installedManifestPath)
-          || (!result.fileDelta && !validWindowsFullDelivery(result.packagePath, offer.next.package)))) throw failure("helper_protocol");
+          || (!result.cdc && !validWindowsFullDelivery(result.packagePath, offer.next.package)))) throw failure("helper_protocol");
         // Keep the measured source profile with the private receipt so even a
         // pre-install recovery failure can later confirm a manual repair.
-        receipt = { ...result, dataProfile: local.dataProfile };
-        if (useDelta && Number.isSafeInteger(result.transferStats?.networkBytes) && Number.isSafeInteger(result.transferStats?.elapsedMs)) {
-          report(`downloaded ${result.fileDelta ? "file delta" : "full package"}: ${result.transferStats.networkBytes} network bytes, ready in ${result.transferStats.elapsedMs} ms`);
+        receipt = { ...result, dataProfile: local.dataProfile, selectedReleaseId };
+        if (useCDC && Number.isSafeInteger(result.transferStats?.networkBytes) && Number.isSafeInteger(result.transferStats?.elapsedMs)) {
+          report(`downloaded ${result.cdc ? "CDC" : "full package"}: ${result.transferStats.networkBytes} network bytes, ready in ${result.transferStats.elapsedMs} ms`);
         }
         publish({ phase: "downloaded", reason: undefined, downloadedBytes: state.totalBytes });
       } catch (error) {
         if (!disposed && !operation.cancelled) {
           const reason = reasonFor(error);
-          if (reason === "windows_delta_unowned_content") {
+          if (reason === "windows_delta_unowned_content" || (reason === "offer_changed" && selectedReleaseId && !installFlow?.pending())) {
             try { clearDownloadIntent(); }
             catch { recordFailure = "update_record_write"; }
             publish({ ...clearOffer(), phase: "blocked", reason: recordFailure || reason, pendingDownload: false });
@@ -188,7 +245,7 @@ function createDesktopUpdater({ currentVersion, invokeHelper, readLocalState, re
       await check(true);
       if (pending.cancelled || disposed) return getState();
       if (!offer) return getState();
-      if (offer.next.releaseId !== pending.releaseId) {
+      if (offer.next.releaseId !== pending.releaseId || preview(interrupted?.nextVersion) || offer.choices) {
         try { downloadIntent?.clear(); recordFailure = undefined; } catch { recordFailure = "update_record_write"; publish({ reason: recordFailure, phase: "error" }); return getState(); }
         interrupted = undefined;
         publish({ phase: "available", reason: "offer_changed", pendingDownload: false });
@@ -211,18 +268,42 @@ function createDesktopUpdater({ currentVersion, invokeHelper, readLocalState, re
     } else if (saved) downloadIntent.clear();
   } catch { recordFailure = "update_record_read"; publish({ phase: "error", reason: recordFailure }); }
   if (installIntent) installFlow = createUpdateInstallFlow({ currentVersion, store: installIntent, nativeInstaller, runtime, clock, report,
-    context: () => ({ configuration: config?.config, offer, receipt }), download, cancelDownload: cancel,
+    context: () => ({ configuration: config?.config, offer, receipt, selectedReleaseId }), download, cancelDownload: cancel,
     bindDownloadTransaction: (release, transactionId) => downloadIntent?.write({ version: 1, sourceVersion: currentVersion,
       nextVersion: release.version, releaseId: release.releaseId, transactionId }),
-    rediscover: async () => { const local = await readLocalState(); return { local, decision: await invokeHelper("discover", { state: local }) }; },
+    rediscover: async () => { const local = await selectedState(); return { local, decision: await invokeHelper("discover", { state: local }) }; },
+    verifySelection: () => selectedReleaseId ? verifyScope() : undefined,
     publish, getState, revealPackage, clearDownloadIntent, invalidateOffer: clearOffer,
   });
   return { getState, check: () => check(false, true),
+    async eligibilityChanged(preferenceSync = false) {
+      if (disposed || !officialV2()) return;
+      // Focus also syncs unchanged preferences. Account changes invalidate immediately.
+      if (preferenceSync && (selecting || selectedReleaseId) && offerScope) {
+        const selected = offer;
+        const scope = await readDeveloperScope?.();
+        if (disposed || selected !== offer || scope === offerScope) return;
+      }
+      // In-flight installs retain their exact ID but must fail the next scope check.
+      offerScope = undefined;
+      checkAbort?.abort();
+      selecting?.abort();
+      if (selectedReleaseId && !installFlow?.pending()) {
+        const transfer = active?.promise;
+        publish({ ...clearOffer(), phase: active ? "cancelling" : "idle", packageAvailable: false });
+        cancel();
+        if (transfer) await transfer;
+      } else if (state.choices) {
+        publish({ ...clearOffer(), phase: "idle", packageAvailable: false, reason: undefined });
+      }
+      void check();
+    },
     checkOnFocus() {
       if (!started || state.phase === "disabled" || Date.now() < nextFocusCheckAt) return Promise.resolve(getState());
       return check();
     },
-    download: (releaseId) => installFlow?.pending() ? Promise.reject(failure("native_update_busy")) : download(releaseId),
+    download: (releaseId) => installFlow?.pending() ? Promise.reject(failure("native_update_busy"))
+      : offer?.choices ? select(releaseId).then(() => download(releaseId)) : download(releaseId),
     cancel: () => installFlow?.pending() ? installFlow.later() : cancel(),
     resumeDownload: () => installFlow?.pending() ? Promise.reject(failure("native_update_busy")) : resumeDownload(),
     async install(releaseId) {
@@ -232,9 +313,12 @@ function createDesktopUpdater({ currentVersion, invokeHelper, readLocalState, re
       installFlow.assertReady();
       if (!offer) {
         const continuing = installFlow.pending();
+        const priorVersion = state.nextVersion;
         await check(true);
         if (continuing && !installFlow.pending()) return getState();
+        if (continuing && (preview(priorVersion) || offer?.choices)) throw failure("offer_changed");
       }
+      if (offer?.choices) await select(releaseId);
       return installFlow.begin(releaseId || state.releaseId);
     },
     async later() { return installFlow ? installFlow.later() : cancel(); },
@@ -258,12 +342,12 @@ function createDesktopUpdater({ currentVersion, invokeHelper, readLocalState, re
     completeNativeStartup: transactionId => installFlow?.completeNativeStartup(transactionId),
     start() { if (!started) started = Promise.resolve(installFlow?.startup()).then(result => result === "cancelled" ? getState() : check()).then(() => { schedule(); return getState(); }); return started; },
     async revealDownloaded() { if (receipt) await revealPackage(receipt.packagePath); else if (installFlow) await installFlow.reveal(); else throw failure("download_not_ready"); },
-    dispose() { if (disposed) return; disposed = true; installFlow?.dispose(); if (timer) clock.clearTimeout(timer); if (queued) queued.cancelled = true; active?.abort.abort(); checkAbort?.abort(); listeners.clear(); },
+    dispose() { if (disposed) return; disposed = true; installFlow?.dispose(); if (timer) clock.clearTimeout(timer); if (queued) queued.cancelled = true; active?.abort.abort(); selecting?.abort(); checkAbort?.abort(); listeners.clear(); },
   };
 }
 
 function registerUpdateIPC({ ipcMain, updater, authorize }) {
-  const actions = { status: () => updater.getState(), check: () => updater.check(), download: (releaseId) => updater.download(releaseId), cancel: () => updater.cancel(), reveal: () => updater.revealDownloaded(), resume: () => updater.resumeDownload(), install: (releaseId) => updater.install(releaseId), later: () => updater.later(), "dismiss-notice": (noticeId) => updater.dismissNotice(noticeId) };
+  const actions = { status: () => updater.getState(), check: () => updater.check(), eligibility: () => updater.eligibilityChanged(true), download: (releaseId) => updater.download(releaseId), cancel: () => updater.cancel(), reveal: () => updater.revealDownloaded(), resume: () => updater.resumeDownload(), install: (releaseId) => updater.install(releaseId), later: () => updater.later(), "dismiss-notice": (noticeId) => updater.dismissNotice(noticeId) };
   for (const [name, action] of Object.entries(actions)) ipcMain.handle(`lazymind:update:${name}`, async (event, value) => {
     if (!authorize(event)) throw failure("update_sender_untrusted");
     return action(value);

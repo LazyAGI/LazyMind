@@ -360,7 +360,7 @@ func runWindowsHandoffInstaller(ctx context.Context, root string, c desktopupdat
 	if filename != record.PackagePath {
 		return windowsHandoffError("update_transaction_conflict", nil)
 	}
-	if strings.HasSuffix(filename, ".delta.zip") || strings.HasSuffix(filename, ".guarded.exe") {
+	if desktopupdate.IsWindowsFileSwitch(filename) || strings.HasSuffix(filename, ".guarded.exe") {
 		return installWindowsDelta(ctx, root, c, record, worker, false)
 	}
 	keepPackage, err := desktopupdate.PinWindowsUpdatePath(filename, false)

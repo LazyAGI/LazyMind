@@ -89,7 +89,8 @@ func ValidateConfig(c Config) error {
 			return failure("configuration_invalid", nil)
 		}
 	} else if c.Mode == "official" {
-		if c.Audience != "official" || !(c.Channel == "stable" || c.Channel == "beta" || c.Channel == "canary") {
+		tag := c.Platform == "darwin" && c.UpdaterProtocol == 2 && c.Channel == "tag" && channelAllows("tag", c.Version)
+		if c.Audience != "official" || !(tag || c.Channel == "stable" || c.Channel == "beta" || c.Channel == "canary") {
 			return failure("configuration_invalid", nil)
 		}
 	} else if c.Mode == "windows-policy" {
@@ -351,7 +352,7 @@ func Check(ctx context.Context, envelope []byte, c Config, state LocalState, tru
 	if err := acceptPolicy(ctx, trustRoot, c, policy.Sequence, digestHex, envelope, requireExisting); err != nil {
 		return Decision{}, err
 	}
-	decision := decide(policy, c, state)
+	decision := decideRoute(policy, c, state, c.UpdaterProtocol == 2 && c.Audience == "official")
 	decision.PolicySequence = policy.Sequence
 	decision.PolicyDigest = digestHex
 	return decision, nil

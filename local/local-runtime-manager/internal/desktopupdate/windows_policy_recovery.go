@@ -81,7 +81,7 @@ func recoverWindowsPolicyInstallation(ctx context.Context, root, installation, t
 	if err := checkWindowsRecoveryScope(r, installation, tx, c, root, boot); err != nil {
 		return err
 	}
-	if requirePrepared && (!strings.HasSuffix(r.PackagePath, ".delta.zip") || r.TargetReleaseID != c.ReleaseID ||
+	if requirePrepared && (!IsWindowsFileSwitch(r.PackagePath) || r.TargetReleaseID != c.ReleaseID ||
 		!windowsDeltaPrepared(ctx, root, r)) {
 		return failure("update_transaction_conflict", nil)
 	}
@@ -107,6 +107,11 @@ func recoverWindowsPolicyInstallation(ctx context.Context, root, installation, t
 	}
 	if err := verifyWindowsInstalledFiles(ctx, app, files); err != nil {
 		return failure("installed_manifest_file", err)
+	}
+	if strings.HasSuffix(r.PackagePath, cdcManifestSuffix) {
+		if err := verifyRecoveredPython(ctx, app, files); err != nil {
+			return failure("installed_manifest_file", err)
+		}
 	}
 	if err := verifyWindowsRecoveryInventory(ctx, app, r, target, files); err != nil {
 		return err

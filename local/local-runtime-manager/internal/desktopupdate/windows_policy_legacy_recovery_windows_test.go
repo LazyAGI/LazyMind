@@ -32,7 +32,7 @@ func TestWindowsPolicyRecoveryProvesProtectedProgramInventory(t *testing.T) {
 			addWindowsRecoverySelection(t, f, r)
 			c := f.policy.config
 			c.ReleaseID, c.Version = r.TargetReleaseID, r.TargetVersion
-			r.PackagePath = filepath.Join(DownloadCacheDirectory(f.native.root, c), strings.Repeat("a", 64)+".delta.zip")
+			r.PackagePath = filepath.Join(DownloadCacheDirectory(f.native.root, c), strings.Repeat("a", 64)+".cdc-manifest.json.gz")
 			if err := writeNativeRecord(f.native.root, r); err != nil {
 				t.Fatal(err)
 			}

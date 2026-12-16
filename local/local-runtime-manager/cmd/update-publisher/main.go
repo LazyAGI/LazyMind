@@ -17,6 +17,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -62,8 +63,11 @@ type plan struct {
 }
 
 func readJSON(name string, value any) error {
+	return readJSONLimit(name, value, update.MaxEnvelopeBytes)
+}
+func readJSONLimit(name string, value any, limit int64) error {
 	info, err := os.Lstat(name)
-	if err != nil || !info.Mode().IsRegular() || info.Size() > update.MaxEnvelopeBytes {
+	if err != nil || !info.Mode().IsRegular() || info.Size() > limit {
 		return errors.New("invalid input file")
 	}
 	raw, err := os.ReadFile(name)
@@ -351,6 +355,48 @@ func proveSharedKey(previous update.Policy, config update.Config, keyID, directo
 	return nil
 }
 
+func stableTag(p update.Policy, target update.Release) bool {
+	core, _, _ := strings.Cut(target.Version, "+")
+	return p.SchemaVersion == 2 && p.Audience == "official" && p.Channel == "tag" && !strings.Contains(core, "-")
+}
+
+// Scope comes from the verified history, not from the subset of releases
+// supplied by this build. A missing record must not silently drop clients.
+func checkStableRoutes(previous, next update.Policy, target update.Release) error {
+	if !stableTag(next, target) {
+		return nil
+	}
+	direct := make(map[string]string)
+	for _, edge := range next.Edges {
+		if edge.TargetID == target.ID && len(edge.SourceDataProfiles) == 1 {
+			direct[edge.SourceID] = edge.SourceDataProfiles[0]
+		}
+	}
+	for _, source := range previous.Releases {
+		if source.Platform != target.Platform || source.Arch != target.Arch || source.SigningIdentity != target.SigningIdentity ||
+			source.UpdaterProtocol != target.UpdaterProtocol || slices.Contains(previous.Revoked, source.ID) {
+			continue
+		}
+		order, err := releaseversion.Compare(source.Version, target.Version)
+		if err != nil || order >= 0 {
+			return fmt.Errorf("stable target %s must be newer than %s", target.ID, source.ID)
+		}
+		profile := direct[source.ID]
+		if profile == "" || max(previous.MinUpdaterProtocol, next.MinUpdaterProtocol, target.MinUpdaterProtocol) > source.UpdaterProtocol {
+			return fmt.Errorf("no verified direct upgrade from %s to stable %s", source.ID, target.ID)
+		}
+		// The first installation may not yet have any edges. Once published,
+		// both incoming and outgoing edges attest to its installed format.
+		for _, edge := range previous.Edges {
+			if edge.TargetID == source.ID && edge.TargetDataProfile != profile ||
+				edge.SourceID == source.ID && !slices.Contains(edge.SourceDataProfiles, profile) {
+				return fmt.Errorf("upgrade from %s to stable %s conflicts with signed data format", source.ID, target.ID)
+			}
+		}
+	}
+	return nil
+}
+
 func extendPublication(previous, next update.Policy) (update.Policy, error) {
 	if next.SchemaVersion != 2 || previous.SchemaVersion != next.SchemaVersion || next.Sequence <= previous.Sequence {
 		return next, errors.New("extension requires a newer sequence in the same v2 channel")
@@ -388,7 +434,13 @@ func extendPublication(previous, next update.Policy) (update.Policy, error) {
 		return next, errors.New("extension requires a new release")
 	}
 	for _, release := range next.Releases {
-		if !added[release.ID] || linked[release.ID] {
+		if !added[release.ID] {
+			continue
+		}
+		if err := checkStableRoutes(previous, next, release); err != nil {
+			return next, err
+		}
+		if linked[release.ID] {
 			continue
 		}
 		// There is no installed source for the first official release of a new OS.
@@ -408,7 +460,7 @@ func extendPublication(previous, next update.Policy) (update.Policy, error) {
 
 func run(args []string) error {
 	if len(args) == 0 {
-		return errors.New("usage: update-publisher sign|verify")
+		return errors.New("usage: update-publisher sign|verify|cdc")
 	}
 	flags := flag.NewFlagSet(args[0], flag.ContinueOnError)
 	historical := flags.Bool("historical", false, "verify an existing policy at its issue time for sequence comparison only")
@@ -422,13 +474,19 @@ func run(args []string) error {
 	recordsPath := flags.String("records", "", "directory containing release.json records")
 	keyPath := flags.String("key-file", "", "PKCS8 Ed25519 PEM private key")
 	keyID := flags.String("key-id", "", "trusted public key ID")
-	output := flags.String("output", "", "new signed policy path")
+	output := flags.String("output", "", "new signed policy path or CDC output directory")
 	configOutput := flags.String("config-output", "", "new public verification configuration path")
 	if err := flags.Parse(args[1:]); err != nil {
 		return err
 	}
 	if flags.NArg() != 0 {
 		return errors.New("unexpected arguments")
+	}
+	if args[0] == "cdc" {
+		if *planPath == "" || *output == "" || flags.NFlag() != 2 {
+			return errors.New("usage: update-publisher cdc --plan FILE --output NEW_DIRECTORY")
+		}
+		return buildCDC(*planPath, *output)
 	}
 	now := time.Now().UTC()
 	if args[0] == "verify" {
@@ -495,6 +553,9 @@ func run(args []string) error {
 	}
 	if (p.WindowsTrialMinimumSourceVersion != "" || (p.ReleaseMetadata && len(p.Edges) != 0)) && *previousPath == "" {
 		return errors.New("metadata-based publication requires the signed publication history")
+	}
+	if *previousPath == "" && len(policy.Releases) > 1 && slices.ContainsFunc(policy.Releases, func(r update.Release) bool { return stableTag(policy, r) }) {
+		return errors.New("stable tag upgrades require the signed publication history")
 	}
 	if *previousPath != "" {
 		previous, priorKeyID, err := readPublication(*previousPath, config, now, true)

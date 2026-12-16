@@ -168,6 +168,10 @@ func hashWindowsInstalledFile(ctx context.Context, root *os.Root, path string, s
 	if err != nil || !info.Mode().IsRegular() || info.Size() != size {
 		return "", errors.New("installed file is unavailable or has an unexpected size or type")
 	}
+	return hashInstalledLeaf(ctx, root, name, info, size, identities)
+}
+
+func hashInstalledLeaf(ctx context.Context, root *os.Root, name string, info os.FileInfo, size int64, identities map[installedFileIdentity]bool) (string, error) {
 	file, err := root.Open(name)
 	if err != nil {
 		return "", err

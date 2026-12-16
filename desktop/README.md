@@ -186,9 +186,14 @@ already on ModelScope, CI verifies the public policy, downloads that release's
 package and component catalog and checks their hashes before extending its history.
 A public 404 permits the first channel publication. A transport or signature error
 stops the publication.
-CI checks every eligible historical source for direct upgrades. It builds file deltas for
-the five highest source versions on each platform and architecture. An older source
-with an authorized direct upgrade downloads the target's full installer.
+CI checks every eligible historical source for direct upgrades. The standard
+Windows and macOS v2 update build creates the full package, a target CDC manifest
+and self-contained content packs in one run. No CDC flags or history are needed.
+Missing packaging evidence or a failed CDC build stops staging. Before signing,
+the existing publication job reuses matching blocks from the latest compatible
+signed release and repacks only the new blocks from mixed packs. It verifies the
+referenced packs before publishing the policy. Clients reuse local content and
+fetch missing chunks directly for the target release.
 
 The Windows trial-1 branch verifies new upgrade paths from 0.0.61 onwards, retaining
 already published paths from older versions.

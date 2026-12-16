@@ -134,8 +134,8 @@ test("existing templates retain branch history and create an independent protect
     assert.equal(tag.mode, mac ? "official" : "windows-policy");
     assert.equal(tag.signingIdentity, mac ? release.teamId : seed.signingIdentity);
     assert.equal(tag.audience, "official");
-    assert.equal(tag.channel, mac ? "stable" : "tag");
-    assert.equal(tag.policyURL, new URL("in-place/tag/policy.json", seed.policyURL).href);
+    assert.equal(tag.channel, "tag");
+    assert.equal(tag.policyURL, new URL(mac ? "in-place/tag/unified/policy.json" : "in-place/tag/policy.json", seed.policyURL).href);
     assert.notEqual(tag.trustDomain, config.trustDomain);
     assert.deepEqual(tag.publicKeys, config.publicKeys);
     assert.ok(prepareUpdateBuildConfig({ configuration: tag, packageVersion: "1.2.3", arch: mac ? "arm64" : "amd64",
@@ -144,18 +144,24 @@ test("existing templates retain branch history and create an independent protect
     assert.throws(() => selectInstallerUpdateConfig("true", "", "", args[0], platform, "other/repo", release), /template/);
     const explicit = { ...tag, trustDomain: "dedicated", policyURL: base + "dedicated/policy.json" };
     assert.deepEqual(selectInstallerUpdateConfig("true", JSON.stringify(explicit), "", ...args, release), explicit);
+    for (const channel of mac ? ["stable", "canary", "beta"] : ["stable"]) {
+      const stale = JSON.stringify({ ...explicit, channel });
+      assert.throws(() => selectInstallerUpdateConfig("true", stale, "", ...args, release), /channel|tag/i);
+    }
     if (mac) {
       assert.throws(() => selectInstallerUpdateConfig("true", "", "", ...args, { ...release, teamId: "" }), /team/i);
       const fork = selectInstallerUpdateConfig("true", "", "", ...args, { releaseTag: "v1.2.3", officialMac: false });
       assert.equal(fork.signingIdentity, "adhoc");
       assert.ok(prepareUpdateBuildConfig({ configuration: fork, packageVersion: "1.2.3", arch: "arm64",
         platform: "darwin", signingMode: "adhoc", isolatedTestBuild: true }));
-      for (const [releaseTag, channel] of [["v1.2.3a1", "canary"], ["v1.2.3-rc.1", "beta"]]) {
-        const pre = selectInstallerUpdateConfig("true", "", "", ...args, { ...release, releaseTag });
-        assert.equal(pre.channel, channel);
-        assert.notEqual(pre.policyURL, tag.policyURL);
-        assert.ok(new URL(pre.policyURL).pathname.includes("/in-place/tag/"));
-      }
+    }
+    for (const [releaseTag, packageVersion] of [["v1.2.3a1", "1.2.3-alpha.1"], ["v1.2.3-beta.2", "1.2.3-beta.2"], ["v1.2.3-rc.1", "1.2.3-rc.1"]]) {
+      const pre = selectInstallerUpdateConfig("true", "", "", ...args, { ...release, releaseTag });
+      assert.deepEqual(pre, tag);
+      const build = { configuration: pre, arch: mac ? "arm64" : "amd64", platform: mac ? "darwin" : "windows",
+        signingMode: mac ? "developer-id" : "none", packageVersion };
+      assert.ok(prepareUpdateBuildConfig(build));
+      assert.throws(() => prepareUpdateBuildConfig({ ...build, packageVersion: "1.2.3-preview.1" }));
     }
     assert.throws(() => selectInstallerUpdateConfig("false", "", "", JSON.stringify(seed), platform, "other/repo"), /template/);
   }

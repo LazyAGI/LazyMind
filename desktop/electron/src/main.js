@@ -346,6 +346,7 @@ const readResidentNotificationRuntime = createNotificationRuntimeReader({
 
 const desktopNotifications = createDesktopNotifications({
   Notification,
+  onSessionChange: () => desktopUpdater.eligibilityChanged(),
   statePath: path.join(app.getPath("userData"), "native-notifications.json"),
   icon: windowsDesktopIconPath(),
   renewSession: (session, userID, stillCurrent) => {
@@ -2986,11 +2987,13 @@ const desktopUpdater = createDesktopUpdater({
     invokeSync: (action, tx) => require("node:child_process").execFileSync(sidecarPath,
       sidecarArgs("update-bootstrap", ["--action", action, ...(tx ? ["--transaction-id", tx] : [])]),
       { env: sidecarEnv(), encoding: "utf8", timeout: 180_000, maxBuffer: 1024 * 1024, windowsHide: isWindows }),
-    invoke: (action, tx, epoch) => runSidecar("update-bootstrap",
-      ["--action", action, "--transaction-id", tx, ...(epoch ? ["--epoch", String(epoch)] : [])], { timeout: 180_000 }),
+    invoke: (action, tx, epoch, selected) => runSidecar("update-bootstrap",
+      ["--action", action, "--transaction-id", tx, ...(epoch ? ["--epoch", String(epoch)] : []),
+        ...(selected ? ["--selected-release-id", selected] : [])], { timeout: 180_000 }),
   }) : createInstallIntentStore(path.join(app.getPath("userData"), "update-install-intent.json")),
   nativeInstaller: nativeUpdateInstaller, runtime: updateRuntime,
   invokeHelper: invokeUpdateHelper,
+  readDeveloperScope: () => desktopNotifications.updateDeveloperScope(),
   readLocalState: () => readRuntimeUpdateState(runSidecar, process.getSystemVersion()),
   revealPackage: (file) => shell.showItemInFolder(file),
   report: (reason) => appendStartupLog("update", reason),
@@ -3101,16 +3104,18 @@ ipcMain.handle("lazymind:assistantSessionSet", async (event, value) => {
   }
   value = notificationSession.restore(value) || value;
   const recoveryIdentity = JSON.stringify([value?.server_url, value?.username, value?.tenant_id]);
-  if (recoverySessionIdentity !== undefined && recoveryIdentity !== recoverySessionIdentity) await agentRecovery.stop();
+  const switching = recoverySessionIdentity !== undefined && recoveryIdentity !== recoverySessionIdentity;
   recoverySessionIdentity = recoveryIdentity;
   notificationRenewalCandidate = undefined;
   notificationSession.remember(value);
   const revision = ++notificationSessionRevision;
-  desktopNotifications.suspendSession(value);
+  desktopNotifications.suspendSession(switching ? undefined : value);
   let result;
   try {
-    result = await (sessionWrites = sessionWrites.catch(() => {}).then(() =>
-      runConnectorJSON(["internal", "session", "set"], agentConnectorActionTimeoutMs, value, { useRuntimeRoot: true })));
+    result = await (sessionWrites = sessionWrites.catch(() => {}).then(async () => {
+      if (switching) await agentRecovery.stop();
+      return runConnectorJSON(["internal", "session", "set"], agentConnectorActionTimeoutMs, value, { useRuntimeRoot: true });
+    }));
   } catch (error) {
     if (revision === notificationSessionRevision) {
       notificationSession.clear();
@@ -3136,6 +3141,7 @@ ipcMain.handle("lazymind:assistantSessionClear", async (event, request) => {
   const remembered = notificationSession.restore(expected);
   const matches = remembered && (request.allow_renewed || remembered.access_token === expected.access_token && remembered.refresh_token === expected.refresh_token);
   const revision = matches ? ++notificationSessionRevision : notificationSessionRevision;
+  if (matches && desktopNotifications.hasSession) desktopNotifications.suspendSession();
   const stopping = matches ? agentRecovery.stop() : Promise.resolve();
   const result = await (sessionWrites = sessionWrites.catch(() => {}).then(() =>
     runConnectorJSON(["internal", "session", "clear-if-current"], agentConnectorActionTimeoutMs, request)));
