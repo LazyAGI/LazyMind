@@ -438,8 +438,13 @@ func TestUpdateBootstrapValidIntentBindsActualCLIToCustomStorageAndSealedPeers(t
 				installBootstrapFixtureRAG(t, f)
 			}
 			custom := filepath.Join(t.TempDir(), "custom-auth.db")
-			if err := f.databases["auth"].Close(); err != nil {
-				t.Fatal(err)
+			// Model a stopped source runtime: fixture writers must release every
+			// database before target startup inspects credentials. Windows holds
+			// those stores against writes while creating the device identity.
+			for name, database := range f.databases {
+				if err := database.Close(); err != nil {
+					t.Fatalf("close source %s database before target startup: %v", name, err)
+				}
 			}
 			if err := os.Rename(f.cfg.UpdateStorage.Databases["auth"], custom); err != nil {
 				t.Fatal(err)
