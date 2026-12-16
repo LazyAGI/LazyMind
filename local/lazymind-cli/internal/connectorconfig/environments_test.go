@@ -1,140 +1,145 @@
 package connectorconfig
 
 import (
-	"encoding/json"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
+	"testing/synctest"
+	"time"
 )
 
-func TestEnvironmentHomesPreserveExistingOwnerAndIsolateSecondDeployment(t *testing.T) {
-	for _, desktopFirst := range []bool{true, false} {
-		t.Run(map[bool]string{true: "desktop-first", false: "compose-first"}[desktopFirst], func(t *testing.T) {
+func TestDesktopRestartWhilePreviousEndpointIsOpen(t *testing.T) {
+	home := t.TempDir()
+	first := DesktopBridgeEndpoint{URL: "http://127.0.0.1:19091", PID: 100}
+	if err := WriteDesktopBridgeEndpoint(home, first); err != nil {
+		t.Fatal(err)
+	}
+	reader, err := os.Open(filepath.Join(home, desktopBridgeEndpointFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reader.Close()
+	next := DesktopBridgeEndpoint{URL: "http://127.0.0.1:19092", PID: 101}
+	synctest.Test(t, func(t *testing.T) {
+		time.AfterFunc(25*time.Millisecond, func() { _ = reader.Close() })
+		if err := WriteDesktopBridgeEndpoint(home, next); err != nil {
+			t.Fatal(err)
+		}
+	})
+	if got, err := ReadDesktopBridgeEndpoint(home); err != nil || got != next {
+		t.Fatalf("published endpoint = %+v, want %+v: %v", got, next, err)
+	}
+}
+
+func TestDesktopKeepsItsEstablishedHome(t *testing.T) {
+	for _, fixture := range []struct {
+		name, record, contents string
+		nested                 bool
+	}{
+		{"registered desktop", "environments.json", `{"primary":"desktop"}`, false},
+		{"registered origin", "environments.json", `{"primary":"origin:http://127.0.0.1:8090"}`, true},
+		{"older desktop credentials", "credentials.json", `{"server_url":"http://localhost:8090","local_runtime_id":"desktop-data"}`, false},
+		{"older ordinary credentials", "credentials.json", `{"server_url":"http://localhost:8090"}`, true},
+	} {
+		t.Run(fixture.name, func(t *testing.T) {
 			root := t.TempDir()
-			identity, _ := OriginIdentity("http://localhost:8090")
-			legacy := map[string]string{"server_url": "http://localhost:8090", "access_token": "keep", "refresh_token": "keep-refresh"}
-			first, second := "desktop", identity
-			if desktopFirst {
-				legacy["local_runtime_id"] = "desktop-data"
-			} else {
-				first, second = identity, "desktop"
-			}
-			body, _ := json.Marshal(legacy)
-			if err := os.WriteFile(filepath.Join(root, "credentials.json"), body, 0600); err != nil {
+			t.Setenv(EnvironmentKey, "")
+			t.Setenv("LAZYMIND_RUNTIME_PROFILE", "desktop")
+			t.Setenv("LAZYMIND_HOME", root)
+			record := filepath.Join(root, fixture.record)
+			if err := os.WriteFile(record, []byte(fixture.contents), 0600); err != nil {
 				t.Fatal(err)
 			}
-			home, err := EnvironmentHome(root, second)
-			if err != nil {
-				t.Fatal(err)
+			want := root
+			if fixture.nested {
+				want = filepath.Join(root, "environments", environmentID("desktop"))
 			}
-			if home == root {
-				t.Fatal("second deployment reused legacy credentials")
+			for _, configured := range []string{root, want} {
+				t.Setenv("LAZYMIND_HOME", configured)
+				if home, err := Home(); err != nil || home != want {
+					t.Fatalf("home = %q, %v; want %q", home, err, want)
+				}
 			}
-			original, err := EnvironmentHome(root, first)
-			if err != nil || original != root {
-				t.Fatalf("legacy home=%s err=%v", original, err)
-			}
-			again, err := EnvironmentHome(root, second)
-			if err != nil || again != home {
-				t.Fatalf("unstable home %s %v", again, err)
-			}
-			got, _ := os.ReadFile(filepath.Join(root, "credentials.json"))
-			if string(got) != string(body) {
-				t.Fatal("legacy credentials modified")
-			}
-			base, err := RootHome(home)
-			if err != nil || base != root {
-				t.Fatalf("root=%s err=%v", base, err)
+			if body, err := os.ReadFile(record); err != nil || string(body) != fixture.contents {
+				t.Fatalf("selection changed %s: %v", record, err)
 			}
 		})
 	}
 }
 
-func TestEnvironmentHomeSurvivesLogoutAndDoesNotReassignPrimary(t *testing.T) {
-	root := t.TempDir()
-	first, err := EnvironmentHome(root, "desktop")
-	if err != nil {
-		t.Fatal(err)
-	}
-	identity, _ := OriginIdentity("http://localhost:8090")
-	second, err := EnvironmentHome(root, identity)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if first == second {
-		t.Fatal("environments share credentials")
-	}
-	alias, _ := OriginIdentity("http://127.0.0.1:8090")
-	aliased, err := EnvironmentHome(root, alias)
-	if err != nil || aliased != second {
-		t.Fatal("loopback aliases split the same deployment")
-	}
-	if _, err := os.Stat(filepath.Join(first, "credentials.json")); !os.IsNotExist(err) {
-		t.Fatal("fixture unexpectedly has credentials")
-	}
-	if got, err := EnvironmentHome(root, "desktop"); err != nil || got != first {
-		t.Fatal("logout changed environment ownership")
-	}
-}
-
-func TestScopedBridgeEndpointOverridesOnlyItsOwnDefault(t *testing.T) {
+func TestManualHomeIsSeparateAndManagedProfilesRequireIdentity(t *testing.T) {
 	t.Setenv(EnvironmentKey, "")
+	t.Setenv("LAZYMIND_HOME", "")
+	t.Setenv(DeploymentIDEnv, "")
 	t.Setenv("LAZYMIND_RUNTIME_PROFILE", "")
-	t.Setenv("LAZYMIND_ASSISTANT_BRIDGE_URL", "")
-	root := t.TempDir()
-	t.Setenv("LAZYMIND_HOME", root)
-	if err := WriteBridgeEndpoint(root, BridgeEndpoint{URL: "http://127.0.0.1:19100", Broker: "http://127.0.0.1:19100"}); err != nil {
+	root, err := configuredHome()
+	if err != nil {
 		t.Fatal(err)
 	}
-	got, err := URL("LAZYMIND_ASSISTANT_BRIDGE_URL", DefaultBridgeURL)
-	if err != nil || got != "http://127.0.0.1:19100" {
-		t.Fatalf("url=%s err=%v", got, err)
+	manual := filepath.Join(root, LocalBridgeProfile, "manual")
+	for _, server := range []string{"http://localhost:8090", "http://127.0.0.1:8090", "http://localhost:9090"} {
+		origin, _ := OriginIdentity(server)
+		if home, err := DeveloperEnvironmentHome(server); err != nil || home != filepath.Join(manual, environmentID(origin)) {
+			t.Fatalf("manual home for %s = %q, %v", server, home, err)
+		}
 	}
-	t.Setenv("LAZYMIND_ASSISTANT_BRIDGE_URL", "http://127.0.0.1:20200")
-	got, err = URL("LAZYMIND_ASSISTANT_BRIDGE_URL", DefaultBridgeURL)
-	if err != nil || got != "http://127.0.0.1:20200" {
-		t.Fatal("explicit configuration was ignored")
+	selected := t.TempDir()
+	t.Setenv("LAZYMIND_HOME", selected)
+	if err := os.WriteFile(filepath.Join(selected, "credentials.json"), []byte(`{"server_url":"http://localhost:8090"}`), 0600); err != nil {
+		t.Fatal(err)
 	}
-	if err := WriteBridgeEndpoint(root, BridgeEndpoint{URL: "https://remote.example", Broker: DefaultBridgeURL}); err == nil {
-		t.Fatal("accepted nonlocal bridge")
+	if home, err := DeveloperEnvironmentHome("http://127.0.0.1:8090"); err != nil || home != selected {
+		t.Fatalf("explicit manual home = %q, %v", home, err)
+	}
+	if _, err := DeveloperEnvironmentHome("http://localhost:9090"); err == nil {
+		t.Fatal("different origin reused the explicit manual home")
+	}
+	for _, profile := range []string{LocalBridgeProfile, ComposeBridgeProfile} {
+		t.Setenv("LAZYMIND_RUNTIME_PROFILE", profile)
+		if _, err := Home(); err == nil || !strings.Contains(err.Error(), "identity") {
+			t.Fatalf("%s without deployment identity: %v", profile, err)
+		}
 	}
 }
 
-func TestLocalBridgeProfileUsesSeparateHomeOnlyWhenDesktopOwnsIt(t *testing.T) {
-	t.Setenv(EnvironmentKey, "")
-	t.Setenv("LAZYMIND_RUNTIME_PROFILE", LocalBridgeProfile)
-	root := t.TempDir()
-	t.Setenv("LAZYMIND_HOME", root)
-	if home, err := Home(); err != nil || home != root {
-		t.Fatalf("Local without Desktop receipt = %q, %v", home, err)
-	}
-	if err := WriteDesktopBridgeEndpoint(root, DesktopBridgeEndpoint{}); err != nil {
-		t.Fatal(err)
-	}
-	if home, err := Home(); err != nil || home != filepath.Join(root, LocalBridgeProfile) {
-		t.Fatalf("Local with Desktop receipt = %q, %v", home, err)
-	}
-	t.Setenv("LAZYMIND_RUNTIME_PROFILE", "desktop")
-	if home, err := Home(); err != nil || home != root {
-		t.Fatalf("Desktop home changed = %q, %v", home, err)
+func TestDesktopReceiptKeepsHomeAfterCredentialChanges(t *testing.T) {
+	for _, nested := range []bool{false, true} {
+		root := t.TempDir()
+		t.Setenv(EnvironmentKey, "")
+		t.Setenv("LAZYMIND_RUNTIME_PROFILE", "desktop")
+		t.Setenv("LAZYMIND_HOME", root)
+		home := root
+		if nested {
+			home = filepath.Join(root, "environments", environmentID("desktop"))
+		}
+		if err := WriteDesktopBridgeEndpoint(home, DesktopBridgeEndpoint{}); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(root, "credentials.json"), []byte(`{"server_url":"http://localhost:8090"}`), 0600); err != nil {
+			t.Fatal(err)
+		}
+		if actual, err := Home(); err != nil || actual != home {
+			t.Fatalf("desktop home = %q, %v; receipt at %q", actual, err, home)
+		}
 	}
 }
 
-func TestDesktopHomeDoesNotReNestAnExplicitEnvironment(t *testing.T) {
+func TestCheckedBridgeURLRejectsMissingOrLegacyEndpoints(t *testing.T) {
 	t.Setenv(EnvironmentKey, "")
-	t.Setenv("LAZYMIND_RUNTIME_PROFILE", "desktop")
+	const address = "http://127.0.0.1:19100"
+	t.Setenv("LAZYMIND_ASSISTANT_BRIDGE_URL", address)
 	root := t.TempDir()
-	identity, _ := OriginIdentity("http://localhost:8090")
-	if _, err := EnvironmentHome(root, identity); err != nil {
+	if _, err := CheckedBridgeURL(t.Context(), root); err == nil {
+		t.Fatal("used an unregistered address")
+	}
+	if err := WriteBridgeEndpoint(root, BridgeEndpoint{URL: address, Broker: address}); err != nil {
 		t.Fatal(err)
 	}
-	t.Setenv("LAZYMIND_HOME", root)
-	home, err := Home()
-	if err != nil || home == root {
-		t.Fatalf("home=%s err=%v", home, err)
+	if _, err := CheckedBridgeURL(t.Context(), root); err == nil {
+		t.Fatal("used an obsolete Assistant Bridge")
 	}
-	t.Setenv("LAZYMIND_HOME", home)
-	if got, err := Home(); err != nil || got != home {
-		t.Fatalf("nested environment home=%s err=%v", got, err)
+	if err := WriteBridgeEndpoint(root, BridgeEndpoint{URL: "https://remote.example", Broker: address}); err == nil {
+		t.Fatal("accepted nonlocal Assistant Bridge")
 	}
 }

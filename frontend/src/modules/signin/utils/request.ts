@@ -18,6 +18,7 @@ import {
 import { axiosInstance } from "@/components/request";
 import { AgentAppsAuth } from "@/components/auth";
 import { authServiceApiUrl, getApiBaseUrl } from "@/runtime/apiBase";
+import { recordAssistantBridgeLogin } from "@/runtime/assistantSession";
 import { syncDeveloperModeFromServer } from "@/utils/developerMode";
 
 const baseUrl = getApiBaseUrl();
@@ -82,12 +83,15 @@ export async function storeLoginSession(
     role: loginResponse.role,
     timestamp: Date.now(),
   });
-
   try {
     await fetchCurrentUser();
     await syncDeveloperModeFromServer();
   } catch {
   }
+  void recordAssistantBridgeLogin(() => {
+    const user = AgentAppsAuth.getUserInfo();
+    return user && user.token === loginResponse.access_token ? user.sessionId : undefined;
+  });
 
   return null;
 }

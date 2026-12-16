@@ -9,6 +9,9 @@ import "./components/ExternalLink/index.scss";
 import "./i18n";
 import { installWorkflowEmbedFrameClock } from "./modules/chat/utils/workflowEmbedFrameClock";
 import { installWorkflowEmbedBlobDownloads } from "./modules/chat/utils/workflowEmbedBlobDownload";
+import { primeAssistantBridgeDeployment } from "./runtime/assistantSession";
+
+primeAssistantBridgeDeployment();
 
 // Only explicit WorkBuddy embed URLs enable this host compatibility adapter.
 const stopEmbedFrameClock = installWorkflowEmbedFrameClock();

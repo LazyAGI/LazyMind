@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -133,6 +134,7 @@ func TestStatusesDoNotLaunchDesktopAgentCandidates(t *testing.T) {
 		traeConfig = filepath.Join(home, "AppData", "Roaming", "TRAE SOLO CN", "User", "mcp.json")
 	}
 	for _, path := range []string{
+		filepath.Join(home, ".lazymind", "connector-launcher"),
 		filepath.Join(home, ".codex", "config.toml"),
 		filepath.Join(home, ".cursor", "mcp.json"),
 		filepath.Join(home, ".workbuddy", "mcp.json"),
@@ -437,68 +439,94 @@ func TestExecutableBindingChangesCancelAndClearOnlyRelatedLogin(t *testing.T) {
 	}
 }
 
-func TestBrowserSessionCanBeSavedAndCleared(t *testing.T) {
-	home := t.TempDir()
-	server := newTestServer(t, home)
-	handler := server.routes()
-	body := []byte(`{"server_url":"http://127.0.0.1:8090","access_token":"access","refresh_token":"refresh"}`)
-	request := httptest.NewRequest(http.MethodPost, "/v1/session", bytes.NewReader(body))
-	request.Header.Set("Origin", "http://127.0.0.1:8090")
-	response := httptest.NewRecorder()
-	handler.ServeHTTP(response, request)
-	if response.Code != http.StatusOK {
-		t.Fatalf("save status=%d body=%s", response.Code, response.Body.String())
+func browserSessionServer(t *testing.T) *Server {
+	t.Helper()
+	server := newTestServer(t, t.TempDir())
+	if err := server.SetDeveloperOrigin("http://127.0.0.1:8090"); err != nil {
+		t.Fatal(err)
 	}
+	server.instanceID, server.deploymentID = "instance", "deployment"
+	return server
+}
 
-	request = httptest.NewRequest(http.MethodDelete, "/v1/session", strings.NewReader(`{"expected_session":{"server_url":"http://127.0.0.1:8090","access_token":"access","refresh_token":"refresh"}}`))
+func serveBrowserSession(server *Server, method string, body io.Reader, replaceHeader string) *httptest.ResponseRecorder {
+	request := httptest.NewRequest(method, "/v1/session", body)
 	request.Header.Set("Origin", "http://127.0.0.1:8090")
-	response = httptest.NewRecorder()
-	handler.ServeHTTP(response, request)
-	if response.Code != http.StatusOK {
-		t.Fatalf("clear status=%d body=%s", response.Code, response.Body.String())
+	request.Header.Set(bridgeInstanceHeader, server.instanceID)
+	request.Header.Set(bridgeDeploymentHeader, server.deploymentID)
+	if replaceHeader != "" {
+		request.Header.Set(replaceHeader, "previous")
 	}
-	if _, err := os.Stat(filepath.Join(home, "credentials.json")); !os.IsNotExist(err) {
+	response := httptest.NewRecorder()
+	server.routes().ServeHTTP(response, request)
+	return response
+}
+
+type unreadableRequestBody struct{ t *testing.T }
+
+func (body unreadableRequestBody) Read([]byte) (int, error) {
+	body.t.Fatal("credential body was read before verifying the deployment and instance")
+	return 0, io.EOF
+}
+func (unreadableRequestBody) Close() error { return nil }
+
+func TestBrowserSessionRequiresCurrentDeploymentAndInstance(t *testing.T) {
+	server := browserSessionServer(t)
+	for _, header := range []string{bridgeInstanceHeader, bridgeDeploymentHeader} {
+		t.Run(header, func(t *testing.T) {
+			response := serveBrowserSession(server, http.MethodPost, unreadableRequestBody{t}, header)
+			if response.Code != http.StatusConflict || !strings.Contains(response.Body.String(), "BRIDGE_IDENTITY_CHANGED") {
+				t.Fatalf("status=%d body=%s", response.Code, response.Body.String())
+			}
+		})
+	}
+}
+
+func TestBrowserSessionCanBeSavedAndCleared(t *testing.T) {
+	server := browserSessionServer(t)
+	const login = `{"server_url":"http://127.0.0.1:8090","access_token":"access","refresh_token":"refresh"}`
+	for _, request := range []struct{ method, body string }{
+		{http.MethodPost, login},
+		{http.MethodDelete, `{"expected_session":` + login + `}`},
+	} {
+		response := serveBrowserSession(server, request.method, strings.NewReader(request.body), "")
+		if response.Code != http.StatusOK {
+			t.Fatalf("%s: status=%d body=%s", request.method, response.Code, response.Body.String())
+		}
+	}
+	if _, err := os.Stat(filepath.Join(server.store.Directory(), "credentials.json")); !os.IsNotExist(err) {
 		t.Fatalf("credential was not cleared: %v", err)
 	}
 }
 
 func TestBrowserSessionRejectsAnotherServerOrigin(t *testing.T) {
-	server := newTestServer(t, t.TempDir())
-	request := httptest.NewRequest(http.MethodPost, "/v1/session", bytes.NewReader(
-		[]byte(`{"server_url":"http://127.0.0.1:8091","access_token":"access","refresh_token":"refresh"}`),
-	))
-	request.Header.Set("Origin", "http://127.0.0.1:8090")
-	response := httptest.NewRecorder()
-	server.routes().ServeHTTP(response, request)
+	const login = `{"server_url":"http://127.0.0.1:8091","access_token":"access","refresh_token":"refresh"}`
+	response := serveBrowserSession(browserSessionServer(t), http.MethodPost, strings.NewReader(login), "")
 	if response.Code != http.StatusForbidden {
 		t.Fatalf("status=%d body=%s", response.Code, response.Body.String())
 	}
 }
 
 func TestBrowserSessionLateClearPreservesReplacement(t *testing.T) {
-	for _, body := range []string{"", `{"expected_session":{"server_url":"http://127.0.0.1:8090","access_token":"old","refresh_token":"old-refresh"}}`} {
-		t.Run(fmt.Sprintf("body-length=%d", len(body)), func(t *testing.T) {
-			home := t.TempDir()
-			server := newTestServer(t, home)
-			if err := server.store.Save(credentials.Credentials{ServerURL: "http://127.0.0.1:8090", AccessToken: "new", RefreshToken: "new-refresh"}); err != nil {
-				t.Fatal(err)
-			}
-			request := httptest.NewRequest(http.MethodDelete, "/v1/session", strings.NewReader(body))
-			request.Header.Set("Origin", "http://127.0.0.1:8090")
-			response := httptest.NewRecorder()
-			server.routes().ServeHTTP(response, request)
-			want := http.StatusOK
-			if body == "" {
-				want = http.StatusBadRequest
-			}
-			if response.Code != want {
-				t.Fatalf("status=%d body=%s", response.Code, response.Body.String())
-			}
-			data, err := os.ReadFile(filepath.Join(home, "credentials.json"))
-			if err != nil || !bytes.Contains(data, []byte(`"access_token": "new"`)) {
-				t.Fatal("replacement credentials were deleted")
-			}
-		})
+	server := browserSessionServer(t)
+	if err := server.store.Save(credentials.Credentials{ServerURL: "http://127.0.0.1:8090", AccessToken: "new", RefreshToken: "new-refresh"}); err != nil {
+		t.Fatal(err)
+	}
+	for _, test := range []struct {
+		body string
+		want int
+	}{
+		{"", http.StatusBadRequest},
+		{`{"expected_session":{"server_url":"http://127.0.0.1:8090","access_token":"old","refresh_token":"old-refresh"}}`, http.StatusOK},
+	} {
+		response := serveBrowserSession(server, http.MethodDelete, strings.NewReader(test.body), "")
+		if response.Code != test.want {
+			t.Fatalf("status=%d body=%s", response.Code, response.Body.String())
+		}
+	}
+	data, err := os.ReadFile(filepath.Join(server.store.Directory(), "credentials.json"))
+	if err != nil || !bytes.Contains(data, []byte(`"access_token": "new"`)) {
+		t.Fatal("replacement credentials were deleted")
 	}
 }
 
@@ -561,13 +589,18 @@ func TestBrowserHealthReportsBridgeIdentityAcrossPlatforms(t *testing.T) {
 
 func TestBrowserPreflightAllowsClientPlatformHeader(t *testing.T) {
 	server := newTestServer(t, t.TempDir())
+	if err := server.SetDeveloperOrigin("http://127.0.0.1:8090"); err != nil {
+		t.Fatal(err)
+	}
 	request := httptest.NewRequest(http.MethodOptions, "/v1/agents", nil)
 	request.Header.Set("Origin", "http://127.0.0.1:8090")
 	request.Header.Set("Access-Control-Request-Headers", clientPlatformHeader)
 	response := httptest.NewRecorder()
 	server.routes().ServeHTTP(response, request)
 	if response.Code != http.StatusNoContent ||
-		!strings.Contains(response.Header().Get("Access-Control-Allow-Headers"), clientPlatformHeader) {
+		!strings.Contains(response.Header().Get("Access-Control-Allow-Headers"), clientPlatformHeader) ||
+		!strings.Contains(response.Header().Get("Access-Control-Allow-Headers"), bridgeInstanceHeader) ||
+		!strings.Contains(response.Header().Get("Access-Control-Allow-Headers"), bridgeDeploymentHeader) {
 		t.Fatalf("status=%d headers=%v", response.Code, response.Header())
 	}
 }

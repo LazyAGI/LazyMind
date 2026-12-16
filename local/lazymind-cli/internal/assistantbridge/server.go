@@ -2,10 +2,11 @@ package assistantbridge
 
 import (
 	"context"
+	"crypto/rand"
+	"crypto/subtle"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"log"
 	"net"
 	"net/http"
@@ -55,25 +56,20 @@ type Server struct {
 	policy              *executorpolicy.Store
 	mu                  sync.Mutex
 	stop                context.CancelFunc
-	shared              *sharedBridge
-	isolated            bool
 	scope               string
 	desktopOrigin       string
-	upgradeLaunch       string
-	upgradeParent       *bridgeUpgradeParent
+	origin              string
+	token               string
+	instanceID          string
+	buildID             string
+	deploymentID        string
+	owner               string
+	ready               atomic.Bool
 	loginMu             sync.Mutex
 	logins              map[string]agentLogin
 	loginID             uint64
 
 	loginOverride func(context.Context, string) error
-}
-
-type bridgeUpgradeParent struct {
-	pid       int
-	address   string
-	root      string
-	launchID  string
-	committed atomic.Bool
 }
 
 type agentLogin struct {
@@ -88,6 +84,13 @@ func New(address string, bridge *mcpbridge.Bridge, store *credentials.Store, pol
 	}
 	address = strings.TrimSpace(address)
 	if address == "" {
+		var err error
+		address, err = bridgeAddress("")
+		if err != nil {
+			return nil, err
+		}
+	}
+	if address == "" {
 		address = DefaultAddress
 	}
 	host, _, err := net.SplitHostPort(address)
@@ -100,7 +103,7 @@ func New(address string, bridge *mcpbridge.Bridge, store *credentials.Store, pol
 	}
 	return &Server{
 		address: address, bridge: bridge, executorProbe: bridge, store: store, policy: policy,
-		isolated: os.Getenv("LAZYMIND_BRIDGE_ISOLATED") == "true", scope: developerScope(),
+		scope:  developerScope(),
 		logins: make(map[string]agentLogin),
 	}, nil
 }
@@ -115,51 +118,21 @@ func (s *Server) SetDesktopOwner(origin string) error {
 		s.desktopOrigin = identity
 	}
 	s.scope = "desktop"
-	s.isolated = true
 	return nil
 }
 
-func Start(ctx context.Context, address string) (map[string]any, error) {
-	return StartWithClient(ctx, address, ClientOptions{})
-}
-
-func Stop(ctx context.Context, address string) error {
-	return ReleaseClient(ctx, ClientOptions{})
-}
-
-var bridgeHTTPClient = http.Client{
-	// Probe the listener on a fresh connection after a restart.
-	Transport: &http.Transport{DisableKeepAlives: true},
-	Timeout:   15 * time.Second,
-	CheckRedirect: func(*http.Request, []*http.Request) error {
-		return http.ErrUseLastResponse
-	},
+// SetDeveloperOrigin binds a foreground Assistant Bridge to its LazyMind server.
+func (s *Server) SetDeveloperOrigin(origin string) error {
+	canonical, err := developerOrigin(origin)
+	if err != nil {
+		return err
+	}
+	s.origin = canonical
+	return nil
 }
 
 func Health(ctx context.Context, address string) (map[string]any, error) {
-	requestCtx, cancel := context.WithTimeout(ctx, time.Second)
-	defer cancel()
-	request, err := http.NewRequestWithContext(requestCtx, http.MethodGet, "http://"+address+"/v1/health", nil)
-	if err != nil {
-		return nil, err
-	}
-	response, err := bridgeHTTPClient.Do(request)
-	if err != nil {
-		return nil, err
-	}
-	defer response.Body.Close()
-	if response.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("Assistant Bridge health returned HTTP %d", response.StatusCode)
-	}
-	var status map[string]any
-	if err := decodeBridgeResponse(response.Body, &status); err != nil {
-		return nil, err
-	}
-	if status == nil {
-		return nil, errors.New("Assistant Bridge returned an invalid health response")
-	}
-	status["running"] = true
-	return status, nil
+	return connectorconfig.ProbeBridge(ctx, address)
 }
 
 // DesktopHealth checks a published endpoint before clients use it.
@@ -169,76 +142,47 @@ func DesktopHealth(ctx context.Context, home string, endpoint connectorconfig.De
 		return nil, connectorconfig.ErrDesktopBridgeUnavailable
 	}
 	status, err := Health(ctx, target.Host)
-	if err != nil || !compatibleDesktop(status, home) || status["pid"] != float64(endpoint.PID) {
+	if err != nil || !endpoint.Matches(status, home) {
 		return nil, connectorconfig.ErrDesktopBridgeUnavailable
 	}
 	return status, nil
 }
 
-func compatibleDesktop(status map[string]any, home string) bool {
-	return status["scope"] == "desktop" && status["version"] == bridgeProtocol && bridgeMatchesScope(status, home, true)
-}
-
-func decodeBridgeResponse(reader io.Reader, output any) error {
-	const maxResponseSize = 8192
-	body, err := io.ReadAll(io.LimitReader(reader, maxResponseSize+1))
-	if err != nil {
-		return err
-	}
-	if len(body) > maxResponseSize {
-		return errors.New("Assistant Bridge response exceeds size limit")
-	}
-	return json.Unmarshal(body, output)
-}
-
-func (s *Server) Serve(ctx context.Context, provision, runAgentHosts func(context.Context)) error {
+func (s *Server) Serve(ctx context.Context, provision func(context.Context, bool), runAgentHosts func(context.Context)) error {
 	runCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	s.stop = cancel
-	if s.scope == "local" {
-		home := s.store.Directory()
-		if err := os.MkdirAll(home, 0700); err != nil {
+	launch := bridgeLaunch{Addresses: []string{s.address}}
+	payload := os.Getenv(bridgeLaunchEnv)
+	releaseStart := func() {}
+	if s.scope == "desktop" {
+		provision(runCtx, false)
+	} else {
+		if payload == "" {
+			unlock, err := lockBridge(runCtx, s.store.Directory())
+			if err != nil {
+				return err
+			}
+			releaseStart = sync.OnceFunc(unlock)
+			defer releaseStart()
+		} else if err := ensureDeveloperHome(s.store.Directory()); err != nil {
 			return err
 		}
+
+		// The process lock spans startup, publication and the entire serving lifetime.
 		lockCtx, stopWaiting := context.WithTimeout(runCtx, time.Second)
-		unlock, err := localfile.LockContext(lockCtx, filepath.Join(home, "bridge-serve.lock"))
+		unlock, err := localfile.LockContext(lockCtx, filepath.Join(s.store.Directory(), "bridge-serve.lock"))
 		stopWaiting()
 		if err != nil {
-			return fmt.Errorf("cannot acquire Local Assistant Bridge process lock: %w", err)
+			return fmt.Errorf("cannot establish exclusive Assistant Bridge ownership: %w", err)
 		}
 		defer unlock()
-	}
-	if launch := os.Getenv(bridgeUpgradeEnv); s.scope == "local" && launch != "" {
-		role, launchID, ok := strings.Cut(launch, "/")
-		if !ok || launchID == "" {
-			return errors.New("invalid Assistant Bridge upgrade launch")
-		}
-		s.upgradeLaunch = launchID
-		if s.isolated {
-			parentPID, endpoint, _ := strings.Cut(role, "@")
-			address, parentLaunch, _ := strings.Cut(endpoint, "@")
-			pid, err := strconv.Atoi(parentPID)
-			host, _, addressErr := net.SplitHostPort(address)
-			ip := net.ParseIP(host)
-			root, rootErr := connectorconfig.RootHome(s.store.Directory())
-			if err != nil || pid <= 0 || addressErr != nil || !ip.IsLoopback() || rootErr != nil || parentLaunch == "" {
-				return errors.New("invalid Assistant Bridge upgrade parent")
-			}
-			s.upgradeParent = &bridgeUpgradeParent{pid: pid, address: address, root: root, launchID: parentLaunch}
-		}
-	}
-	if s.upgradeLaunch == "" {
-		provision(runCtx)
-	}
-	if !s.isolated {
-		shared, err := newSharedBridge(s)
+		launch, err = s.prepareDeveloperBridge(runCtx, payload)
 		if err != nil {
 			return err
 		}
-		s.shared = shared
-		go shared.watchOwners(runCtx)
 	}
-	listener, err := net.Listen("tcp", s.address)
+	listener, err := listenBridge(launch.Addresses)
 	if err != nil {
 		return err
 	}
@@ -255,80 +199,142 @@ func (s *Server) Serve(ctx context.Context, provision, runAgentHosts func(contex
 			}
 		}()
 	}
-	log.Printf("LazyMind Agent service (%s) listening on %s", s.scope, s.address)
-	defer s.cancelAgentLogins()
-	workersDone := make(chan struct{})
-	go func() {
-		defer close(workersDone)
-		ticker := time.NewTicker(75 * time.Millisecond)
-		for s.upgradePending(runCtx) {
-			select {
-			case <-runCtx.Done():
-				ticker.Stop()
-				return
-			case <-ticker.C:
-			}
-		}
-		ticker.Stop()
-		if runCtx.Err() != nil {
-			return
-		}
-		// An aborted candidate must leave package selection and Core work to
-		// the restored process.
-		if s.upgradeLaunch != "" {
-			provision(runCtx)
-		}
-		var workers sync.WaitGroup
-		workers.Go(func() { runAgentHosts(runCtx) })
-		workers.Go(func() {
-			workbuddyhost.Supervise(runCtx, s.store.Directory(), "http://"+s.address, s.store.AccountScope)
-		})
-		workers.Go(func() {
-			codexhost.Supervise(runCtx, s.store.Directory(), "http://"+s.address, s.store.AccountScope)
-		})
-		workers.Wait()
-	}()
-	defer func() { cancel(); <-workersDone }()
+
+	handler := s.routes()
 	httpServer := &http.Server{
 		Addr:              s.address,
-		Handler:           s.routes(),
+		Handler:           handler,
 		ReadHeaderTimeout: 5 * time.Second,
 		IdleTimeout:       30 * time.Second,
 		BaseContext:       func(net.Listener) context.Context { return runCtx },
 	}
-	done := make(chan struct{})
-	go func() {
-		select {
-		case <-runCtx.Done():
-			shutdownCtx, shutdownCancel := context.WithTimeout(context.Background(), 5*time.Second)
-			_ = httpServer.Shutdown(shutdownCtx)
-			shutdownCancel()
-		case <-done:
-		}
-	}()
-	err = httpServer.Serve(listener)
-	close(done)
-	if errors.Is(err, http.ErrServerClosed) {
-		return nil
+	if s.scope != "desktop" {
+		httpServer.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if !s.ready.Load() && (r.Method != http.MethodGet || r.URL.Path != "/v1/health") {
+				writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "Assistant Bridge is starting"})
+				return
+			}
+			handler.ServeHTTP(w, r)
+		})
 	}
-	return err
+	serveErr := make(chan error, 1)
+	go func() { serveErr <- httpServer.Serve(listener) }()
+	var workers sync.WaitGroup
+	defer func() {
+		cancel()
+		shutdownCtx, shutdownCancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer shutdownCancel()
+		_ = httpServer.Shutdown(shutdownCtx)
+		workers.Wait()
+		s.cancelAgentLogins()
+	}()
+
+	if s.scope != "desktop" {
+		if err := s.publishDeveloperBridge(runCtx, launch); err != nil {
+			return err
+		}
+		provision(runCtx, payload != "")
+		if runCtx.Err() != nil {
+			return nil
+		}
+		s.ready.Store(true)
+		releaseStart()
+	}
+	log.Printf("LazyMind Agent service (%s) listening on %s", s.scope, s.address)
+	workers.Go(func() { runAgentHosts(runCtx) })
+	workers.Go(func() {
+		workbuddyhost.Supervise(runCtx, s.store.Directory(), "http://"+s.address, s.store.AccountScope)
+	})
+	workers.Go(func() {
+		codexhost.Supervise(runCtx, s.store.Directory(), "http://"+s.address, s.store.AccountScope)
+	})
+	select {
+	case err := <-serveErr:
+		if !errors.Is(err, http.ErrServerClosed) {
+			return err
+		}
+	case <-runCtx.Done():
+	}
+	return nil
 }
 
-func (s *Server) upgradePending(ctx context.Context) bool {
-	if s.shared != nil {
-		return s.shared.upgradePending.Load()
+func (s *Server) prepareDeveloperBridge(ctx context.Context, payload string) (bridgeLaunch, error) {
+	home := s.store.Directory()
+	var launch bridgeLaunch
+	if payload != "" {
+		if err := json.Unmarshal([]byte(payload), &launch); err != nil || launch.InstanceID == "" ||
+			!validBridgeBuild(launch.BuildID) || len(launch.Addresses) == 0 || launch.Owner == "" {
+			return launch, errors.New("invalid Assistant Bridge launch")
+		}
+		if err := s.SetDeveloperOrigin(launch.Origin); err != nil || s.origin != launch.Origin {
+			return launch, errors.New("invalid Assistant Bridge launch origin")
+		}
+		for _, address := range launch.Addresses {
+			canonical, err := bridgeAddress(address)
+			if err != nil || canonical != address {
+				return launch, errors.New("invalid Assistant Bridge launch address")
+			}
+		}
 	}
-	parent := s.upgradeParent
-	if parent == nil || parent.committed.Load() {
-		return false
+
+	if payload == "" {
+		record, err := readEndpoint(home)
+		if err != nil {
+			return launch, err
+		}
+		if activeEndpoint(record) {
+			return launch, errStopFromOriginalEnvironment
+		}
+		if err := checkLegacyBridges(ctx, home, record); err != nil {
+			return launch, err
+		}
+		build, err := openCurrentBuild()
+		if err != nil {
+			return launch, err
+		}
+		defer build.Close()
+		if _, err := build.stage(home); err != nil {
+			return launch, err
+		}
+		owner := ManagedOwner()
+		if owner == "" {
+			owner = "manual:" + home
+		}
+		launch = bridgeLaunch{
+			InstanceID: rand.Text(), BuildID: build.id, Origin: s.origin,
+			Addresses: []string{s.address}, Owner: owner,
+		}
 	}
-	status, err := Health(ctx, parent.address)
-	if err != nil || status["pid"] != float64(parent.pid) || status["upgrade_launch"] != parent.launchID || status["upgrade_pending"] == true ||
-		!currentDeveloperBridge(status, parent.root, false) {
-		return true
+	s.instanceID, s.buildID = launch.InstanceID, launch.BuildID
+	s.owner = launch.Owner
+	s.deploymentID = connectorconfig.DeploymentID(home)
+	token, err := bridgeControlToken(home)
+	s.token = token
+	return launch, err
+}
+
+func listenBridge(addresses []string) (net.Listener, error) {
+	var err error
+	for _, address := range addresses {
+		var listener net.Listener
+		listener, err = net.Listen("tcp", address)
+		if err == nil {
+			return listener, nil
+		}
 	}
-	parent.committed.Store(true)
-	return false
+	return nil, fmt.Errorf("Assistant Bridge could not bind a loopback address: %w", err)
+}
+
+func (s *Server) publishDeveloperBridge(ctx context.Context, launch bridgeLaunch) error {
+	home := s.store.Directory()
+	endpoint := connectorconfig.BridgeEndpoint{
+		URL: "http://" + s.address, PID: os.Getpid(), Scope: s.scope, InstanceID: s.instanceID,
+		BuildID: s.buildID, Origin: s.origin, Owner: launch.Owner, DeploymentID: s.deploymentID,
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	return connectorconfig.WriteBridgeEndpoint(home, endpoint)
 }
 
 func (s *Server) cancelAgentLogins() {
@@ -342,22 +348,24 @@ func (s *Server) cancelAgentLogins() {
 
 func (s *Server) routes() http.Handler {
 	mux := http.NewServeMux()
-	mux.HandleFunc("GET /v1/health", func(writer http.ResponseWriter, request *http.Request) {
+	mux.HandleFunc("GET /v1/health", func(writer http.ResponseWriter, _ *http.Request) {
 		executable, _ := os.Executable()
 		status := map[string]any{
-			"ok": true, "pid": os.Getpid(), "version": bridgeVersion(s.scope, s.isolated),
-			"platform": runtime.GOOS, "executable": executable,
-			"service": bridgeProduct, "home": s.store.Directory(), "isolated": s.isolated, "scope": s.scope,
+			"ok": true, "pid": os.Getpid(), "version": bridgeProtocol, "platform": runtime.GOOS,
+			"executable": executable, "service": bridgeProduct, "home": s.store.Directory(), "scope": s.scope,
 		}
-		if s.scope == "local" {
+		if s.scope == "desktop" {
+			status["version"] = connectorconfig.DesktopProtocol
+			status["isolated"] = true
+		} else {
 			owned, err := connectorconfig.DesktopBridgeRecorded(s.store.Directory())
 			status["desktop_owned_home"] = owned || err != nil
-		}
-		if s.upgradePending(request.Context()) {
-			status["upgrade_pending"] = true
-		}
-		if s.upgradeLaunch != "" {
-			status["upgrade_launch"] = s.upgradeLaunch
+			status["instance_id"] = s.instanceID
+			status["build_id"] = s.buildID
+			status["deployment_id"] = s.deploymentID
+			status["owner"] = s.owner
+			status["origin"] = s.origin
+			status["ready"] = s.ready.Load()
 		}
 		writeJSON(writer, http.StatusOK, status)
 	})
@@ -402,38 +410,26 @@ func (s *Server) routes() http.Handler {
 	mux.HandleFunc("DELETE /v1/bindings/{target}", s.handleExecutableBinding)
 	mux.HandleFunc("POST /v1/session", s.handleSession)
 	mux.HandleFunc("DELETE /v1/session", s.handleSession)
-	shutdown := func(writer http.ResponseWriter, request *http.Request) {
-		if s.scope == "desktop" {
-			writeJSON(writer, http.StatusForbidden, map[string]string{"error": "Desktop owns this Agent service"})
-			return
-		}
-		if s.isolated && !s.validLifecycleRequest(request) {
-			writeJSON(writer, http.StatusForbidden, map[string]string{"error": "shared bridge lifecycle credentials required"})
-			return
-		}
-		if pid := request.PathValue("pid"); pid != "" &&
-			(pid != strconv.Itoa(os.Getpid()) || request.PathValue("launch") != s.upgradeLaunch) {
-			writeJSON(writer, http.StatusConflict, map[string]string{"error": "Assistant Bridge process has changed"})
-			return
-		}
-		s.respondAndStop(writer, map[string]any{"ok": true})
+	mux.HandleFunc("POST /v1/shutdown", s.handleShutdown)
+	mux.HandleFunc("POST /v1/shutdown/{instance}", s.handleShutdown)
+	return s.allowLocalBrowser(mux)
+}
+
+func (s *Server) handleShutdown(writer http.ResponseWriter, request *http.Request) {
+	if s.scope == "desktop" {
+		writeJSON(writer, http.StatusForbidden, map[string]string{"error": "Desktop owns this Agent service"})
+		return
 	}
-	mux.HandleFunc("POST /v1/shutdown", shutdown)
-	mux.HandleFunc("POST /v1/shutdown/{pid}/{launch}", shutdown)
-	handler := http.Handler(mux)
-	if s.shared != nil {
-		handler = s.shared.wrap(handler)
-	} else if s.upgradeParent != nil {
-		handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			if r.Method != http.MethodOptions && r.URL.Path != "/v1/health" &&
-				!strings.HasPrefix(r.URL.Path, "/v1/shutdown/") && s.upgradePending(r.Context()) {
-				writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "Assistant Bridge upgrade is not committed"})
-				return
-			}
-			mux.ServeHTTP(w, r)
-		})
+	if len(request.Header.Values("Origin")) != 0 || s.token == "" ||
+		subtle.ConstantTimeCompare([]byte(request.Header.Get(managementHeader)), []byte(s.token)) != 1 {
+		writeJSON(writer, http.StatusForbidden, map[string]string{"error": "Assistant Bridge control token required"})
+		return
 	}
-	return s.allowLocalBrowser(handler)
+	if s.instanceID == "" || request.PathValue("instance") != s.instanceID {
+		writeJSON(writer, http.StatusConflict, map[string]string{"error": "Assistant Bridge process has changed"})
+		return
+	}
+	s.respondAndStop(writer, map[string]any{"ok": true})
 }
 
 func ankiExecutableCandidates() []string {
@@ -651,7 +647,7 @@ func (s *Server) handleSession(writer http.ResponseWriter, request *http.Request
 			writeJSON(writer, http.StatusBadRequest, map[string]string{"error": "expected LazyMind session is required"})
 			return
 		}
-		if origin := strings.TrimSpace(request.Header.Get("Origin")); origin != "" && !sameOrigin(origin, clear.ExpectedSession.ServerURL) {
+		if origin := strings.TrimSpace(request.Header.Get("Origin")); !s.sessionOriginMatches(origin, clear.ExpectedSession.ServerURL) {
 			writeJSON(writer, http.StatusForbidden, map[string]string{"error": "LazyMind session server does not match the page origin"})
 			return
 		}
@@ -668,7 +664,7 @@ func (s *Server) handleSession(writer http.ResponseWriter, request *http.Request
 		writeJSON(writer, http.StatusBadRequest, map[string]string{"error": "invalid LazyMind session"})
 		return
 	}
-	if origin := strings.TrimSpace(request.Header.Get("Origin")); origin != "" && !sameOrigin(origin, value.ServerURL) {
+	if origin := strings.TrimSpace(request.Header.Get("Origin")); !s.sessionOriginMatches(origin, value.ServerURL) {
 		writeJSON(writer, http.StatusForbidden, map[string]string{"error": "LazyMind session server does not match the page origin"})
 		return
 	}
@@ -677,6 +673,13 @@ func (s *Server) handleSession(writer http.ResponseWriter, request *http.Request
 		return
 	}
 	writeJSON(writer, http.StatusOK, map[string]bool{"ok": true})
+}
+
+func (s *Server) sessionOriginMatches(origin, server string) bool {
+	if s.scope != "desktop" && s.origin != "" {
+		return s.originMatchesEnvironment(server)
+	}
+	return origin == "" || sameOrigin(origin, server)
 }
 
 func (s *Server) handleAgentStatuses(writer http.ResponseWriter, request *http.Request) {
@@ -903,8 +906,9 @@ func newMCPClient(agent string, bridge *mcpbridge.Bridge) (*mcpclient.Adapter, e
 
 func (s *Server) allowLocalBrowser(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+		origins := request.Header.Values("Origin")
 		origin := strings.TrimSpace(request.Header.Get("Origin"))
-		if origin != "" && !localOrigin(origin) {
+		if len(origins) > 1 || len(origins) == 1 && !localOrigin(origin) {
 			writeJSON(writer, http.StatusForbidden, map[string]string{"error": "Assistant Bridge only accepts local LazyMind pages"})
 			return
 		}
@@ -915,18 +919,31 @@ func (s *Server) allowLocalBrowser(next http.Handler) http.Handler {
 			request.Header.Del("Origin")
 			origin = ""
 		}
-		if s.isolated && origin != "" && request.URL.Path != "/v1/health" && !s.originMatchesEnvironment(origin) {
+		healthProbe := request.Method == http.MethodGet && request.URL.Path == "/v1/health" && (s.scope == "desktop" || s.origin != "")
+		if origin != "" && !healthProbe && !s.originMatchesEnvironment(origin) {
 			writeJSON(writer, http.StatusForbidden, map[string]string{"error": "Assistant Bridge belongs to another deployment"})
 			return
 		}
 		if origin != "" {
 			writer.Header().Set("Access-Control-Allow-Origin", origin)
-			writer.Header().Set("Access-Control-Allow-Headers", "Content-Type, "+clientPlatformHeader)
+			allowed := "Content-Type, " + clientPlatformHeader
+			if s.scope != "desktop" {
+				allowed += ", " + bridgeInstanceHeader + ", " + bridgeDeploymentHeader
+			}
+			writer.Header().Set("Access-Control-Allow-Headers", allowed)
 			writer.Header().Set("Access-Control-Allow-Methods", "GET, POST, PUT, DELETE, OPTIONS")
 			writer.Header().Set("Vary", "Origin")
 		}
 		if request.Method == http.MethodOptions {
 			writer.WriteHeader(http.StatusNoContent)
+			return
+		}
+		if origin != "" && s.scope != "desktop" && !healthProbe &&
+			(!singleHeaderMatches(request.Header, bridgeDeploymentHeader, s.deploymentID) ||
+				!singleHeaderMatches(request.Header, bridgeInstanceHeader, s.instanceID)) {
+			writeJSON(writer, http.StatusConflict, map[string]string{
+				"code": "BRIDGE_IDENTITY_CHANGED", "error": "Assistant Bridge deployment or instance has changed",
+			})
 			return
 		}
 		if request.URL.Path != "/v1/health" && clientPlatformMismatch(request) {
@@ -944,6 +961,23 @@ func (s *Server) allowLocalBrowser(next http.Handler) http.Handler {
 		}
 		next.ServeHTTP(writer, request)
 	})
+}
+
+const bridgeInstanceHeader = "X-LazyMind-Bridge-Instance"
+const bridgeDeploymentHeader = "X-LazyMind-Bridge-Deployment"
+
+func singleHeaderMatches(header http.Header, name, value string) bool {
+	values := header.Values(name)
+	return value != "" && len(values) == 1 && values[0] == value
+}
+
+func (s *Server) originMatchesEnvironment(origin string) bool {
+	if s.scope == "desktop" {
+		identity, err := connectorconfig.OriginIdentity(origin)
+		return err == nil && identity == s.desktopOrigin
+	}
+	canonical, err := developerOrigin(origin)
+	return err == nil && canonical != "" && canonical == s.origin
 }
 
 func selfWorkflowLogRequest(r *http.Request, origin string) bool {
@@ -1005,8 +1039,12 @@ func (s *Server) respondAndStop(writer http.ResponseWriter, value map[string]any
 	// without relying on the final chunk or buffered writes from handler cleanup.
 	writer.Header().Set("Content-Type", "application/json")
 	writer.Header().Set("Content-Length", strconv.Itoa(len(body)))
-	_, _ = writer.Write(body)
-	_ = http.NewResponseController(writer).Flush()
+	if _, err := writer.Write(body); err != nil {
+		return
+	}
+	if err := http.NewResponseController(writer).Flush(); err != nil {
+		return
+	}
 	if s.stop != nil {
 		go s.stop()
 	}

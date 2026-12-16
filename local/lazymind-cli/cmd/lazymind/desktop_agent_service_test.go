@@ -1,18 +1,16 @@
 package main
 
 import (
-	"bytes"
-	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
-	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -28,7 +26,9 @@ import (
 )
 
 func desktopServiceCommand() *exec.Cmd {
-	return exec.Command(os.Args[0], "assistant", "serve", "--desktop", "--owner-pid", strconv.Itoa(os.Getpid()))
+	command := exec.Command(os.Args[0], "assistant", "serve", "--desktop", "--owner-pid", strconv.Itoa(os.Getpid()))
+	command.Env = append(os.Environ(), "LAZYMIND_RUNTIME_PROFILE=desktop")
+	return command
 }
 
 // The process fixture keeps its stdin write end open until it is killed. Its
@@ -46,18 +46,7 @@ func waitAsDesktopOwner() error {
 
 func desktopServiceEnvironment(t *testing.T) string {
 	t.Helper()
-	user := t.TempDir()
-	t.Setenv("HOME", user)
-	t.Setenv("USERPROFILE", user)
-	t.Setenv("LAZYMIND_HOST_HOME", "")
-	t.Setenv("LAZYMIND_HOME", t.TempDir())
-	t.Setenv("LAZYMIND_RUNTIME_PROFILE", "desktop")
-	t.Setenv("LAZYMIND_COEXISTENCE_TEST_HELPER", "1")
-	t.Setenv(connectorconfig.EnvironmentKey, "")
-	t.Setenv("LAZYMIND_DESKTOP_OWNER_PID", "")
-	t.Setenv("LAZYMIND_DESKTOP_OWNER_ORIGIN", "")
-	t.Setenv("LAZYMIND_ASSISTANT_BRIDGE_URL", "")
-	t.Setenv("LAZYMIND_RUNTIME_RESOURCES_ROOT", "")
+	developerBridgeTestEnvironment(t, "desktop")
 	home, err := connectorconfig.Home()
 	if err != nil {
 		t.Fatal(err)
@@ -67,19 +56,16 @@ func desktopServiceEnvironment(t *testing.T) string {
 
 func awaitDesktopService(t *testing.T, home string) connectorconfig.DesktopBridgeEndpoint {
 	t.Helper()
+	var endpoint connectorconfig.DesktopBridgeEndpoint
 	pollDesktopService(t, func() bool {
-		endpoint, err := connectorconfig.ReadDesktopBridgeEndpoint(home)
+		var err error
+		endpoint, err = connectorconfig.ReadDesktopBridgeEndpoint(home)
 		if err != nil {
 			return false
 		}
-		health, err := assistantbridge.Health(t.Context(), strings.TrimPrefix(endpoint.URL, "http://"))
-		return err == nil && health["scope"] == "desktop" && health["home"] == home &&
-			health["pid"] == float64(endpoint.PID) && health["isolated"] == true
+		_, err = assistantbridge.DesktopHealth(t.Context(), home, endpoint)
+		return err == nil
 	})
-	endpoint, err := connectorconfig.ReadDesktopBridgeEndpoint(home)
-	if err != nil {
-		t.Fatal(err)
-	}
 	return endpoint
 }
 
@@ -110,16 +96,16 @@ func startDesktopService(t *testing.T, cmd *exec.Cmd) (io.WriteCloser, <-chan er
 		t.Fatal(err)
 	}
 	done := make(chan error, 1)
-	exited := make(chan struct{})
 	go func() {
-		defer close(exited)
-		done <- cmd.Wait()
+		defer close(done)
+		err := cmd.Wait()
 		_ = log.Close()
+		done <- err
 	}()
 	t.Cleanup(func() {
 		_ = stdin.Close()
 		_ = cmd.Process.Kill()
-		<-exited
+		<-done
 		if t.Failed() {
 			value, _ := os.ReadFile(log.Name())
 			t.Logf("Desktop Agent service diagnostics: %s", value)
@@ -204,7 +190,9 @@ func TestDesktopAgentServiceUsesExistingPairingAfterRestart(t *testing.T) {
 		}
 		req.Header.Set("X-LazyMind-Connector-Id", pair.ConnectorID)
 		req.Header.Set("Authorization", "Bearer "+token)
-		req.Header.Set("Origin", origin)
+		if origin != "" {
+			req.Header.Set("Origin", origin)
+		}
 		response, err := http.DefaultClient.Do(req)
 		if err != nil {
 			t.Fatal(err)
@@ -218,7 +206,7 @@ func TestDesktopAgentServiceUsesExistingPairingAfterRestart(t *testing.T) {
 	checkConnection := func(expectedURL string) {
 		t.Helper()
 		cmd := exec.Command(os.Args[0], "internal", "connection", "resolve")
-		cmd.Env = append(os.Environ(), connectorconfig.EnvironmentKey+"="+configFile)
+		cmd.Env = append(os.Environ(), connectorconfig.EnvironmentKey+"="+configFile, "LAZYMIND_RUNTIME_PROFILE=desktop")
 		out, err := cmd.CombinedOutput()
 		if err != nil {
 			t.Fatalf("installed connection did not resolve: %v, %s", err, out)
@@ -242,28 +230,13 @@ func TestDesktopAgentServiceUsesExistingPairingAfterRestart(t *testing.T) {
 	if _, err := connectorconfig.ReadDesktopBridgeEndpoint(home); !errors.Is(err, connectorconfig.ErrDesktopBridgeUnavailable) {
 		t.Fatalf("Desktop endpoint did not go offline: %v", err)
 	}
-	listener, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	localAddress := listener.Addr().String()
-	_ = listener.Close()
-	const localClient = "local-test"
-	t.Cleanup(func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-		defer cancel()
-		_ = runAssistant(ctx, []string{"stop", "--client-id", localClient}, io.Discard, io.Discard)
-	})
-	if err := runAssistant(t.Context(), []string{"start", "--listen", localAddress, "--client-id", localClient}, io.Discard, io.Discard); err != nil {
-		t.Fatalf("Local failed to start after Desktop stopped: %v", err)
-	}
-	var localStatus bytes.Buffer
-	if err := runAssistant(t.Context(), []string{"status"}, &localStatus, io.Discard); err != nil {
-		t.Fatalf("Local status did not find its Bridge: %v", err)
-	}
-	var local map[string]any
-	if err := json.Unmarshal(localStatus.Bytes(), &local); err != nil || local["scope"] != "local" || local["home"] == home {
-		t.Fatalf("Local did not select a separate connector home: %s", localStatus.Bytes())
+	t.Setenv("LAZYMIND_RUNTIME_PROFILE", connectorconfig.LocalBridgeProfile)
+	t.Setenv(connectorconfig.DeploymentIDEnv, "local-"+strings.Repeat("a", 64))
+	local := assistantbridge.ClientOptions{ID: "local-test"}
+	cleanUpBridgeClient(t, local)
+	localAddress := unusedBridgeTestAddress(t)
+	if status := startTestBridge(t, localAddress, local); status["scope"] != "local" || status["home"] == home {
+		t.Fatalf("Local used the Desktop connector home: %+v", status)
 	}
 	if _, err := connectorconfig.ReadDesktopBridgeEndpoint(home); !errors.Is(err, connectorconfig.ErrDesktopBridgeUnavailable) {
 		t.Fatalf("Local changed Desktop's offline endpoint: %v", err)
@@ -280,7 +253,7 @@ func TestDesktopAgentServiceUsesExistingPairingAfterRestart(t *testing.T) {
 	}
 	<-crashed
 	cmd := exec.Command(os.Args[0], "internal", "connection", "resolve")
-	cmd.Env = append(os.Environ(), connectorconfig.EnvironmentKey+"="+configFile)
+	cmd.Env = append(os.Environ(), connectorconfig.EnvironmentKey+"="+configFile, "LAZYMIND_RUNTIME_PROFILE=desktop")
 	if out, err := cmd.CombinedOutput(); err == nil || !strings.Contains(string(out), "open LazyMind Desktop") {
 		t.Fatalf("crashed endpoint still resolved: %v, %s", err, out)
 	}
@@ -290,7 +263,7 @@ func TestDesktopAgentServiceUsesExistingPairingAfterRestart(t *testing.T) {
 	if err := runAssistant(t.Context(), []string{"status", "--listen", strings.TrimPrefix(third.URL, "http://")}, io.Discard, io.Discard); err == nil {
 		t.Fatal("Local status accepted the Desktop listener")
 	}
-	if err := runAssistant(t.Context(), []string{"stop", "--client-id", localClient}, io.Discard, io.Discard); err != nil {
+	if err := assistantbridge.ReleaseClient(t.Context(), local); err != nil {
 		t.Fatalf("Local failed to stop its Bridge: %v", err)
 	}
 	if _, err := assistantbridge.Health(t.Context(), localAddress); err == nil {
@@ -300,9 +273,33 @@ func TestDesktopAgentServiceUsesExistingPairingAfterRestart(t *testing.T) {
 	if bindings.Load() != 2 || legacyHits.Load() != 0 {
 		t.Fatalf("bindings=%v, legacy requests=%v", bindings.Load(), legacyHits.Load())
 	}
-	if current, err := connectorconfig.ReadBridgeEndpoint(home); err != nil || current != legacyEndpoint {
+	if current, err := connectorconfig.ReadBridgeEndpoint(home); err != nil || !reflect.DeepEqual(current, legacyEndpoint) {
 		t.Fatalf("legacy endpoint changed: %+v, %v", current, err)
 	}
+	t.Run("compose isolation", func(t *testing.T) {
+		t.Setenv("LAZYMIND_RUNTIME_PROFILE", connectorconfig.ComposeBridgeProfile)
+		t.Setenv(connectorconfig.DeploymentIDEnv, "compose-"+strings.Repeat("a", 64))
+		client := assistantbridge.ClientOptions{ID: "compose-test", ServerURL: core.URL}
+		cleanUpBridgeClient(t, client)
+		for _, url := range []string{legacy.URL, third.URL} {
+			if _, err := assistantbridge.StartWithClient(t.Context(), strings.TrimPrefix(url, "http://"), client); err == nil {
+				t.Fatalf("Compose took over the service at %s", url)
+			}
+		}
+		composeHome := bridgeTestHome(t, core.URL)
+		address := unusedBridgeTestAddress(t)
+		status := startTestBridge(t, address, client)
+		assertDeveloperBridgeHealth(t, status, "http://"+address, composeHome, "compose", core.URL)
+		login := bridgeTestLogin(core.URL, "compose")
+		bridgeBrowserRequest(t, http.MethodPost, "http://"+address+"/v1/session", core.URL, login, http.StatusOK, status)
+		assertBridgeLogin(t, composeHome, login.AccessToken)
+		assertBridgeLogin(t, home, "desktop-token")
+		stopTestBridge(t, address, client)
+		checkConnection(third.URL)
+		if current, err := connectorconfig.ReadBridgeEndpoint(home); err != nil || current != legacyEndpoint || legacyHits.Load() != 0 {
+			t.Fatalf("Compose changed a legacy service or its endpoint: %+v, %v, requests %d", current, err, legacyHits.Load())
+		}
+	})
 }
 
 func TestDesktopAgentServiceExitsAfterOwnerCrash(t *testing.T) {
@@ -330,12 +327,11 @@ func TestDesktopAgentServiceExitsAfterOwnerCrash(t *testing.T) {
 func TestCodexWorkflowMCPDoesNotStartOrAcquireBridge(t *testing.T) {
 	desktopServiceEnvironment(t)
 	t.Setenv("LAZYMIND_RUNTIME_PROFILE", "")
-	root := t.TempDir()
-	t.Setenv("LAZYMIND_HOME", root)
+	home := t.TempDir()
+	t.Setenv("LAZYMIND_HOME", home)
 	// An origin-scoped connection stays signed out even when a developer
 	// has a Local instance offering automatic login on the default port.
-	home, err := connectorconfig.EnvironmentHome(root, "origin:http://127.0.0.1:1")
-	if err != nil {
+	if err := os.WriteFile(filepath.Join(home, "environments.json"), []byte(`{"primary":"origin:http://127.0.0.1:1"}`), 0600); err != nil {
 		t.Fatal(err)
 	}
 	var legacyRequests atomic.Int32
@@ -364,106 +360,12 @@ func TestCodexWorkflowMCPDoesNotStartOrAcquireBridge(t *testing.T) {
 	}
 }
 
-func TestOptionalComposeBridgeLeavesDesktopAndLegacyServicesAlone(t *testing.T) {
-	home := desktopServiceEnvironment(t)
-	_, _ = startDesktopService(t, desktopServiceCommand())
-	desktop := awaitDesktopService(t, home)
-	store, err := credentials.NewStore(home, "")
-	if err != nil {
-		t.Fatal(err)
-	}
-	desktopSession := credentials.Credentials{ServerURL: "http://127.0.0.1:10241", AccessToken: "desktop", RefreshToken: "refresh", LocalRuntimeID: "desktop"}
-	if err := store.Save(desktopSession); err != nil {
-		t.Fatal(err)
-	}
-	var legacyMutations atomic.Int32
-	legacy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodGet {
-			legacyMutations.Add(1)
-		}
-		fmt.Fprint(w, `{"ok":true,"version":"v9","platform":"legacy","executable":"old"}`)
-	}))
-	defer legacy.Close()
-	if err := connectorconfig.WriteBridgeEndpoint(home, connectorconfig.BridgeEndpoint{URL: legacy.URL, Broker: legacy.URL}); err != nil {
-		t.Fatal(err)
-	}
-	t.Setenv("LAZYMIND_RUNTIME_PROFILE", connectorconfig.ComposeBridgeProfile)
-	t.Setenv("LAZYMIND_ASSISTANT_BRIDGE_URL", legacy.URL)
-	composeHome, err := connectorconfig.Home()
-	if err != nil {
-		t.Fatal(err)
-	}
-	const origin = "http://127.0.0.1:28090"
-	client := assistantbridge.ClientOptions{ID: "compose-test", ServerURL: origin}
-	// This explicit invocation preserves an incompatible listener even when it
-	// is selected as the preferred address. An arbitrary occupied address fails.
-	if _, err := assistantbridge.StartWithClient(t.Context(), strings.TrimPrefix(legacy.URL, "http://"), client); err == nil {
-		t.Fatal("Compose took over the legacy Bridge")
-	}
-	listener, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	address := listener.Addr().String()
-	_ = listener.Close()
-	t.Cleanup(func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-		defer cancel()
-		_ = assistantbridge.ReleaseClient(ctx, client)
-	})
-	status, err := assistantbridge.StartWithClient(t.Context(), address, client)
-	if err != nil || status["scope"] != "compose" || status["home"] != composeHome || status["executable"] == os.Args[0] {
-		t.Fatalf("Compose start = %+v, %v", status, err)
-	}
-	body := `{"server_url":"` + origin + `","access_token":"compose","refresh_token":"compose-refresh"}`
-	req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, "http://"+address+"/v1/session", strings.NewReader(body))
-	if err != nil {
-		t.Fatal(err)
-	}
-	req.Header.Set("Origin", origin)
-	response, err := http.DefaultClient.Do(req)
-	if err != nil {
-		t.Fatal(err)
-	}
-	_ = response.Body.Close()
-	if response.StatusCode != http.StatusOK {
-		t.Fatalf("Compose browser handoff = %d", response.StatusCode)
-	}
-	for directory, want := range map[string]string{composeHome: "compose", home: "desktop"} {
-		got, err := os.ReadFile(filepath.Join(directory, "credentials.json"))
-		if err != nil || !bytes.Contains(got, []byte(`"access_token": "`+want+`"`)) {
-			t.Fatalf("%s credentials = %v", want, err)
-		}
-	}
-	if err := assistantbridge.ReleaseClient(t.Context(), client); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := assistantbridge.Health(t.Context(), address); err == nil {
-		t.Fatal("Compose listener survived release")
-	}
-	if _, err := assistantbridge.Health(t.Context(), strings.TrimPrefix(desktop.URL, "http://")); err != nil || legacyMutations.Load() != 0 {
-		t.Fatalf("Compose changed another service: Desktop error %v, legacy mutations %d", err, legacyMutations.Load())
-	}
-}
-
 func TestDesktopAgentServiceStartsWithDamagedConnectorPackage(t *testing.T) {
 	home := desktopServiceEnvironment(t)
-	self, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
-	payload, err := os.ReadFile(self)
-	if err != nil {
-		t.Fatal(err)
-	}
-	distribution := t.TempDir()
-	executable := filepath.Join(distribution, filepath.Base(self))
-	if err := os.WriteFile(executable, payload, 0700); err != nil {
-		t.Fatal(err)
-	}
+	executable := copyBridgeTestBinary(t, "")
 	connectortest.WriteMinimalPackage(t, executable, "codex")
 	connectortest.WriteMinimalPackage(t, executable, "workbuddy")
-	badEntry := filepath.Join(distribution, "workflow-connectors", "workbuddy", "main.mjs")
+	badEntry := filepath.Join(filepath.Dir(executable), "workflow-connectors", "workbuddy", "main.mjs")
 	if err := os.WriteFile(badEntry, []byte("// corrupted"), 0600); err != nil {
 		t.Fatal(err)
 	}

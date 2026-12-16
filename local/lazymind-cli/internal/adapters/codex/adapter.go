@@ -93,9 +93,6 @@ func NewWithContext(ctx context.Context, binary, self string, bridge *mcpbridge.
 	if err != nil {
 		return nil, fmt.Errorf("resolve LazyMind Agent Host identity: %w", err)
 	}
-	if _, err := connectorlauncher.Ensure(ctx, home, resolvedSelf); err != nil {
-		return nil, fmt.Errorf("prepare LazyMind connector launcher: %w", err)
-	}
 	return &Adapter{
 		binary: resolvedBinary, configured: binary, discoveryError: discoveryError,
 		self: resolvedSelf, bridge: bridge, home: home, hostID: hostID,
@@ -104,27 +101,14 @@ func NewWithContext(ctx context.Context, binary, self string, bridge *mcpbridge.
 
 var startupHealth = codexhost.StartupHealth
 
-func (a *Adapter) Status(ctx context.Context) (status agentintegration.Status) {
-	return a.currentStatusWithRepair(ctx, a.Reconcile(ctx))
+func (a *Adapter) Status(ctx context.Context) agentintegration.Status {
+	return a.currentStatus(ctx)
 }
 
 func (a *Adapter) currentStatus(ctx context.Context) (status agentintegration.Status) {
-	return a.currentStatusWithRepair(ctx, nil)
-}
-
-func (a *Adapter) currentStatusWithRepair(ctx context.Context, repairErr error) (status agentintegration.Status) {
 	status = a.status(ctx)
 	details := a.inspectConfiguration(&status)
 	defer func() { agentintegration.RecordInspection(a.home, a.self, details, &status) }()
-	if repairErr != nil {
-		if status.Issue == nil || status.Issue.Code == workflowconnector.ConnectionPending {
-			status = agentintegration.FailError(status, repairErr)
-			status.Issue = &agentintegration.Issue{Code: "configuration_failed"}
-		} else {
-			status.DiagnosticReason = agentintegration.ErrorReason(repairErr)
-		}
-		return status
-	}
 	if status.Enabled != nil && *status.Enabled && status.State == agentintegration.Enabled {
 		agentintegration.SetRuntimeIssue(&status, startupHealth(ctx, a.home))
 	}
@@ -149,7 +133,7 @@ func (a *Adapter) status(context.Context) agentintegration.Status {
 		return agentintegration.FailError(status, err)
 	}
 	switch {
-	case exists && !a.isOwned(config):
+	case exists && !a.ownsSavedMCP(config):
 		status.State = agentintegration.Conflict
 		status.Message = "Codex already has an MCP server named `lazymind` that is not managed by this LazyMind installation."
 	case !exists && a.pluginEnabled():
@@ -433,9 +417,6 @@ func (a *Adapter) Refresh(ctx context.Context) (result agentintegration.Status) 
 }
 
 func (a *Adapter) Disconnect(ctx context.Context) (result agentintegration.Status) {
-	if err := a.Reconcile(ctx); err != nil {
-		return agentintegration.FailError(agentintegration.Status{Agent: "codex", DisplayName: "Codex"}, err)
-	}
 	operation := agentintegration.NewOperation(a.home, "codex", "disconnect", a.self)
 	operation.Enter("disconnect")
 	defer func() {
@@ -475,7 +456,7 @@ func (a *Adapter) Disconnect(ctx context.Context) (result agentintegration.Statu
 	if err != nil {
 		return agentintegration.FailError(status, err)
 	}
-	ownLegacy := exists && a.isOwned(config)
+	ownLegacy := exists && a.ownsSavedMCP(config)
 	if !ownPlugin && !ownLegacy {
 		return status
 	}
@@ -505,7 +486,7 @@ func (a *Adapter) Disconnect(ctx context.Context) (result agentintegration.Statu
 
 	if config, exists, err := a.getConfig(); err != nil {
 		return agentintegration.FailError(status, err)
-	} else if exists && a.isOwned(config) {
+	} else if exists && a.ownsSavedMCP(config) {
 		if _, err := a.run(ctx, "mcp", "remove", serverName); err != nil {
 			return agentintegration.Fail(status, "remove Codex MCP configuration: "+err.Error())
 		}

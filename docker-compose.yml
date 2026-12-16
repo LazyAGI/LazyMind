@@ -638,6 +638,7 @@ services:
     volumes:
       - ./workflows:/usr/share/nginx/html/workflows:ro
       - ./skills/.runtime:/skills/.runtime:ro
+      - assistant-bridge-deployment:/usr/share/nginx/html/_local
     depends_on:
       kong:
         condition: service_started
@@ -1243,6 +1244,7 @@ secrets:
     file: ${LAZYMIND_FEISHU_CLI_SIDECAR_HMAC_FILE:-/dev/null}
 
 volumes:
+  assistant-bridge-deployment:
   internal-service-credentials:
   pgdata:
   redisdata:

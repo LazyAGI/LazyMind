@@ -339,6 +339,17 @@ func writeCaddyfile(paths RuntimePaths, cfg RuntimeConfig) error {
 		siteAddress = fmt.Sprintf("http://:%d", cfg.FrontendPort)
 		bindAddress = "0.0.0.0"
 	}
+	assistantDeploymentHandle := ""
+	if cfg.Profile == "local" {
+		body := fmt.Sprintf(`{"deployment_id":%q}`, localAssistantDeploymentID(paths.RuntimeRoot))
+		assistantDeploymentHandle = fmt.Sprintf(`
+	handle /_local/assistant-bridge-deployment {
+		header Content-Type application/json
+		header Cache-Control no-store
+		respond %s
+	}
+`, strconv.Quote(body))
+	}
 	content := fmt.Sprintf(`{
 	admin off
 	auto_https off
@@ -348,6 +359,7 @@ func writeCaddyfile(paths RuntimePaths, cfg RuntimeConfig) error {
 	bind %s
 	root * %s
 	encode gzip
+%s
 %s
 
 	handle /api/* {
@@ -373,7 +385,7 @@ func writeCaddyfile(paths RuntimePaths, cfg RuntimeConfig) error {
 		file_server
 	}
 }
-`, siteAddress, bindAddress, strconv.Quote(distRoot), featuredAssetsHandle, proxy, proxy, proxy)
+`, siteAddress, bindAddress, strconv.Quote(distRoot), featuredAssetsHandle, assistantDeploymentHandle, proxy, proxy, proxy)
 	return os.WriteFile(paths.CaddyConfig, []byte(content), 0o644)
 }
 

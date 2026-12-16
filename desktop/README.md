@@ -425,20 +425,40 @@ release for that host. WorkBuddy has one registration per operating-system
 user. Turn on WorkBuddy in the target deployment to switch the registration.
 Approve the new MCP registration in WorkBuddy if prompted.
 
-For optional Docker development, run `make assistant-bridge-start` after
-starting Compose. The developer Bridge uses its own connector home and the
-frontend port of that checkout. Use `make assistant-bridge-stop` from the
-matching checkout and port to stop it. Compose startup and shutdown leave the
-host integration independent. WSL runs the native Windows launcher.
+### Assistant Bridge for Local and Compose
 
-The Local source runtime automatically uses a separate `local-bridge` connector
-directory when Desktop owns the default connector home, including after
-Desktop is uninstalled. Start and stop the Local Bridge from the same checkout.
-Local startup stages the Bridge from that checkout and automatically replaces
-an older Bridge registered solely for this Local deployment. A restart within
-the same connector directory retains its credentials and Agent registrations.
-Developer Bridge startup chooses an available loopback address when another
-listener is incompatible. Browser clients discover it on ports 19091–19100.
+| Deployment | Start | Check | Stop |
+| --- | --- | --- | --- |
+| Desktop | Open the app | Settings → External Agent Integration | Quit the app |
+| Local | `make local-up` | `make assistant-bridge-status LAZYMIND_ASSISTANT_DEPLOYMENT=local` | `make local-down` |
+| Compose | `make assistant-bridge-start` after starting Compose | `make assistant-bridge-status` | `make assistant-bridge-stop` |
+
+Run the commands in the environment used to start the service. Local uses the
+frontend port selected at startup, including a fallback port. For Compose, use
+the same project and Docker context for start, status and stop. Compose leaves
+the optional Assistant Bridge running when the project stops. WSL launches
+the native Windows executable.
+
+Each deployment has its own Assistant Bridge process and credential directory.
+Local and Desktop keep separate Assistant Bridge credentials even when they
+share the business data directory. The browser verifies the deployment and
+frontend origin of an Assistant Bridge on loopback ports 19091–19100 before
+sending the session. Closing a tab leaves the service running.
+
+A repeated start by the same manager reuses the verified process when the
+build and address match. For an upgrade or a listen address change, stop the
+old service with its original CLI and deployment settings, then start the new
+build. Keep the previous checkout or executable and the existing credential
+and pairing files. If the new build fails to start, check the path to the log
+in the error and start the previous build from its original environment.
+
+When upgrading from a version that predates deployment-specific credentials,
+keep the previous credential and pairing files in their original directory.
+If the new deployment opens without a session or pairing, sign in and reconnect
+its external agents on the Assistant page.
+
+For a manual CLI installation, pass `--server-url` to bind the service to that
+origin. Each origin gets a directory under `~/.lazymind/local-bridge/manual`.
 
 Desktop stages the PPT export scripts into a content-addressed directory under
 the user runtime's `deps/editable-ppt/export-runtime` before linking Node

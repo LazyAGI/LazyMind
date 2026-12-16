@@ -19,7 +19,6 @@ import (
 )
 
 const EnvironmentKey = "LAZYMIND_CONNECTOR_CONFIG"
-const DefaultBridgeURL = "http://127.0.0.1:19091"
 
 type Config struct {
 	Version     int    `json:"version"`
@@ -181,16 +180,6 @@ func URL(name, fallback string) (string, error) {
 	value := Value(name)
 	if value == "" {
 		value = fallback
-		if name == "LAZYMIND_ASSISTANT_BRIDGE_URL" {
-			home, err := Home()
-			if err != nil {
-				return "", err
-			}
-			value, err = bridgeFallback(home, fallback)
-			if err != nil {
-				return "", err
-			}
-		}
 	}
 	if err := ValidateURL(name, value); err != nil {
 		return "", err
@@ -292,46 +281,9 @@ func (c Config) URL(name, fallback string) (string, error) {
 	value := strings.TrimSpace(c.Overrides[name])
 	if value == "" {
 		value = fallback
-		if name == "LAZYMIND_ASSISTANT_BRIDGE_URL" {
-			var err error
-			value, err = bridgeFallback(c.Home, fallback)
-			if err != nil {
-				return "", err
-			}
-		}
 	}
 	if err := ValidateURL(name, value); err != nil {
 		return "", err
 	}
 	return strings.TrimRight(value, "/"), nil
-}
-
-func BridgeAddress() (string, error) {
-	value, err := URL("LAZYMIND_ASSISTANT_BRIDGE_URL", DefaultBridgeURL)
-	if err != nil {
-		return "", err
-	}
-	u, _ := url.Parse(value)
-	return u.Host, nil
-}
-
-// DeveloperBridgeAddress reads the registration for the selected developer home.
-func DeveloperBridgeAddress() (string, error) {
-	const name = "LAZYMIND_ASSISTANT_BRIDGE_URL"
-	home, err := DeveloperBridgeHome()
-	if err != nil {
-		return "", err
-	}
-	value := Value(name)
-	if value == "" {
-		value, err = developerBridgeURL(home, DefaultBridgeURL)
-		if err != nil {
-			return "", err
-		}
-	}
-	if err := ValidateURL(name, value); err != nil {
-		return "", err
-	}
-	u, _ := url.Parse(value)
-	return u.Host, nil
 }

@@ -3,14 +3,16 @@
 package assistantbridge
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
+	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -28,8 +30,8 @@ const (
 )
 
 type detachedLifecycleReady struct {
-	PID         int    `json:"pid"`
-	LauncherJob string `json:"launcher_job"`
+	PID     int    `json:"pid"`
+	Address string `json:"address"`
 }
 
 // Exercise the actual launcher process, not just its creation flags: closing
@@ -49,17 +51,6 @@ func testWindowsDetachedServiceSurvivesLauncherExit(t *testing.T, role string) {
 	t.Setenv("LAZYMIND_CONNECTOR_CONFIG", "")
 	t.Setenv("LAZYMIND_RUNTIME_PROFILE", "")
 	t.Setenv("LAZYMIND_HOME", home)
-	var daemon windows.Handle
-	t.Cleanup(func() {
-		_ = os.WriteFile(filepath.Join(root, "stop"), nil, 0600)
-		if daemon != 0 {
-			if state, err := windows.WaitForSingleObject(daemon, 5000); err != nil || state != windows.WAIT_OBJECT_0 {
-				_ = windows.TerminateProcess(daemon, 1)
-				_, _ = windows.WaitForSingleObject(daemon, 5000)
-			}
-			_ = windows.CloseHandle(daemon)
-		}
-	})
 
 	self, err := os.Executable()
 	if err != nil {
@@ -73,46 +64,35 @@ func testWindowsDetachedServiceSurvivesLauncherExit(t *testing.T, role string) {
 	defer cancel()
 	command := exec.CommandContext(ctx, launcher, "-test.run="+lifecycleHelper)
 	command.Env = append(os.Environ(), lifecycleRoleKey+"="+role, lifecycleRootKey+"="+root)
-	var stdout, stderr bytes.Buffer
-	command.Stdout, command.Stderr = &stdout, &stderr
-	if err := command.Run(); err != nil {
+	output, err := command.CombinedOutput()
+	if err != nil || len(output) != 0 {
 		log, _ := os.ReadFile(filepath.Join(root, "daemon.log"))
-		t.Fatalf("foreground helper failed: %v; stdout=%q stderr=%q daemon=%q", err, stdout.String(), stderr.String(), log)
-	}
-	if stdout.Len() != 0 || stderr.Len() != 0 {
-		t.Fatalf("foreground helper wrote protocol output: stdout=%q stderr=%q", stdout.String(), stderr.String())
+		t.Fatalf("launcher result: %v, output=%q, daemon=%q", err, output, log)
 	}
 
-	body, err := os.ReadFile(filepath.Join(root, "ready"))
-	if err != nil {
-		t.Fatal(err)
-	}
 	var ready detachedLifecycleReady
-	if err := json.Unmarshal(body, &ready); err != nil {
-		t.Fatal(err)
+	if body, err := os.ReadFile(filepath.Join(root, "ready")); err != nil || json.Unmarshal(body, &ready) != nil || ready.PID <= 0 {
+		t.Fatalf("invalid detached service receipt: %q, %v", body, err)
 	}
-	if ready.PID <= 0 || ready.LauncherJob != "" {
-		t.Fatalf("invalid detached service identity/environment: %+v", ready)
-	}
-	daemon, err = windows.OpenProcess(windows.SYNCHRONIZE|windows.PROCESS_TERMINATE|windows.PROCESS_QUERY_LIMITED_INFORMATION, false, uint32(ready.PID))
+	daemon, err := windows.OpenProcess(windows.SYNCHRONIZE|windows.PROCESS_TERMINATE|windows.PROCESS_QUERY_LIMITED_INFORMATION, false, uint32(ready.PID))
 	if err != nil {
-		t.Fatalf("detached service did not survive foreground launcher exit: %v", err)
+		t.Fatalf("detached service did not survive launcher exit: %v", err)
 	}
-	if state, err := windows.WaitForSingleObject(daemon, 0); err != nil || state != uint32(windows.WAIT_TIMEOUT) {
-		t.Fatalf("detached service exited with the launcher: state=%d err=%v", state, err)
-	}
-	const request = "respond after the MCP launcher has exited"
-	if err := os.WriteFile(filepath.Join(root, "request"), []byte(request), 0600); err != nil {
-		t.Fatal(err)
-	}
-	if err := waitDetachedLifecycleFile(filepath.Join(root, "response"), request, 5*time.Second); err != nil {
+	t.Cleanup(func() {
+		_ = windows.TerminateProcess(daemon, 1)
+		_, _ = windows.WaitForSingleObject(daemon, 5000)
+		_ = windows.CloseHandle(daemon)
+	})
+	connection, err := net.DialTimeout("tcp", ready.Address, 5*time.Second)
+	if err != nil {
 		t.Fatalf("detached service stopped responding after launcher exit: %v", err)
 	}
-	if err := os.WriteFile(filepath.Join(root, "stop"), nil, 0600); err != nil {
+	defer connection.Close()
+	if err := connection.SetReadDeadline(time.Now().Add(5 * time.Second)); err != nil {
 		t.Fatal(err)
 	}
-	if err := waitDetachedLifecycleFile(filepath.Join(root, "stopped"), "stopped", 5*time.Second); err != nil {
-		t.Fatal(err)
+	if reply, err := io.ReadAll(io.LimitReader(connection, 32)); err != nil || string(reply) != strconv.Itoa(ready.PID) {
+		t.Fatalf("unexpected detached service reply %q: %v", reply, err)
 	}
 	if state, err := windows.WaitForSingleObject(daemon, 5000); err != nil || state != windows.WAIT_OBJECT_0 {
 		t.Fatalf("detached service failed to stop: state=%d err=%v", state, err)
@@ -190,7 +170,7 @@ func runDetachedLifecycleForeground(root string, clearMarker bool) error {
 	defer log.Close()
 	command := exec.Command(self, "-test.run="+lifecycleHelper)
 	command.SysProcAttr = detachedProcessAttributes()
-	command.Env = append(bridgeEnvironment(filepath.Join(root, "state"), false), lifecycleRoleKey+"=daemon")
+	command.Env = append(bridgeEnvironment(filepath.Join(root, "state"), ""), lifecycleRoleKey+"=daemon")
 	command.Stdout, command.Stderr = log, log
 	if _, _, err := startBridgeProcess(command); err != nil {
 		return fmt.Errorf("start detached service: %w", err)
@@ -199,40 +179,32 @@ func runDetachedLifecycleForeground(root string, clearMarker bool) error {
 }
 
 func runDetachedLifecycleDaemon(root string) error {
-	ready := detachedLifecycleReady{PID: os.Getpid(), LauncherJob: os.Getenv("LAZYMIND_CONNECTOR_LAUNCHER_JOB")}
-	if ready.LauncherJob != "" {
+	if os.Getenv("LAZYMIND_CONNECTOR_LAUNCHER_JOB") != "" {
 		return errors.New("detached service inherited the foreground launcher marker")
 	}
-	body, err := json.Marshal(ready)
+	listener, err := net.ListenTCP("tcp", &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1)})
 	if err != nil {
 		return err
 	}
+	defer listener.Close()
+	if err := listener.SetDeadline(time.Now().Add(30 * time.Second)); err != nil {
+		return err
+	}
+	ready := detachedLifecycleReady{PID: os.Getpid(), Address: listener.Addr().String()}
+	body, _ := json.Marshal(ready)
 	if err := os.WriteFile(filepath.Join(root, "ready.tmp"), body, 0600); err != nil {
 		return err
 	}
 	if err := os.Rename(filepath.Join(root, "ready.tmp"), filepath.Join(root, "ready")); err != nil {
 		return err
 	}
-	deadline := time.Now().Add(30 * time.Second)
-	last := ""
-	for time.Now().Before(deadline) {
-		if _, err := os.Stat(filepath.Join(root, "stop")); err == nil {
-			return os.WriteFile(filepath.Join(root, "stopped"), []byte("stopped"), 0600)
-		} else if !errors.Is(err, os.ErrNotExist) {
-			return err
-		}
-		request, err := os.ReadFile(filepath.Join(root, "request"))
-		if err == nil && string(request) != last {
-			if err := os.WriteFile(filepath.Join(root, "response"), request, 0600); err != nil {
-				return err
-			}
-			last = string(request)
-		} else if err != nil && !errors.Is(err, os.ErrNotExist) {
-			return err
-		}
-		time.Sleep(10 * time.Millisecond)
+	connection, err := listener.Accept()
+	if err != nil {
+		return err
 	}
-	return errors.New("detached lifecycle helper timed out")
+	defer connection.Close()
+	_, err = fmt.Fprint(connection, ready.PID)
+	return err
 }
 
 func waitDetachedLifecycleFile(path, want string, timeout time.Duration) error {

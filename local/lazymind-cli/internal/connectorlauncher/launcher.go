@@ -8,7 +8,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -35,6 +34,56 @@ func Path(home string) string {
 }
 
 func targetPath(launcher string) string { return filepath.Join(filepath.Dir(launcher), "target.json") }
+
+// Check reads the fixed launcher and target without installing or repairing them.
+func Check(home string) error {
+	launcher := Path(home)
+	info, err := os.Lstat(launcher)
+	if err != nil {
+		return fmt.Errorf("read fixed LazyMind launcher: %w", err)
+	}
+	if !info.Mode().IsRegular() {
+		return errors.New("the fixed launcher path is not owned by LazyMind")
+	}
+	record, err := readTargetFileUnlocked(launcher)
+	if err != nil {
+		return err
+	}
+	info, err = os.Stat(record.Executable)
+	if err != nil {
+		return fmt.Errorf("read LazyMind launcher executable: %w", err)
+	}
+	if !info.Mode().IsRegular() {
+		return errors.New("LazyMind launcher target is not a regular file")
+	}
+	return nil
+}
+
+// WithTarget protects the published executable from concurrent stage cleanup.
+// An empty target means there is no installation. An incomplete record stops cleanup.
+func WithTarget(ctx context.Context, home string, visit func(string)) error {
+	launcher := Path(home)
+	if err := os.MkdirAll(filepath.Dir(launcher), 0700); err != nil {
+		return err
+	}
+	unlock, err := localfile.LockContext(ctx, launcher+".lock")
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	t, err := readTargetFileUnlocked(launcher)
+	if errors.Is(err, os.ErrNotExist) {
+		if _, statErr := os.Lstat(launcher); errors.Is(statErr, os.ErrNotExist) {
+			visit("")
+			return nil
+		}
+	}
+	if err != nil {
+		return err
+	}
+	visit(t.Executable)
+	return nil
+}
 
 // Ensure does not replace an existing live target: an older process inspecting
 // its settings must not undo the target published by a newer installation.
@@ -140,7 +189,8 @@ func readTargetFile(launcher string) (target, error) {
 	return readTargetFileUnlocked(launcher)
 }
 
-// On Windows the caller must hold the publication lock, including during setup.
+// Publication and forwarding require the Windows lock. Diagnostic callers can
+// report an unreadable record directly without acquiring or creating a lock.
 func readTargetFileUnlocked(launcher string) (target, error) {
 	var record target
 	body, err := os.ReadFile(targetPath(launcher))
@@ -166,25 +216,7 @@ func copyExecutable(source, destination string) error {
 		return err
 	}
 	defer input.Close()
-	output, err := os.CreateTemp(filepath.Dir(destination), ".launcher-*")
-	if err != nil {
-		return err
-	}
-	defer os.Remove(output.Name())
-	if err = output.Chmod(0700); err == nil {
-		_, err = io.Copy(output, input)
-	}
-	if err == nil {
-		err = output.Sync()
-	}
-	closeErr := output.Close()
-	if err != nil {
-		return err
-	}
-	if closeErr != nil {
-		return closeErr
-	}
-	return localfile.Replace(output.Name(), destination)
+	return localfile.WriteExecutable(destination, input)
 }
 
 func isLauncherPath(path string) bool {

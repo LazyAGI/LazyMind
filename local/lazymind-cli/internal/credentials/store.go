@@ -45,6 +45,7 @@ func IsAuthenticationRequired(err error) bool {
 
 type Credentials struct {
 	LocalRuntimeID string  `json:"local_runtime_id,omitempty"`
+	DeploymentID   string  `json:"assistant_deployment_id,omitempty"`
 	ServerURL      string  `json:"server_url"`
 	Username       string  `json:"username,omitempty"`
 	AccessToken    string  `json:"access_token"`
@@ -59,6 +60,8 @@ type Credentials struct {
 type Store struct {
 	home           string
 	serverOverride string
+	deploymentID   string
+	fixedOrigin    string
 	httpClient     *http.Client
 }
 
@@ -92,10 +95,32 @@ func NewStore(home, server string) (*Store, error) {
 	if err != nil {
 		return nil, fmt.Errorf("resolve LazyMind home: %w", err)
 	}
+	deploymentID := connectorconfig.DeploymentID(absHome)
+	client := &http.Client{Timeout: 30 * time.Second}
+	var fixedOrigin string
+	if deploymentID != "" {
+		client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	} else {
+		identity, err := connectorconfig.LegacyEnvironmentIdentity(absHome)
+		if err != nil {
+			return nil, err
+		}
+		if origin, found := strings.CutPrefix(identity, "origin:"); found {
+			fixedOrigin = origin
+		} else if server != "" {
+			fixedOrigin = normalizeServerURL(server)
+		} else if os.Getenv("LAZYMIND_RUNTIME_PROFILE") == "bridge" {
+			fixedOrigin = os.Getenv("LAZYMIND_SERVER_URL")
+		} else if endpoint, err := connectorconfig.ReadBridgeEndpoint(absHome); err == nil && endpoint.Broker == "" {
+			fixedOrigin = endpoint.Origin
+		}
+	}
 	return &Store{
 		home:           filepath.Clean(absHome),
 		serverOverride: normalizeServerURL(server),
-		httpClient:     &http.Client{Timeout: 30 * time.Second},
+		deploymentID:   deploymentID,
+		fixedOrigin:    fixedOrigin,
+		httpClient:     client,
 	}, nil
 }
 
@@ -131,6 +156,10 @@ func (s *Store) accountScopeSnapshot() (string, error) {
 	if err != nil {
 		return "", err
 	}
+	return accountScope(value), nil
+}
+
+func accountScope(value Credentials) string {
 	subject := ""
 	if parts := strings.Split(value.AccessToken, "."); len(parts) == 3 {
 		if body, err := base64.RawURLEncoding.DecodeString(parts[1]); err == nil {
@@ -141,11 +170,13 @@ func (s *Store) accountScopeSnapshot() (string, error) {
 		}
 	}
 	serverIdentity := value.ServerURL
-	if value.LocalRuntimeID != "" && isLoopbackOrigin(value.ServerURL) {
+	if value.DeploymentID != "" {
+		serverIdentity = "deployment:" + value.DeploymentID
+	} else if value.LocalRuntimeID != "" && isLoopbackOrigin(value.ServerURL) {
 		serverIdentity = "desktop:" + value.LocalRuntimeID
 	}
 	sum := sha256.Sum256([]byte(serverIdentity + "\x00" + value.Username + "\x00" + value.TenantID + "\x00" + subject))
-	return hex.EncodeToString(sum[:]), nil
+	return hex.EncodeToString(sum[:])
 }
 
 func (s *Store) path() string { return filepath.Join(s.home, credentialFile) }
@@ -163,6 +194,7 @@ func (s *Store) Save(value Credentials) error {
 		return errors.New("LazyMind access and refresh tokens are required")
 	}
 	value.ServerURL = server
+	value.DeploymentID = s.deploymentID
 	value.DesktopHandoff = desktopFingerprint(value)
 	return s.withLock(func() error { return s.saveUnlocked(value) })
 }
@@ -216,19 +248,31 @@ func (s *Store) ClearIfCurrent(request ClearRequest) (bool, error) {
 }
 
 func (s *Store) AccessToken(ctx context.Context) (string, error) {
+	return s.accessToken(ctx, "", false)
+}
+
+func (s *Store) ForceRefresh(ctx context.Context, rejectedAccessToken string) (string, error) {
+	return s.accessToken(ctx, rejectedAccessToken, true)
+}
+
+func (s *Store) accessToken(ctx context.Context, rejected string, force bool) (string, error) {
 	if err := s.validateConnection(); err != nil {
 		return "", err
 	}
 	var token string
 	err := s.withLock(func() error {
 		value, err := s.loadUnlocked()
-		if errors.Is(err, ErrAuthenticationRequired) {
+		if !force && errors.Is(err, ErrAuthenticationRequired) {
 			value, err = s.bootstrapLocalSessionUnlocked(ctx)
 		}
 		if err != nil {
 			return err
 		}
-		if tokenExpiredSoon(value, time.Now(), 90*time.Second) {
+		refresh := tokenExpiredSoon(value, time.Now(), 90*time.Second)
+		if force {
+			refresh = rejected == "" || value.AccessToken == rejected
+		}
+		if refresh {
 			value, err = s.refreshOrBootstrapUnlocked(ctx, value)
 			if err != nil {
 				return err
@@ -241,17 +285,33 @@ func (s *Store) AccessToken(ctx context.Context) (string, error) {
 }
 
 func (s *Store) bootstrapLocalSessionUnlocked(ctx context.Context) (Credentials, error) {
-	identity, err := connectorconfig.EnvironmentIdentity(s.home)
-	if err != nil && !errors.Is(err, os.ErrNotExist) {
-		return Credentials{}, err
-	}
-	if strings.HasPrefix(identity, "origin:") {
+	if s.fixedOrigin != "" {
 		return Credentials{}, ErrAuthenticationRequired
+	}
+	if s.deploymentID != "" {
+		if _, err := os.Stat(s.path()); !errors.Is(err, os.ErrNotExist) {
+			return Credentials{}, ErrAuthenticationRequired
+		}
 	}
 	return s.bootstrapLocalSessionForServerUnlocked(ctx, "", false)
 }
 
 func (s *Store) bootstrapLocalSessionForServerUnlocked(ctx context.Context, preferredServer string, force bool) (Credentials, error) {
+	if s.deploymentID != "" {
+		if !strings.HasPrefix(s.deploymentID, "local-") {
+			return Credentials{}, ErrAuthenticationRequired
+		}
+		if preferredServer == "" {
+			var err error
+			preferredServer, err = s.configuredOrigin()
+			if err != nil {
+				return Credentials{}, err
+			}
+		}
+		if err := s.VerifyDeploymentServer(ctx, preferredServer); err != nil {
+			return Credentials{}, err
+		}
+	}
 	preferredServer = normalizeServerURL(preferredServer)
 	if preferredServer == "" {
 		preferredServer = s.serverOverride
@@ -271,13 +331,7 @@ func (s *Store) bootstrapLocalSessionForServerUnlocked(ctx context.Context, pref
 			return Credentials{}, discovery.err
 		}
 	}
-	seen := make(map[string]struct{}, len(servers))
 	for _, server := range servers {
-		server = normalizeServerURL(server)
-		if _, ok := seen[server]; server == "" || ok {
-			continue
-		}
-		seen[server] = struct{}{}
 		requestCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
 		var session struct {
 			Token        string `json:"token"`
@@ -296,6 +350,7 @@ func (s *Store) bootstrapLocalSessionForServerUnlocked(ctx context.Context, pref
 			continue
 		}
 		value := Credentials{
+			DeploymentID: s.deploymentID,
 			ServerURL:    server,
 			Username:     session.Username,
 			AccessToken:  session.Token,
@@ -305,6 +360,9 @@ func (s *Store) bootstrapLocalSessionForServerUnlocked(ctx context.Context, pref
 		}
 		if previous, err := s.loadUnlocked(); err == nil && previous.ServerURL == server {
 			value.LocalRuntimeID = previous.LocalRuntimeID
+			if (s.deploymentID != "" || s.fixedOrigin != "") && accountScope(previous) != accountScope(value) {
+				return Credentials{}, ErrAuthenticationRequired
+			}
 		}
 		if err := s.saveUnlocked(value); err != nil {
 			return Credentials{}, fmt.Errorf("save local LazyMind session: %w", err)
@@ -315,27 +373,6 @@ func (s *Store) bootstrapLocalSessionForServerUnlocked(ctx context.Context, pref
 		return Credentials{}, errDesktopRuntimeUnavailable
 	}
 	return Credentials{}, ErrAuthenticationRequired
-}
-
-func (s *Store) ForceRefresh(ctx context.Context, rejectedAccessToken string) (string, error) {
-	var token string
-	err := s.withLock(func() error {
-		value, err := s.loadUnlocked()
-		if err != nil {
-			return err
-		}
-		if rejectedAccessToken != "" && value.AccessToken != rejectedAccessToken {
-			token = value.AccessToken
-			return nil
-		}
-		value, err = s.refreshOrBootstrapUnlocked(ctx, value)
-		if err != nil {
-			return err
-		}
-		token = value.AccessToken
-		return nil
-	})
-	return token, err
 }
 
 func (s *Store) ServerURL(ctx context.Context) (string, error) {
@@ -351,12 +388,8 @@ func (s *Store) ServerURL(ctx context.Context) (string, error) {
 	if value, err := s.loadUnlocked(); err == nil && normalizeServerURL(value.ServerURL) != "" {
 		return normalizeServerURL(value.ServerURL), nil
 	}
-	identity, err := connectorconfig.EnvironmentIdentity(s.home)
-	if err != nil && !errors.Is(err, os.ErrNotExist) {
-		return "", err
-	}
-	if strings.HasPrefix(identity, "origin:") {
-		return strings.TrimPrefix(identity, "origin:"), nil
+	if origin, err := s.configuredOrigin(); origin != "" || err != nil {
+		return origin, err
 	}
 	if configured := normalizeServerURL(connectorconfig.Value("LAZYMIND_SERVER_URL")); configured != "" {
 		return configured, nil
@@ -390,6 +423,9 @@ func (s *Store) ServerURL(ctx context.Context) (string, error) {
 func (s *Store) refreshUnlocked(ctx context.Context, current Credentials) (Credentials, error) {
 	if strings.TrimSpace(current.RefreshToken) == "" {
 		return Credentials{}, ErrAuthenticationRequired
+	}
+	if err := s.VerifyDeploymentServer(ctx, current.ServerURL); err != nil {
+		return Credentials{}, err
 	}
 	var response struct {
 		AccessToken  string `json:"access_token"`
@@ -471,6 +507,9 @@ func (s *Store) loadUnlocked() (Credentials, error) {
 	if err := s.validateEnvironmentServer(value.ServerURL); err != nil {
 		return Credentials{}, err
 	}
+	if s.deploymentID != value.DeploymentID {
+		return Credentials{}, ErrAuthenticationRequired
+	}
 	if value.ServerURL == "" || value.AccessToken == "" || value.RefreshToken == "" {
 		return Credentials{}, ErrAuthenticationRequired
 	}
@@ -478,18 +517,14 @@ func (s *Store) loadUnlocked() (Credentials, error) {
 }
 
 func (s *Store) validateEnvironmentServer(server string) error {
-	identity, err := connectorconfig.EnvironmentIdentity(s.home)
-	if errors.Is(err, os.ErrNotExist) {
-		return nil
-	}
-	if err != nil {
+	expected, err := s.configuredOrigin()
+	if err != nil || expected == "" {
 		return err
 	}
-	if strings.HasPrefix(identity, "origin:") {
-		actual, err := connectorconfig.OriginIdentity(server)
-		if err != nil || actual != identity {
-			return errors.New("LazyMind credentials belong to another deployment")
-		}
+	actual, err := connectorconfig.OriginIdentity(server)
+	want, wantErr := connectorconfig.OriginIdentity(expected)
+	if err != nil || wantErr != nil || actual != want {
+		return ErrAuthenticationRequired
 	}
 	return nil
 }

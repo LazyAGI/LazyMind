@@ -22,7 +22,13 @@ test("source local runtimes stage and expose the pinned Pandoc executable", asyn
   const windowsScript = await readFile(path.join(root, "local", "scripts", "local-win.ps1"), "utf8");
 
   assert.match(makefile, /local-pandoc:[\s\S]*stage-pandoc\.mjs[\s\S]*--target darwin-arm64/);
-  assert.match(makefile, /local-up:.*local-pandoc/);
+  const rules = makefile.split(/\r?\n/).map(line => line.split("#")[0].split(":"));
+  for (const target of ["local-up", "local-up-lan"]) {
+    const stagesPandoc = rules.some(([targets, deps = ""]) =>
+      targets.split(/\s+/).includes(target) && deps.split(/\s+/).includes("local-pandoc")
+    );
+    assert.ok(stagesPandoc, `${target} must depend on local-pandoc`);
+  }
   assert.match(makefile, /LOCAL_PANDOC_ENV := LAZYMIND_PANDOC_PATH="\$\(LOCAL_PANDOC_BIN\)"/);
   assert.match(windowsScript, /function Stage-Pandoc[\s\S]*stage-pandoc\.mjs[\s\S]*--target windows-x64/);
   assert.match(windowsScript, /\$env:LAZYMIND_PANDOC_PATH = \$pandocBin/);

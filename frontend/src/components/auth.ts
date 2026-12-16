@@ -164,14 +164,14 @@ export const AgentAppsAuth = {
     if (expected && !snapshotIsCurrent(expected)) return;
     const session = this.getUserInfo();
     const accessToken = session?.token;
-    this.clearUserInfo();
-    const clearedIdentity = sessionIdentity();
     // Begin clearing the old local session before any new login can occur.
     const localCleanup = clearLocalAssistantSession(15_000, session?.token && session.refreshToken ? {
       server_url: window.location.origin, access_token: session.token,
       refresh_token: session.refreshToken, username: session.username,
       tenant_id: tenantFor(session),
-    } : undefined, !expected).catch(() => {});
+    } : undefined, !expected, session?.sessionId).catch(() => {});
+    this.clearUserInfo();
+    const clearedIdentity = sessionIdentity();
     if (accessToken) {
       try {
         await fetch(coreApiUrl("browser/manage/devices"), {

@@ -9,16 +9,60 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"testing"
 	"time"
 
+	"lazymind/agentconnector/internal/connectorconfig"
 	"lazymind/agentconnector/internal/credentials"
 	"lazymind/agentconnector/internal/workflowhost"
 )
 
+func recoveryServer(t *testing.T, home, scope string, handler http.HandlerFunc) {
+	t.Helper()
+	const pid = 42
+	status := map[string]any{
+		"service": connectorconfig.BridgeProduct, "platform": runtime.GOOS, "home": home, "pid": pid, "scope": scope,
+		"version": connectorconfig.DesktopProtocol, "isolated": true,
+	}
+	var record connectorconfig.BridgeEndpoint
+	if scope != "desktop" {
+		record = connectorconfig.BridgeEndpoint{Scope: scope, PID: pid, BuildID: "build", InstanceID: "test", Owner: "recovery-fixture"}
+		status = map[string]any{
+			"service": connectorconfig.BridgeProduct, "platform": runtime.GOOS, "home": home, "pid": pid, "scope": scope,
+			"version": connectorconfig.DeveloperProtocol, "origin": record.Origin, "build_id": record.BuildID,
+			"instance_id": record.InstanceID, "owner": record.Owner, "deployment_id": record.DeploymentID,
+			"desktop_owned_home": false, "ready": true,
+		}
+	}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/v1/health" {
+			handler(w, r)
+			return
+		}
+		if r.Header.Get("Authorization") != "" {
+			t.Error("probe exposed pairing")
+		}
+		json.NewEncoder(w).Encode(status)
+	}))
+	t.Cleanup(server.Close)
+	t.Setenv("LAZYMIND_ASSISTANT_BRIDGE_URL", server.URL)
+	var err error
+	if scope == "desktop" {
+		err = connectorconfig.WriteDesktopBridgeEndpoint(home, connectorconfig.DesktopBridgeEndpoint{URL: server.URL, PID: pid})
+	} else {
+		record.URL = server.URL
+		err = connectorconfig.WriteBridgeEndpoint(home, record)
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
 func recoveryFixture(t *testing.T) (string, *credentials.Store, workflowhost.Pairing) {
 	t.Helper()
 	t.Setenv("LAZYMIND_RUNTIME_PROFILE", "")
+	t.Setenv("LAZYMIND_DESKTOP_OWNER_PID", "")
 	home := connectionFixture(t)
 	store, err := credentials.NewStore(home, "")
 	if err != nil {
@@ -42,11 +86,15 @@ func recoveryFixture(t *testing.T) (string, *credentials.Store, workflowhost.Pai
 }
 
 func TestExecutionRequestsRecoveryButTransientAndDisabledConnectionsDoNot(t *testing.T) {
-	for _, scenario := range []string{"offline", "transient", "disabled", "ready"} {
+	for _, scenario := range []string{"offline", "offline-developer", "transient", "disabled", "ready"} {
 		t.Run(scenario, func(t *testing.T) {
 			home, _, pair := recoveryFixture(t)
 			requests := 0
-			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			scope := "desktop"
+			if scenario == "offline-developer" {
+				scope = "local"
+			}
+			recoveryServer(t, home, scope, func(w http.ResponseWriter, r *http.Request) {
 				requests++
 				if r.Method != "POST" || r.URL.Path != "/v1/codex/recovery" || r.Header.Get("Authorization") != "Bearer "+pair.Token || r.Header.Get("X-LazyMind-Connector-Id") != pair.ConnectorID {
 					t.Error("unpaired recovery request")
@@ -56,9 +104,7 @@ func TestExecutionRequestsRecoveryButTransientAndDisabledConnectionsDoNot(t *tes
 					t.Error("missing restart issue")
 				}
 				_, _ = w.Write([]byte(`{"request":null}`))
-			}))
-			defer server.Close()
-			t.Setenv("LAZYMIND_ASSISTANT_BRIDGE_URL", server.URL)
+			})
 			checks := 0
 			startupDesktopReady = func(context.Context, int) (bool, error) {
 				checks++
@@ -70,7 +116,7 @@ func TestExecutionRequestsRecoveryButTransientAndDisabledConnectionsDoNot(t *tes
 				}
 			}
 			err := EnsureConnection(context.Background(), home)
-			if scenario == "offline" && (err == nil || requests != 1) {
+			if (scenario == "offline" || scenario == "offline-developer") && (err == nil || requests != 1) {
 				t.Fatalf("offline: err=%v requests=%d", err, requests)
 			}
 			if (scenario == "transient" || scenario == "ready") && (err != nil || requests != 0) {
@@ -165,14 +211,12 @@ func TestOfflineExecutionSavesItsExactRecoveryIntentBeforeReturning(t *testing.T
 	startupDesktopReady = func(context.Context, int) (bool, error) { return false, nil }
 	intent := RecoveryIntent{ID: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", ThreadID: "11111111-2222-3333-4444-555555555555", Tool: "workflow.start", Arguments: json.RawMessage(`{"workflow_id":"ppt","idempotency_key":"same-start-key-123456"}`)}
 	var received RecoverySubmission
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	recoveryServer(t, home, "desktop", func(w http.ResponseWriter, r *http.Request) {
 		if err := json.NewDecoder(r.Body).Decode(&received); err != nil {
 			t.Error(err)
 		}
 		w.Write([]byte(`{"request":{"id":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"}}`))
-	}))
-	defer server.Close()
-	t.Setenv("LAZYMIND_ASSISTANT_BRIDGE_URL", server.URL)
+	})
 	ctx := WithRecoveryIntent(context.Background(), func() (*RecoveryIntent, error) { return &intent, nil })
 	if err := EnsureConnection(ctx, home); err == nil {
 		t.Fatal("disconnected operation was admitted")
@@ -188,7 +232,7 @@ func TestCompletedResultPresentationRequestsNoExecutionReplay(t *testing.T) {
 			home, _, _ := recoveryFixture(t)
 			startupDesktopReady = func(context.Context, int) (bool, error) { return scenario == "connected", nil }
 			posts, gets := 0, 0
-			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			recoveryServer(t, home, "desktop", func(w http.ResponseWriter, r *http.Request) {
 				if r.Method == "GET" {
 					gets++
 					if scenario == "denied" {
@@ -209,9 +253,7 @@ func TestCompletedResultPresentationRequestsNoExecutionReplay(t *testing.T) {
 					t.Error("result viewing queued an execution")
 				}
 				w.Write([]byte(`{"request":null}`))
-			}))
-			defer server.Close()
-			t.Setenv("LAZYMIND_ASSISTANT_BRIDGE_URL", server.URL)
+			})
 			requested, err := EnsurePresentation(context.Background(), home, "11111111-2222-3333-4444-555555555555")
 			if scenario == "completed" {
 				if !requested || err != nil || posts != 1 {

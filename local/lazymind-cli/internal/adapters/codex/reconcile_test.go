@@ -143,7 +143,7 @@ func TestReconcileLegacyPreservesOtherInstallationAndManualEntries(t *testing.T)
 	}
 }
 
-func TestStatusRepairsRemovedLegacyExecutableUsingSavedIdentity(t *testing.T) {
+func TestStatusRecognizesRemovedLegacyExecutableWithoutRepair(t *testing.T) {
 	adapter, profile := newPathRepairAdapter(t)
 	body, err := toml.Marshal(map[string]any{"mcp_servers": map[string]any{"lazymind": map[string]any{
 		"command": filepath.Join(t.TempDir(), "removed-installation", "lazymind"), "args": []string{"mcp", "proxy"}, "enabled": false,
@@ -157,8 +157,17 @@ func TestStatusRepairsRemovedLegacyExecutableUsingSavedIdentity(t *testing.T) {
 		t.Fatal(err)
 	}
 	status := adapter.Status(t.Context())
-	if status.Issue != nil && status.Issue.Code == "environment_mismatch" {
-		t.Fatal("automatic path repair still reported another environment")
+	if status.Enabled == nil || !*status.Enabled || !status.CanDisconnect || status.Issue == nil || status.Issue.Code != "configuration_failed" {
+		t.Fatalf("status did not report the owned legacy registration and missing executable: %+v", status)
+	}
+	if current, err := os.ReadFile(path); err != nil || string(current) != string(body) {
+		t.Fatalf("status rewrote the Codex registration: %s, %v", current, err)
+	}
+	if _, err := os.Stat(filepath.Dir(connectorlauncher.Path(adapter.home))); !os.IsNotExist(err) {
+		t.Fatalf("status prepared a launcher: %v", err)
+	}
+	if err := adapter.Reconcile(t.Context()); err != nil {
+		t.Fatal(err)
 	}
 	config, exists, err := adapter.getConfig()
 	if err != nil || !exists || config.Transport.Command != connectorlauncher.Path(adapter.home) || config.Enabled || config.Transport.Env["LAZYMIND_WEB_URL"] != "http://user-setting.example" {

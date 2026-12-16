@@ -1,7 +1,7 @@
 [CmdletBinding()]
 param(
     [Parameter(Mandatory = $true, Position = 0)]
-    [ValidateSet('start', 'stop')]
+    [ValidateSet('start', 'stop', 'status', 'connect')]
     [string]$Action,
 
     [Parameter(Mandatory = $true, Position = 1)]
@@ -10,37 +10,6 @@ param(
 
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version 2.0
-
-if (-not $env:LOCALAPPDATA) {
-    throw 'LOCALAPPDATA is unavailable; cannot stage the native Windows Assistant Bridge.'
-}
-
-$installDir = Join-Path $env:LOCALAPPDATA 'LazyMind\assistant-bridge'
-$receiptPath = Join-Path $installDir 'launcher-path.txt'
-$installedBinary = Join-Path $installDir 'lazymind.exe'
-if (Test-Path -LiteralPath $receiptPath -PathType Leaf) {
-    $installedBinary = (Get-Content -LiteralPath $receiptPath -Raw).Trim()
-    if (-not $installedBinary.StartsWith($installDir + [IO.Path]::DirectorySeparatorChar, [StringComparison]::OrdinalIgnoreCase)) { throw 'Invalid Assistant Bridge launcher receipt.' }
-}
-$bridgePort = if ($env:LAZYMIND_WSL_BRIDGE_PORT) { $env:LAZYMIND_WSL_BRIDGE_PORT } else { '8090' }
-if ($bridgePort -notmatch '^\d{1,5}$' -or [int]$bridgePort -lt 1 -or [int]$bridgePort -gt 65535) { throw 'Invalid LazyMind frontend port.' }
-$deployment = if ($env:LAZYMIND_WSL_BRIDGE_DEPLOYMENT) { $env:LAZYMIND_WSL_BRIDGE_DEPLOYMENT } else { 'compose' }
-if ($deployment -notin @('local', 'compose')) { throw 'Invalid LazyMind deployment type.' }
-$clientArguments = @('--client-id', "$deployment`:$SourcePath`:$bridgePort")
-if ($deployment -eq 'local') {
-    $env:LAZYMIND_RUNTIME_PROFILE = 'local-bridge'
-} else {
-    $env:LAZYMIND_RUNTIME_PROFILE = 'compose-bridge'
-    $clientArguments += @('--server-url', "http://localhost:$bridgePort")
-}
-
-function Invoke-Bridge([string]$Path, [string[]]$Arguments) {
-    $output = & $Path @Arguments
-    if ($LASTEXITCODE -ne 0) {
-        throw "Assistant Bridge command failed with exit code $LASTEXITCODE"
-    }
-    return ($output -join [Environment]::NewLine)
-}
 
 function Get-TextDigest([string]$Text) {
     $hasher = [Security.Cryptography.SHA256]::Create()
@@ -52,25 +21,61 @@ function Get-TextDigest([string]$Text) {
     }
 }
 
+if (-not $env:LOCALAPPDATA) {
+    throw 'LOCALAPPDATA is unavailable; cannot stage the native Windows Assistant Bridge.'
+}
+
+$installDir = Join-Path $env:LOCALAPPDATA 'LazyMind\assistant-bridge'
+$deployment = $env:LAZYMIND_ASSISTANT_DEPLOYMENT
+if ($deployment -notin @('local', 'compose')) { throw 'Invalid LazyMind deployment type.' }
+$deploymentId = $env:LAZYMIND_ASSISTANT_DEPLOYMENT_ID
+$ownerId = $env:LAZYMIND_ASSISTANT_OWNER_ID
+if ($deploymentId -cnotmatch "^${deployment}-[a-f0-9]{64}$" -or $ownerId -cnotmatch "^${deployment}-[a-f0-9]{64}$") {
+    throw 'Invalid Assistant Bridge deployment or owner identity.'
+}
+$receiptKey = Get-TextDigest "$deploymentId`:$ownerId"
+$receiptPath = Join-Path $installDir ("launcher-" + $receiptKey.Substring(0, 32) + '.txt')
+$installedBinary = ''
+if (Test-Path -LiteralPath $receiptPath -PathType Leaf) {
+    $installedBinary = [IO.Path]::GetFullPath((Get-Content -LiteralPath $receiptPath -Raw).Trim())
+    if (-not $installedBinary.StartsWith($installDir + [IO.Path]::DirectorySeparatorChar, [StringComparison]::OrdinalIgnoreCase)) { throw 'Invalid Assistant Bridge launcher receipt.' }
+}
+$env:LAZYMIND_RUNTIME_PROFILE = "${deployment}-bridge"
+if ($Action -in @('start', 'connect') -and -not $env:LAZYMIND_ASSISTANT_ORIGIN) {
+    throw 'Missing LazyMind frontend origin.'
+}
+
+function Invoke-Bridge([string]$Path, [string[]]$Arguments) {
+    $output = & $Path @Arguments
+    if ($LASTEXITCODE -ne 0) {
+        throw "Assistant Bridge command failed with exit code $LASTEXITCODE"
+    }
+    return ($output -join [Environment]::NewLine)
+}
+
 # WSL environment paths are not valid Windows runtime roots. The native
 # process must resolve its home and data paths from the active Windows user.
 Remove-Item Env:LAZYMIND_HOME -ErrorAction SilentlyContinue
 Remove-Item Env:LAZYMIND_LOCAL_BUILD_ROOT -ErrorAction SilentlyContinue
 
-if ($Action -eq 'stop') {
-    $binary = if (Test-Path -LiteralPath $installedBinary -PathType Leaf) {
+if ($Action -ne 'start') {
+    $binary = if ($installedBinary -and (Test-Path -LiteralPath $installedBinary -PathType Leaf)) {
         $installedBinary
     } elseif (Test-Path -LiteralPath $SourcePath -PathType Leaf) {
         $SourcePath
     } else {
         $null
     }
-    if ($binary) {
-        Write-Output (Invoke-Bridge $binary (@('assistant', 'stop') + $clientArguments))
-    } else {
-        throw 'No Assistant Bridge launcher found; unable to verify shutdown.'
+    if (-not $binary) {
+        if ($Action -eq 'stop') { throw 'No Assistant Bridge launcher found. Unable to verify shutdown.' }
+        throw 'Native Windows Assistant Bridge launcher was not found.'
     }
-    Write-Output 'LAZYMIND_ASSISTANT_BRIDGE_OK:stop'
+    if ($Action -eq 'connect') {
+        Invoke-Bridge $binary @('internal', 'agent', 'codex', 'connect')
+    } else {
+        Invoke-Bridge $binary @('assistant', $Action)
+    }
+    Write-Output "LAZYMIND_ASSISTANT_BRIDGE_OK:$Action"
     return
 }
 
@@ -149,10 +154,9 @@ foreach ($connectorHost in $sidecarHosts) {
         Remove-Item -LiteralPath $temporaryHost -Recurse -Force -ErrorAction SilentlyContinue
     }
 }
-Set-Content -LiteralPath $receiptPath -Value $installedBinary -Encoding UTF8
-Invoke-Bridge $installedBinary (@('assistant', 'start') + $clientArguments) | Out-Null
-$status = Invoke-Bridge $installedBinary @('assistant', 'status') | ConvertFrom-Json
+$status = Invoke-Bridge $installedBinary @('assistant', 'start') | ConvertFrom-Json
 if ($status.running -isnot [bool] -or -not $status.running -or $status.platform -ne 'windows') {
     throw 'Native Windows Assistant Bridge health verification failed.'
 }
+Set-Content -LiteralPath $receiptPath -Value $installedBinary -Encoding UTF8
 Write-Output 'LAZYMIND_ASSISTANT_BRIDGE_OK:start'

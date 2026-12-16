@@ -474,6 +474,7 @@ func (m *RuntimeManager) Up(ctx context.Context, cfg RuntimeConfig, paths Runtim
 	if err := m.stopStaleRuntimeIfNeeded(ctx, state, stateCfg, paths); err != nil {
 		return err
 	}
+	m.stopOptionalLocalAssistantBridge(ctx, stateCfg, paths, state)
 	if err := m.killStaleRuntimeProcesses(ctx, stateCfg, paths); err != nil {
 		return err
 	}
@@ -878,6 +879,7 @@ func (m *RuntimeManager) startRuntimeAttempt(ctx context.Context, attempt int, c
 	if err := writeRuntimeState(paths.StateFile, *state); err != nil {
 		return err
 	}
+	m.startOptionalLocalAssistantBridge(ctx, cfg, paths)
 	m.printReadySummary(cfg)
 	if cfg.MaintenanceMode == installerWarmupMaintenanceMode {
 		return nil
@@ -1139,6 +1141,13 @@ func channelGatewayHealthAlive(port int, timeout time.Duration) bool {
 }
 
 func (m *RuntimeManager) Down(ctx context.Context, cfg RuntimeConfig, paths RuntimePaths) (resultErr error) {
+	var bridgeErr error
+	defer func() {
+		if bridgeErr != nil {
+			resultErr = errors.Join(resultErr, bridgeErr)
+		}
+	}()
+
 	shutdownStartedAt := m.now()
 	var state RuntimeState
 	stateLoaded := false
@@ -1162,6 +1171,9 @@ func (m *RuntimeManager) Down(ctx context.Context, cfg RuntimeConfig, paths Runt
 	}()
 	if err := validateRequestedRuntimeOwner(cfg); err != nil {
 		return err
+	}
+	if cfg.Profile == "local" && os.Getenv(localAssistantBridgeEnv) == "stop" {
+		bridgeErr = m.LocalAssistantBridge(context.WithoutCancel(ctx), "stop", cfg, paths)
 	}
 	if err := paths.EnsureAllDirs(); err != nil {
 		return err
@@ -1561,6 +1573,7 @@ func (m *RuntimeManager) reportExistingRuntime(ctx context.Context, state Runtim
 	if err := writeRuntimeState(paths.StateFile, state); err != nil {
 		return err
 	}
+	m.startOptionalLocalAssistantBridge(ctx, cfg, paths)
 	_, _ = fmt.Fprintf(m.out, "local runtime already running\nprocess-compose: %s\n", state.ProcessCompose.APIRoot)
 	return nil
 }
@@ -1693,7 +1706,7 @@ func (m *RuntimeManager) printReadySummary(cfg RuntimeConfig) {
 	_, _ = fmt.Fprintf(m.out, "local runtime ready\n")
 	_, _ = fmt.Fprintf(m.out, "process-compose: http://127.0.0.1:%d\n", cfg.ProcessComposePort)
 	_, _ = fmt.Fprintf(m.out, "sqlite-server: http://127.0.0.1:%d\n", cfg.SQLiteServerPort)
-	_, _ = fmt.Fprintf(m.out, "frontend: http://localhost:%d\n", cfg.FrontendPort)
+	_, _ = fmt.Fprintf(m.out, "frontend: %s\n", frontendOrigin(cfg.FrontendPort))
 	if cfg.NetworkProfile == "lan" {
 		if ip := firstLANIPv4(); ip != "" {
 			_, _ = fmt.Fprintf(m.out, "frontend LAN: http://%s:%d\n", ip, cfg.FrontendPort)

@@ -11,6 +11,7 @@ import (
 	"lazymind/agentconnector/internal/codexplugin"
 	"lazymind/agentconnector/internal/connectorconfig"
 	"lazymind/agentconnector/internal/connectorlauncher"
+	"lazymind/agentconnector/internal/workflowconnector"
 )
 
 func (a *Adapter) inspectConfiguration(status *agentintegration.Status) []agentintegration.Inspection {
@@ -19,12 +20,18 @@ func (a *Adapter) inspectConfiguration(status *agentintegration.Status) []agenti
 	config, exists, readErr := a.getConfig()
 	unreadable := err != nil || readErr != nil
 	owned, mismatch, occupied := false, false, false
+	var launcherErr error
 	if exists {
 		item.Command = config.Transport.Command
 		item.Reference = config.Transport.Env[connectorconfig.EnvironmentKey]
-		owned = a.isOwned(config)
+		owned = a.ownsSavedMCP(config)
 		mismatch = !owned
-		occupied = !a.recognizesLegacy(config, profile)
+		occupied = !owned && !a.recognizesLegacy(config, profile)
+		if owned && filepath.Clean(item.Command) == connectorlauncher.Path(a.home) {
+			launcherErr = connectorlauncher.Check(a.home)
+		} else if owned && !a.isOwned(config) {
+			launcherErr = errors.New("the saved Codex executable was moved or removed; reconnect to repair it")
+		}
 	}
 	record, recordErr := codexplugin.Read()
 	if recordErr == nil {
@@ -34,6 +41,9 @@ func (a *Adapter) inspectConfiguration(status *agentintegration.Status) []agenti
 		}
 		if installed {
 			ownsPlugin := a.ownsPlugin(record, profile)
+			if ownsPlugin && filepath.Clean(record.Self) == connectorlauncher.Path(a.home) {
+				launcherErr = connectorlauncher.Check(a.home)
+			}
 			if ownsPlugin && !nativeEnabled && status.State != agentintegration.Failed && status.State != agentintegration.ActionRequired {
 				status.State = agentintegration.Enabled
 				status.Connection = &agentintegration.ConnectionStatus{MCPConfigured: true, MCPTrusted: true}
@@ -67,6 +77,13 @@ func (a *Adapter) inspectConfiguration(status *agentintegration.Status) []agenti
 		status.State = agentintegration.Conflict
 		status.Issue = &agentintegration.Issue{Code: "environment_mismatch"}
 		status.Message = "Existing configuration points to another LazyMind environment."
+	} else if launcherErr != nil {
+		item.Reason = agentintegration.ErrorReason(launcherErr)
+		status.DiagnosticReason = item.Reason
+		if status.Issue == nil || status.Issue.Code == workflowconnector.ConnectionPending {
+			*status = agentintegration.FailError(*status, launcherErr)
+			status.Issue = &agentintegration.Issue{Code: "configuration_failed"}
+		}
 	}
 	return []agentintegration.Inspection{item}
 }

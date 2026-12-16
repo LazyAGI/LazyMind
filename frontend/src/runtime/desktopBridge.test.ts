@@ -1,4 +1,4 @@
-import { browserClientPlatform } from "./assistantSession";
+import { browserClientPlatform, recordAssistantBridgeLogin, retryAssistantBridgeDiscovery } from "./assistantSession";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const mocks = vi.hoisted(() => ({
@@ -28,12 +28,27 @@ import {
   selectLocalWorkspace,
 } from "./desktopBridge";
 
+const bridgeBase = "http://127.0.0.1:19091/v1";
+const browserSession = { sessionId: "login", token: "access", refreshToken: "refresh" };
+
+function installDesktop(value: object) {
+  Object.defineProperty(window, "lazymindDesktop", { configurable: true, value });
+}
+
+let lastInstance = 0;
+
 function mockBridgeRequests() {
+  const instance = `instance-${++lastInstance}`;
   const request = vi.fn<typeof fetch>();
   vi.spyOn(globalThis, "fetch").mockImplementation((input, init) => {
+    if (String(input).endsWith("/_local/assistant-bridge-deployment")) {
+      return Promise.resolve(Response.json({ deployment_id: "deployment" }));
+    }
     if (String(input).endsWith("/health")) {
       return Promise.resolve(new Response(JSON.stringify({
-        service: "lazymind-assistant-bridge", version: "v12", scope: "compose", platform: browserClientPlatform(), isolated: false,
+        service: "lazymind-assistant-bridge", version: "v15", deployment_id: "deployment", scope: "compose", platform: browserClientPlatform(),
+        origin: window.location.origin, home: "/test/bridge", pid: 600, instance_id: instance, build_id: "build",
+        desktop_owned_home: false, ready: true,
       })));
     }
     return request(input, init);
@@ -42,32 +57,23 @@ function mockBridgeRequests() {
 }
 
 describe("browser Assistant Bridge session synchronization", () => {
-  beforeEach(() => {
+  beforeEach(async () => {
     // These tests cover session/action ordering; automatic discovery has its own suite.
     vi.stubEnv("VITE_LAZYMIND_ASSISTANT_BRIDGE_URL", "http://127.0.0.1:19091");
     vi.stubEnv("VITE_LAZYMIND_MODE", "cloud");
     vi.restoreAllMocks();
+    retryAssistantBridgeDiscovery();
+    vi.spyOn(navigator, "platform", "get").mockReturnValue("Linux");
     mocks.user.mockReset();
-    mocks.user.mockReturnValue({ token: "access", refreshToken: "refresh" });
+    mocks.user.mockReturnValue(browserSession);
+    localStorage.clear();
+    vi.spyOn(globalThis, "fetch").mockResolvedValue(Response.json({ deployment_id: "deployment" }));
+    await recordAssistantBridgeLogin(() => "login");
+    vi.mocked(fetch).mockRestore();
     Reflect.deleteProperty(window, "lazymindDesktop");
   });
 
-  afterEach(() => { vi.unstubAllEnvs(); });
-
-  it("passes an explicit refresh to the browser Assistant Bridge", async () => {
-    const fetchMock = mockBridgeRequests().mockResolvedValue(new Response(JSON.stringify({ agents: {} }), { status: 200 }));
-    await agentIntegrationStatuses(true);
-    expect(fetchMock).toHaveBeenCalledWith("http://127.0.0.1:19091/v1/agents?refresh_installations=true", expect.anything());
-  });
-
-  it("reads only the requested agent from the browser bridge", async () => {
-    mocks.user.mockReturnValue(null);
-    const status = { agent: "deepseek-harness", state: "ready", enabled: false };
-    const fetchMock = mockBridgeRequests().mockResolvedValue(Response.json(status));
-    await expect(readAgentIntegrationStatus("deepseek-harness")).resolves.toEqual(status);
-    expect(fetchMock).toHaveBeenCalledTimes(1);
-    expect(fetchMock).toHaveBeenCalledWith("http://127.0.0.1:19091/v1/agents/deepseek-harness", expect.anything());
-  });
+  afterEach(() => { vi.unstubAllEnvs(); localStorage.clear(); });
 
   it("reads the requested agent through the native desktop bridge when available", async () => {
     mocks.user.mockReturnValue(null);
@@ -136,49 +142,35 @@ describe("browser Assistant Bridge session synchronization", () => {
     expect(authorize).toHaveBeenCalledWith("selection");
   });
 
-  it("does not clear an unidentified connector login before reading status through Desktop IPC", async () => {
-    mocks.user.mockReturnValue(null);
+  it.each([
+    { refresh: false, user: null },
+    { refresh: false, user: browserSession },
+    { refresh: true, user: browserSession },
+  ])("reads Desktop status with refresh=$refresh and session=$user", async ({ refresh, user }) => {
+    mocks.user.mockReturnValue(user);
     const status = { agent: "codex", display_name: "Codex", state: "ready" };
-    const desktopStatus = vi.fn().mockResolvedValue({ agents: { codex: status } });
-    const sessionClear = vi.fn().mockResolvedValue({ ok: true });
-    Object.defineProperty(window, "lazymindDesktop", {
-      configurable: true,
-      value: { agentIntegrationStatuses: desktopStatus, assistantSessionClear: sessionClear },
-    });
+    const read = vi.fn().mockResolvedValue({ agents: { codex: status } });
+    const set = vi.fn().mockResolvedValue({ ok: true });
+    const clear = vi.fn();
+    installDesktop({ agentIntegrationStatuses: read, assistantSessionSet: set, assistantSessionClear: clear });
     const fetchMock = mockBridgeRequests();
 
-    const result = await agentIntegrationStatuses();
-
-    expect(result).toEqual({ ok: true, data: { codex: status } });
-    expect(sessionClear).not.toHaveBeenCalled();
-    expect(desktopStatus).toHaveBeenCalledOnce();
-    expect(fetchMock).not.toHaveBeenCalled();
-  });
-
-  it.each([false, true])("syncs the current session before Desktop status (refresh=%s)", async refresh => {
-    mocks.user.mockReturnValue({ token: "new-access", refreshToken: "new-refresh" });
-    const desktopStatus = vi.fn().mockResolvedValue({ agents: {} });
-    const sessionSet = vi.fn().mockResolvedValue({ ok: true });
-    Object.defineProperty(window, "lazymindDesktop", {
-      configurable: true,
-      value: { agentIntegrationStatuses: desktopStatus, assistantSessionSet: sessionSet },
-    });
-    const fetchMock = mockBridgeRequests();
-
-    const result = await (refresh ? agentIntegrationStatuses(true) : agentIntegrationStatuses());
-
-    expect(result).toEqual({ ok: true, data: {} });
-    expect(sessionSet).toHaveBeenCalledWith(expect.objectContaining({
-      access_token: "new-access", refresh_token: "new-refresh",
-    }));
-    expect(desktopStatus.mock.calls).toEqual([[refresh]]);
-    expect(sessionSet.mock.invocationCallOrder[0]).toBeLessThan(desktopStatus.mock.invocationCallOrder[0]);
+    await expect(agentIntegrationStatuses(refresh)).resolves.toEqual({ ok: true, data: { codex: status } });
+    expect(read.mock.calls).toEqual([[refresh]]);
+    if (user) {
+      expect(set).toHaveBeenCalledWith(expect.objectContaining({ access_token: user.token, refresh_token: user.refreshToken }));
+      expect(set.mock.invocationCallOrder[0]).toBeLessThan(read.mock.invocationCallOrder[0]);
+    } else {
+      expect(set).not.toHaveBeenCalled();
+    }
+    expect(clear).not.toHaveBeenCalled();
     expect(fetchMock).not.toHaveBeenCalled();
   });
 
   it("sends the current web session before reading Agent status", async () => {
     vi.spyOn(navigator, "platform", "get").mockReturnValue("Win32");
     mocks.user.mockReturnValue({
+      sessionId: "login",
       username: "admin",
       token: "access",
       refreshToken: "refresh",
@@ -211,117 +203,72 @@ describe("browser Assistant Bridge session synchronization", () => {
     expect(fetchMock.mock.calls[1][0]).toBe("http://127.0.0.1:19091/v1/agents");
   });
 
-  it("does not delete connector credentials just because this browser has no user", async () => {
-    mocks.user.mockReturnValue(null);
-    const fetchMock = mockBridgeRequests()
-      .mockResolvedValueOnce(new Response(JSON.stringify({ agents: {} }), { status: 200 }));
-    await agentIntegrationStatuses();
-    expect(fetchMock).toHaveBeenCalledTimes(1);
-    expect(fetchMock).toHaveBeenCalledWith("http://127.0.0.1:19091/v1/agents", expect.anything());
-  });
+  it.each([
+    { operation: "policy read", request: executorIntegrationPolicies, path: "/executors", signedIn: false },
+    { operation: "session synchronization", request: agentIntegrationStatuses, path: "/session", signedIn: true },
+  ])("preserves a structured platform mismatch during $operation", async ({ request, path, signedIn }) => {
+    mocks.user.mockReturnValue(signedIn ? browserSession : null);
+    const error = "LazyMind is open on windows, but Assistant Bridge is running on linux.";
+    const fetchMock = mockBridgeRequests().mockResolvedValueOnce(Response.json({
+      code: "platform_mismatch", error, client_platform: "windows", bridge_platform: "linux",
+    }, { status: 409 }));
 
-  it("reads executor permissions from the local Bridge", async () => {
-    mocks.user.mockReturnValue(null);
-    const fetchMock = mockBridgeRequests()
-      .mockResolvedValueOnce(new Response(JSON.stringify({
-        executors: { codex: { provider: "codex", enabled: false } },
-      }), { status: 200 }));
-
-    const result = await executorIntegrationPolicies();
-
-    expect(result).toEqual({
-      ok: true,
-      data: { codex: { provider: "codex", enabled: false } },
+    await expect(request()).resolves.toMatchObject({
+      ok: false, reason: "platform_mismatch",
+      error: { message: error, code: "platform_mismatch", clientPlatform: "windows", bridgePlatform: "linux" },
     });
-    expect(fetchMock.mock.calls[0][0]).toBe("http://127.0.0.1:19091/v1/executors");
+    expect(fetchMock.mock.calls.map(([url]) => url)).toEqual([bridgeBase + path]);
   });
 
-  it("preserves a structured platform mismatch from the local Bridge", async () => {
-    mocks.user.mockReturnValue(null);
-    mockBridgeRequests().mockResolvedValueOnce(new Response(JSON.stringify({
-      code: "platform_mismatch",
-      error: "LazyMind is open on windows, but Assistant Bridge is running on linux.",
-      client_platform: "windows",
-      bridge_platform: "linux",
-    }), { status: 409 }));
+  const agent = { agent: "deepseek-harness", state: "ready", enabled: false };
+  const executors = { codex: { provider: "codex", enabled: false } };
+  const permission = { provider: "workbuddy", enabled: false };
+  const bindings = { "codex-cli": "D:\Agents\codex.cmd" };
+  const binding = { target: "cursor-cli", configured: true, path: "D:\Agents\cursor-agent.exe" };
+  it.each([
+    {
+      name: "Agent statuses without credentials", request: agentIntegrationStatuses, path: "/agents",
+      response: { agents: {} }, result: { ok: true, data: {} },
+    },
+    {
+      name: "explicit installation refresh", request: () => agentIntegrationStatuses(true), path: "/agents?refresh_installations=true",
+      response: { agents: {} }, result: { ok: true, data: {} }, sync: true,
+    },
+    {
+      name: "individual Agent status", request: () => readAgentIntegrationStatus("deepseek-harness"), path: "/agents/deepseek-harness",
+      response: agent, result: agent,
+    },
+    {
+      name: "executor policies", request: executorIntegrationPolicies, path: "/executors",
+      response: { executors }, result: { ok: true, data: executors },
+    },
+    {
+      name: "executor permission change", request: () => executorIntegrationAction("workbuddy", "disable"),
+      path: "/executors/workbuddy/disable", method: "POST",
+      response: permission, result: { ok: true, data: permission },
+    },
+    {
+      name: "host-local bindings", request: agentExecutableBindings, path: "/bindings", signedIn: true,
+      response: { bindings }, result: { ok: true, data: bindings },
+    },
+    {
+      name: "host-local binding update", request: () => bindAgentExecutable("cursor-cli", binding.path),
+      path: "/bindings/cursor-cli", method: "PUT", body: { path: binding.path }, signedIn: true,
+      response: binding, result: { ok: true, data: binding },
+    },
+  ])("routes $name to the browser Bridge", async ({ request, path, method, body, signedIn, response, result, sync }) => {
+    mocks.user.mockReturnValue(signedIn || sync ? browserSession : null);
+    const fetchMock = mockBridgeRequests();
+    if (sync) fetchMock.mockResolvedValueOnce(Response.json({ ok: true }));
+    fetchMock.mockResolvedValueOnce(Response.json(response));
 
-    const result = await executorIntegrationPolicies();
-
-    expect(result).toMatchObject({
-      ok: false,
-      reason: "platform_mismatch",
-      error: {
-        message: "LazyMind is open on windows, but Assistant Bridge is running on linux.",
-        code: "platform_mismatch",
-        clientPlatform: "windows",
-        bridgePlatform: "linux",
-      },
-    });
-  });
-
-  it("does not synchronize credentials into a mismatched Bridge", async () => {
-    mocks.user.mockReturnValue({ token: "access", refreshToken: "refresh" });
-    const fetchMock = mockBridgeRequests().mockResolvedValueOnce(new Response(JSON.stringify({
-      code: "platform_mismatch",
-      error: "Assistant Bridge platform mismatch",
-      client_platform: "windows",
-      bridge_platform: "linux",
-    }), { status: 409 }));
-
-    const result = await agentIntegrationStatuses();
-
-    expect(result).toMatchObject({ ok: false, reason: "platform_mismatch" });
-    expect(fetchMock).toHaveBeenCalledOnce();
-  });
-
-  it("changes one executor permission through the local Bridge", async () => {
-    mocks.user.mockReturnValue(null);
-    const fetchMock = mockBridgeRequests()
-      .mockResolvedValueOnce(new Response(JSON.stringify({
-        provider: "workbuddy", enabled: false,
-      }), { status: 200 }));
-
-    const result = await executorIntegrationAction("workbuddy", "disable");
-
-    expect(result).toEqual({
-      ok: true,
-      data: { provider: "workbuddy", enabled: false },
-    });
-    expect(fetchMock).toHaveBeenNthCalledWith(
-      1,
-      "http://127.0.0.1:19091/v1/executors/workbuddy/disable",
-      expect.objectContaining({ method: "POST" }),
-    );
-  });
-
-  it("reads host-local executable bindings without syncing account credentials", async () => {
-    const fetchMock = mockBridgeRequests().mockResolvedValueOnce(
-      new Response(JSON.stringify({ bindings: { "codex-cli": "D:\\Agents\\codex.cmd" } }), { status: 200 }),
-    );
-
-    const result = await agentExecutableBindings();
-
-    expect(result).toEqual({ ok: true, data: { "codex-cli": "D:\\Agents\\codex.cmd" } });
-    expect(fetchMock.mock.calls[0][0]).toBe("http://127.0.0.1:19091/v1/bindings");
-  });
-
-  it("saves a host-local executable binding", async () => {
-    const fetchMock = mockBridgeRequests().mockResolvedValueOnce(
-      new Response(JSON.stringify({
-        target: "cursor-cli", configured: true, path: "D:\\Agents\\cursor-agent.exe",
-      }), { status: 200 }),
-    );
-
-    const result = await bindAgentExecutable("cursor-cli", "D:\\Agents\\cursor-agent.exe");
-
-    expect(result).toEqual({
-      ok: true,
-      data: { target: "cursor-cli", configured: true, path: "D:\\Agents\\cursor-agent.exe" },
-    });
-    const init = fetchMock.mock.calls[0][1] as RequestInit;
-    expect(fetchMock.mock.calls[0][0]).toBe("http://127.0.0.1:19091/v1/bindings/cursor-cli");
-    expect(init.method).toBe("PUT");
-    expect(JSON.parse(String(init.body))).toEqual({ path: "D:\\Agents\\cursor-agent.exe" });
+    await expect(request()).resolves.toEqual(result);
+    const requests = fetchMock.mock.calls.map(([url, init]) => [url, init?.method ?? "GET"]);
+    expect(requests).toEqual([
+      ...(sync ? [[bridgeBase + "/session", "POST"]] : []),
+      [bridgeBase + path, method ?? "GET"],
+    ]);
+    if (body) expect(JSON.parse(String(fetchMock.mock.calls[0][1]?.body))).toEqual(body);
   });
 
 });

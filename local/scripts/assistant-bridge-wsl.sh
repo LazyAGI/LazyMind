@@ -3,8 +3,8 @@
 set -eu
 
 case "${1-}" in
-    start|stop) action=$1 ;;
-    *) echo 'Usage: assistant-bridge-wsl.sh <start|stop>' >&2; exit 1 ;;
+    start|stop|status|connect) action=$1 ;;
+    *) echo 'Usage: assistant-bridge-wsl.sh <start|stop|status|connect>' >&2; exit 1 ;;
 esac
 [ "$#" -eq 1 ] || { echo 'Unexpected Assistant Bridge arguments.' >&2; exit 1; }
 if ! command -v powershell.exe >/dev/null 2>&1 || ! command -v wslpath >/dev/null 2>&1; then
@@ -19,16 +19,13 @@ repo_root=$(CDPATH= cd -- "$script_dir/../.." && pwd -P)
 LAZYMIND_WSL_BRIDGE_SCRIPT=$(wslpath -w "$script_dir/assistant-bridge-win.ps1")
 LAZYMIND_WSL_BRIDGE_SOURCE=$(wslpath -w "$repo_root/local/build/bin/lazymind.exe")
 LAZYMIND_WSL_BRIDGE_ACTION=$action
-LAZYMIND_WSL_BRIDGE_PORT=${LAZYMIND_FRONTEND_PORT:-8090}
-LAZYMIND_WSL_BRIDGE_DEPLOYMENT=${LAZYMIND_ASSISTANT_DEPLOYMENT:-compose}
 if [ -z "$LAZYMIND_WSL_BRIDGE_SCRIPT" ] || [ -z "$LAZYMIND_WSL_BRIDGE_SOURCE" ]; then
     echo 'wslpath returned an empty Assistant Bridge path.' >&2
     exit 1
 fi
 export LAZYMIND_WSL_BRIDGE_SCRIPT LAZYMIND_WSL_BRIDGE_SOURCE LAZYMIND_WSL_BRIDGE_ACTION
-export LAZYMIND_WSL_BRIDGE_PORT LAZYMIND_WSL_BRIDGE_DEPLOYMENT
 # /w exports only towards Win32; no /p because paths are already converted.
-WSLENV="${WSLENV:+$WSLENV:}LAZYMIND_WSL_BRIDGE_SCRIPT/w:LAZYMIND_WSL_BRIDGE_SOURCE/w:LAZYMIND_WSL_BRIDGE_ACTION/w:LAZYMIND_WSL_BRIDGE_PORT/w:LAZYMIND_WSL_BRIDGE_DEPLOYMENT/w"
+WSLENV="${WSLENV:+$WSLENV:}LAZYMIND_WSL_BRIDGE_SCRIPT/w:LAZYMIND_WSL_BRIDGE_SOURCE/w:LAZYMIND_WSL_BRIDGE_ACTION/w:LAZYMIND_ASSISTANT_ORIGIN/w:LAZYMIND_ASSISTANT_DEPLOYMENT/w:LAZYMIND_ASSISTANT_DEPLOYMENT_ID/w:LAZYMIND_ASSISTANT_OWNER_ID/w"
 export WSLENV
 
 # -Command keeps script-load failures inside the Windows-side catch. Normalize
@@ -51,15 +48,18 @@ fi
 # A shell-visible zero is insufficient: a launcher failure such as 0xFFFD0000
 # can appear as zero in WSL. Require the helper's postcondition acknowledgement.
 reply=$(printf '%s' "$reply" | tr -d '\r')
-receipt=$(printf '%s\n' "$reply" | tail -n 1)
-if [ "$receipt" != "LAZYMIND_ASSISTANT_BRIDGE_OK:$action" ] ||
-    { [ "$action" = start ] && [ "$reply" != "$receipt" ]; }; then
-    echo 'Windows Assistant Bridge did not acknowledge completion; startup/stop was not verified.' >&2
-    exit 1
-fi
-
-if [ "$action" = start ]; then
-    rm -f "$repo_root/local/build/bin/lazymind"
-else
-    printf '%s\n' "$reply" | sed '$d'
-fi
+receipt="LAZYMIND_ASSISTANT_BRIDGE_OK:$action"
+newline='
+'
+case "$action:$reply" in
+    "start:$receipt")
+        rm -f "$repo_root/local/build/bin/lazymind"
+        ;;
+    stop:?*"$newline$receipt"|status:?*"$newline$receipt"|connect:?*"$newline$receipt")
+        printf '%s\n' "${reply%"$newline$receipt"}"
+        ;;
+    *)
+        echo 'Windows Assistant Bridge did not acknowledge completion.' >&2
+        exit 1
+        ;;
+esac

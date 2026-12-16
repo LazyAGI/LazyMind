@@ -339,6 +339,38 @@ func TestInstalledHeartbeatCanUseCanonicalPath(t *testing.T) {
 	t.Logf("accepted the selected entry through a %s and rejected a different module", aliasKind)
 }
 
+func TestStageAndProvisionWithoutWorkBuddyManifest(t *testing.T) {
+	executable := filepath.Join(t.TempDir(), "lazymind")
+	connectortest.WriteMinimalPackage(t, executable, "workbuddy")
+	codex := connectortest.WritePackage(t, executable, "codex", "0.2.0", map[string]string{
+		"main.mjs": "export const healthy = true;", "adapter.mjs": "", "presentation.mjs": "",
+	})
+	manifest := filepath.Join("workflow-connectors", "workbuddy", "connector.json")
+	if err := os.Remove(filepath.Join(filepath.Dir(executable), manifest)); err != nil {
+		t.Fatal(err)
+	}
+	assertMissingManifest := func(executable string, err error) {
+		t.Helper()
+		path := filepath.Join(filepath.Dir(executable), manifest)
+		if !errors.Is(err, os.ErrNotExist) || !strings.Contains(err.Error(), "installation record") || !strings.Contains(err.Error(), path) {
+			t.Fatalf("missing WorkBuddy manifest diagnostic at %s: %v", path, err)
+		}
+	}
+	pkg, err := workflowconnector.ReadPackage(executable)
+	assertMissingManifest(executable, err)
+	staged, home := filepath.Join(t.TempDir(), "lazymind"), t.TempDir()
+	if err := pkg.Stage(staged); err != nil {
+		t.Fatal(err)
+	}
+	assertMissingManifest(staged, workflowconnector.Provision(t.Context(), home, staged, true))
+	if installed, err := workflowconnector.Resolve(home, "codex"); err != nil || installed.Release != codex.Release {
+		t.Fatalf("healthy Codex Connector: %+v, %v", installed, err)
+	}
+	if _, err := os.Stat(workflowconnector.RecordPath(home, "workbuddy")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("missing WorkBuddy manifest should not create an installation record: %v", err)
+	}
+}
+
 func TestProvisionIsolatesDamagedConnectorPackages(t *testing.T) {
 	for _, damaged := range []string{"codex", workflowconnector.DSHHost} {
 		t.Run(damaged, func(t *testing.T) {
