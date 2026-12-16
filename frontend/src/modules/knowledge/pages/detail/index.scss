@@ -124,37 +124,6 @@
   }
 }
 
-.tags-scroll-container {
-  display: flex;
-  gap: 4px;
-  overflow-x: auto;
-  overflow-y: hidden;
-  max-width: 100%;
-  padding-bottom: 2px;
-  -webkit-overflow-scrolling: touch;
-
-  &::-webkit-scrollbar {
-    height: 6px;
-  }
-
-  &::-webkit-scrollbar-track {
-    background: #f1f1f1;
-    border-radius: 3px;
-  }
-
-  &::-webkit-scrollbar-thumb {
-    background: #d1d1d1;
-    border-radius: 3px;
-
-    &:hover {
-      background: #b1b1b1;
-    }
-  }
-
-  scrollbar-width: thin;
-  scrollbar-color: #d1d1d1 #f1f1f1;
-}
-
 .knowledge-detail-page {
   padding: 4px 4px 24px;
   color: #101828;
@@ -163,36 +132,6 @@
     min-width: 0;
   }
 
-  .ant-table-wrapper {
-    min-width: 0;
-
-    .ant-table {
-      color: #344054;
-      font-size: 13px;
-    }
-
-    .ant-table-thead > tr > th {
-      height: 50px;
-      padding: 12px 14px;
-      background: #fafafa;
-      color: #262626;
-      font-size: 13px;
-      font-weight: 600;
-    }
-
-    .ant-table-tbody > tr > td {
-      height: 54px;
-      padding: 10px 14px;
-    }
-
-    .ant-table-tbody > tr:hover > td {
-      background: #f8fbff !important;
-    }
-
-    .ant-table-pagination.ant-pagination {
-      margin: 14px 0 0;
-    }
-  }
 }
 
 @media (max-width: 760px) {
@@ -207,133 +146,127 @@
 .knowledge-detail-page--paper > .paper-library-page { flex: 1; min-height: 0; }
 .knowledge-detail-page--paper > .knowledge-parsing-notice { flex: none; max-height: 160px; overflow-y: auto; }
 
-// Match the paper collection's compact header, rail and bordered content surface.
+// The grid, directory and selection bar use the same styles as PaperLibrary.
 .knowledge-detail-page--documents {
   flex: 1;
-  min-height: 0;
-  container-type: inline-size;
-  container-name: documentLibrary;
-
-  .document-library-header {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 16px;
-    min-height: 54px;
-    padding-bottom: 18px;
-  }
-
-  .document-library-heading,
+  > .knowledge-parsing-notice { flex: none; max-height: 160px; overflow: auto; margin: 0 0 16px; }
   .document-library-heading nav {
     display: flex;
     align-items: center;
     gap: 10px;
     min-width: 0;
+    color: var(--muted);
+    a { flex: none; color: inherit; font-size: 14px; }
   }
-
-  .document-library-heading {
-    > .ant-btn { flex: none; width: 32px; padding: 0; color: var(--color-text-secondary); }
-    nav > a { flex: none; color: var(--color-text-secondary); font-size: 14px; }
-    nav > span { flex: none; color: var(--color-text-secondary); }
-    h1 {
-      min-width: 0;
-      margin: 0;
-      overflow: hidden;
-      text-overflow: ellipsis;
-      white-space: nowrap;
-      color: var(--color-text);
-      font-size: 20px;
-      font-weight: 650;
-      line-height: 1.5;
-    }
-  }
-
   .document-library-id {
     display: flex;
     align-items: center;
     min-width: 0;
-    color: var(--color-text-secondary);
+    color: var(--muted);
     font-size: 12px;
     span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   }
-
-  .document-library-layout {
-    display: grid;
-    grid-template-columns: 260px minmax(0, 1fr);
-    gap: 22px;
-    align-items: start;
-    min-height: 0;
-    margin-top: 0;
-    &.is-readonly { grid-template-columns: minmax(0, 1fr); }
-  }
-
-  > .knowledge-parsing-notice { margin: 0 0 16px; }
-
-  .document-library-rail { min-width: 0; padding: 0 2px; }
-  .document-library-description {
-    margin: 0 0 16px;
-    color: var(--color-text-secondary);
-    font-size: 13px;
-    line-height: 1.6;
-    overflow-wrap: anywhere;
-  }
   .document-library-actions {
-    display: flex;
-    flex-direction: column;
+    display: grid;
     gap: 10px;
-    > .ant-badge, > span { display: block !important; width: 100%; }
-    .ant-btn {
-      display: inline-flex;
-      justify-content: flex-start;
-      align-items: center;
-      gap: 8px;
-      width: 100%;
-      min-height: 36px;
-      height: auto;
-      padding: 8px 12px;
-      border-radius: 6px;
-      white-space: normal;
+    margin-bottom: 22px;
+    > .ant-badge, > span { display: block; width: 100%; }
+    .ant-btn { justify-content: flex-start; margin: 0; }
+    > .ant-btn {
+      height: 38px;
+      padding: 0 14px;
+      border-radius: 7px;
+      border-color: var(--line);
       box-shadow: none;
     }
-    .ant-btn .anticon-down { margin-left: auto; }
   }
-
-  .document-library-board {
-    min-width: 0;
-    overflow: hidden;
-    border: 1px solid var(--color-border-secondary, #e6e9ef);
-    border-radius: 10px;
-    background: var(--color-bg-container, #fff);
-    > .document-library-description { padding: 0 24px; }
-    .ant-table-thead > tr > th { background: var(--color-bg-layout, #f5f7fa); }
-    .ant-table-pagination.ant-pagination { margin: 14px 16px; }
+  .document-folders {
+    display: flex;
+    flex-direction: column;
+    min-height: 0;
+    flex: 1;
+    .paper-directory-folder-title .ant-btn { flex: none; color: var(--muted); }
   }
   .document-library-toolbar {
     display: flex;
     align-items: center;
-    justify-content: space-between;
-    gap: 16px;
-    padding: 18px 24px;
-    h2 { margin: 0; font-size: 15px; font-weight: 600; white-space: nowrap; }
-    .search-input { width: min(300px, 100%); }
+    flex-wrap: wrap;
+    gap: 12px;
+    h2 { min-width: 0; margin-right: auto; }
+    .search-input { width: min(300px, 100%); margin-block: -3px; border: 0; }
+    .ant-input-affix-wrapper { font-size: 13px; }
+    .ant-input-search-button { color: var(--muted); box-shadow: none; }
+  }
+  .document-library-description {
+    margin: 0 24px 16px;
+    color: var(--muted);
+    font-size: 13px;
+    line-height: 1.6;
+    overflow-wrap: anywhere;
   }
 }
 
-@container documentLibrary (max-width: 1100px) {
-  .knowledge-detail-page--documents .document-library-layout { grid-template-columns: 200px minmax(0, 1fr); gap: 16px; }
+.document-file-list {
+  .ant-table-wrapper {
+    .ant-table { color: var(--ink); font-size: 13px; }
+    .ant-table-thead > tr > th {
+      height: 38px;
+      padding: 0 12px;
+      background: #fff;
+      color: var(--muted);
+      font-size: 12px;
+      font-weight: 400;
+      border-block: 1px solid var(--line);
+      &::before { display: none; }
+    }
+    .ant-table-tbody > tr > td {
+      padding: 18px 12px;
+      vertical-align: top;
+      border-bottom: 1px solid var(--line);
+    }
+    .ant-table-tbody > tr:last-child > td { border-bottom: 0; }
+    .ant-table-tbody > tr.ant-table-placeholder > td { padding: 0; }
+    .ant-table-tbody > tr:hover > td { background: #fbfcfe; }
+    .ant-table-tbody > tr.ant-table-row-selected > td { background: #f6f8ff; }
+    .ant-table-tbody > tr.ant-table-row-selected:hover > td { background: #eff3ff; }
+    .ant-table-pagination.ant-pagination { margin: 14px 16px; }
+  }
+  .ant-checkbox-checked .ant-checkbox-inner { background: var(--blue); border-color: var(--blue); }
+  .ant-tag { margin: 0; border: 0; border-radius: 5px; font-size: 12px; line-height: 22px; }
+  .ant-btn-link { color: var(--blue); padding-inline: 3px; font-size: 12px; }
+  .document-file-name { display: flex; align-items: baseline; gap: 8px; text-align: left; }
+  .document-file-name .anticon { flex: none; color: var(--blue); }
+  .document-metadata {
+    color: var(--muted);
+    font-size: 12px;
+    overflow-wrap: anywhere;
+    > * + * { border-left: 1px solid var(--line); padding-left: 8px; }
+  }
+  .document-tags {
+    gap: 5px;
+    &:empty { display: none; }
+    .ant-tag { max-width: 100%; overflow: hidden; text-overflow: ellipsis; color: var(--muted); background: var(--paper); }
+    .ant-btn { color: var(--muted); }
+  }
+  .document-status .ant-tag { white-space: normal; overflow-wrap: anywhere; }
 }
 
-@container documentLibrary (max-width: 760px) {
-  .knowledge-detail-page--documents {
-    .document-library-header { flex-wrap: wrap; gap: 8px; }
-    .document-library-layout { grid-template-columns: minmax(0, 1fr); gap: 16px; }
-    .document-library-actions { flex-direction: row; flex-wrap: wrap; > * { flex: 1 1 140px; } }
-    .document-library-toolbar { flex-wrap: wrap; padding: 16px; .search-input { width: 100%; } }
-    .document-library-description { margin-bottom: 12px; }
-    // Keep the fixed action column from covering document names on small screens.
-    .document-library-board .ant-table-cell-fix-right {
-      position: static !important;
-      &::after { display: none; }
+@container paperBoard (max-width: 580px) {
+  .knowledge-detail-page--documents .document-library-toolbar .search-input { width: 100%; margin-block: 0; }
+  .document-file-list .ant-table-wrapper {
+    colgroup, .ant-table-thead .document-status, .ant-table-thead .document-actions { display: none; }
+    table, thead, tbody { display: block; }
+    tr {
+      display: grid;
+      grid-template-columns: minmax(0, 1fr);
+      border-bottom: 1px solid var(--line);
+      &:has(.ant-table-selection-column) { grid-template-columns: 38px minmax(0, 1fr); }
     }
+    .ant-table-selection-column { grid-column: 1; grid-row: 1 / 4; }
+    .ant-table-thead > tr > th { display: flex; align-items: center; border-bottom: 0; }
+    .ant-table-tbody > tr > td { min-width: 0; padding: 8px 12px; border: 0; }
+    .ant-table-tbody > tr > td.document-actions { text-align: left !important; }
+    .paper-library-row-actions { justify-content: flex-start; flex-wrap: wrap; }
+    .ant-table-pagination.ant-pagination { margin: 8px; }
   }
 }

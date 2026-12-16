@@ -1,5 +1,4 @@
 import {
-  type MouseEvent,
   useEffect,
   useRef,
   useState,
@@ -8,7 +7,6 @@ import {
 } from "react";
 import {
   Dataset,
-  Doc,
   DocDataSourceTypeEnum,
   DocDocumentStageEnum,
   DocTypeEnum,
@@ -22,7 +20,6 @@ import { localizeErrorCode } from "@/components/request";
 import DocumentPdfParseStatus from "@/modules/knowledge/paper/DocumentPdfParseStatus";
 import {
   Button,
-  Checkbox,
   message,
   Modal,
   Dropdown,
@@ -32,7 +29,6 @@ import {
   Tag,
 } from "antd";
 import type { MenuProps } from "antd";
-import type { CheckboxChangeEvent } from "antd/es/checkbox";
 import moment from "moment";
 import { getLocalizedTablePagination } from "@/components/ui/pagination";
 import {
@@ -41,15 +37,13 @@ import {
 } from "@/modules/knowledge/constants/common";
 import {
   BookOutlined,
-  FolderOutlined,
-  FolderOpenOutlined,
-  CaretDownOutlined,
-  CaretRightOutlined,
   DownOutlined,
-  EditFilled,
+  EditOutlined,
+  CloseOutlined,
+  DeleteOutlined,
+  FolderOpenOutlined,
 } from "@ant-design/icons";
 import { useNavigate } from "react-router-dom";
-import { cloneDeep } from "lodash";
 import { useTranslation } from "react-i18next";
 import { useRAGComponent } from "@/modules/modelProvider/contexts/RAGComponentContext";
 import { ColumnType } from "antd/es/table";
@@ -63,7 +57,6 @@ import RenameModel, {
 import RestartKnowledgeModal, {
   type IRestartKnowledgeProps,
 } from "../RestartKnowledgeModal";
-import TreeUtils from "@/modules/knowledge/utils/tree";
 import UIUtils from "@/modules/knowledge/utils/ui";
 import { useDatasetPermissionStore } from "@/modules/knowledge/store/dataset_permission";
 
@@ -73,37 +66,14 @@ import BatchEditTags from "../batchEditTags";
 import BatchMoveModal from "../batchMoveModal";
 import { previewDocumentReferencesImport, startReferenceImport } from "@/modules/knowledge/api/academicReferences";
 
-export interface TreeNode extends Doc {
-  retained_only?: boolean;
-  key: string;
-  title: string;
-  children?: TreeNode[];
-  isLeaf?: boolean;
-  level: number;
-  loaded?: boolean;
-  document_id?: string;
-  document_stage: DocDocumentStageEnum;
-  processing_error?: { stage: string; message: string };
-}
+import type { Doc } from "@/api/generated/core-client";
+import type { LibraryFolder } from "../DocumentFolders";
+
+export type TreeNode = Doc;
 
 export interface IKnowledgeListRef {
-  getTableData: (params?: {
-    pId: string;
-    level: number;
-    parentNode?: TreeNode;
-  }) => void;
-  updateDocument: (params?: {
-    documentId: string;
-    level?: number;
-    parentNode?: TreeNode;
-  }) => void;
-  treeData: TreeNode[];
-  deleteKnowledge: () => void;
-  downloadCheckedKnowledge: () => void;
-  restartCheckedKnowledge: () => void;
-  openBatchEditTags: () => void;
-  openBatchMove: () => void;
-  importSelectedPaperReferences: () => void;
+  getTableData: () => void;
+  folderAction: (key: string, folder: LibraryFolder) => void;
   refresh: (keyword: string) => void;
 }
 
@@ -118,7 +88,9 @@ interface Props {
     processing_level?: "stored" | "parsed" | "chunked" | "indexed";
   };
   documentParsingEnabled: boolean | null;
-  onImportKnowledge: (data: { p_id?: string; targetPath?: string }) => void;
+  folderId: string;
+  folders: LibraryFolder[];
+  refreshFolders: () => void;
   getImportingTotal: () => void;
   getDetail: () => void;
 }
@@ -171,7 +143,7 @@ const KnowledgeTable = forwardRef<IKnowledgeListRef, Props>((props, ref) => {
   const {
     detail,
     documentParsingEnabled,
-    onImportKnowledge,
+    folderId, folders, refreshFolders,
     getDetail,
     getImportingTotal,
   } = props;
@@ -179,12 +151,14 @@ const KnowledgeTable = forwardRef<IKnowledgeListRef, Props>((props, ref) => {
   const { availability: ragAvailability } = useRAGComponent();
   const navigate = useNavigate();
   const [tableData, setTableData] = useState<TreeNode[]>([]);
-  const [selectedRowKeys, setSelectedRowKeys] = useState<string[]>([]);
-  useEffect(() => {
-    setSelectedRowKeys([]);
-  }, [detail.dataset_id]);
-  const [expandedRowKeys, setExpandedRowKeys] = useState<string[]>([]);
+  const [selection, setSelection] = useState<Doc[]>([]);
+  const selectedRowKeys = selection.map(doc => doc.document_id);
+  const [revision, setRevision] = useState(0);
+  const [loading, setLoading] = useState(true);
+  const [loadFailed, setLoadFailed] = useState(false);
+  const reload = () => setRevision(n => n + 1);
   const [currentNode, setCurrentNode] = useState<TreeNode | null>(null);
+  const fileListRef = useRef<HTMLDivElement>(null);
   const knowledgeRenameRef = useRef<RenameModalRef>(null);
   const restartKnowledgeRef = useRef<IRestartKnowledgeProps>(null);
   const [keyword, setKeyword] = useState("");
@@ -201,17 +175,8 @@ const KnowledgeTable = forwardRef<IKnowledgeListRef, Props>((props, ref) => {
   const [tagEditRecord, setTagEditRecord] = useState<TreeNode | null>(null);
   const [parseFailureReasons, setParseFailureReasons] = useState<Record<string, string>>({});
 
-  const [batchTagEditState, setBatchTagEditState] = useState({
-    showModal: false,
-    documentIds: [] as string[],
-    folderIds: [] as string[],
-    selectedFileCount: 0,
-  });
-  const [batchMoveState, setBatchMoveState] = useState({
-    showModal: false,
-    documents: [] as BatchMoveDocument[],
-    selectedFileCount: 0,
-  });
+  const [batchEditOpen, setBatchEditOpen] = useState(false);
+  const [batchMoveOpen, setBatchMoveOpen] = useState(false);
 
   const hasWritePermission = useDatasetPermissionStore((state) =>
     state.hasWritePermission(),
@@ -268,89 +233,6 @@ const KnowledgeTable = forwardRef<IKnowledgeListRef, Props>((props, ref) => {
       : "正在读取文档解析状态，请稍后再试");
   };
 
-  const getAllChildrenKeys = (node: TreeNode): string[] => {
-    const keys: string[] = [];
-    if (node.children) {
-      node.children.forEach((child) => {
-        if (child.document_id) {
-          keys.push(child.document_id);
-          keys.push(...getAllChildrenKeys(child));
-        }
-      });
-    }
-    return keys;
-  };
-
-  
-  const isFolderFullySelected = (node: TreeNode): boolean => {
-    const childKeys = getAllChildrenKeys(node);
-    if (childKeys.length === 0) {
-      return selectedRowKeys.includes(node.document_id || "");
-    }
-    return childKeys.every((k) => selectedRowKeys.includes(k));
-  };
-
-  const getAllKeys = (data: TreeNode[]): string[] => {
-    const keys: string[] = [];
-    data.forEach((item) => {
-      if (item.document_id) {
-        keys.push(item.document_id);
-        keys.push(...getAllChildrenKeys(item));
-      }
-    });
-    return keys;
-  };
-
-  const selectableKeys = getAllKeys(tableData);
-  const selectedVisibleCount = selectableKeys.filter(id => selectedRowKeys.includes(id)).length;
-
-  const handleSelectAll = (checked: boolean) => {
-    if (checked) {
-      setSelectedRowKeys(selectableKeys);
-    } else {
-      setSelectedRowKeys([]);
-    }
-  };
-
-  const handleSelect = (record: TreeNode, selected: boolean) => {
-    if (!record.document_id) return;
-
-    let keys = [...selectedRowKeys];
-    const selfAndChildren = [record.document_id, ...getAllChildrenKeys(record)];
-
-    if (selected) {
-      keys = [...new Set([...keys, ...selfAndChildren])];
-    } else {
-      keys = keys.filter((k) => !selfAndChildren.includes(k));
-      const ancestorIds = TreeUtils.findAncestorFolderIds(tableData, record.document_id!);
-      keys = keys.filter((k) => !ancestorIds.includes(k));
-    }
-    setSelectedRowKeys(keys);
-  };
-
-  const handleExpand = (expanded: boolean, record: TreeNode) => {
-    if (!record.document_id) {
-      return;
-    }
-
-    let newExpandedRowKeys = [...expandedRowKeys];
-
-    if (expanded) {
-      newExpandedRowKeys.push(record.document_id);
-      getDocumentData({
-        pId: record.document_id,
-        level: record.level + 1,
-        parentNode: record,
-      });
-    } else {
-      newExpandedRowKeys = newExpandedRowKeys.filter(
-        (key) => key !== record.document_id,
-      );
-    }
-
-    setExpandedRowKeys(newExpandedRowKeys);
-  };
-
   const handleDelete = (records: TreeNode[]) => {
     if (records.length === 0) {
       message.warning(t("knowledge.selectAtLeastOneFile"));
@@ -377,9 +259,9 @@ const KnowledgeTable = forwardRef<IKnowledgeListRef, Props>((props, ref) => {
           })
           .then(() => {
             message.success(t("knowledge.deleteDocSuccess"));
-            setSelectedRowKeys([]);
-            setExpandedRowKeys([]);
-            getDocumentData({ pId: "", level: 0, page: 1 });
+            setSelection([]);
+            if (records.some(doc => doc.type === DocTypeEnum.Folder)) refreshFolders();
+            reload();
             getDetail();
           })
           .catch(() => {});
@@ -398,36 +280,15 @@ const KnowledgeTable = forwardRef<IKnowledgeListRef, Props>((props, ref) => {
         doc: {
           display_name:
             data.name +
-            (currentNode.data_source_type === DocDataSourceTypeEnum.LocalFile
+            (currentNode.type !== DocTypeEnum.Folder && currentNode.data_source_type === DocDataSourceTypeEnum.LocalFile
               ? FileUtils.getSuffix(currentNode.display_name || "", true)
               : ""),
           tags: data.tags,
         },
       })
       .then(() => {
-        if (!currentNode.isLeaf && currentNode.document_id) {
-          setExpandedRowKeys((prev) =>
-            prev.filter((key) => key !== currentNode.document_id),
-          );
-        }
-        if (currentNode.isLeaf) {
-          if (currentNode.p_id) {
-            setExpandedRowKeys((prev) =>
-              prev.filter((key) => key !== currentNode.p_id),
-            );
-          }
-          getDocumentData({
-            pId: "",
-            level: 0,
-            page: pagination.current,
-            pageSize: pagination.pageSize,
-          });
-          return;
-        }
-        getDocumentData({
-          pId: currentNode.p_id || "",
-          level: currentNode.level,
-        });
+        if (currentNode.type === DocTypeEnum.Folder) refreshFolders();
+        else reload();
       })
       .finally(() => {
         setCurrentNode(null);
@@ -443,217 +304,6 @@ const KnowledgeTable = forwardRef<IKnowledgeListRef, Props>((props, ref) => {
   const handleCloseTagEdit = () => {
     setShowTagEditModal(false);
     setTagEditRecord(null);
-  };
-
-  const handleTagEditSuccess = () => {
-    if (tagEditRecord) {
-      if (
-        tagEditRecord.type === DocTypeEnum.Folder &&
-        tagEditRecord.document_id &&
-        expandedRowKeys.includes(tagEditRecord.document_id)
-      ) {
-        setExpandedRowKeys((prev) =>
-          prev.filter((k) => k !== tagEditRecord.document_id),
-        );
-      }
-
-      if (tagEditRecord.p_id) {
-        const parentNode = TreeUtils.findNode(
-          tableData,
-          (node: TreeNode) => node.document_id === tagEditRecord.p_id,
-        );
-        getDocumentData({
-          pId: tagEditRecord.p_id,
-          level: tagEditRecord.level,
-          parentNode: parentNode || undefined,
-        });
-        return;
-      }
-      getDocumentData({
-        pId: "",
-        level: 0,
-        page: pagination.current,
-        pageSize: pagination.pageSize,
-      });
-    }
-  };
-
-  const resolveBatchSelectionMeta = async (ids: string[]) => {
-    const datasetId = detail.dataset_id || "";
-    const folderIds = new Set<string>();
-    const directDocumentIds = new Set<string>();
-    const leafMap = new Map<string, BatchMoveDocument>();
-
-    const appendLeafDoc = (
-      doc: Partial<TreeNode>,
-      isDirectSelection = false,
-    ) => {
-      const documentId = doc.document_id || "";
-      if (!documentId) {
-        return;
-      }
-      if (isDirectSelection) {
-        directDocumentIds.add(documentId);
-      }
-      leafMap.set(documentId, {
-        documentId,
-        parentId: doc.p_id || "",
-        dataSourceType: (doc.data_source_type as string) || "",
-      });
-    };
-
-    const classifySelected = async (id: string) => {
-      const node = TreeUtils.findNode(
-        tableData,
-        (n: TreeNode) => n.document_id === id,
-      ) as TreeNode | undefined;
-      const type = node?.type;
-      if (type) {
-        if (type === DocTypeEnum.Folder) {
-          folderIds.add(id);
-        } else {
-          appendLeafDoc(node, true);
-        }
-        return;
-      }
-      try {
-        const res = await DocumentServiceApi().documentServiceGetDocument({
-          dataset: datasetId,
-          document: id,
-        });
-        const doc = res.data as unknown as TreeNode;
-        if (doc?.type === DocTypeEnum.Folder) {
-          folderIds.add(id);
-          return;
-        }
-        appendLeafDoc(doc, true);
-      } catch (e) {
-        console.error("Failed to load document:", e);
-      }
-    };
-
-    await Promise.all(ids.map(classifySelected));
-
-    const visitedFolder = new Set<string>();
-    const folderQueue = Array.from(folderIds);
-    for (let i = 0; i < folderQueue.length; i += 1) {
-      const folderId = folderQueue[i];
-      if (visitedFolder.has(folderId)) {
-        continue;
-      }
-      visitedFolder.add(folderId);
-      try {
-        const res = await DocumentServiceApi().documentServiceSearchDocuments({
-          dataset: datasetId,
-          searchDocumentsRequest: {
-            parent: "",
-            p_id: folderId,
-            keyword: "",
-            page_size: 10000,
-          },
-        });
-        (res.data.documents || []).forEach((doc) => {
-          const id = doc.document_id || "";
-          if (!id) {
-            return;
-          }
-          if (doc.type === DocTypeEnum.Folder) {
-            if (!visitedFolder.has(id)) {
-              folderQueue.push(id);
-            }
-            return;
-          }
-          appendLeafDoc(doc as unknown as TreeNode);
-        });
-      } catch (e) {
-        console.error("Failed to list folder documents:", e);
-      }
-    }
-
-    return { folderIds, directDocumentIds, leafMap };
-  };
-
-  const resolveBatchEditTagsMeta = async (ids: string[]) => {
-    const { folderIds, directDocumentIds, leafMap } =
-      await resolveBatchSelectionMeta(ids);
-
-    return {
-      selectedFileCount: leafMap.size,
-      folderIds: Array.from(folderIds),
-      documentIds: Array.from(directDocumentIds),
-    };
-  };
-
-  const doOpenBatchEditTags = async () => {
-    if (selectedRowKeys.length === 0) {
-      message.warning(t("knowledge.selectAtLeastOneFile"));
-      return;
-    }
-    const key = "batchEditTagsResolving";
-    message.open({
-      key,
-      type: "loading",
-      content: t("knowledge.countingSelectedFiles"),
-      duration: 0,
-    });
-    try {
-      const { selectedFileCount, folderIds, documentIds } =
-        await resolveBatchEditTagsMeta(selectedRowKeys);
-      if (selectedFileCount === 0) {
-        message.warning(t("knowledge.noOperableFiles"));
-        return;
-      }
-      setBatchTagEditState({
-        showModal: true,
-        documentIds,
-        folderIds,
-        selectedFileCount,
-      });
-    } finally {
-      message.destroy(key);
-    }
-  };
-
-  const resolveBatchMoveMeta = async (ids: string[]) => {
-    const { leafMap } = await resolveBatchSelectionMeta(ids);
-
-    return {
-      selectedFileCount: leafMap.size,
-      documents: Array.from(leafMap.values()),
-    };
-  };
-
-  const doOpenBatchMove = async () => {
-    if (!hasWritePermission) {
-      message.warning(t("knowledge.noWritePermission"));
-      return;
-    }
-    if (selectedRowKeys.length === 0) {
-      message.warning(t("knowledge.selectAtLeastOneFile"));
-      return;
-    }
-    const key = "batchMoveResolving";
-    message.open({
-      key,
-      type: "loading",
-      content: t("knowledge.countingSelectedFiles"),
-      duration: 0,
-    });
-    try {
-      const { selectedFileCount, documents } =
-        await resolveBatchMoveMeta(selectedRowKeys);
-      if (selectedFileCount === 0) {
-        message.warning(t("knowledge.noMovableFiles"));
-        return;
-      }
-      setBatchMoveState({
-        showModal: true,
-        documents,
-        selectedFileCount,
-      });
-    } finally {
-      message.destroy(key);
-    }
   };
 
   const onDownload = async (record: TreeNode) => {
@@ -713,188 +363,40 @@ const KnowledgeTable = forwardRef<IKnowledgeListRef, Props>((props, ref) => {
 
   const columns = [
     {
-      title: (
-        <div className="flex items-center">
-          <Button type="link" size="small" className="mr-2" icon={<span />} />
-          <Checkbox
-            checked={
-              selectableKeys.length > 0 && selectedVisibleCount === selectableKeys.length
-            }
-            indeterminate={
-              selectedVisibleCount > 0 && selectedVisibleCount < selectableKeys.length
-            }
-            onChange={(e: CheckboxChangeEvent) => handleSelectAll(e.target.checked)}
-          />
-          <span style={{ marginLeft: "12px" }}>{t('paperTasks.name')}</span>
-        </div>
-      ),
+      title: t("paperTasks.name"),
       dataIndex: "display_name",
-      width: 260,
-      render: (text: string, record: TreeNode) => {
-        const isFolder = record.type === DocTypeEnum.Folder;
-        const isExpanded = expandedRowKeys.includes(record.document_id || "");
-
-        return (
-          <div
-            style={{
-              display: 'flex',
-              alignItems: 'center',
-              gap: '8px',
-              paddingLeft: record.level * 20,
-              flexWrap: 'nowrap',
-              width: '100%',
+      className: "document-info",
+      render: (text: string, record: Doc) => (
+        <>
+          <button
+            type="button"
+            className="paper-library-title paper-library-title-button document-file-name"
+            title={record.rel_path || text}
+            onClick={() => {
+              if (isDocumentDetailUnsupported(text)) {
+                message.info(t("knowledge.documentDetailUnsupported"));
+                return;
+              }
+              navigate(`/lib/knowledge/knowledge/${detail.dataset_id}/${record.document_id}`);
             }}
           >
-            <Button
-              icon={
-                isExpanded ? (
-                  <CaretDownOutlined />
-                ) : isFolder ? (
-                  <CaretRightOutlined />
-                ) : (
-                  <span />
-                )
-              }
-              type="text"
-              size="small"
-              onClick={() => {
-                if (record.type === DocTypeEnum.Folder) {
-                  handleExpand(!isExpanded, record);
-                  return;
-                }
-              }}
-            />
-            <Checkbox
-              checked={
-                isFolder
-                  ? isFolderFullySelected(record)
-                  : selectedRowKeys.includes(record.document_id || "")
-              }
-              onChange={(e: CheckboxChangeEvent) => handleSelect(record, e.target.checked)}
-            />
-            <Button
-              size="small"
-              type="link"
-              icon={
-                isFolder ? (
-                  isExpanded ? (
-                    <FolderOpenOutlined />
-                  ) : (
-                    <FolderOutlined />
-                  )
-                ) : (
-                  <BookOutlined />
-                )
-              }
-            />
-            <Tooltip title={text} placement="topLeft">
-              <span
-                style={{
-                  flex: '1 1 0',
-                  overflow: "hidden",
-                  textOverflow: "ellipsis",
-                  whiteSpace: "nowrap",
-                  cursor: "pointer",
-                  color: "#1890ff",
-                  minWidth: 0,
-                  display: 'inline-block',
-                }}
-                onClick={() => {
-                  if (record.type === DocTypeEnum.Folder) {
-                    handleExpand(!isExpanded, record);
-                    return;
-                  }
-                  if (isDocumentDetailUnsupported(record.display_name)) {
-                    message.info(t("knowledge.documentDetailUnsupported"));
-                    return;
-                  }
-                  navigate({
-                    pathname: `/lib/knowledge/knowledge/${detail.dataset_id}/${record.document_id}`,
-                  });
-                }}
-              >
-                {text}
-              </span>
-            </Tooltip>
+            <BookOutlined /><span>{text}</span>
+          </button>
+          <div className="paper-library-meta document-metadata">
+            <span title={t("paperTasks.fileType")}>{FileUtils.getSuffix(text) || t("knowledge.unknown")}</span>
+            <span title={t("knowledge.size")}>{FileUtils.formatFileSize(record.document_size)}</span>
+            {record.update_time && <time title={t("knowledge.updateDate")}>{moment(record.update_time).format(TIME_FORMAT)}</time>}
+            {record.creator && <span title={t("knowledge.updater")}>{record.creator}</span>}
           </div>
-        );
-      },
-    },
-    {
-      title: t("knowledge.tags"),
-      dataIndex: "tags",
-      width: 110,
-      render: (tags: string[], record: TreeNode) => {
-        if (record.type === DocTypeEnum.Folder) {
-          return <span>-</span>;
-        }
-        if (!tags || tags.length === 0) {
-          return (
-            <div style={{ display: "flex", alignItems: "center", gap: "4px" }}>
-              <span>-</span>
-              {hasWritePermission && (
-                <Button
-                  type="text"
-                  size="small"
-                  aria-label={t('paperTasks.editTags')}
-                  title={t('paperTasks.editTags')}
-                  icon={<EditFilled style={{ color: "#1890ff" }} />}
-                  onClick={(e: MouseEvent<HTMLElement>) => {
-                    e.stopPropagation();
-                    handleOpenTagEdit(record);
-                  }}
-                  style={{ padding: 0, minWidth: "auto", height: "auto" }}
-                />
-              )}
-            </div>
-          );
-        }
-        return (
-          <div style={{ display: "flex", alignItems: "center", gap: "4px" }}>
-            <div
-              style={{
-                display: "flex",
-                gap: "4px",
-                overflowX: "auto",
-                overflowY: "hidden",
-                maxWidth: "100%",
-                paddingBottom: "2px",
-                WebkitOverflowScrolling: "touch",
-                flex: 1,
-              }}
-              className="tags-scroll-container"
-            >
-              {tags.map((tag) => (
-                <Tag
-                  key={tag}
-                  style={{ flexShrink: 0, margin: 0, whiteSpace: "nowrap" }}
-                >
-                  {tag}
-                </Tag>
-              ))}
-            </div>
+          <div className="paper-library-meta document-tags">
+            {record.tags?.map(tag => <Tag key={tag} title={tag}>{tag}</Tag>)}
             {hasWritePermission && (
-              <Button
-                type="text"
-                size="small"
-                aria-label={t('paperTasks.editTags')}
-                  title={t('paperTasks.editTags')}
-                  icon={<EditFilled style={{ color: "#1890ff" }} />}
-                onClick={(e: MouseEvent<HTMLElement>) => {
-                  e.stopPropagation();
-                  handleOpenTagEdit(record);
-                }}
-                style={{
-                  padding: 0,
-                  minWidth: "auto",
-                  height: "auto",
-                  flexShrink: 0,
-                }}
-              />
+              <Button type="text" size="small" aria-label={t("paperTasks.editTags")}
+                title={t("paperTasks.editTags")} icon={<EditOutlined />} onClick={() => handleOpenTagEdit(record)} />
             )}
           </div>
-        );
-      },
+        </>
+      ),
     },
     {
       title:
@@ -902,17 +404,17 @@ const KnowledgeTable = forwardRef<IKnowledgeListRef, Props>((props, ref) => {
           ? t("knowledge.storageStatus")
           : t("knowledge.parseStatus"),
       dataIndex: "document_stage",
-      width: 100,
+      className: "document-status",
+      width: 136,
       render: (document_stage: string, record: TreeNode) => {
-        const structure = detail.dataset_id && record.document_id && record.type !== DocTypeEnum.Folder && /\.pdf$/i.test(record.display_name || '') &&
+        const structure = detail.dataset_id && record.document_id && /\.pdf$/i.test(record.display_name || '') &&
           <DocumentPdfParseStatus dataset={detail.dataset_id} document={record.document_id}
             disabledReason={!hasWritePermission ? '当前文档为只读'
               : documentParsingEnabled === false ? '文档解析服务当前不可用' : undefined} />;
         const withStructure = (retrievalStatus: React.ReactNode) =>
           structure ? <div className="knowledge-pdf-processing"><div>{retrievalStatus}</div>{structure}</div> : retrievalStatus;
         if (
-          (ragAvailability !== "ready" || detail.processing_level === "stored") &&
-          record.type !== DocTypeEnum.Folder
+          ragAvailability !== "ready" || detail.processing_level === "stored"
         ) {
           const parsed = [
             DocDocumentStageEnum.DocumentParseSuccessfully,
@@ -961,40 +463,11 @@ const KnowledgeTable = forwardRef<IKnowledgeListRef, Props>((props, ref) => {
       },
     },
     {
-      title: t('paperTasks.fileType'),
-      dataIndex: "type",
-      width: 90,
-      render: (type: string, record: TreeNode) => {
-        if (type === DocTypeEnum.Folder) {
-          return t("knowledge.folder");
-        }
-        return FileUtils.getSuffix(record.display_name || "") || t("knowledge.unknown");
-      },
-    },
-    {
-      title: t("knowledge.size"),
-      dataIndex: "document_size",
-      width: 90,
-      render: (_: number, record: TreeNode) => {
-        return FileUtils.formatFileSize(record.document_size);
-      },
-    },
-    {
-      title: t("knowledge.updateDate"),
-      dataIndex: "update_time",
-      width: 155,
-      render: (text: string) => moment(text).format(TIME_FORMAT),
-    },
-    {
-      title: t("knowledge.updater"),
-      dataIndex: "creator",
-      width: 100,
-    },
-    {
       title: t("common.actions"),
       key: "action",
-      width: 110,
-      fixed: "right",
+      className: "document-actions",
+      width: 148,
+      align: "right",
       render: (record: TreeNode) => {
         const canDownload =
           hasWritePermission || hasOnlyReadPermission || hasUploadPermission;
@@ -1005,29 +478,7 @@ const KnowledgeTable = forwardRef<IKnowledgeListRef, Props>((props, ref) => {
             {t("knowledge.download")}
           </Button>
         );
-        const importBtn = (
-          <Button
-            type="link"
-            size="small"
-            onClick={() => {
-              const parents = TreeUtils.findParents(
-                tableData,
-                record.document_id || "",
-              );
-              onImportKnowledge({
-                targetPath: parents.map((item) => item.display_name).join("/"),
-                p_id: record.document_id,
-              });
-            }}
-          >
-            {t("knowledge.importFile")}
-          </Button>
-        );
-
-        if (!hasWritePermission) {
-          if (record.isLeaf) return downloadBtn;
-          return hasUploadPermission ? importBtn : null;
-        }
+        if (!hasWritePermission) return downloadBtn;
 
         const isParsePending =
           record.document_stage === DocDocumentStageEnum.DocumentParsing;
@@ -1036,7 +487,7 @@ const KnowledgeTable = forwardRef<IKnowledgeListRef, Props>((props, ref) => {
         const defaultItems: MenuProps["items"] = [
           {
             key: "rename",
-            label: t(record.isLeaf ? 'paperTasks.editFile' : 'paperTasks.editFolder'),
+            label: t("paperTasks.editFile"),
           },
           {
             key: "move",
@@ -1062,19 +513,12 @@ const KnowledgeTable = forwardRef<IKnowledgeListRef, Props>((props, ref) => {
           }
         }
         isLeftItems.push({ key: "delete", label: t("common.delete"), danger: true });
-        const notLeafItems: MenuProps["items"] = [
-          {
-            key: "rename",
-            label: t(record.isLeaf ? 'paperTasks.editFile' : 'paperTasks.editFolder'),
-          },
-          { key: "delete", label: t("common.delete"), danger: true },
-        ];
         return (
-          <div>
-            {record.isLeaf ? downloadBtn : importBtn}
+          <div className="paper-library-row-actions">
+            {downloadBtn}
             <Dropdown
               menu={{
-                items: record.isLeaf ? isLeftItems : notLeafItems,
+                items: isLeftItems,
                 onClick: (e: Parameters<NonNullable<MenuProps["onClick"]>>[0]) => {
                   e.domEvent.preventDefault();
                   handleMenuClick(e, record);
@@ -1097,18 +541,8 @@ const KnowledgeTable = forwardRef<IKnowledgeListRef, Props>((props, ref) => {
   ];
 
   const tableDataRefresh = () => {
-    setTimeout(() => {
-      getDocumentData({
-        pId: "",
-        level: 0,
-        page: pagination.current,
-        pageSize: pagination.pageSize,
-      });
-    }, 300);
-  };
-
-  const resetSelectionState = () => {
-    setSelectedRowKeys([]);
+    setSelection([]);
+    reload();
   };
 
   const handleMenuClick = (e: { key: string }, record: TreeNode) => {
@@ -1126,21 +560,22 @@ const KnowledgeTable = forwardRef<IKnowledgeListRef, Props>((props, ref) => {
     setCurrentNode(record);
     switch (e.key) {
       case "rename": {
+        const isFolder = record.type === DocTypeEnum.Folder;
         const suffix =
-          record.data_source_type === DocDataSourceTypeEnum.LocalFile
+          !isFolder && record.data_source_type === DocDataSourceTypeEnum.LocalFile
             ? FileUtils.getSuffix(record.display_name || "", true)
             : "";
         const reg = new RegExp(suffix.replace(/\./g, "\\.") + "$", "i");
-        const nameMaxLen = !record.isLeaf
+        const nameMaxLen = isFolder
           ? 30
           : Math.max(300 - suffix.length, 1);
         knowledgeRenameRef.current?.onOpen({
-          title: t(record.isLeaf ? 'paperTasks.editFile' : 'paperTasks.editFolder'),
+          title: t(isFolder ? 'paperTasks.editFolder' : 'paperTasks.editFile'),
           form: {
-            name: !record.isLeaf
+            name: isFolder
               ? t("knowledge.editFolderName")
               : t("knowledge.editKnowledgeName"),
-            namePlaceholder: !record.isLeaf
+            namePlaceholder: isFolder
               ? t("knowledge.folderNameRule")
               : t("knowledge.inputKnowledgeName"),
             nameLen: nameMaxLen,
@@ -1150,12 +585,12 @@ const KnowledgeTable = forwardRef<IKnowledgeListRef, Props>((props, ref) => {
                 validator: (_: unknown, value: string): Promise<void> => {
                   if (!value) {
                     return Promise.reject(
-                      !record.isLeaf
+                      isFolder
                         ? t("knowledge.inputFolderName")
                         : t("knowledge.inputKnowledgeName"),
                     );
                   }
-                  if (!record.isLeaf) {
+                  if (isFolder) {
                     if (!FOLDER_NAME_REG.test(value) || value.length > 30) {
                       return Promise.reject(
                         t("knowledge.folderNameRule"),
@@ -1202,17 +637,6 @@ const KnowledgeTable = forwardRef<IKnowledgeListRef, Props>((props, ref) => {
           processingLevel: detail.processing_level,
         });
         break;
-      case "import": {
-        const parents = TreeUtils.findParents(
-          tableData,
-          record.document_id || "",
-        );
-        onImportKnowledge({
-          targetPath: parents.map((item) => item.display_name).join("/"),
-          p_id: record.document_id,
-        });
-        break;
-      }
       case "move": {
         setAction("move");
         setShowCopyModal(true);
@@ -1224,144 +648,49 @@ const KnowledgeTable = forwardRef<IKnowledgeListRef, Props>((props, ref) => {
     }
   };
 
-  const getDocumentData = async (params: {
-    pId: string;
-    level: number;
-    parentNode?: TreeNode;
-    page?: number;
-    pageSize?: number;
-  }) => {
-    const {
-      pId,
-      level,
-      parentNode,
-      page = 1,
-      pageSize: customPageSize,
-    } = params;
+  const page = pagination.current || 1;
+  const pageSize = pagination.pageSize || 10;
+  useEffect(() => {
+    const board = fileListRef.current?.parentElement;
+    if (board) board.scrollTop = 0;
+  }, [page, pageSize, keyword]);
 
-    try {
-      const isRootLevel = !pId && !parentNode;
-      const currentPageSize = customPageSize || pagination.pageSize || 10;
 
-      const searchParams: {
-        parent: string;
-        p_id: string;
-        keyword: string;
-        page_size: number;
-        page_token?: string;
-      } = {
-        parent: "",
-        p_id: pId,
-        keyword,
-        page_size: isRootLevel ? currentPageSize : 10000,
-      };
-
-      if (isRootLevel && page) {
-        const updatedPagination = {
-          ...pagination,
-          current: page,
-          pageSize: currentPageSize,
-        };
-        setPagination(updatedPagination);
-
-        searchParams.page_token = UIUtils.generatePageToken({
-          page: page - 1,
-          pageSize: currentPageSize,
-          total: pagination.total || 0,
-        });
+  useEffect(() => {
+    if (!detail.dataset_id) return;
+    let cancelled = false;
+    setLoading(true);
+    setLoadFailed(false);
+    DocumentServiceApi().documentServiceSearchDocuments({
+      dataset: detail.dataset_id,
+      searchDocumentsRequest: {
+        parent: "", entry_kind: "file", p_id: folderId, recursive: !folderId, keyword,
+        page_size: pageSize,
+        page_token: UIUtils.generatePageToken({ page: page - 1, pageSize, total: 0 }),
+      },
+    }).then(({ data }) => {
+      if (cancelled) return;
+      const total = data.total_size ?? 0;
+      const current = Math.min(page, Math.max(1, Math.ceil(total / pageSize)));
+      setPagination({ current, pageSize, total });
+      setTableData((data.documents ?? []).filter(doc => doc.type !== DocTypeEnum.Folder));
+    }).catch(() => {
+      if (!cancelled) {
+        setTableData([]);
+        setLoadFailed(true);
       }
-
-      const res = await DocumentServiceApi().documentServiceSearchDocuments({
-        dataset: detail.dataset_id!,
-        searchDocumentsRequest: searchParams,
-      });
-
-      const documents = (res.data.documents ?? []).map((doc) => ({
-        ...doc,
-        level: level,
-        isLeaf: doc.type !== DocTypeEnum.Folder,
-        loaded: false,
-      }));
-      if (parentNode) {
-        setTableData((prevData) => {
-          const newData = cloneDeep(prevData);
-          const updateNode = (nodes: TreeNode[]): TreeNode[] => {
-            return nodes.map((node) => {
-              if (node.document_id === parentNode.document_id) {
-                return {
-                  ...node,
-                  children: documents as TreeNode[],
-                  loaded: true,
-                };
-              }
-              if (node.children) {
-                return { ...node, children: updateNode(node.children) };
-              }
-              return node;
-            });
-          };
-          return updateNode(newData);
-        });
-        if (
-          parentNode.document_id &&
-          selectedRowKeys.includes(parentNode.document_id)
-        ) {
-          const childKeys = documents
-            .map((doc) => doc.document_id)
-            .filter((id): id is string => Boolean(id));
-          setSelectedRowKeys((prev) =>
-            Array.from(new Set([...prev, ...childKeys])),
-          );
-        }
-      } else {
-        if (isRootLevel) {
-          setExpandedRowKeys([]);
-        }
-        setTableData(documents as TreeNode[]);
-        setExpandedRowKeys([]);
-        if (isRootLevel && res.data.total_size !== undefined) {
-          setPagination((prev) => ({ ...prev, total: res.data.total_size }));
-        }
-      }
-    } catch (error) {
-      console.error("Failed to load documents:", error);
-    }
-  };
-
-  const downloadCheckedKnowledge = () => {
-    if (selectedRowKeys.length === 0) {
-      return;
-    }
-    const records = selectedRowKeys.map((key) =>
-      TreeUtils.findNode(tableData, (node: TreeNode) => {
-        return node.document_id === key;
-      }),
-    );
-    if (records.length === 0) {
-      return;
-    }
-    records.forEach((record) => onDownload(record));
-  };
+    }).finally(() => {
+      if (!cancelled) setLoading(false);
+    });
+    return () => { cancelled = true; };
+  }, [detail.dataset_id, folderId, keyword, page, pageSize, revision]);
 
   const restartCheckedKnowledge = () => {
     if (isDocumentParsingUnavailable) {
       notifyDocumentParsingPaused();
       return;
     }
-    if (selectedRowKeys.length === 0) {
-      message.warning(t("knowledge.selectAtLeastOneFile"));
-      return;
-    }
-    const records = selectedRowKeys.map((key) =>
-      TreeUtils.findNode(
-        tableData,
-        (node: TreeNode) => node.document_id === key,
-      ),
-    );
-    if (records.length === 0) {
-      message.warning(t("knowledge.selectAtLeastOneFile"));
-      return;
-    }
+    const records = selection;
     const ingest = records.every((record) => record.retained_only === true);
     restartKnowledgeRef.current?.onOpen({
       title: t(ingest ? "knowledge.ingestRetained" : "knowledge.reparse"),
@@ -1378,11 +707,7 @@ const KnowledgeTable = forwardRef<IKnowledgeListRef, Props>((props, ref) => {
       message.warning(t("knowledge.selectAtLeastOneFile"));
       return;
     }
-    const documentIds = selectedRowKeys.filter((id) => TreeUtils.findNode(tableData, (node: TreeNode) => node.document_id === id)?.isLeaf);
-    if (!documentIds.length) {
-      message.warning("请选择至少一篇论文文件");
-      return;
-    }
+    const documentIds = selectedRowKeys;
     const key = "paper-reference-import";
     message.loading({ key, content: "正在提取并检查所选论文的参考文献…", duration: 0 });
     try {
@@ -1399,108 +724,69 @@ const KnowledgeTable = forwardRef<IKnowledgeListRef, Props>((props, ref) => {
     }
   };
 
-  const updateDocument = (params?: {
-    documentId: string;
-    level?: number;
-    parentNode?: TreeNode;
-  }) => {
-    if (!params?.documentId) {
-      return;
-    }
-    getDocumentData({
-      pId: params.documentId,
-      level: params.level || 0,
-      parentNode: params.parentNode,
-    });
-  };
-
-  const onTableChange = (newPagination: TablePaginationConfig) => {
-    setPagination({
-      current: newPagination.current,
-      pageSize: newPagination.pageSize,
-      total: pagination.total,
-    });
-
-    getDocumentData({
-      pId: "",
-      level: 0,
-      page: newPagination.current,
-      pageSize: newPagination.pageSize,
-    });
-  };
-
   useImperativeHandle(ref, () => ({
-    getTableData: (params) => {
-      getDocumentData({
-        pId: params?.pId || "",
-        level: params?.level || 0,
-        parentNode: params?.parentNode,
-      });
-    },
-    treeData: tableData,
-    deleteKnowledge: () => {
-      if (selectedRowKeys.length === 0) {
-        message.warning(t("knowledge.selectAtLeastOneFile"));
-        return;
-      }
-      handleDelete(
-        selectedRowKeys.map((key) =>
-          TreeUtils.findNode(
-            tableData,
-            (node: TreeNode) => node.document_id === key,
-          ),
-        ),
-      );
-    },
-    downloadCheckedKnowledge,
-    updateDocument,
-    restartCheckedKnowledge: restartCheckedKnowledge,
-    openBatchEditTags: () => {
-      void doOpenBatchEditTags();
-    },
-    openBatchMove: () => {
-      void doOpenBatchMove();
-    },
-    importSelectedPaperReferences: () => {
-      void importSelectedPaperReferences();
-    },
-    refresh: (value: string) => {
+    getTableData: tableDataRefresh,
+    folderAction: (key, folder) => handleMenuClick({ key }, folder),
+    refresh: value => {
+      setSelection([]);
+      setPagination(prev => ({ ...prev, current: 1 }));
       setKeyword(value);
+      reload();
     },
   }));
 
-  useEffect(() => {
-    if (detail.dataset_id) {
-      setPagination({ current: 1, pageSize: 10, total: 0 });
-      getDocumentData({ pId: "", level: 0, page: 1 });
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [detail.dataset_id]);
-
-  useEffect(() => {
-    setPagination((prev) => ({ ...prev, current: 1 }));
-    getDocumentData({ pId: "", level: 0, page: 1 });
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [keyword]);
-
   return (
-    <div style={{ width: "100%", minWidth: 0 }}>
+    <div ref={fileListRef} className="document-file-list">
+      {hasWritePermission && selection.length > 0 && (
+        <div className="paper-library-selection-bar" role="group" aria-label={t("knowledge.batchActions")}>
+          <div className="paper-library-selection-summary">
+            <Button type="text" size="small" aria-label={t("paperTasks.clearSelection")}
+              icon={<CloseOutlined />} onClick={() => setSelection([])} />
+            <span>{t("knowledge.selectedFiles", { count: selection.length })}</span>
+          </div>
+          <Button type="text" size="small" icon={<FolderOpenOutlined aria-hidden />} onClick={() => setBatchMoveOpen(true)}>
+            {t("knowledge.batchMove")}
+          </Button>
+          <Button type="text" size="small" onClick={() => setBatchEditOpen(true)}>{t("knowledge.batchEditTags")}</Button>
+          <Button type="text" size="small" onClick={restartCheckedKnowledge}>{t("knowledge.batchReparse")}</Button>
+          <Dropdown trigger={["click"]} menu={{ items: [{
+            key: "importPaperReferences", label: "导入所选论文的参考文献",
+            disabled: ragAvailability !== "ready", onClick: () => void importSelectedPaperReferences(),
+          }] }}>
+            <Button type="text" size="small">{t("knowledge.more")}<DownOutlined /></Button>
+          </Dropdown>
+          <Button type="text" size="small" danger icon={<DeleteOutlined aria-hidden />} onClick={() => handleDelete(selection)}>
+            {t("knowledge.batchDelete")}
+          </Button>
+        </div>
+      )}
       <Table<TreeNode>
         columns={columns as ColumnType<TreeNode>[]}
         dataSource={tableData}
+        loading={loading}
+        tableLayout="fixed"
+        locale={{ emptyText: !loading && (
+          <div className="paper-library-empty">
+            {loadFailed ? <Button type="link" onClick={reload}>{t("knowledge.loadingFailedReload")}</Button>
+              : keyword ? t("knowledge.noDocumentResults")
+              : hasWritePermission || hasUploadPermission ? t("knowledge.emptyDocumentsImport")
+              : t("knowledge.emptyDocuments")}
+          </div>
+        ) }}
+        rowSelection={hasWritePermission ? {
+          columnWidth: 48,
+          selectedRowKeys,
+          preserveSelectedRowKeys: true,
+          onChange: (_: React.Key[], rows: Doc[]) => setSelection(rows),
+          getCheckboxProps: (record: Doc) => ({ "aria-label": record.display_name }),
+        } : undefined}
         pagination={getLocalizedTablePagination({
           ...pagination,
           showSizeChanger: true,
           showTotal: (total: number) => t("knowledge.totalCount", { total }),
         }, t)}
-        onChange={onTableChange}
+        onChange={(next: TablePaginationConfig) => setPagination(next)}
         rowKey="document_id"
-        scroll={{ x: 1155, y: "calc(100vh - 300px)" }}
-        expandable={{
-          expandedRowKeys,
-          onExpand: (expanded: boolean, record: TreeNode) => handleExpand(expanded, record),
-          expandIcon: () => null,
-        }}
       />
       <RenameModel ref={knowledgeRenameRef} onSubmit={onRename} />
       <RestartKnowledgeModal
@@ -1516,9 +802,10 @@ const KnowledgeTable = forwardRef<IKnowledgeListRef, Props>((props, ref) => {
         <CopyMoveModal
           cancelFn={() => setShowCopyModal(false)}
           currentData={currentDocInfo as TreeNode}
+          folders={folders}
           action={action}
           onSuccess={() => {
-            resetSelectionState();
+            setSelection([]);
             setTimeout(() => {
               getImportingTotal();
               tableDataRefresh();
@@ -1526,48 +813,32 @@ const KnowledgeTable = forwardRef<IKnowledgeListRef, Props>((props, ref) => {
           }}
         />
       )}
-      {}
       <EditTags
         open={showTagEditModal}
         record={tagEditRecord}
         datasetId={detail.dataset_id || ""}
         onCancel={handleCloseTagEdit}
-        onSuccess={handleTagEditSuccess}
+        onSuccess={reload}
       />
-      {}
       <BatchEditTags
-        open={batchTagEditState.showModal}
-        selectedFileCount={batchTagEditState.selectedFileCount}
-        documentIds={batchTagEditState.documentIds}
-        folderIds={batchTagEditState.folderIds}
+        open={batchEditOpen}
+        selectedFileCount={selection.length}
+        documentIds={selectedRowKeys}
+        folderIds={[]}
         datasetId={detail.dataset_id || ""}
-        onCancel={() => {
-          setBatchTagEditState({
-            showModal: false,
-            documentIds: [],
-            folderIds: [],
-            selectedFileCount: 0,
-          });
-        }}
-        onSuccess={() => {
-          resetSelectionState();
-          tableDataRefresh();
-        }}
+        onCancel={() => setBatchEditOpen(false)}
+        onSuccess={tableDataRefresh}
       />
       <BatchMoveModal
-        open={batchMoveState.showModal}
+        open={batchMoveOpen}
+        folders={folders}
         datasetId={detail.dataset_id || ""}
-        selectedFileCount={batchMoveState.selectedFileCount}
-        documents={batchMoveState.documents}
-        onCancel={() => {
-          setBatchMoveState({
-            showModal: false,
-            documents: [],
-            selectedFileCount: 0,
-          });
-        }}
+        selectedFileCount={selection.length}
+        documents={selection.map(doc => ({
+          documentId: doc.document_id, parentId: doc.p_id, dataSourceType: doc.data_source_type,
+        }))}
+        onCancel={() => setBatchMoveOpen(false)}
         onSuccess={() => {
-          resetSelectionState();
           getImportingTotal();
           tableDataRefresh();
         }}
