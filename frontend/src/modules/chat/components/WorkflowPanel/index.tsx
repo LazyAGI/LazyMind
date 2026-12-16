@@ -2206,7 +2206,9 @@ export function WorkflowPanel({
   const completedExpansion = session.workflow_id === 'paper_expansion' && session.status === 'completed'
     && academicSummary?.kind === 'expansion' && academicSummary.status === 'completed';
   const showCompactResult = singlePaperStep && completedExpansion
-    && !embedded && !expanded && !previewTarget;
+    && !embedded && !expanded && !previewTarget
+    && !tabs[0].slots.some(def => getTabSlotRevisions(session, tabs[0], def.id)
+      .some(revision => revision.artifact_value != null));
   const showActions =
     session.status === 'waiting' ||
     session.status === 'active' ||
