@@ -663,23 +663,29 @@ const PdfTemporaryChat = forwardRef<PdfTemporaryChatHandle, PdfTemporaryChatProp
         ) : null}
         {!hasSource && parseState === "failed" ? (
           <Alert className="pdf-temporary-chat__parse-status" type="error" showIcon message={t("knowledge.pdfChatParseFailed")}
-            description={<>{parseErrorDescription()}<div className="pdf-temporary-chat__parse-actions">
-              {submissionFailure && refreshStatus}
-              {structure?.canWrite !== false && <Button size="small" loading={retrying} onClick={() => void requestParse(true)}>{t("knowledge.pdfChatRetryParse")}</Button>}
-              {isPaper && structure && <PaperStructureRecovery controller={structure} disabled={retrying}/>}
-            </div></>} />
+            description={<>
+              <div className="pdf-temporary-chat__parse-reason">{parseErrorDescription()}</div>
+              <div className="pdf-temporary-chat__parse-actions">
+                {submissionFailure && refreshStatus}
+                {structure?.canWrite !== false && <Button size="small" loading={retrying} onClick={() => void requestParse(true)}>{t("knowledge.pdfChatRetryParse")}</Button>}
+                {isPaper && structure && <PaperStructureRecovery controller={structure} disabled={retrying}/>}
+              </div>
+            </>} />
         ) : null}
         {!hasSource && ["loading", "unknown", "not_requested"].includes(parseState) && <Alert
           className="pdf-temporary-chat__parse-status"
           type={parseState === "unknown" ? "warning" : "info"}
           showIcon
           message={t(parseState === "loading" ? "knowledge.pdfChatChecking" : parseState === "not_requested" ? "knowledge.pdfChatNotParsed" : "knowledge.pdfChatUnknown")}
-          description={parseState !== "loading" && <>{parseErrorDescription()}<div className="pdf-temporary-chat__parse-actions">
-            {refreshStatus}
-            {isPaper && structure?.canWrite && <PaperStructureRecovery controller={structure} disabled={retrying}/>}
-            {(!isPaper || !structure?.canWrite || ["failed", "unavailable", "ready"].includes(structure.state.status)) &&
-              <Button size="small" loading={retrying} onClick={() => void requestParse(false)}>{zh ? '准备文档' : 'Prepare document'}</Button>}
-          </div></>}
+          description={parseState !== "loading" && <>
+            <div className="pdf-temporary-chat__parse-reason">{parseErrorDescription()}</div>
+            <div className="pdf-temporary-chat__parse-actions">
+              {refreshStatus}
+              {isPaper && structure?.canWrite && <PaperStructureRecovery controller={structure} disabled={retrying}/>}
+              {(!isPaper || !structure?.canWrite || ["failed", "unavailable", "ready"].includes(structure.state.status)) &&
+                <Button size="small" loading={retrying} onClick={() => void requestParse(false)}>{zh ? '准备文档' : 'Prepare document'}</Button>}
+            </div>
+          </>}
         />}
         <ChatContainerComponent
           ref={chatRef}

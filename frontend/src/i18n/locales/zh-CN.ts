@@ -6210,7 +6210,7 @@ const zhCN = {
     pdfChatRefreshStatus: "重新检查状态",
     pdfChatParsing: "正在准备文档问答所需的正文",
     pdfChatParseReasonUnknown: '解析服务未返回具体原因，请查看任务记录。',
-    pdfChatRetryParse: '重新解析',
+    pdfChatRetryParse: '重新准备正文',
     pdfChatChecking: '正在获取文档解析状态',
     pdfChatUnknown: "暂时无法确认文档正文的准备状态",
     pdfChatNotParsed: '文档尚未解析',

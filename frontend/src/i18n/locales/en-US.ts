@@ -6303,7 +6303,7 @@ const enUS = {
     pdfChatRefreshStatus: "Check status again",
     pdfChatParsing: "Preparing document text for chat",
     pdfChatParseReasonUnknown: 'The parser did not return a reason. Check the task record.',
-    pdfChatRetryParse: 'Retry parsing',
+    pdfChatRetryParse: 'Retry text preparation',
     pdfChatChecking: 'Checking document processing status',
     pdfChatUnknown: "Document text status could not be confirmed",
     pdfChatNotParsed: 'Document has not been parsed',
