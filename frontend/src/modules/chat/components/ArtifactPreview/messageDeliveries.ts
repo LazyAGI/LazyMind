@@ -5,6 +5,7 @@ import { RoleTypes } from '../../constants/common';
 import { exportCitationMarkdown } from '../../utils/chatExportCitations';
 import { chatExportContent } from '../../utils/chatExportContent';
 import type { ChatSourceCollection } from '../../utils/sourceAdapter';
+import { getTopicExplainerAnswer } from '../../utils/topicExplainerAnswer';
 import { getHtmlFilename, isTopicExplainerHtml } from '../MarkdownViewer/topicExplainerPreview';
 import type { ChatExport, ChatMessage } from '../newChatContainer/types';
 import type { ArtifactPreviewTarget } from './target';
@@ -18,6 +19,7 @@ export function messageExportDeliveries(
   conversationId: string, historyId: string, content: string, rawContent: string | undefined,
   exports: ChatExport[], sources: ChatSourceCollection,
 ): MessageDelivery[] {
+  if (!exports.length) return [];
   const body = chatExportContent(content, rawContent);
   let cursor = 0;
   const deliveries: MessageDelivery[] = [];
@@ -39,6 +41,7 @@ export function messageExportDeliveries(
 }
 
 const markdown = new MarkdownIt();
+const publicationMarker = /data-lazymind-(?:topic|technical)-explainer\b/i;
 type DeliveryMessage = ChatMessage & { id?: string; fork_read_only?: boolean };
 
 export function hasMessageDeliveries(message: DeliveryMessage): boolean {
@@ -47,8 +50,9 @@ export function hasMessageDeliveries(message: DeliveryMessage): boolean {
     ? status === 'completed'
     : message.finish_reason === ChatConversationsResponseFinishReasonEnum.FinishReasonStop;
   return Boolean(complete && (message.history_id || message.id) &&
-    message.role === RoleTypes.ASSISTANT && !message.fork_read_only &&
-    (message.exports?.length || message.delta?.includes('data-lazymind-')));
+    (message.role === RoleTypes.ASSISTANT || message.role === 'assistant') && !message.fork_read_only &&
+    (message.exports?.length || publicationMarker.test(message.display_delta || message.delta || '') ||
+      publicationMarker.test(message.raw_delta || '')));
 }
 
 export function collectMessageDeliveries(
@@ -58,18 +62,21 @@ export function collectMessageDeliveries(
   for (const message of messages) {
     if (!hasMessageDeliveries(message)) continue;
     const historyId = (message.history_id || message.id)!;
-    const body = message.delta ?? '';
-    for (const item of messageExportDeliveries(conversationId, historyId, body, message.raw_delta,
+    for (const item of messageExportDeliveries(conversationId, historyId, message.delta ?? '', message.raw_delta,
       message.exports ?? [], message.sources ?? [])) {
       deliveries.set(item.id, item);
     }
-    if (profile !== TOPIC_EXPLAINER_PROFILE || !body.includes('data-lazymind-')) continue;
+    if (profile !== TOPIC_EXPLAINER_PROFILE) continue;
+    // Use the same answer as ChatMessageContent, including publications that
+    // precede a later tool round. Never index the raw tool output itself.
+    const body = getTopicExplainerAnswer(message);
+    if (!publicationMarker.test(body)) continue;
     // The explainer publisher writes a marked, top-level HTML fence into this
     // reply. A quoted example or an unfinished fence isn't a publication.
     const lines = body.replace(/\r\n?/g, '\n').split('\n');
     let index = 0;
     for (const token of markdown.parse(body, {})) {
-      if (token.type !== 'fence' || token.level !== 0 || token.info.trim() !== 'html' || !token.map) continue;
+      if (token.type !== 'fence' || token.level !== 0 || !/^html?(?:\s|$)/i.test(token.info.trim()) || !token.map) continue;
       const opening = lines[token.map[0]]?.match(/^ {0,3}(\x60{3,}|~{3,})/)?.[1];
       const closing = lines[token.map[1] - 1]?.trim() ?? '';
       if (!opening || !closing.startsWith(opening) || closing.replace(/^~+|^\x60+/, '')) continue;

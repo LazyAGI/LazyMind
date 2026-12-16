@@ -93,6 +93,22 @@ describe('ArtifactPanel', () => {
     }
   });
 
+  it('opens the exact published HTML without exposing unrelated task artifacts in the explainer', () => {
+    const delivery = {
+      id: 'h1:topic-explainer:0',
+      target: { key: 'conv-1:h1:topic-explainer:0', conversationId: 'conv-1', filename: 'Intro.html',
+        mimeType: 'text/html', content: '<html data-lazymind-topic-explainer><body>Lesson</body></html>' },
+    };
+    const open = vi.fn();
+    render(<ArtifactPreviewContext.Provider value={{ target: null, open, close: vi.fn(), onVersions: undefined }}>
+      <ArtifactPanel sessionId="conv-1" overview repliesOnly messageDeliveries={[delivery]} />
+    </ArtifactPreviewContext.Provider>);
+    expect(screen.queryByText('附件')).not.toBeInTheDocument();
+    expect(screen.getAllByRole('listitem')).toHaveLength(1);
+    fireEvent.click(screen.getByRole('listitem', { name: /Intro.html/ }));
+    expect(open).toHaveBeenCalledWith(delivery.target);
+  });
+
   it('keeps both overview lists visible and collapsible when empty', () => {
     seed([]);
     const { container } = render(<ArtifactPanel sessionId="conv-1" overview />);
