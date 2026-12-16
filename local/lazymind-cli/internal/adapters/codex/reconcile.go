@@ -87,6 +87,21 @@ func (a *Adapter) ownedLegacyConnection(config mcpConfig, profile string) bool {
 	return filepath.IsAbs(env["LAZYMIND_HOME"]) && filepath.Clean(env["LAZYMIND_HOME"]) == a.home && env["LAZYMIND_AGENT_HOST_ID"] == a.hostID && env["LAZYMIND_AGENT_PROVIDER"] == "codex" && (env["CODEX_HOME"] == "" || filepath.Clean(env["CODEX_HOME"]) == profile)
 }
 
+func (a *Adapter) ownsSavedMCP(config mcpConfig) bool {
+	if a.isOwned(config) {
+		return true
+	}
+	if !filepath.IsAbs(config.Transport.Command) || !slices.Equal(config.Transport.Args, []string{"mcp", "proxy"}) {
+		return false
+	}
+	profile, err := codexHome()
+	if err != nil || !a.ownedLegacyConnection(config, profile) {
+		return false
+	}
+	_, err = os.Lstat(config.Transport.Command)
+	return errors.Is(err, os.ErrNotExist)
+}
+
 // Use the parser's source range so comments, unknown keys, formatting and native
 // enable/disable settings remain byte-for-byte unchanged outside this value.
 func replaceLegacyCommand(body []byte, launcher string) ([]byte, error) {

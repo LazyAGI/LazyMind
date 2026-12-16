@@ -28,8 +28,9 @@ model-catalog:
 
 GO ?= go
 LOCAL_BUILD_DIR := $(CURDIR)/local/build
-override export LAZYMIND_LOCAL_BUILD_ROOT := $(LOCAL_BUILD_DIR)
+override LAZYMIND_LOCAL_BUILD_ROOT := $(LOCAL_BUILD_DIR)
 override LOCAL_RUNTIME_MANAGER_BIN := $(LOCAL_BUILD_DIR)/bin/local-runtime-manager
+export LAZYMIND_LOCAL_BUILD_ROOT LOCAL_RUNTIME_MANAGER_BIN
 override LOCAL_RUNTIME_MANAGER_WIN_BIN := $(LOCAL_BUILD_DIR)/bin/local-runtime-manager.exe
 LOCAL_PANDOC_BIN := $(LOCAL_BUILD_DIR)/bin/pandoc
 LOCAL_PANDOC_ENV :=
@@ -63,14 +64,13 @@ _HOST_DOCKER_USER_FLAG := --user "$$(id -u):$$(id -g)"
 _HOST_DOCKER_PREFIX :=
 endif
 override LAZYMIND_CLI_BIN := $(LOCAL_BUILD_DIR)/bin/$(LAZYMIND_CLI_FILENAME)
+export LAZYMIND_CLI_BIN
 LOCAL_WIN_SCRIPT := $(CURDIR)/local/scripts/local-win.ps1
 DESKTOP_WIN_SCRIPT := $(CURDIR)/desktop/scripts/build-windows-x64.ps1
 LAZYMIND_LOCAL_DOWN_TIMEOUT ?= 150s
 LAZYMIND_ASSISTANT_DEPLOYMENT ?= compose
-_COMPOSE_ASSISTANT_ORIGIN = http://localhost:$(LAZYMIND_FRONTEND_PORT)
-_COMPOSE_ASSISTANT_ENV = LAZYMIND_RUNTIME_PROFILE=compose-bridge LAZYMIND_ASSISTANT_ORIGIN="$(_COMPOSE_ASSISTANT_ORIGIN)"
-_COMPOSE_ASSISTANT_CLIENT_ARGS = --client-id "compose:$(CURDIR):$(LAZYMIND_FRONTEND_PORT)" --server-url "$(_COMPOSE_ASSISTANT_ORIGIN)"
-_LOCAL_ASSISTANT_COMMAND = LAZYMIND_ASSISTANT_WSL="$(HOST_IS_WSL)" "$(LOCAL_RUNTIME_MANAGER_BIN)" assistant-bridge
+_COMPOSE_ASSISTANT_COMMAND = LAZYMIND_ASSISTANT_WSL="$(HOST_IS_WSL)" sh local/scripts/assistant-bridge-compose.sh
+_LOCAL_ASSISTANT_COMMAND = LAZYMIND_ASSISTANT_WSL="$(HOST_IS_WSL)" "$$LOCAL_RUNTIME_MANAGER_BIN" assistant-bridge
 comma := ,
 
 # ---------------------------------------------------------------------------
@@ -517,6 +517,7 @@ up: skills-materialize
 	@$(MAKE) --no-print-directory compose-host-permissions
 	@$(_COMPOSE) $(_COMPOSE_PROFILES) up $(_COMPOSE_FILE_WATCHER_SCALE) -d \
 		$(if $(SERVICES),$(subst $(comma), ,$(SERVICES)),)
+	@$(_COMPOSE_ASSISTANT_COMMAND) publish $(_COMPOSE_PROJECT_FLAG) >/dev/null 2>&1 || true
 	@$(MAKE) --no-print-directory kong-refresh
 	@if [ "$(LAZYMIND_FILE_WATCHER_MODE)" != "container" ]; then \
 		$(MAKE) --no-print-directory file-watcher-run; \
@@ -540,6 +541,7 @@ up-build: skills-materialize
 	@$(MAKE) --no-print-directory compose-host-permissions
 	@$(_COMPOSE) $(_COMPOSE_PROFILES) up $(_COMPOSE_FILE_WATCHER_SCALE) --build -d \
 		$(if $(SERVICES),$(subst $(comma), ,$(SERVICES)),)
+	@$(_COMPOSE_ASSISTANT_COMMAND) publish $(_COMPOSE_PROJECT_FLAG) >/dev/null 2>&1 || true
 	@$(MAKE) --no-print-directory kong-refresh
 	@if [ "$(LAZYMIND_FILE_WATCHER_MODE)" != "container" ]; then \
 		$(MAKE) --no-print-directory file-watcher-run; \
@@ -557,8 +559,8 @@ kong-refresh:
 	fi
 
 local-runtime-manager-build:
-	@mkdir -p "$(dir $(LOCAL_RUNTIME_MANAGER_BIN))"
-	@cd local/local-runtime-manager && $(GO) build -buildvcs=false -o "$(LOCAL_RUNTIME_MANAGER_BIN)" .
+	@mkdir -p "$$LAZYMIND_LOCAL_BUILD_ROOT/bin"
+	@cd local/local-runtime-manager && $(GO) build -buildvcs=false -o "$$LOCAL_RUNTIME_MANAGER_BIN" .
 
 PNPM ?= pnpm
 .PHONY: workflow-connectors-build
@@ -570,11 +572,11 @@ workflow-connectors-build:
 		"$(PNPM)" --dir integrations/workbuddy-workflow/connector build && \
 		"$(PNPM)" --dir integrations/dsh-workflow install --frozen-lockfile --prefer-offline && \
 		"$(PNPM)" --dir integrations/dsh-workflow bundle && \
-		"$(PNPM)" --dir integrations/dsh-workflow stage-connectors "$(abspath $(dir $(LAZYMIND_CLI_BIN)))"; \
+		"$(PNPM)" --dir integrations/dsh-workflow stage-connectors "$$LAZYMIND_LOCAL_BUILD_ROOT/bin"; \
 	else \
 		$(_HOST_DOCKER_PREFIX) docker run --rm $(_HOST_DOCKER_USER_FLAG) \
 			-e COREPACK_HOME=/tmp/corepack -e npm_config_store_dir=/tmp/pnpm-store \
-			-v "$(CURDIR):/src" -w /src "$(DOCKER_MIRROR)node:22.22.2" sh -ec '\
+			-v "$${LAZYMIND_LOCAL_BUILD_ROOT%/local/build}:/src" -w /src "$(DOCKER_MIRROR)node:22.22.2" sh -ec '\
 				corepack pnpm@10.0.0 --dir integrations/codex-workflow install --frozen-lockfile --prefer-offline; \
 				corepack pnpm@10.0.0 --dir integrations/codex-workflow build; \
 				corepack pnpm@10.0.0 --dir integrations/workbuddy-workflow/connector install --frozen-lockfile --prefer-offline; \
@@ -585,9 +587,9 @@ workflow-connectors-build:
 	fi
 
 lazymind-cli-build: workflow-connectors-build
-	@mkdir -p "$(dir $(LAZYMIND_CLI_BIN))"
+	@mkdir -p "$$LAZYMIND_LOCAL_BUILD_ROOT/bin"
 	@if command -v "$(GO)" >/dev/null 2>&1; then \
-		cd local/lazymind-cli && $(_HOST_GO_BUILD) build -buildvcs=false -o "$(LAZYMIND_CLI_BIN)" ./cmd/lazymind; \
+		cd local/lazymind-cli && $(_HOST_GO_BUILD) build -buildvcs=false -o "$$LAZYMIND_CLI_BIN" ./cmd/lazymind; \
 	elif [ "$(HOST_GOOS)" != "unsupported" ] && [ "$(HOST_GOARCH)" != "unsupported" ]; then \
 		echo "🔨 Building the host Assistant Bridge with Docker ($(HOST_GOOS)/$(HOST_GOARCH))..."; \
 		$(_HOST_DOCKER_PREFIX) docker run --rm \
@@ -595,7 +597,7 @@ lazymind-cli-build: workflow-connectors-build
 			-e CGO_ENABLED=0 -e GOOS="$(HOST_GOOS)" -e GOARCH="$(HOST_GOARCH)" \
 			-e GOCACHE=/tmp/go-cache -e GOMODCACHE=/tmp/go-mod \
 			-e GOPROXY="$(GOPROXY)" -e GOSUMDB="$(GOSUMDB)" \
-			-v "$(CURDIR):/src" -w /src/local/lazymind-cli \
+			-v "$${LAZYMIND_LOCAL_BUILD_ROOT%/local/build}:/src" -w /src/local/lazymind-cli \
 			"$(DOCKER_MIRROR)golang:1.25.11" \
 			go build -buildvcs=false -o "/src/local/build/bin/$(LAZYMIND_CLI_FILENAME)" ./cmd/lazymind; \
 	else \
@@ -608,49 +610,35 @@ lazymind-cli-build: workflow-connectors-build
 codex-workflow-install: assistant-bridge-start
 ifeq ($(LAZYMIND_ASSISTANT_DEPLOYMENT),local)
 	@$(_LOCAL_ASSISTANT_COMMAND) connect
-else ifeq ($(HOST_IS_WSL),1)
-	@sh local/scripts/assistant-bridge-wsl.sh connect
 else
-	@$(_COMPOSE_ASSISTANT_ENV) "$(LAZYMIND_CLI_BIN)" internal agent codex connect
+	@$(_COMPOSE_ASSISTANT_COMMAND) connect $(_COMPOSE_PROJECT_FLAG)
 endif
 
 assistant-bridge-start: lazymind-cli-build
 ifeq ($(LAZYMIND_ASSISTANT_DEPLOYMENT),local)
 	@$(_LOCAL_ASSISTANT_COMMAND) start
-else ifeq ($(HOST_IS_WSL),1)
-	@sh local/scripts/assistant-bridge-wsl.sh start
 else
-	@if [ "$(LAZYMIND_CLI_FILENAME)" = "lazymind.exe" ]; then rm -f "$(LOCAL_BUILD_DIR)/bin/lazymind"; fi
-	@$(_COMPOSE_ASSISTANT_ENV) "$(LAZYMIND_CLI_BIN)" assistant start $(_COMPOSE_ASSISTANT_CLIENT_ARGS) >/dev/null
+	@$(_COMPOSE_ASSISTANT_COMMAND) start $(_COMPOSE_PROJECT_FLAG) >/dev/null
 endif
 	@echo "✅ Assistant Bridge 已启动，可在设置 → 外部 Agent 集成中启用本机能力"
 
 assistant-bridge-stop:
 ifeq ($(LAZYMIND_ASSISTANT_DEPLOYMENT),local)
-	@if [ -x "$(LOCAL_RUNTIME_MANAGER_BIN)" ]; then \
+	@if [ -x "$$LOCAL_RUNTIME_MANAGER_BIN" ]; then \
 		$(_LOCAL_ASSISTANT_COMMAND) stop; \
 	else \
 		echo "No Local Runtime manager found. Unable to verify Assistant Bridge shutdown." >&2; \
 		exit 1; \
 	fi
-else ifeq ($(HOST_IS_WSL),1)
-	@sh local/scripts/assistant-bridge-wsl.sh stop
 else
-	@if [ -x "$(LAZYMIND_CLI_BIN)" ]; then \
-		$(_COMPOSE_ASSISTANT_ENV) "$(LAZYMIND_CLI_BIN)" assistant stop $(_COMPOSE_ASSISTANT_CLIENT_ARGS); \
-	else \
-		echo "No Assistant Bridge launcher found. Unable to verify shutdown." >&2; \
-		exit 1; \
-	fi
+	@$(_COMPOSE_ASSISTANT_COMMAND) stop $(_COMPOSE_PROJECT_FLAG)
 endif
 
 assistant-bridge-status:
 ifeq ($(LAZYMIND_ASSISTANT_DEPLOYMENT),local)
 	@$(_LOCAL_ASSISTANT_COMMAND) status
-else ifeq ($(HOST_IS_WSL),1)
-	@sh local/scripts/assistant-bridge-wsl.sh status
 else
-	@$(_COMPOSE_ASSISTANT_ENV) "$(LAZYMIND_CLI_BIN)" assistant status $(_COMPOSE_ASSISTANT_CLIENT_ARGS)
+	@$(_COMPOSE_ASSISTANT_COMMAND) status $(_COMPOSE_PROJECT_FLAG)
 endif
 
 desktop-dev:
@@ -749,11 +737,11 @@ local-up local-up-lan: skills-materialize local-pandoc local-runtime-manager-bui
 		echo "Could not build the optional developer Assistant Bridge." >&2; \
 	fi; \
 	$(LOCAL_PANDOC_ENV) $(_LOCAL_NETWORK_ARGS) LAZYMIND_LOCAL_ASSISTANT_BRIDGE="$$bridge_mode" \
-		LAZYMIND_ASSISTANT_WSL="$(HOST_IS_WSL)" "$(LOCAL_RUNTIME_MANAGER_BIN)" up
+		LAZYMIND_ASSISTANT_WSL="$(HOST_IS_WSL)" "$$LOCAL_RUNTIME_MANAGER_BIN" up
 
 local-down:
-	@if [ -x "$(LOCAL_RUNTIME_MANAGER_BIN)" ]; then \
-		LAZYMIND_LOCAL_ASSISTANT_BRIDGE=stop LAZYMIND_ASSISTANT_WSL="$(HOST_IS_WSL)" "$(LOCAL_RUNTIME_MANAGER_BIN)" down; \
+	@if [ -x "$$LOCAL_RUNTIME_MANAGER_BIN" ]; then \
+		LAZYMIND_LOCAL_ASSISTANT_BRIDGE=stop LAZYMIND_ASSISTANT_WSL="$(HOST_IS_WSL)" "$$LOCAL_RUNTIME_MANAGER_BIN" down; \
 	else \
 		echo "No Local Runtime manager found. Unable to verify Local Runtime or Assistant Bridge shutdown." >&2; \
 		exit 1; \

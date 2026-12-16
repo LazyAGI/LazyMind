@@ -1,8 +1,14 @@
 import {
+  ASSISTANT_BRIDGE_AMBIGUOUS,
+  ASSISTANT_BRIDGE_DEPLOYMENT_MISMATCH,
+  ASSISTANT_BRIDGE_DEPLOYMENT_UNKNOWN,
+  ASSISTANT_BRIDGE_IDENTITY_CHANGED,
+  ASSISTANT_BRIDGE_SESSION_UNVERIFIED,
   ASSISTANT_BRIDGE_PLATFORM_MISMATCH,
   ASSISTANT_BRIDGE_VERSION_MISMATCH,
   assistantBridgeCompatibilityIssue,
   assistantBridgeJSON,
+  assistantBridgeSessionJSON,
   syncLocalAssistantSession,
   type LocalAssistantSession,
   type LocalAssistantSessionClear,
@@ -11,6 +17,11 @@ import {
 export type DesktopBridgeUnavailableReason =
   | "unavailable"
   | "failed"
+  | typeof ASSISTANT_BRIDGE_AMBIGUOUS
+  | typeof ASSISTANT_BRIDGE_DEPLOYMENT_MISMATCH
+  | typeof ASSISTANT_BRIDGE_DEPLOYMENT_UNKNOWN
+  | typeof ASSISTANT_BRIDGE_IDENTITY_CHANGED
+  | typeof ASSISTANT_BRIDGE_SESSION_UNVERIFIED
   | typeof ASSISTANT_BRIDGE_PLATFORM_MISMATCH
   | typeof ASSISTANT_BRIDGE_VERSION_MISMATCH;
 
@@ -501,19 +512,42 @@ async function syncCurrentLocalAssistantSession() {
   );
 }
 
+async function localAssistantSessionJSON<T>(path: string, init: RequestInit | undefined, timeoutMs: number): Promise<T> {
+  const { AgentAppsAuth } = await import("@/components/auth");
+  return assistantBridgeSessionJSON(() => AgentAppsAuth.getUserInfo(), path, init, timeoutMs, ACTION_TIMEOUT_MS);
+}
+
+function measureAgentStatusPhase(phase: string, start: number, result: string) {
+  const name = `Assistant Bridge Desktop ${phase}`;
+  performance.clearMeasures(name);
+  performance.measure(name, { start, detail: { result } });
+}
+
 export async function agentIntegrationStatuses(refreshInstallations = false): Promise<DesktopAgentIntegrationStatusesResult> {
   const bridge = getDesktopBridge();
   try {
-    await syncCurrentLocalAssistantSession();
     if (bridge?.agentIntegrationStatuses) {
-      const payload = await bridge.agentIntegrationStatuses(refreshInstallations) as {
-        agents?: Partial<Record<DesktopAgent, DesktopAgentIntegrationStatus>>;
-        reason?: string;
-      };
-      if (payload?.reason === "agent_status_timeout") return { ok: false, reason: payload.reason };
-      return { ok: true, data: payload?.agents || {} };
+      let started = performance.now();
+      let phase = "session";
+      try {
+        await syncCurrentLocalAssistantSession();
+        measureAgentStatusPhase(phase, started, "ok");
+        phase = "Agent status";
+        started = performance.now();
+        const payload = await bridge.agentIntegrationStatuses(refreshInstallations) as {
+          agents?: Partial<Record<DesktopAgent, DesktopAgentIntegrationStatus>>;
+          reason?: string;
+        };
+        const timedOut = payload?.reason === "agent_status_timeout";
+        measureAgentStatusPhase(phase, started, timedOut ? "timeout" : "ok");
+        if (timedOut) return { ok: false, reason: "agent_status_timeout" };
+        return { ok: true, data: payload?.agents || {} };
+      } catch (error) {
+        measureAgentStatusPhase(phase, started, "failed");
+        throw error;
+      }
     }
-    const payload = await assistantBridgeJSON<{
+    const payload = await localAssistantSessionJSON<{
       agents?: Partial<Record<DesktopAgent, DesktopAgentIntegrationStatus>>;
     }>(refreshInstallations ? "/agents?refresh_installations=true" : "/agents", undefined, AGENT_STATUS_TIMEOUT_MS);
     return { ok: true, data: payload.agents || {} };
@@ -528,8 +562,7 @@ export async function readAgentIntegrationStatus(agent: DesktopAgent): Promise<D
     return result.ok ? result.data[agent] : undefined;
   }
   try {
-    await syncCurrentLocalAssistantSession();
-    return await assistantBridgeJSON<DesktopAgentIntegrationStatus>(`/agents/${agent}`, undefined, AGENT_STATUS_TIMEOUT_MS);
+    return await localAssistantSessionJSON<DesktopAgentIntegrationStatus>(`/agents/${agent}`, undefined, AGENT_STATUS_TIMEOUT_MS);
   } catch {
     return undefined;
   }
@@ -538,11 +571,11 @@ export async function readAgentIntegrationStatus(agent: DesktopAgent): Promise<D
 export async function agentIntegrationAction(agent: DesktopAgent, action: DesktopAgentIntegrationAction): Promise<DesktopAgentIntegrationResult> {
   const bridge = getDesktopBridge();
   try {
-    await syncCurrentLocalAssistantSession();
     if (bridge?.agentIntegrationAction) {
+      await syncCurrentLocalAssistantSession();
       return callAgentIntegration((value) => value.agentIntegrationAction!(agent, action));
     }
-    return callLocalAssistantBridge(
+    const data = await localAssistantSessionJSON<DesktopAgentIntegrationStatus>(
       `/agents/${encodeURIComponent(agent)}/${action}`,
       { method: "POST" },
       action === "login" ? LOGIN_TIMEOUT_MS
@@ -550,6 +583,7 @@ export async function agentIntegrationAction(agent: DesktopAgent, action: Deskto
         : agent === "deepseek-harness" && action === "connect" ? INSTALL_TIMEOUT_MS
         : agent === "deepseek-harness" && action === "disconnect" ? DSH_DISCONNECT_TIMEOUT_MS : ACTION_TIMEOUT_MS,
     );
+    return { ok: true, data };
   } catch (error) {
     return localBridgeFailure(error);
   }
@@ -579,12 +613,12 @@ export async function executorIntegrationAction(
 ): Promise<DesktopExecutorPolicyResult> {
   const bridge = getDesktopBridge();
   try {
-    await syncCurrentLocalAssistantSession();
     let payload: unknown;
     if (bridge?.executorIntegrationAction) {
+      await syncCurrentLocalAssistantSession();
       payload = await bridge.executorIntegrationAction(provider, action);
     } else {
-      payload = await assistantBridgeJSON(
+      payload = await localAssistantSessionJSON(
         `/executors/${encodeURIComponent(provider)}/${action}`,
         { method: "POST" },
         ACTION_TIMEOUT_MS,
@@ -686,19 +720,6 @@ const INSTALL_TIMEOUT_MS = 660_000;
 const DESKTOP_AGENT_INSTALL_TIMEOUT_MS = 120_000;
 const BINDING_TIMEOUT_MS = 30_000;
 const LOGIN_TIMEOUT_MS = 125_000;
-
-async function callLocalAssistantBridge(
-  path: string,
-  init?: RequestInit,
-  timeoutMs = ACTION_TIMEOUT_MS,
-): Promise<DesktopAgentIntegrationResult> {
-  try {
-    const payload = await assistantBridgeJSON<DesktopAgentIntegrationStatus>(path, init, timeoutMs);
-    return { ok: true, data: payload };
-  } catch (error) {
-    return localBridgeFailure(error);
-  }
-}
 
 export async function restartRuntime(options?: { reload?: boolean }): Promise<DesktopBridgeResult> {
   const bridge = getDesktopBridge();

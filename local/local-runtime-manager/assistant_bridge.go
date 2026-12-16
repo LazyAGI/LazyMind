@@ -2,11 +2,13 @@ package main
 
 import (
 	"context"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"io"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"time"
@@ -19,6 +21,17 @@ const (
 
 func frontendOrigin(port int) string {
 	return "http://localhost:" + strconv.Itoa(port)
+}
+
+func localAssistantDeploymentID(runtimeRoot string) string {
+	root := filepath.Clean(runtimeRoot)
+	if canonical, err := filepath.EvalSymlinks(root); err == nil {
+		root = canonical
+	}
+	if runtime.GOOS == "windows" {
+		root = strings.ToLower(root)
+	}
+	return fmt.Sprintf("local-%x", sha256.Sum256([]byte(root)))
 }
 
 func (m *RuntimeManager) LocalAssistantBridge(ctx context.Context, action string, cfg RuntimeConfig, paths RuntimePaths) error {
@@ -46,16 +59,30 @@ func (m *RuntimeManager) LocalAssistantBridge(ctx context.Context, action string
 
 func (m *RuntimeManager) runLocalAssistantBridge(ctx context.Context, action string, port int, paths RuntimePaths) error {
 	origin := frontendOrigin(port)
+	deploymentID := localAssistantDeploymentID(paths.RuntimeRoot)
+	ownerID := localAssistantDeploymentID(paths.RepoRoot)
+	if action != "start" && action != "connect" {
+		origin = ""
+	}
 	command := Command{
 		Name: executablePath(paths.BinDir, "lazymind"),
 		Dir:  paths.RepoRoot,
-		Env:  []string{"LAZYMIND_RUNTIME_PROFILE=local-bridge", "LAZYMIND_ASSISTANT_ORIGIN=" + origin},
+		Env: []string{
+			"LAZYMIND_RUNTIME_PROFILE=local-bridge", "LAZYMIND_ASSISTANT_ORIGIN=" + origin,
+			"LAZYMIND_ASSISTANT_DEPLOYMENT_ID=" + deploymentID,
+			"LAZYMIND_ASSISTANT_OWNER_ID=" + ownerID,
+		},
 	}
 	if envBool(assistantBridgeWSLEnv, false) {
 		command.Name = "sh"
 		command.Args = []string{filepath.Join(paths.RepoRoot, "local", "scripts", "assistant-bridge-wsl.sh"), action}
-		command.Env = append(command.Env, "LAZYMIND_ASSISTANT_DEPLOYMENT=local", "LAZYMIND_FRONTEND_PORT="+strconv.Itoa(port))
+		command.Env = append(command.Env, "LAZYMIND_ASSISTANT_DEPLOYMENT=local")
 	} else if action == "connect" {
+		probe := command
+		probe.Args = []string{"assistant", "status", "--client-id", ownerID, "--server-url", origin}
+		if result, err := m.runner.Run(ctx, probe); err != nil {
+			return fmt.Errorf("verify Local Assistant Bridge before connecting: %w (%s)", err, commandResultDetail(result))
+		}
 		command.Args = []string{"internal", "agent", "codex", "connect"}
 	} else {
 		if action == "stop" {
@@ -63,8 +90,10 @@ func (m *RuntimeManager) runLocalAssistantBridge(ctx context.Context, action str
 				return fmt.Errorf("unable to verify Assistant Bridge shutdown: %w", err)
 			}
 		}
-		clientID := "local:" + paths.RepoRoot + ":" + strconv.Itoa(port)
-		command.Args = []string{"assistant", action, "--client-id", clientID, "--server-url", origin}
+		command.Args = []string{"assistant", action, "--client-id", ownerID}
+		if origin != "" {
+			command.Args = append(command.Args, "--server-url", origin)
+		}
 	}
 	if action == "stop" {
 		stopCtx, cancel := context.WithTimeout(ctx, 15*time.Second)

@@ -571,7 +571,6 @@ func serveAssistant(ctx context.Context, address string, desktop bool, serverURL
 	}
 	provision := func(ctx context.Context, upgrade bool) {
 		// Only an explicit developer start selects an updated package.
-		// Restoring the previous build preserves the selected release.
 		if self, selfErr := os.Executable(); selfErr == nil {
 			var packageErr error
 			if desktop {

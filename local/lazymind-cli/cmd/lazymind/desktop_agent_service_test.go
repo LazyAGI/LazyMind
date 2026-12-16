@@ -371,6 +371,7 @@ func TestOptionalComposeBridgeLeavesDesktopAndLegacyServicesAlone(t *testing.T) 
 		t.Fatal(err)
 	}
 	t.Setenv("LAZYMIND_RUNTIME_PROFILE", connectorconfig.ComposeBridgeProfile)
+	t.Setenv("LAZYMIND_ASSISTANT_DEPLOYMENT_ID", "compose-"+strings.Repeat("a", 64))
 	composeHome := bridgeTestHome(t, core.URL)
 	client := assistantbridge.ClientOptions{ID: "compose-test", ServerURL: core.URL}
 	cleanUpBridgeClient(t, client)
@@ -384,7 +385,7 @@ func TestOptionalComposeBridgeLeavesDesktopAndLegacyServicesAlone(t *testing.T) 
 	status := startTestBridge(t, address, client)
 	assertDeveloperBridgeHealth(t, status, "http://"+address, composeHome, "compose", core.URL)
 	login := bridgeTestLogin(core.URL, "compose")
-	bridgeBrowserRequest(t, http.MethodPost, "http://"+address+"/v1/session", core.URL, login, http.StatusOK)
+	bridgeBrowserRequest(t, http.MethodPost, "http://"+address+"/v1/session", core.URL, login, http.StatusOK, status)
 	assertBridgeLogin(t, composeHome, login.AccessToken)
 	assertBridgeLogin(t, home, desktopSession.AccessToken)
 	if err := assistantbridge.ReleaseClient(t.Context(), client); err != nil {

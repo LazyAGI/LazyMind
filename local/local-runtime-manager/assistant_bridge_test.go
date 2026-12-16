@@ -15,7 +15,6 @@ func assertAssistantCommands(t *testing.T, calls []Command, paths RuntimePaths, 
 	t.Helper()
 	binary := executablePath(paths.BinDir, "lazymind")
 	port := strconv.Itoa(frontendPort)
-	origin := "http://localhost:" + port
 	for _, call := range calls {
 		if call.Name != binary {
 			continue
@@ -23,12 +22,25 @@ func assertAssistantCommands(t *testing.T, calls []Command, paths RuntimePaths, 
 		if len(actions) == 0 {
 			t.Fatalf("unexpected Assistant Bridge command %v", call.Args)
 		}
-		if actions[0] == "connect" {
+		action := actions[0]
+		origin := ""
+		if action == "start" || action == "connect" || action == "verify" {
+			origin = "http://localhost:" + port
+		}
+		if action == "connect" {
 			assertCommand(t, call, binary, "internal", "agent", "codex", "connect")
 		} else {
-			assertCommand(t, call, binary, "assistant", actions[0], "--client-id", "local:"+paths.RepoRoot+":"+port, "--server-url", origin)
+			if action == "verify" {
+				action = "status"
+			}
+			args := []string{"assistant", action, "--client-id", localAssistantDeploymentID(paths.RepoRoot)}
+			if origin != "" {
+				args = append(args, "--server-url", origin)
+			}
+			assertCommand(t, call, binary, args...)
 		}
-		if !containsEnv(call.Env, "LAZYMIND_RUNTIME_PROFILE=local-bridge") || !containsEnv(call.Env, "LAZYMIND_ASSISTANT_ORIGIN="+origin) {
+		if !containsEnv(call.Env, "LAZYMIND_RUNTIME_PROFILE=local-bridge") || !containsEnv(call.Env, "LAZYMIND_ASSISTANT_ORIGIN="+origin) ||
+			!containsEnv(call.Env, "LAZYMIND_ASSISTANT_DEPLOYMENT_ID="+localAssistantDeploymentID(paths.RuntimeRoot)) {
 			t.Fatalf("Assistant Bridge %v did not use %s", call.Args, origin)
 		}
 		actions = actions[1:]
@@ -71,14 +83,14 @@ func TestExistingLocalRuntimeAssistantBridgeUsesPersistedOrigin(t *testing.T) {
 		}
 	}
 
-	runner.assertCommandCount(3)
+	runner.assertCommandCount(4)
 
 	// A missing launcher must report failure without running another command.
 	if err := manager.LocalAssistantBridge(t.Context(), "stop", cfg, paths); err == nil ||
 		!strings.Contains(err.Error(), "unable to verify Assistant Bridge shutdown") {
 		t.Fatalf("missing launcher produced %v", err)
 	}
-	runner.assertCommandCount(3)
+	runner.assertCommandCount(4)
 	if err := os.WriteFile(executablePath(paths.BinDir, "lazymind"), nil, 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -90,8 +102,8 @@ func TestExistingLocalRuntimeAssistantBridgeUsesPersistedOrigin(t *testing.T) {
 	if err := manager.LocalAssistantBridge(t.Context(), "stop", cfg, paths); err != nil {
 		t.Fatal(err)
 	}
-	runner.assertCommandCount(4)
-	assertAssistantCommands(t, runner.calls, paths, 28090, "start", "status", "connect", "stop")
+	runner.assertCommandCount(5)
+	assertAssistantCommands(t, runner.calls, paths, 28090, "start", "status", "verify", "connect", "stop")
 	if output.String() != reply {
 		t.Fatalf("Assistant Bridge output = %q, want %q", output.String(), reply)
 	}

@@ -6,9 +6,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
-	"reflect"
 	"runtime"
-	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -53,7 +51,7 @@ func TestAssistantBridgeShutdownChecksTokenOriginAndInstance(t *testing.T) {
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			s := newTestServer(t, t.TempDir())
-			s.token, s.instanceID = "token", "current"
+			s.token, s.instanceID, s.deploymentID = "token", "current", "development"
 			if err := s.SetDeveloperOrigin("http://127.0.0.1:8090"); err != nil {
 				t.Fatal(err)
 			}
@@ -65,6 +63,8 @@ func TestAssistantBridgeShutdownChecksTokenOriginAndInstance(t *testing.T) {
 			request.Header.Set(managementHeader, test.token)
 			if test.origin != "" {
 				request.Header.Set("Origin", test.origin)
+				request.Header.Set(bridgeInstanceHeader, s.instanceID)
+				request.Header.Set(bridgeDeploymentHeader, s.deploymentID)
 			}
 			response := httptest.NewRecorder()
 			flushedAtStop := make(chan bool, 1)
@@ -111,12 +111,13 @@ func TestAssistantBridgePreservesUnverifiedLiveListener(t *testing.T) {
 		{field: "build_id", value: "new-build"},
 		{field: "instance_id", value: "replacement"},
 		{field: "desktop_owned_home", value: true},
+		{field: "owner", value: "replacement owner"},
+		{field: "deployment_id", value: "replacement deployment"},
 		{field: "ready", value: false},
 	} {
 		t.Run(test.field, func(t *testing.T) {
-			options, _ := stubDirectListener(t, []string{"checkout"}, func(_ string, health map[string]any) error {
+			options := stubDirectListener(t, func(health map[string]any) {
 				health[test.field] = test.value
-				return nil
 			})
 			if _, err := StartWithClient(t.Context(), "", options); err == nil {
 				t.Fatal("start accepted a different live listener")
@@ -128,40 +129,12 @@ func TestAssistantBridgePreservesUnverifiedLiveListener(t *testing.T) {
 	}
 }
 
-func TestAssistantBridgeReleaseKeepsOtherOwners(t *testing.T) {
-	options, home := stubDirectListener(t, []string{"checkout-a", "checkout-b"}, nil)
-	remaining := 1
-	assertDirectRelease(t, options, ClientRelease{OK: true, Released: true, Running: true, RemainingClients: &remaining})
-	assertDirectRelease(t, options, ClientRelease{OK: true, Running: true})
-	assertDirectOwners(t, home, []string{"checkout-b"})
-}
-
 func TestAssistantBridgeReleaseStatusWithoutEndpoint(t *testing.T) {
 	setDirectTestHome(t)
-	assertDirectRelease(t, ClientOptions{ID: "checkout"}, ClientRelease{OK: true})
-}
-
-func TestAssistantBridgeReleaseStatusWhenPersistenceFails(t *testing.T) {
-	owners := []string{"checkout-a", "checkout-b"}
-	options, home := stubDirectListener(t, owners, func(home string, _ map[string]any) error {
-		path := filepath.Join(home, "bridge-endpoint.json")
-		if err := os.Rename(path, path+".backup"); err != nil {
-			return err
-		}
-		return os.Mkdir(path, 0700)
-	})
-	status, err := ReleaseClientStatus(t.Context(), options)
-	if err == nil || status != (ClientRelease{}) || !strings.Contains(err.Error(), "publish Assistant Bridge endpoint") {
-		t.Fatalf("failed release = %+v, err = %v", status, err)
+	status, err := ReleaseClientStatus(t.Context(), ClientOptions{ID: "checkout"})
+	if err != nil || status != (ClientRelease{OK: true}) {
+		t.Fatalf("release = %+v, err = %v", status, err)
 	}
-	path := filepath.Join(home, "bridge-endpoint.json")
-	if err := os.Remove(path); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Rename(path+".backup", path); err != nil {
-		t.Fatal(err)
-	}
-	assertDirectOwners(t, home, owners)
 }
 
 func TestAssistantBridgeSharesLocalProcessLock(t *testing.T) {
@@ -214,16 +187,16 @@ func setDirectTestHome(t *testing.T) {
 	t.Setenv(connectorconfig.EnvironmentKey, "")
 }
 
-func stubDirectListener(t *testing.T, owners []string, beforeHealth func(string, map[string]any) error) (ClientOptions, string) {
+func stubDirectListener(t *testing.T, beforeHealth func(map[string]any)) ClientOptions {
 	t.Helper()
 	setDirectTestHome(t)
-	options := ClientOptions{ID: owners[0], ServerURL: "http://localhost:8090"}
+	options := ClientOptions{ID: "checkout", ServerURL: "http://localhost:8090"}
 	client, err := currentClient(options)
 	if err != nil {
 		t.Fatal(err)
 	}
 	endpoint := connectorconfig.BridgeEndpoint{
-		PID: os.Getpid(), Scope: "local", Origin: client.ServerURL, Owners: owners,
+		PID: os.Getpid(), Scope: "local", Origin: client.ServerURL, Owner: client.ID,
 		BuildID: strings.Repeat("a", 64), InstanceID: "original",
 	}
 	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -236,13 +209,10 @@ func stubDirectListener(t *testing.T, owners []string, beforeHealth func(string,
 			"service": bridgeProduct, "version": bridgeProtocol, "platform": runtime.GOOS, "home": client.Home,
 			"scope": endpoint.Scope, "desktop_owned_home": false, "origin": endpoint.Origin, "pid": endpoint.PID,
 			"build_id": endpoint.BuildID, "instance_id": endpoint.InstanceID, "ready": true,
+			"owner": endpoint.Owner, "deployment_id": endpoint.DeploymentID,
 		}
 		if beforeHealth != nil {
-			if err := beforeHealth(client.Home, health); err != nil {
-				t.Error(err)
-				w.WriteHeader(http.StatusInternalServerError)
-				return
-			}
+			beforeHealth(health)
 		}
 		writeJSON(w, http.StatusOK, health)
 	}))
@@ -251,28 +221,13 @@ func stubDirectListener(t *testing.T, owners []string, beforeHealth func(string,
 	if err := connectorconfig.WriteBridgeEndpoint(client.Home, endpoint); err != nil {
 		t.Fatal(err)
 	}
-	return options, client.Home
-}
-
-func assertDirectRelease(t *testing.T, options ClientOptions, want ClientRelease) {
-	t.Helper()
-	status, err := ReleaseClientStatus(t.Context(), options)
-	if err != nil || !reflect.DeepEqual(status, want) {
-		t.Fatalf("release = %+v, want %+v, err = %v", status, want, err)
-	}
-}
-
-func assertDirectOwners(t *testing.T, home string, want []string) {
-	t.Helper()
-	endpoint, err := connectorconfig.ReadBridgeEndpoint(home)
-	if err != nil || !slices.Equal(endpoint.Owners, want) {
-		t.Fatalf("registered owners = %v, want %v, err = %v", endpoint.Owners, want, err)
-	}
+	return options
 }
 
 func TestAssistantBridgeBrowserOrigins(t *testing.T) {
 	const core = "http://127.0.0.1:8090"
 	s := newTestServer(t, t.TempDir())
+	s.instanceID, s.deploymentID = "instance", "deployment"
 	for _, test := range []struct {
 		name, configured, browser, path string
 		want                            int
@@ -290,6 +245,8 @@ func TestAssistantBridgeBrowserOrigins(t *testing.T) {
 			request := httptest.NewRequest(http.MethodGet, test.path, nil)
 			if test.browser != "" {
 				request.Header.Set("Origin", test.browser)
+				request.Header.Set(bridgeInstanceHeader, s.instanceID)
+				request.Header.Set(bridgeDeploymentHeader, s.deploymentID)
 			}
 			response := httptest.NewRecorder()
 			s.routes().ServeHTTP(response, request)

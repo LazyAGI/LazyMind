@@ -30,7 +30,7 @@ type environmentMarker struct {
 const (
 	LocalBridgeProfile   = "local-bridge"
 	ComposeBridgeProfile = "compose-bridge"
-	DeveloperProtocol    = "v14" // v13 identifies Local children managed by the old shared service.
+	DeveloperProtocol    = "v15"
 	DesktopProtocol      = "v12"
 	BridgeProduct        = "lazymind-assistant-bridge"
 )
@@ -43,17 +43,21 @@ type DesktopBridgeEndpoint struct {
 }
 
 type BridgeEndpoint struct {
-	URL        string   `json:"url"`
-	Broker     string   `json:"broker,omitempty"` // Read only while retiring legacy developer services.
-	PID        int      `json:"pid,omitempty"`
-	Scope      string   `json:"scope,omitempty"`
-	Origin     string   `json:"origin,omitempty"`
-	InstanceID string   `json:"instance_id,omitempty"`
-	BuildID    string   `json:"build_id,omitempty"`
-	Owners     []string `json:"owners,omitempty"`
+	URL          string `json:"url"`
+	Broker       string `json:"broker,omitempty"` // Prior services are recognized but managed by their original CLI.
+	PID          int    `json:"pid,omitempty"`
+	Scope        string `json:"scope,omitempty"`
+	Origin       string `json:"origin,omitempty"`
+	InstanceID   string `json:"instance_id,omitempty"`
+	BuildID      string `json:"build_id,omitempty"`
+	Owner        string `json:"owner,omitempty"`
+	DeploymentID string `json:"deployment_id,omitempty"`
 }
 
 func Home() (string, error) {
+	if home, err := managedDeploymentHome(); home != "" || err != nil {
+		return home, err
+	}
 	home, err := profileHome()
 	if err != nil || os.Getenv(EnvironmentKey) != "" {
 		return home, err
@@ -74,15 +78,7 @@ func profileHome() (string, error) {
 		}
 		return c.Home, nil
 	}
-	home := strings.TrimSpace(os.Getenv("LAZYMIND_HOME"))
-	if home == "" {
-		userHome, err := os.UserHomeDir()
-		if err != nil {
-			return "", err
-		}
-		home = filepath.Join(userHome, ".lazymind")
-	}
-	home, err := filepath.Abs(home)
+	home, err := configuredHome()
 	if err != nil {
 		return "", err
 	}
@@ -106,6 +102,18 @@ func profileHome() (string, error) {
 		}
 	}
 	return home, nil
+}
+
+func configuredHome() (string, error) {
+	home := strings.TrimSpace(os.Getenv("LAZYMIND_HOME"))
+	if home == "" {
+		userHome, err := os.UserHomeDir()
+		if err != nil {
+			return "", err
+		}
+		home = filepath.Join(userHome, ".lazymind")
+	}
+	return filepath.Abs(home)
 }
 
 func RootHome(home string) (string, error) {
@@ -263,12 +271,13 @@ func (e BridgeEndpoint) validate() error {
 // Matches binds callers to the instance that actually published this endpoint.
 // An unrelated listener can reuse the port between invocations.
 func (e BridgeEndpoint) Matches(status map[string]any, home string) bool {
-	return e.Broker == "" && e.InstanceID != "" && e.BuildID != "" && e.PID > 0 &&
+	return e.Broker == "" && e.Owner != "" && e.InstanceID != "" && e.BuildID != "" && e.PID > 0 &&
 		status["service"] == BridgeProduct && status["version"] == DeveloperProtocol &&
 		status["platform"] == runtime.GOOS && status["home"] == home &&
 		status["scope"] == e.Scope && status["desktop_owned_home"] == false &&
 		status["origin"] == e.Origin && status["pid"] == float64(e.PID) &&
-		status["build_id"] == e.BuildID && status["instance_id"] == e.InstanceID
+		status["build_id"] == e.BuildID && status["instance_id"] == e.InstanceID &&
+		status["deployment_id"] == e.DeploymentID && status["owner"] == e.Owner
 }
 
 // RemoveBridgeEndpoint requires the same home lock used to publish it.
@@ -371,6 +380,9 @@ func DesktopBridgeRecordedInRoot(root string) (bool, error) {
 func DeveloperEnvironmentHome(serverURL string) (string, error) {
 	if os.Getenv(EnvironmentKey) != "" && serverURL != "" {
 		return "", errors.New("a managed connection cannot switch Assistant Bridge environments")
+	}
+	if home, err := managedDeploymentHome(); home != "" || err != nil {
+		return home, err
 	}
 	home, err := profileHome()
 	if err != nil {

@@ -19,6 +19,12 @@ server {
         try_files $uri $uri/ /index.html;
     }
 
+    location = /_local/assistant-bridge-deployment {
+        default_type application/json;
+        add_header Cache-Control no-store always;
+        try_files $uri =404;
+    }
+
     # Module workers require a JavaScript MIME type; older nginx mime.types
     # files do not include .mjs. Limit this override to bundled static assets.
     location ~ ^/assets/.*\.mjs$ {

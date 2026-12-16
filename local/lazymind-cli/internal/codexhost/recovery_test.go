@@ -20,6 +20,29 @@ import (
 
 func recoveryServer(t *testing.T, home string, handler http.Handler) *httptest.Server {
 	t.Helper()
+	return recoveryServerForScope(t, home, "desktop", handler)
+}
+
+func recoveryServerForScope(t *testing.T, home, scope string, handler http.Handler) *httptest.Server {
+	t.Helper()
+	const pid = 42
+	status := map[string]any{
+		"service": connectorconfig.BridgeProduct, "platform": runtime.GOOS, "home": home,
+		"pid": pid, "scope": scope,
+	}
+	if scope == "desktop" {
+		status["version"] = connectorconfig.DesktopProtocol
+		status["isolated"] = true
+	} else {
+		status["version"] = connectorconfig.DeveloperProtocol
+		status["origin"] = ""
+		status["build_id"] = "build"
+		status["instance_id"] = "test"
+		status["owner"] = "recovery-fixture"
+		status["deployment_id"] = ""
+		status["desktop_owned_home"] = false
+		status["ready"] = true
+	}
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/v1/health" {
 			handler.ServeHTTP(w, r)
@@ -28,15 +51,17 @@ func recoveryServer(t *testing.T, home string, handler http.Handler) *httptest.S
 		if r.Header.Get("Authorization") != "" {
 			t.Error("probe exposed pairing")
 		}
-		json.NewEncoder(w).Encode(map[string]any{
-			"service": connectorconfig.BridgeProduct, "version": connectorconfig.DeveloperProtocol,
-			"platform": runtime.GOOS, "home": home, "scope": "local", "origin": "",
-			"pid": 42, "build_id": "build", "instance_id": "test", "desktop_owned_home": false, "ready": true,
-		})
+		json.NewEncoder(w).Encode(status)
 	}))
-	if err := connectorconfig.WriteBridgeEndpoint(home, connectorconfig.BridgeEndpoint{
-		URL: server.URL, Scope: "local", PID: 42, BuildID: "build", InstanceID: "test",
-	}); err != nil {
+	var err error
+	if scope == "desktop" {
+		err = connectorconfig.WriteDesktopBridgeEndpoint(home, connectorconfig.DesktopBridgeEndpoint{URL: server.URL, PID: pid})
+	} else {
+		err = connectorconfig.WriteBridgeEndpoint(home, connectorconfig.BridgeEndpoint{
+			URL: server.URL, Scope: scope, PID: pid, BuildID: "build", InstanceID: "test", Owner: "recovery-fixture",
+		})
+	}
+	if err != nil {
 		server.Close()
 		t.Fatal(err)
 	}
@@ -46,6 +71,7 @@ func recoveryServer(t *testing.T, home string, handler http.Handler) *httptest.S
 func recoveryFixture(t *testing.T) (string, *credentials.Store, workflowhost.Pairing) {
 	t.Helper()
 	t.Setenv("LAZYMIND_RUNTIME_PROFILE", "")
+	t.Setenv("LAZYMIND_DESKTOP_OWNER_PID", "")
 	home := connectionFixture(t)
 	store, err := credentials.NewStore(home, "")
 	if err != nil {
@@ -69,11 +95,15 @@ func recoveryFixture(t *testing.T) (string, *credentials.Store, workflowhost.Pai
 }
 
 func TestExecutionRequestsRecoveryButTransientAndDisabledConnectionsDoNot(t *testing.T) {
-	for _, scenario := range []string{"offline", "transient", "disabled", "ready"} {
+	for _, scenario := range []string{"offline", "offline-developer", "transient", "disabled", "ready"} {
 		t.Run(scenario, func(t *testing.T) {
 			home, _, pair := recoveryFixture(t)
 			requests := 0
-			server := recoveryServer(t, home, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			scope := "desktop"
+			if scenario == "offline-developer" {
+				scope = "local"
+			}
+			server := recoveryServerForScope(t, home, scope, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				requests++
 				if r.Method != "POST" || r.URL.Path != "/v1/codex/recovery" || r.Header.Get("Authorization") != "Bearer "+pair.Token || r.Header.Get("X-LazyMind-Connector-Id") != pair.ConnectorID {
 					t.Error("unpaired recovery request")
@@ -97,7 +127,7 @@ func TestExecutionRequestsRecoveryButTransientAndDisabledConnectionsDoNot(t *tes
 				}
 			}
 			err := EnsureConnection(context.Background(), home)
-			if scenario == "offline" && (err == nil || requests != 1) {
+			if (scenario == "offline" || scenario == "offline-developer") && (err == nil || requests != 1) {
 				t.Fatalf("offline: err=%v requests=%d", err, requests)
 			}
 			if (scenario == "transient" || scenario == "ready") && (err != nil || requests != 0) {

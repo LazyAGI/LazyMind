@@ -411,30 +411,31 @@ Approve the new MCP registration in WorkBuddy if prompted.
 | Local | `make local-up` | `make assistant-bridge-status LAZYMIND_ASSISTANT_DEPLOYMENT=local` | `make local-down` |
 | Compose | `make assistant-bridge-start` after starting Compose | `make assistant-bridge-status` | `make assistant-bridge-stop` |
 
-Run each command in the checkout that started the service. Local uses the
-frontend port selected at startup, including a fallback port. Compose uses
-`LAZYMIND_FRONTEND_PORT` and leaves the optional Assistant Bridge running
-when Compose stops. WSL launches the native Windows executable.
+Run the commands in the environment used to start the service. Local uses the
+frontend port selected at startup, including a fallback port. For Compose, use
+the same project and Docker context for start, status and stop. Compose leaves
+the optional Assistant Bridge running when the project stops. WSL launches
+the native Windows executable.
 
-Each developer environment has its own Assistant Bridge process and credential
-directory. A Desktop installation reserves its directory even while offline.
-A browser looks for its own deployment and frontend origin on loopback ports
-19091–19100. Closing a tab leaves the service running. For direct CLI use,
-pass the same `--server-url http://localhost:<frontend-port>` and
-`--client-id <checkout-id>` to `lazymind assistant start`, `status` and `stop`.
+Each deployment has its own Assistant Bridge process and credential directory.
+Local and Desktop keep separate Assistant Bridge credentials even when they
+share the business data directory. The browser verifies the deployment and
+frontend origin of an Assistant Bridge on loopback ports 19091–19100 before
+sending the session. Closing a tab leaves the service running.
 
-A repeated start reuses the same build. Changing the build or the listen port
-requires the other checkouts sharing that environment to release it first.
-Replacement briefly interrupts the service. If the new process fails to start,
-the CLI tries once to restore the verified previous direct build and reports
-the failure.
+A repeated start by the same manager reuses the verified process when the
+build and address match. For an upgrade or a listen address change, stop the
+old service with its original CLI and deployment settings, then start the new
+build. Keep the previous checkout or executable and the existing credential
+and pairing files. If the new build fails to start, check the path to the log
+in the error and start the previous build from its original environment.
 
-When upgrading Local, start the new version while the old service is running.
-If only a browser registration remains after stopping the old version, restart
-the old version in the original checkout with the same frontend port and
-client ID. Leave it running and retry the upgrade. A browser registration
-alone cannot authorize a shutdown. Stop unrelated deployments from their own
-checkouts. Keep the existing credentials and pairing files.
+When upgrading from a version that predates deployment-specific credentials,
+use the original stop command with the original checkout and settings. You can
+do this while the browser is closed. The previous credential and pairing files
+stay in their original directory. If the new deployment opens without a session
+or pairing, sign in and explicitly reconnect its external agents on the Assistant
+page.
 
 Desktop stages the PPT export scripts into a content-addressed directory under
 the user runtime's `deps/editable-ppt/export-runtime` before linking Node

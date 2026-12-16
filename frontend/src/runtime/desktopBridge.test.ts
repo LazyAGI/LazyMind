@@ -1,4 +1,4 @@
-import { browserClientPlatform } from "./assistantSession";
+import { browserClientPlatform, recordAssistantBridgeLogin, retryAssistantBridgeDiscovery } from "./assistantSession";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const mocks = vi.hoisted(() => ({
@@ -28,13 +28,19 @@ import {
   selectLocalWorkspace,
 } from "./desktopBridge";
 
+let lastInstance = 0;
+
 function mockBridgeRequests() {
+  const instance = `instance-${++lastInstance}`;
   const request = vi.fn<typeof fetch>();
   vi.spyOn(globalThis, "fetch").mockImplementation((input, init) => {
+    if (String(input).endsWith("/_local/assistant-bridge-deployment")) {
+      return Promise.resolve(Response.json({ deployment_id: "deployment" }));
+    }
     if (String(input).endsWith("/health")) {
       return Promise.resolve(new Response(JSON.stringify({
-        service: "lazymind-assistant-bridge", version: "v14", scope: "compose", platform: browserClientPlatform(),
-        origin: window.location.origin, home: "/test/bridge", pid: 600, instance_id: "instance", build_id: "build",
+        service: "lazymind-assistant-bridge", version: "v15", deployment_id: "deployment", scope: "compose", platform: browserClientPlatform(),
+        origin: window.location.origin, home: "/test/bridge", pid: 600, instance_id: instance, build_id: "build",
         desktop_owned_home: false, ready: true,
       })));
     }
@@ -44,18 +50,23 @@ function mockBridgeRequests() {
 }
 
 describe("browser Assistant Bridge session synchronization", () => {
-  beforeEach(() => {
+  beforeEach(async () => {
     // These tests cover session/action ordering; automatic discovery has its own suite.
     vi.stubEnv("VITE_LAZYMIND_ASSISTANT_BRIDGE_URL", "http://127.0.0.1:19091");
     vi.stubEnv("VITE_LAZYMIND_MODE", "cloud");
     vi.restoreAllMocks();
+    retryAssistantBridgeDiscovery();
     vi.spyOn(navigator, "platform", "get").mockReturnValue("Linux");
     mocks.user.mockReset();
-    mocks.user.mockReturnValue({ token: "access", refreshToken: "refresh" });
+    mocks.user.mockReturnValue({ sessionId: "login", token: "access", refreshToken: "refresh" });
+    localStorage.clear();
+    vi.spyOn(globalThis, "fetch").mockResolvedValue(Response.json({ deployment_id: "deployment" }));
+    await recordAssistantBridgeLogin(() => "login");
+    vi.mocked(fetch).mockRestore();
     Reflect.deleteProperty(window, "lazymindDesktop");
   });
 
-  afterEach(() => { vi.unstubAllEnvs(); });
+  afterEach(() => { vi.unstubAllEnvs(); localStorage.clear(); });
 
   it("passes an explicit refresh to the browser Assistant Bridge", async () => {
     const fetchMock = mockBridgeRequests().mockResolvedValue(new Response(JSON.stringify({ agents: {} }), { status: 200 }));
@@ -182,6 +193,7 @@ describe("browser Assistant Bridge session synchronization", () => {
   it("sends the current web session before reading Agent status", async () => {
     vi.spyOn(navigator, "platform", "get").mockReturnValue("Win32");
     mocks.user.mockReturnValue({
+      sessionId: "login",
       username: "admin",
       token: "access",
       refreshToken: "refresh",
@@ -263,7 +275,7 @@ describe("browser Assistant Bridge session synchronization", () => {
   });
 
   it("does not synchronize credentials into a mismatched Bridge", async () => {
-    mocks.user.mockReturnValue({ token: "access", refreshToken: "refresh" });
+    mocks.user.mockReturnValue({ sessionId: "login", token: "access", refreshToken: "refresh" });
     const fetchMock = mockBridgeRequests().mockResolvedValueOnce(new Response(JSON.stringify({
       code: "platform_mismatch",
       error: "Assistant Bridge platform mismatch",

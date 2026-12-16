@@ -26,7 +26,8 @@ function fixture(t, binary) {
   const env = { ...process.env, LOCALAPPDATA: path.join(root, 'app-data'), USERPROFILE: root,
     LAZYMIND_HOME: '/invalid/wsl/home', LAZYMIND_LOCAL_BUILD_ROOT: '/invalid/wsl/build',
     LAZYMIND_WSL_BRIDGE_SCRIPT: script, LAZYMIND_WSL_BRIDGE_SOURCE: source,
-    LAZYMIND_WSL_BRIDGE_PORT: '8090', LAZYMIND_WSL_BRIDGE_DEPLOYMENT: 'compose',
+    LAZYMIND_WSL_BRIDGE_ORIGIN: 'http://localhost:8090', LAZYMIND_WSL_BRIDGE_DEPLOYMENT: 'compose',
+    LAZYMIND_WSL_BRIDGE_DEPLOYMENT_ID: `compose-${'a'.repeat(64)}`, LAZYMIND_WSL_BRIDGE_OWNER_ID: `compose-${'b'.repeat(64)}`,
     BRIDGE_PROBE_LOG: path.join(root, 'calls.jsonl'), BRIDGE_PROBE_MODE: 'success' };
   const digest = binary ? createHash('sha256').update(readFileSync(binary)).digest('hex') : '';
   const installed = path.join(env.LOCALAPPDATA, 'LazyMind/assistant-bridge', digest, 'lazymind.exe');
@@ -53,7 +54,7 @@ test('Windows PowerShell preserves literal paths and normalizes native failures'
     const f = fixture(t, binary);
     success(f.run('start'), 'start');
     assert.ok(existsSync(f.installed));
-    const clientArguments = ['--client-id', `compose:${f.source}:8090`, '--server-url', 'http://localhost:8090'];
+    const clientArguments = ['--client-id', f.env.LAZYMIND_WSL_BRIDGE_OWNER_ID, '--server-url', 'http://localhost:8090'];
     assert.deepEqual(f.calls().map(call => [call.executable, call.args]), [
       [f.installed, ['assistant', 'start', ...clientArguments]],
       [f.installed, ['assistant', 'status', ...clientArguments]],
@@ -61,8 +62,10 @@ test('Windows PowerShell preserves literal paths and normalizes native failures'
     assert.ok(f.calls().every(call => call.home === '' && call.buildRoot === '' && call.profile === 'compose-bridge'));
     success(f.run('start'), 'start');
     rmSync(f.source);
+    f.env.LAZYMIND_WSL_BRIDGE_ORIGIN = '';
     success(f.run('stop'), 'stop');
     assert.equal(f.calls().at(-1).executable, f.installed);
+    assert.deepEqual(f.calls().at(-1).args, ['assistant', 'stop', '--client-id', f.env.LAZYMIND_WSL_BRIDGE_OWNER_ID]);
   });
   await t.test('each sidecar is staged independently and repaired releases get a fresh launcher', t => {
     const f = fixture(t, binary);
@@ -126,8 +129,10 @@ test('Windows PowerShell preserves literal paths and normalizes native failures'
   await t.test('Local start, status, connect and stop use the runtime frontend origin', t => {
     const f = fixture(t, binary);
     f.env.LAZYMIND_WSL_BRIDGE_DEPLOYMENT = 'local';
-    f.env.LAZYMIND_WSL_BRIDGE_PORT = '8097';
-    const clientArguments = ['--client-id', `local:${f.source}:8097`, '--server-url', 'http://localhost:8097'];
+    f.env.LAZYMIND_WSL_BRIDGE_ORIGIN = 'http://localhost:8097';
+    f.env.LAZYMIND_WSL_BRIDGE_DEPLOYMENT_ID = `local-${'a'.repeat(64)}`;
+    f.env.LAZYMIND_WSL_BRIDGE_OWNER_ID = `local-${'b'.repeat(64)}`;
+    const clientArguments = ['--client-id', f.env.LAZYMIND_WSL_BRIDGE_OWNER_ID, '--server-url', 'http://localhost:8097'];
     success(f.run('start'), 'start');
     const status = f.run('status');
     assert.equal(status.status, 0, status.stderr);
@@ -140,6 +145,7 @@ test('Windows PowerShell preserves literal paths and normalizes native failures'
     assert.equal(stopped.stdout.trim().split(/\r?\n/)[0], 'native command completed');
     assert.deepEqual(f.calls().map(call => call.args), [
       ['assistant', 'start', ...clientArguments],
+      ['assistant', 'status', ...clientArguments],
       ['assistant', 'status', ...clientArguments],
       ['assistant', 'status', ...clientArguments],
       ['internal', 'agent', 'codex', 'connect'],
@@ -177,15 +183,15 @@ test('real Windows Bridge starts, reports native staged identity and stops', {
   const f = fixture(t, process.env.LAZYMIND_TEST_BRIDGE_EXE);
   try {
     const started = f.run('start');
-    const bridgeLog = path.join(f.env.USERPROFILE, '.lazymind', 'compose-bridge', 'logs', 'assistant-bridge.log');
+    const bridgeLog = path.join(f.env.USERPROFILE, '.lazymind', 'compose-bridge', f.env.LAZYMIND_WSL_BRIDGE_DEPLOYMENT_ID, 'logs', 'assistant-bridge.log');
     if (started.status !== 0 && existsSync(bridgeLog)) {
       const recentLog = readFileSync(bridgeLog, 'utf8').slice(-4096).trim();
       if (recentLog) started.stderr = `${started.stderr || ''}\nBridge log tail:\n${recentLog}`;
     }
     success(started, 'start');
-    const env = { ...f.env, LAZYMIND_RUNTIME_PROFILE: 'compose-bridge' };
+    const env = { ...f.env, LAZYMIND_RUNTIME_PROFILE: 'compose-bridge', LAZYMIND_ASSISTANT_DEPLOYMENT_ID: f.env.LAZYMIND_WSL_BRIDGE_DEPLOYMENT_ID };
     delete env.LAZYMIND_HOME;
-    const statusArgs = ['assistant', 'status', '--client-id', `compose:${f.source}:8090`,
+    const statusArgs = ['assistant', 'status', '--client-id', f.env.LAZYMIND_WSL_BRIDGE_OWNER_ID,
       '--server-url', 'http://localhost:8090'];
     const result = spawnSync(f.installed, statusArgs, { env, encoding: 'utf8', timeout: 10000 });
     assert.equal(result.status, 0, result.stderr);

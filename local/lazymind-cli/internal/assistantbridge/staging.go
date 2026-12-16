@@ -75,18 +75,6 @@ func validBridgeBuild(build string) bool {
 	return len(build) == sha256.Size*2 && err == nil
 }
 
-func previousBridgeExecutable(home, build string, health map[string]any) (string, error) {
-	if !validBridgeBuild(build) {
-		return "", errors.New("invalid previous Assistant Bridge build")
-	}
-	executable, _ := health["executable"].(string)
-	base := filepath.Base(executable)
-	if base == "." || base == ".." || !filepath.IsLocal(base) {
-		return "", errors.New("Assistant Bridge did not report an executable")
-	}
-	return verifiedExecutable(filepath.Join(home, "bridge", "bin", build, base), build)
-}
-
 func verifiedExecutable(path, build string) (string, error) {
 	info, err := os.Lstat(path)
 	if err != nil {

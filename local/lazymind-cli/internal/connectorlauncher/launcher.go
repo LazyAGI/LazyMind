@@ -35,6 +35,30 @@ func Path(home string) string {
 
 func targetPath(launcher string) string { return filepath.Join(filepath.Dir(launcher), "target.json") }
 
+// Check reads the fixed launcher and target without installing or repairing them.
+func Check(home string) error {
+	launcher := Path(home)
+	info, err := os.Lstat(launcher)
+	if err != nil {
+		return fmt.Errorf("read fixed LazyMind launcher: %w", err)
+	}
+	if !info.Mode().IsRegular() {
+		return errors.New("the fixed launcher path is not owned by LazyMind")
+	}
+	record, err := readTargetFileUnlocked(launcher)
+	if err != nil {
+		return err
+	}
+	info, err = os.Stat(record.Executable)
+	if err != nil {
+		return fmt.Errorf("read LazyMind launcher executable: %w", err)
+	}
+	if !info.Mode().IsRegular() {
+		return errors.New("LazyMind launcher target is not a regular file")
+	}
+	return nil
+}
+
 // WithTarget protects the published executable from concurrent stage cleanup.
 // An empty target means there is no installation. An incomplete record stops cleanup.
 func WithTarget(ctx context.Context, home string, visit func(string)) error {
@@ -165,7 +189,8 @@ func readTargetFile(launcher string) (target, error) {
 	return readTargetFileUnlocked(launcher)
 }
 
-// On Windows the caller must hold the publication lock, including during setup.
+// Publication and forwarding require the Windows lock. Diagnostic callers can
+// report an unreadable record directly without acquiring or creating a lock.
 func readTargetFileUnlocked(launcher string) (target, error) {
 	var record target
 	body, err := os.ReadFile(targetPath(launcher))

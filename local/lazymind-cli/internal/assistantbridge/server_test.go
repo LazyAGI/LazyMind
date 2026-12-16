@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -133,6 +134,7 @@ func TestStatusesDoNotLaunchDesktopAgentCandidates(t *testing.T) {
 		traeConfig = filepath.Join(home, "AppData", "Roaming", "TRAE SOLO CN", "User", "mcp.json")
 	}
 	for _, path := range []string{
+		filepath.Join(home, ".lazymind", "connector-launcher"),
 		filepath.Join(home, ".codex", "config.toml"),
 		filepath.Join(home, ".cursor", "mcp.json"),
 		filepath.Join(home, ".workbuddy", "mcp.json"),
@@ -430,6 +432,40 @@ func TestExecutableBindingChangesCancelAndClearOnlyRelatedLogin(t *testing.T) {
 	}
 }
 
+func setBrowserRequestIdentity(server *Server, request *http.Request) {
+	server.instanceID, server.deploymentID = "instance", "deployment"
+	request.Header.Set("Origin", "http://127.0.0.1:8090")
+	request.Header.Set(bridgeInstanceHeader, server.instanceID)
+	request.Header.Set(bridgeDeploymentHeader, server.deploymentID)
+}
+
+type unreadableRequestBody struct{ t *testing.T }
+
+func (body unreadableRequestBody) Read([]byte) (int, error) {
+	body.t.Fatal("credential body was read before verifying the deployment and instance")
+	return 0, io.EOF
+}
+func (unreadableRequestBody) Close() error { return nil }
+
+func TestBrowserSessionRequiresCurrentDeploymentAndInstance(t *testing.T) {
+	server := newTestServer(t, t.TempDir())
+	if err := server.SetDeveloperOrigin("http://127.0.0.1:8090"); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{bridgeInstanceHeader, bridgeDeploymentHeader} {
+		t.Run(name, func(t *testing.T) {
+			request := httptest.NewRequest(http.MethodPost, "/v1/session", unreadableRequestBody{t})
+			setBrowserRequestIdentity(server, request)
+			request.Header.Set(name, "previous")
+			response := httptest.NewRecorder()
+			server.routes().ServeHTTP(response, request)
+			if response.Code != http.StatusConflict {
+				t.Fatalf("status=%d body=%s", response.Code, response.Body.String())
+			}
+		})
+	}
+}
+
 func TestBrowserSessionCanBeSavedAndCleared(t *testing.T) {
 	home := t.TempDir()
 	server := newTestServer(t, home)
@@ -439,7 +475,7 @@ func TestBrowserSessionCanBeSavedAndCleared(t *testing.T) {
 	handler := server.routes()
 	body := []byte(`{"server_url":"http://127.0.0.1:8090","access_token":"access","refresh_token":"refresh"}`)
 	request := httptest.NewRequest(http.MethodPost, "/v1/session", bytes.NewReader(body))
-	request.Header.Set("Origin", "http://127.0.0.1:8090")
+	setBrowserRequestIdentity(server, request)
 	response := httptest.NewRecorder()
 	handler.ServeHTTP(response, request)
 	if response.Code != http.StatusOK {
@@ -447,7 +483,7 @@ func TestBrowserSessionCanBeSavedAndCleared(t *testing.T) {
 	}
 
 	request = httptest.NewRequest(http.MethodDelete, "/v1/session", strings.NewReader(`{"expected_session":{"server_url":"http://127.0.0.1:8090","access_token":"access","refresh_token":"refresh"}}`))
-	request.Header.Set("Origin", "http://127.0.0.1:8090")
+	setBrowserRequestIdentity(server, request)
 	response = httptest.NewRecorder()
 	handler.ServeHTTP(response, request)
 	if response.Code != http.StatusOK {
@@ -466,7 +502,7 @@ func TestBrowserSessionRejectsAnotherServerOrigin(t *testing.T) {
 	request := httptest.NewRequest(http.MethodPost, "/v1/session", bytes.NewReader(
 		[]byte(`{"server_url":"http://127.0.0.1:8091","access_token":"access","refresh_token":"refresh"}`),
 	))
-	request.Header.Set("Origin", "http://127.0.0.1:8090")
+	setBrowserRequestIdentity(server, request)
 	response := httptest.NewRecorder()
 	server.routes().ServeHTTP(response, request)
 	if response.Code != http.StatusForbidden {
@@ -486,7 +522,7 @@ func TestBrowserSessionLateClearPreservesReplacement(t *testing.T) {
 				t.Fatal(err)
 			}
 			request := httptest.NewRequest(http.MethodDelete, "/v1/session", strings.NewReader(body))
-			request.Header.Set("Origin", "http://127.0.0.1:8090")
+			setBrowserRequestIdentity(server, request)
 			response := httptest.NewRecorder()
 			server.routes().ServeHTTP(response, request)
 			want := http.StatusOK
@@ -572,7 +608,9 @@ func TestBrowserPreflightAllowsClientPlatformHeader(t *testing.T) {
 	response := httptest.NewRecorder()
 	server.routes().ServeHTTP(response, request)
 	if response.Code != http.StatusNoContent ||
-		!strings.Contains(response.Header().Get("Access-Control-Allow-Headers"), clientPlatformHeader) {
+		!strings.Contains(response.Header().Get("Access-Control-Allow-Headers"), clientPlatformHeader) ||
+		!strings.Contains(response.Header().Get("Access-Control-Allow-Headers"), bridgeInstanceHeader) ||
+		!strings.Contains(response.Header().Get("Access-Control-Allow-Headers"), bridgeDeploymentHeader) {
 		t.Fatalf("status=%d headers=%v", response.Code, response.Header())
 	}
 }

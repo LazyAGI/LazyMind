@@ -15,7 +15,7 @@ import (
 func TestWriteCaddyfileProxiesLocalEndpoints(t *testing.T) {
 	repo := t.TempDir()
 	writeComposeFixture(t, repo)
-	cfg, paths, err := NewRuntimeConfig(defaultProfileValue(), repo)
+	cfg, paths, err := NewRuntimeConfig("local", repo)
 	if err != nil {
 		t.Fatalf("runtime config: %v", err)
 	}
@@ -33,6 +33,11 @@ func TestWriteCaddyfileProxiesLocalEndpoints(t *testing.T) {
 	content := string(raw)
 	if !strings.Contains(content, "handle /_local/*") {
 		t.Fatalf("Caddyfile missing /_local proxy:\n%s", content)
+	}
+	if !strings.Contains(content, "handle /_local/assistant-bridge-deployment") ||
+		!strings.Contains(content, localAssistantDeploymentID(paths.RuntimeRoot)) ||
+		!strings.Contains(content, "header Cache-Control no-store") {
+		t.Fatalf("Local Caddyfile missing its deployment response:\n%s", content)
 	}
 	if !strings.Contains(content, "reverse_proxy http://127.0.0.1:"+strconv.Itoa(cfg.LocalProxy.Port)) {
 		t.Fatalf("Caddyfile missing local-proxy reverse proxy:\n%s", content)
@@ -54,6 +59,9 @@ func TestWriteCaddyfileProxiesLocalEndpoints(t *testing.T) {
 	desktopAssets := filepath.Join(paths.ResourcesRoot, "featured-skills", "assets")
 	if !strings.Contains(string(raw), filepath.ToSlash(desktopAssets)) {
 		t.Fatalf("desktop Caddyfile missing default featured assets path:\n%s", raw)
+	}
+	if strings.Contains(string(raw), "/_local/assistant-bridge-deployment") {
+		t.Fatalf("Desktop Caddyfile exposed Local deployment identity:\n%s", raw)
 	}
 	if err := os.MkdirAll(filepath.Join(paths.ResourcesRoot, "featured-skills"), 0755); err != nil {
 		t.Fatal(err)

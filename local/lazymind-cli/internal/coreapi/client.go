@@ -285,7 +285,7 @@ func (t *authenticatedTransport) validateEndpoint(request *http.Request) error {
 	for _, raw := range []string{server, mcpURL} {
 		u, err := url.Parse(raw)
 		if err == nil && u.Scheme == request.URL.Scheme && u.Host == request.URL.Host {
-			return nil
+			return t.credentials.VerifyDeploymentServer(request.Context(), u.Scheme+"://"+u.Host)
 		}
 	}
 	return errors.New("LazyMind endpoint changed; reconnect before retrying this operation")

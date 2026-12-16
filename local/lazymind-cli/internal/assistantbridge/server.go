@@ -62,6 +62,8 @@ type Server struct {
 	token               string
 	instanceID          string
 	buildID             string
+	deploymentID        string
+	owner               string
 	ready               atomic.Bool
 	loginMu             sync.Mutex
 	logins              map[string]agentLogin
@@ -175,7 +177,7 @@ func (s *Server) Serve(ctx context.Context, provision func(context.Context, bool
 			return fmt.Errorf("cannot establish exclusive Assistant Bridge ownership: %w", err)
 		}
 		defer unlock()
-		launch, err = s.prepareDeveloperBridge(payload)
+		launch, err = s.prepareDeveloperBridge(runCtx, payload)
 		if err != nil {
 			return err
 		}
@@ -231,7 +233,7 @@ func (s *Server) Serve(ctx context.Context, provision func(context.Context, bool
 		if err := s.publishDeveloperBridge(runCtx, launch); err != nil {
 			return err
 		}
-		provision(runCtx, launch.UpgradePackage)
+		provision(runCtx, os.Getenv(bridgeLaunchEnv) != "")
 		if runCtx.Err() != nil {
 			return nil
 		}
@@ -256,12 +258,12 @@ func (s *Server) Serve(ctx context.Context, provision func(context.Context, bool
 	return nil
 }
 
-func (s *Server) prepareDeveloperBridge(payload string) (bridgeLaunch, error) {
+func (s *Server) prepareDeveloperBridge(ctx context.Context, payload string) (bridgeLaunch, error) {
 	home := s.store.Directory()
 	var launch bridgeLaunch
 	if payload != "" {
 		if err := json.Unmarshal([]byte(payload), &launch); err != nil || launch.InstanceID == "" ||
-			!validBridgeBuild(launch.BuildID) || len(launch.Addresses) == 0 || len(launch.Owners) == 0 {
+			!validBridgeBuild(launch.BuildID) || len(launch.Addresses) == 0 || launch.Owner == "" {
 			return launch, errors.New("invalid Assistant Bridge launch")
 		}
 		if err := s.SetDeveloperOrigin(launch.Origin); err != nil || s.origin != launch.Origin {
@@ -276,10 +278,13 @@ func (s *Server) prepareDeveloperBridge(payload string) (bridgeLaunch, error) {
 	}
 
 	record, err := connectorconfig.ReadBridgeEndpoint(home)
-	if err == nil && (record.Broker != "" || !ownerExited(record.PID)) {
-		return launch, errors.New("existing Assistant Bridge registration was preserved")
+	if err == nil && record.Broker == "" && !ownerExited(record.PID) && !listenerAbsent(endpointAddress(record)) {
+		return launch, errStopFromOriginalEnvironment
 	}
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return launch, err
+	}
+	if err := checkLegacyBridges(ctx, ClientOptions{Home: home, ServerURL: s.origin}, s.address); err != nil {
 		return launch, err
 	}
 	if payload == "" {
@@ -293,10 +298,12 @@ func (s *Server) prepareDeveloperBridge(payload string) (bridgeLaunch, error) {
 		}
 		launch = bridgeLaunch{
 			InstanceID: rand.Text(), BuildID: build.id, Origin: s.origin,
-			Addresses: []string{s.address}, Owners: []string{"manual:" + home},
+			Addresses: []string{s.address}, Owner: "manual:" + home,
 		}
 	}
 	s.instanceID, s.buildID = launch.InstanceID, launch.BuildID
+	s.owner = launch.Owner
+	s.deploymentID = connectorconfig.DeploymentID(home)
 	s.token, err = bridgeControlToken(home)
 	return launch, err
 }
@@ -317,7 +324,7 @@ func (s *Server) publishDeveloperBridge(ctx context.Context, launch bridgeLaunch
 	home := s.store.Directory()
 	endpoint := connectorconfig.BridgeEndpoint{
 		URL: "http://" + s.address, PID: os.Getpid(), Scope: s.scope, InstanceID: s.instanceID,
-		BuildID: s.buildID, Origin: s.origin, Owners: launch.Owners,
+		BuildID: s.buildID, Origin: s.origin, Owner: launch.Owner, DeploymentID: s.deploymentID,
 	}
 	status, err := Health(ctx, s.address)
 	if err != nil {
@@ -357,6 +364,8 @@ func (s *Server) routes() http.Handler {
 			status["desktop_owned_home"] = owned || err != nil
 			status["instance_id"] = s.instanceID
 			status["build_id"] = s.buildID
+			status["deployment_id"] = s.deploymentID
+			status["owner"] = s.owner
 			status["origin"] = s.origin
 			status["ready"] = s.ready.Load()
 		}
@@ -912,19 +921,31 @@ func (s *Server) allowLocalBrowser(next http.Handler) http.Handler {
 			request.Header.Del("Origin")
 			origin = ""
 		}
-		healthProbe := request.URL.Path == "/v1/health" && (s.scope == "desktop" || s.origin != "")
+		healthProbe := request.Method == http.MethodGet && request.URL.Path == "/v1/health" && (s.scope == "desktop" || s.origin != "")
 		if origin != "" && !healthProbe && !s.originMatchesEnvironment(origin) {
 			writeJSON(writer, http.StatusForbidden, map[string]string{"error": "Assistant Bridge belongs to another deployment"})
 			return
 		}
 		if origin != "" {
 			writer.Header().Set("Access-Control-Allow-Origin", origin)
-			writer.Header().Set("Access-Control-Allow-Headers", "Content-Type, "+clientPlatformHeader)
+			allowed := "Content-Type, " + clientPlatformHeader
+			if s.scope != "desktop" {
+				allowed += ", " + bridgeInstanceHeader + ", " + bridgeDeploymentHeader
+			}
+			writer.Header().Set("Access-Control-Allow-Headers", allowed)
 			writer.Header().Set("Access-Control-Allow-Methods", "GET, POST, PUT, DELETE, OPTIONS")
 			writer.Header().Set("Vary", "Origin")
 		}
 		if request.Method == http.MethodOptions {
 			writer.WriteHeader(http.StatusNoContent)
+			return
+		}
+		if origin != "" && s.scope != "desktop" && !healthProbe &&
+			(!singleHeaderMatches(request.Header, bridgeDeploymentHeader, s.deploymentID) ||
+				!singleHeaderMatches(request.Header, bridgeInstanceHeader, s.instanceID)) {
+			writeJSON(writer, http.StatusConflict, map[string]string{
+				"code": "BRIDGE_IDENTITY_CHANGED", "error": "Assistant Bridge deployment or instance has changed",
+			})
 			return
 		}
 		if request.URL.Path != "/v1/health" && clientPlatformMismatch(request) {
@@ -942,6 +963,14 @@ func (s *Server) allowLocalBrowser(next http.Handler) http.Handler {
 		}
 		next.ServeHTTP(writer, request)
 	})
+}
+
+const bridgeInstanceHeader = "X-LazyMind-Bridge-Instance"
+const bridgeDeploymentHeader = "X-LazyMind-Bridge-Deployment"
+
+func singleHeaderMatches(header http.Header, name, value string) bool {
+	values := header.Values(name)
+	return value != "" && len(values) == 1 && values[0] == value
 }
 
 func (s *Server) originMatchesEnvironment(origin string) bool {

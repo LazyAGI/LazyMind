@@ -1018,6 +1018,35 @@ describe("AgentIntegrationPage", () => {
     expect(screen.queryByText("本机助理桥接器未运行")).not.toBeInTheDocument();
   });
 
+  it("shows cards and known executor controls before Agent status and retries a stalled Agent query", async () => {
+    vi.useFakeTimers();
+    mocks.statuses.mockImplementationOnce(() => new Promise(() => {}));
+    mocks.statuses.mockResolvedValue({ ok: true, data: { codex: readyCodexStatus } });
+    mocks.executors.mockResolvedValue({ data: { data: { executors: [readyCodexExecutor] } } });
+    mocks.executorPolicies.mockResolvedValue({
+      ok: true,
+      data: { codex: { provider: "codex", enabled: false, installed: true, ready: true } },
+    });
+
+    render(<AgentIntegrationPage />);
+    const card = screen.getByTestId("agent-panel-codex");
+    expect(screen.getAllByTestId(/^agent-panel-/)).toHaveLength(6);
+    const mcp = within(card).getByRole("switch", { name: "Codex 桌面端使用 LazyMind" });
+    const executor = within(card).getByRole("switch", { name: "LazyMind 调用 Codex CLI" });
+    expect(mcp).toBeDisabled();
+    expect(executor).toBeDisabled();
+    await act(async () => {});
+    expect(mcp).toBeDisabled();
+    expect(executor).toBeEnabled();
+    expect(mocks.executors).toHaveBeenCalledOnce();
+    await act(async () => { await vi.advanceTimersByTimeAsync(35_000); });
+    expect(screen.getByText(zhCN.agentIntegration.statusTimedOut)).toBeInTheDocument();
+    await act(async () => { fireEvent.click(screen.getByRole("button", { name: /reload刷新/ })); });
+    expect(mocks.statuses).toHaveBeenLastCalledWith(false);
+    expect(mcp).toBeEnabled();
+    expect(screen.queryByText(zhCN.agentIntegration.statusTimedOut)).not.toBeInTheDocument();
+  });
+
   it("stops loading on a status deadline and checks again only on manual refresh", async () => {
     mocks.statuses
       .mockResolvedValueOnce({ ok: false, reason: "agent_status_timeout" })
@@ -1031,7 +1060,7 @@ describe("AgentIntegrationPage", () => {
     fireEvent.focus(window);
     expect(mocks.statuses).toHaveBeenCalledOnce();
     fireEvent.click(refresh);
-    await waitFor(() => expect(mocks.statuses).toHaveBeenLastCalledWith(true));
+    await waitFor(() => expect(mocks.statuses).toHaveBeenLastCalledWith(false));
     await waitFor(() => expect(screen.queryByText(zhCN.agentIntegration.statusTimedOut)).not.toBeInTheDocument());
   });
 
@@ -1072,7 +1101,7 @@ describe("AgentIntegrationPage", () => {
     fireEvent.click(recheckButton);
     expect(mocks.statuses).toHaveBeenCalledTimes(2);
     expect(mocks.statuses).toHaveBeenNthCalledWith(1, false);
-    expect(mocks.statuses).toHaveBeenNthCalledWith(2, true);
+    expect(mocks.statuses).toHaveBeenNthCalledWith(2, false);
 
     act(() => finishRefresh({ ok: true, data: { codex: readyCodexStatus } }));
     await waitFor(() => {
@@ -1588,28 +1617,26 @@ describe("AgentIntegrationPage", () => {
     await waitFor(() => expect(mocks.bind).toHaveBeenCalledWith("codex-cli", "/opt/homebrew/bin/codex"));
   });
 
-  it("polls a stale local Host result until the ready report arrives", async () => {
-    const stale = {
-      ...readyCodexExecutor,
-      available: false,
-      unavailable_reason: "Codex CLI is not signed in",
-    };
+  it("reads the chat executor once at startup and updates it on the regular poll", async () => {
+    vi.useFakeTimers();
+    const stale = { ...readyCodexExecutor, host_online: false, available: false };
     mocks.executors
       .mockResolvedValueOnce({ data: { data: { executors: [stale] } } })
-      .mockResolvedValueOnce({ data: { data: { executors: [{ ...stale, available: true, unavailable_reason: "" }] } } });
+      .mockResolvedValue({ data: { data: { executors: [readyCodexExecutor] } } });
     mocks.executorPolicies.mockResolvedValue({
       ok: true,
       data: { codex: { provider: "codex", enabled: true, installed: true, ready: true } },
     });
 
-    render(<AgentIntegrationPage />);
-
-    const codex = await screen.findByTestId("agent-panel-codex");
-    await waitFor(() => {
-      expect(within(codex).getByRole("switch", { name: "LazyMind 调用 Codex CLI" })).toBeChecked();
-      expect(mocks.executors).toHaveBeenCalledTimes(2);
-    });
+    await act(async () => { render(<AgentIntegrationPage />); });
+    await act(async () => { await vi.advanceTimersByTimeAsync(2_500); });
+    expect(mocks.executors).toHaveBeenCalledOnce();
+    await act(async () => { await vi.advanceTimersByTimeAsync(2_500); });
+    expect(mocks.executors).toHaveBeenCalledTimes(2);
+    const codex = screen.getByTestId("agent-panel-codex");
+    expect(within(codex).getByRole("switch", { name: "LazyMind 调用 Codex CLI" })).toBeChecked();
   });
+
   it.each(["zh-CN", "en-US"])("guides DSH installation without claiming runtime connectivity (%s)", async (language) => {
     await retryI18n.changeLanguage(language);
     const tr = (key: string) => retryI18n.t(`agentIntegration.dshInstallGuide.${key}`);

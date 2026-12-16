@@ -45,6 +45,7 @@ func IsAuthenticationRequired(err error) bool {
 
 type Credentials struct {
 	LocalRuntimeID string  `json:"local_runtime_id,omitempty"`
+	DeploymentID   string  `json:"assistant_deployment_id,omitempty"`
 	ServerURL      string  `json:"server_url"`
 	Username       string  `json:"username,omitempty"`
 	AccessToken    string  `json:"access_token"`
@@ -59,6 +60,7 @@ type Credentials struct {
 type Store struct {
 	home           string
 	serverOverride string
+	deploymentID   string
 	httpClient     *http.Client
 }
 
@@ -92,10 +94,16 @@ func NewStore(home, server string) (*Store, error) {
 	if err != nil {
 		return nil, fmt.Errorf("resolve LazyMind home: %w", err)
 	}
+	deploymentID := connectorconfig.DeploymentID(absHome)
+	client := &http.Client{Timeout: 30 * time.Second}
+	if deploymentID != "" {
+		client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	}
 	return &Store{
 		home:           filepath.Clean(absHome),
 		serverOverride: normalizeServerURL(server),
-		httpClient:     &http.Client{Timeout: 30 * time.Second},
+		deploymentID:   deploymentID,
+		httpClient:     client,
 	}, nil
 }
 
@@ -131,6 +139,10 @@ func (s *Store) accountScopeSnapshot() (string, error) {
 	if err != nil {
 		return "", err
 	}
+	return accountScope(value), nil
+}
+
+func accountScope(value Credentials) string {
 	subject := ""
 	if parts := strings.Split(value.AccessToken, "."); len(parts) == 3 {
 		if body, err := base64.RawURLEncoding.DecodeString(parts[1]); err == nil {
@@ -141,11 +153,13 @@ func (s *Store) accountScopeSnapshot() (string, error) {
 		}
 	}
 	serverIdentity := value.ServerURL
-	if value.LocalRuntimeID != "" && isLoopbackOrigin(value.ServerURL) {
+	if value.DeploymentID != "" {
+		serverIdentity = "deployment:" + value.DeploymentID
+	} else if value.LocalRuntimeID != "" && isLoopbackOrigin(value.ServerURL) {
 		serverIdentity = "desktop:" + value.LocalRuntimeID
 	}
 	sum := sha256.Sum256([]byte(serverIdentity + "\x00" + value.Username + "\x00" + value.TenantID + "\x00" + subject))
-	return hex.EncodeToString(sum[:]), nil
+	return hex.EncodeToString(sum[:])
 }
 
 func (s *Store) path() string { return filepath.Join(s.home, credentialFile) }
@@ -163,6 +177,7 @@ func (s *Store) Save(value Credentials) error {
 		return errors.New("LazyMind access and refresh tokens are required")
 	}
 	value.ServerURL = server
+	value.DeploymentID = s.deploymentID
 	value.DesktopHandoff = desktopFingerprint(value)
 	return s.withLock(func() error { return s.saveUnlocked(value) })
 }
@@ -241,6 +256,16 @@ func (s *Store) AccessToken(ctx context.Context) (string, error) {
 }
 
 func (s *Store) bootstrapLocalSessionUnlocked(ctx context.Context) (Credentials, error) {
+	if s.deploymentID != "" {
+		if _, err := os.Stat(s.path()); !errors.Is(err, os.ErrNotExist) {
+			return Credentials{}, ErrAuthenticationRequired
+		}
+		server, err := s.deploymentServer(s.deploymentID)
+		if err != nil {
+			return Credentials{}, err
+		}
+		return s.bootstrapLocalSessionForServerUnlocked(ctx, server, false)
+	}
 	identity, err := connectorconfig.EnvironmentIdentity(s.home)
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return Credentials{}, err
@@ -252,6 +277,14 @@ func (s *Store) bootstrapLocalSessionUnlocked(ctx context.Context) (Credentials,
 }
 
 func (s *Store) bootstrapLocalSessionForServerUnlocked(ctx context.Context, preferredServer string, force bool) (Credentials, error) {
+	if s.deploymentID != "" {
+		if !strings.HasPrefix(s.deploymentID, "local-") {
+			return Credentials{}, ErrAuthenticationRequired
+		}
+		if err := s.VerifyDeploymentServer(ctx, preferredServer); err != nil {
+			return Credentials{}, err
+		}
+	}
 	preferredServer = normalizeServerURL(preferredServer)
 	if preferredServer == "" {
 		preferredServer = s.serverOverride
@@ -296,6 +329,7 @@ func (s *Store) bootstrapLocalSessionForServerUnlocked(ctx context.Context, pref
 			continue
 		}
 		value := Credentials{
+			DeploymentID: s.deploymentID,
 			ServerURL:    server,
 			Username:     session.Username,
 			AccessToken:  session.Token,
@@ -305,6 +339,9 @@ func (s *Store) bootstrapLocalSessionForServerUnlocked(ctx context.Context, pref
 		}
 		if previous, err := s.loadUnlocked(); err == nil && previous.ServerURL == server {
 			value.LocalRuntimeID = previous.LocalRuntimeID
+			if s.deploymentID != "" && accountScope(previous) != accountScope(value) {
+				return Credentials{}, ErrAuthenticationRequired
+			}
 		}
 		if err := s.saveUnlocked(value); err != nil {
 			return Credentials{}, fmt.Errorf("save local LazyMind session: %w", err)
@@ -351,6 +388,9 @@ func (s *Store) ServerURL(ctx context.Context) (string, error) {
 	if value, err := s.loadUnlocked(); err == nil && normalizeServerURL(value.ServerURL) != "" {
 		return normalizeServerURL(value.ServerURL), nil
 	}
+	if s.deploymentID != "" {
+		return s.deploymentServer(s.deploymentID)
+	}
 	identity, err := connectorconfig.EnvironmentIdentity(s.home)
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return "", err
@@ -390,6 +430,9 @@ func (s *Store) ServerURL(ctx context.Context) (string, error) {
 func (s *Store) refreshUnlocked(ctx context.Context, current Credentials) (Credentials, error) {
 	if strings.TrimSpace(current.RefreshToken) == "" {
 		return Credentials{}, ErrAuthenticationRequired
+	}
+	if err := s.VerifyDeploymentServer(ctx, current.ServerURL); err != nil {
+		return Credentials{}, err
 	}
 	var response struct {
 		AccessToken  string `json:"access_token"`
@@ -471,6 +514,9 @@ func (s *Store) loadUnlocked() (Credentials, error) {
 	if err := s.validateEnvironmentServer(value.ServerURL); err != nil {
 		return Credentials{}, err
 	}
+	if s.deploymentID != value.DeploymentID {
+		return Credentials{}, ErrAuthenticationRequired
+	}
 	if value.ServerURL == "" || value.AccessToken == "" || value.RefreshToken == "" {
 		return Credentials{}, ErrAuthenticationRequired
 	}
@@ -478,6 +524,18 @@ func (s *Store) loadUnlocked() (Credentials, error) {
 }
 
 func (s *Store) validateEnvironmentServer(server string) error {
+	if s.deploymentID != "" {
+		expected, err := s.deploymentServer(s.deploymentID)
+		if err != nil {
+			return err
+		}
+		actual, err := connectorconfig.OriginIdentity(server)
+		want, wantErr := connectorconfig.OriginIdentity(expected)
+		if err != nil || wantErr != nil || actual != want {
+			return ErrAuthenticationRequired
+		}
+		return nil
+	}
 	identity, err := connectorconfig.EnvironmentIdentity(s.home)
 	if errors.Is(err, os.ErrNotExist) {
 		return nil

@@ -93,6 +93,14 @@ func developerBridgeTestEnvironment(t *testing.T, profile string) {
 	} {
 		t.Setenv(key, "")
 	}
+	switch profile {
+	case connectorconfig.LocalBridgeProfile:
+		t.Setenv("LAZYMIND_ASSISTANT_DEPLOYMENT_ID", "local-"+strings.Repeat("a", 64))
+	case connectorconfig.ComposeBridgeProfile:
+		t.Setenv("LAZYMIND_ASSISTANT_DEPLOYMENT_ID", "compose-"+strings.Repeat("a", 64))
+	default:
+		t.Setenv("LAZYMIND_ASSISTANT_DEPLOYMENT_ID", "")
+	}
 }
 
 func unusedBridgeTestAddress(t *testing.T) string {
@@ -110,7 +118,14 @@ func unusedBridgeTestAddress(t *testing.T) string {
 
 func cleanUpBridgeClient(t *testing.T, client assistantbridge.ClientOptions) {
 	t.Helper()
+	deployment := os.Getenv("LAZYMIND_ASSISTANT_DEPLOYMENT_ID")
 	t.Cleanup(func() {
+		active := os.Getenv("LAZYMIND_ASSISTANT_DEPLOYMENT_ID")
+		if err := os.Setenv("LAZYMIND_ASSISTANT_DEPLOYMENT_ID", deployment); err != nil {
+			t.Error(err)
+			return
+		}
+		defer os.Setenv("LAZYMIND_ASSISTANT_DEPLOYMENT_ID", active)
 		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 		defer cancel()
 		if err := assistantbridge.ReleaseClient(ctx, client); err != nil {
@@ -154,15 +169,16 @@ func assertDeveloperBridgeHealth(t *testing.T, status map[string]any, base, home
 	pid, _ := status["pid"].(float64)
 	instance, _ := status["instance_id"].(string)
 	build, _ := status["build_id"].(string)
+	deployment := connectorconfig.DeploymentID(home)
 	if status["service"] != "lazymind-assistant-bridge" || status["version"] != connectorconfig.DeveloperProtocol ||
 		status["scope"] != scope || status["platform"] != runtime.GOOS || status["bridge_url"] != base ||
 		status["home"] != home || status["origin"] != origin || status["desktop_owned_home"] != false ||
-		status["ready"] != true || pid <= 0 || instance == "" || build == "" {
+		status["deployment_id"] != deployment || status["ready"] != true || pid <= 0 || instance == "" || build == "" {
 		t.Fatalf("unexpected Assistant Bridge health: %+v", status)
 	}
 }
 
-func bridgeBrowserRequest(t *testing.T, method, endpoint, origin string, input any, want int) {
+func bridgeBrowserRequest(t *testing.T, method, endpoint, origin string, input any, want int, identities ...map[string]any) {
 	t.Helper()
 	var body io.Reader
 	if input != nil {
@@ -179,6 +195,10 @@ func bridgeBrowserRequest(t *testing.T, method, endpoint, origin string, input a
 		t.Fatal(err)
 	}
 	request.Header.Set("Origin", origin)
+	for _, identity := range identities {
+		request.Header.Set("X-LazyMind-Bridge-Instance", identity["instance_id"].(string))
+		request.Header.Set("X-LazyMind-Bridge-Deployment", identity["deployment_id"].(string))
+	}
 	if method == http.MethodOptions {
 		request.Header.Set("Access-Control-Request-Method", http.MethodPost)
 	}
@@ -228,12 +248,18 @@ func startTestBridge(t *testing.T, address string, client assistantbridge.Client
 
 func TestDeveloperBridgesIsolateBrowserOrigins(t *testing.T) {
 	developerBridgeTestEnvironment(t, connectorconfig.ComposeBridgeProfile)
+	const deploymentKey = "LAZYMIND_ASSISTANT_DEPLOYMENT_ID"
+	deploymentA := os.Getenv(deploymentKey)
+	deploymentB := "compose-" + strings.Repeat("b", 64)
 	clientA, homeA := newBridgeTestClient(t, "compose-a")
+	t.Setenv(deploymentKey, deploymentB)
 	clientB, homeB := newBridgeTestClient(t, "compose-b")
 	originA, originB := clientA.ServerURL, clientB.ServerURL
 
+	t.Setenv(deploymentKey, deploymentA)
 	addressA := unusedBridgeTestAddress(t)
 	healthA := startBridgeWithDamagedCodex(t, addressA, clientA, homeA)
+	t.Setenv(deploymentKey, deploymentB)
 	addressB := unusedBridgeTestAddress(t)
 	healthB := startTestBridge(t, addressB, clientB)
 	bridgeA, bridgeB := "http://"+addressA, "http://"+addressB
@@ -242,6 +268,7 @@ func TestDeveloperBridgesIsolateBrowserOrigins(t *testing.T) {
 	if homeA == homeB || healthA["pid"] == healthB["pid"] || healthA["instance_id"] == healthB["instance_id"] {
 		t.Fatal("distinct browser origins shared an Assistant Bridge home or process")
 	}
+	t.Setenv(deploymentKey, deploymentA)
 	if _, err := assistantbridge.DeveloperHealthForClient(t.Context(), addressB, clientA); err == nil {
 		t.Fatal("status accepted the other deployment's listener")
 	}
@@ -253,9 +280,9 @@ func TestDeveloperBridgesIsolateBrowserOrigins(t *testing.T) {
 	bridgeBrowserRequest(t, http.MethodOptions, bridgeB+"/v1/session", originA, nil, http.StatusForbidden)
 	bridgeBrowserRequest(t, http.MethodGet, bridgeA+"/v1/bindings", originB, nil, http.StatusForbidden)
 	bridgeBrowserRequest(t, http.MethodPost, bridgeB+"/v1/session", originA, loginA, http.StatusForbidden)
-	bridgeBrowserRequest(t, http.MethodPost, bridgeA+"/v1/session", originA, loginB, http.StatusForbidden)
-	bridgeBrowserRequest(t, http.MethodPost, bridgeA+"/v1/session", originA, loginA, http.StatusOK)
-	bridgeBrowserRequest(t, http.MethodPost, bridgeB+"/v1/session", originB, loginB, http.StatusOK)
+	bridgeBrowserRequest(t, http.MethodPost, bridgeA+"/v1/session", originA, loginB, http.StatusForbidden, healthA)
+	bridgeBrowserRequest(t, http.MethodPost, bridgeA+"/v1/session", originA, loginA, http.StatusOK, healthA)
+	bridgeBrowserRequest(t, http.MethodPost, bridgeB+"/v1/session", originB, loginB, http.StatusOK, healthB)
 	bridgeBrowserRequest(t, http.MethodDelete, bridgeB+"/v1/session", originA, credentials.ClearRequest{ExpectedSession: loginA}, http.StatusForbidden)
 	assertBridgeLogin(t, homeA, loginA.AccessToken)
 	assertBridgeLogin(t, homeB, loginB.AccessToken)
@@ -266,11 +293,27 @@ func TestDeveloperBridgesIsolateBrowserOrigins(t *testing.T) {
 	if _, err := assistantbridge.Health(t.Context(), addressA); err == nil {
 		t.Fatal("a browser login kept its Assistant Bridge running after the final owner released it")
 	}
-	remaining, err := assistantbridge.DeveloperHealthForClient(t.Context(), "", clientB)
+	t.Setenv(deploymentKey, deploymentB)
+	remaining, err := assistantbridge.DeveloperHealthForClient(t.Context(), "", assistantbridge.ClientOptions{ID: clientB.ID})
 	if err != nil || remaining["instance_id"] != healthB["instance_id"] {
 		t.Fatalf("stopping one deployment changed the other: %+v, %v", remaining, err)
 	}
 	assertBridgeLogin(t, homeB, loginB.AccessToken)
+	if err := assistantbridge.ReleaseClient(t.Context(), clientB); err != nil {
+		t.Fatal(err)
+	}
+
+	// A project can reclaim another project's old frontend and Assistant Bridge
+	// ports. Requests pinned to the old deployment must still be rejected.
+	replacement := assistantbridge.ClientOptions{ID: clientB.ID, ServerURL: originA}
+	cleanUpBridgeClient(t, replacement)
+	current := startTestBridge(t, addressA, replacement)
+	assertDeveloperBridgeHealth(t, current, bridgeA, homeB, "compose", originA)
+	bridgeBrowserRequest(t, http.MethodPost, bridgeA+"/v1/session", originA, loginA, http.StatusConflict, healthA)
+	bridgeBrowserRequest(t, http.MethodPost, bridgeA+"/v1/session", originA, loginB, http.StatusConflict, healthB)
+	newLogin := bridgeTestLogin(originA, "replacement-account")
+	bridgeBrowserRequest(t, http.MethodPost, bridgeA+"/v1/session", originA, newLogin, http.StatusOK, current)
+	assertBridgeLogin(t, homeB, newLogin.AccessToken)
 }
 
 func TestAssistantStartLeavesOtherServiceRunning(t *testing.T) {
@@ -309,7 +352,7 @@ func TestLocalBridgeRestartsOnNewPortAfterCrash(t *testing.T) {
 	original := startTestBridge(t, oldAddress, client)
 	assertDeveloperBridgeHealth(t, original, "http://"+oldAddress, home, "local", origin)
 	login := bridgeTestLogin(origin, "restart-account")
-	bridgeBrowserRequest(t, http.MethodPost, "http://"+oldAddress+"/v1/session", origin, login, http.StatusOK)
+	bridgeBrowserRequest(t, http.MethodPost, "http://"+oldAddress+"/v1/session", origin, login, http.StatusOK, original)
 	process, err := os.FindProcess(int(original["pid"].(float64)))
 	if err != nil {
 		t.Fatal(err)
@@ -377,7 +420,7 @@ func TestLocalBridgeRestartsOnNewPortAfterCrash(t *testing.T) {
 	}
 	var stopped map[string]any
 	if err := json.Unmarshal(output.Bytes(), &stopped); err != nil || stopped["released"] != true ||
-		stopped["running"] != false || stopped["remaining_clients"] != float64(0) {
+		stopped["running"] != false {
 		t.Fatalf("unexpected stop result: %s, %v", output.Bytes(), err)
 	}
 	if _, err := assistantbridge.Health(t.Context(), newAddress); err == nil {
@@ -428,85 +471,83 @@ func runTestBridgeStart(t *testing.T, binary, address string, client assistantbr
 	return health, stderr.String(), nil
 }
 
-func TestDeveloperBridgeReusesAndRestoresItsHome(t *testing.T) {
+func TestDeveloperBridgeRequiresExplicitStopBeforeUpgrade(t *testing.T) {
 	developerBridgeTestEnvironment(t, connectorconfig.LocalBridgeProfile)
 	first, home := newBridgeTestClient(t, "local-first")
 	origin := first.ServerURL
 	address := unusedBridgeTestAddress(t)
 	base := "http://" + address
-	second := assistantbridge.ClientOptions{ID: "local-second", ServerURL: strings.Replace(origin, "127.0.0.1", "localhost", 1)}
-	cleanUpBridgeClient(t, second)
-
 	original := startTestBridge(t, address, first)
 	assertDeveloperBridgeHealth(t, original, base, home, "local", origin)
-	reused := startTestBridge(t, address, second)
-	if reused["instance_id"] != original["instance_id"] || reused["pid"] != original["pid"] {
-		t.Fatalf("compatible Assistant Bridge was replaced: %+v", reused)
+	alias := assistantbridge.ClientOptions{ID: first.ID, ServerURL: strings.Replace(origin, "127.0.0.1", "localhost", 1)}
+	if reused := startTestBridge(t, address, alias); reused["instance_id"] != original["instance_id"] {
+		t.Fatalf("same owner did not reuse its verified instance: %+v", reused)
+	}
+	second := assistantbridge.ClientOptions{ID: "local-second", ServerURL: origin}
+	if _, err := assistantbridge.StartWithClient(t.Context(), address, second); err == nil || !strings.Contains(err.Error(), "original environment") {
+		t.Fatalf("different owner unexpectedly started the Assistant Bridge: %v", err)
+	}
+	if err := assistantbridge.ReleaseClient(t.Context(), second); err == nil || !strings.Contains(err.Error(), "original environment") {
+		t.Fatalf("different owner unexpectedly stopped the Assistant Bridge: %v", err)
 	}
 	login := bridgeTestLogin(origin, "upgrade-account")
-	bridgeBrowserRequest(t, http.MethodPost, base+"/v1/session", origin, login, http.StatusOK)
+	bridgeBrowserRequest(t, http.MethodPost, base+"/v1/session", origin, login, http.StatusOK, original)
 
-	// Changing a packaged Connector supplies a different build without rewriting
-	// the signed executable image on platforms that require its original bytes.
+	// Changing a packaged Connector gives the fixture a distinct build ID while
+	// retaining the signed executable bytes used by some platforms.
 	updatedBinary := copyBridgeTestBinary(t, "")
 	installed := connectortest.WritePackage(t, updatedBinary, "codex", "0.2.0", map[string]string{
 		"main.mjs": "export const revision = 2;", "adapter.mjs": "", "presentation.mjs": "",
 	})
-	if _, diagnostic, err := runTestBridgeStart(t, updatedBinary, address, first); err == nil {
-		t.Fatalf("a shared Assistant Bridge allowed an upgrade: %s", diagnostic)
+	if _, diagnostic, err := runTestBridgeStart(t, updatedBinary, address, first); err == nil || !strings.Contains(diagnostic, "original environment") {
+		t.Fatalf("upgrade without a stop: %v, %s", err, diagnostic)
 	}
-	stagedExecutable, _ := original["executable"].(string)
-	if stagedExecutable == "" {
-		t.Fatal("Assistant Bridge health did not report its staged executable")
-	}
+	stagedExecutable := original["executable"].(string)
 	buildDir := filepath.Dir(stagedExecutable)
 	if builds, err := os.ReadDir(filepath.Dir(buildDir)); err != nil || len(builds) != 1 || builds[0].Name() != filepath.Base(buildDir) {
 		t.Fatalf("rejected upgrade left extra staged builds: %v, %v", builds, err)
 	}
-	active, err := assistantbridge.DeveloperHealthForClient(t.Context(), address, second)
+	active, err := assistantbridge.DeveloperHealthForClient(t.Context(), address, first)
 	if err != nil || active["instance_id"] != original["instance_id"] {
-		t.Fatalf("a rejected upgrade changed the active Assistant Bridge: %+v, %v", active, err)
+		t.Fatalf("rejected upgrade changed the active Assistant Bridge: %+v, %v", active, err)
 	}
-	released, err := assistantbridge.ReleaseClientStatus(t.Context(), second)
-	if err != nil || !released.Released || !released.Running || released.RemainingClients == nil || *released.RemainingClients != 1 {
-		t.Fatalf("release should leave the other owner running: %+v, %v", released, err)
+	if err := assistantbridge.ReleaseClient(t.Context(), first); err != nil {
+		t.Fatal(err)
 	}
-	updated, diagnostic, err := runTestBridgeStart(t, updatedBinary, address, first)
-	if err != nil {
-		t.Fatalf("upgrade Assistant Bridge: %v\n%s", err, diagnostic)
-	}
-	assertDeveloperBridgeHealth(t, updated, base, home, "local", origin)
-	if updated["build_id"] == original["build_id"] || updated["instance_id"] == original["instance_id"] {
-		t.Fatalf("Assistant Bridge upgrade did not replace the original: %+v", updated)
-	}
-	assertBridgeLogin(t, home, login.AccessToken)
 
 	failingBinary := copyBridgeTestBinary(t, failedBridgeFixture)
 	connectortest.WritePackage(t, failingBinary, "codex", "0.3.0", map[string]string{
 		"main.mjs": "export const revision = 3;", "adapter.mjs": "", "presentation.mjs": "",
 	})
-	if _, diagnostic, err := runTestBridgeStart(t, failingBinary, address, first); err == nil || !strings.Contains(diagnostic, "was restored") {
-		t.Fatalf("failed upgrade did not report restoration: %v\n%s", err, diagnostic)
+	if _, diagnostic, err := runTestBridgeStart(t, failingBinary, address, first); err == nil || !strings.Contains(diagnostic, "start the previous build") {
+		t.Fatalf("failed upgrade did not report recovery steps: %v, %s", err, diagnostic)
 	}
-	restored, err := assistantbridge.DeveloperHealthForClient(t.Context(), address, first)
-	if err != nil {
+	if _, err := assistantbridge.Health(t.Context(), address); err == nil {
+		t.Fatal("failed upgrade automatically restarted the old Assistant Bridge")
+	}
+	assertBridgeLogin(t, home, login.AccessToken)
+	restored, diagnostic, err := runTestBridgeStart(t, stagedExecutable, address, first)
+	if err != nil || restored["build_id"] != original["build_id"] || restored["instance_id"] == original["instance_id"] {
+		t.Fatalf("explicit recovery did not restart the previous build: %+v, %v, %s", restored, err, diagnostic)
+	}
+	if err := assistantbridge.ReleaseClient(t.Context(), first); err != nil {
 		t.Fatal(err)
 	}
-	assertDeveloperBridgeHealth(t, restored, base, home, "local", origin)
-	if restored["build_id"] != updated["build_id"] || restored["instance_id"] == updated["instance_id"] {
-		t.Fatalf("Assistant Bridge did not restart the verified previous build: %+v", restored)
+	updated, diagnostic, err := runTestBridgeStart(t, updatedBinary, address, first)
+	if err != nil {
+		t.Fatalf("upgrade after stop: %v, %s", err, diagnostic)
+	}
+	assertDeveloperBridgeHealth(t, updated, base, home, "local", origin)
+	if updated["build_id"] == original["build_id"] || updated["instance_id"] == original["instance_id"] {
+		t.Fatalf("Assistant Bridge upgrade did not start the new instance: %+v", updated)
 	}
 	assertBridgeLogin(t, home, login.AccessToken)
 	current, err := workflowconnector.Resolve(home, "codex")
 	if err != nil || current.Release != installed.Release {
-		t.Fatalf("failed upgrade changed the selected Connector: %+v, %v", current, err)
+		t.Fatalf("explicit upgrade did not select the new Connector: %+v, %v", current, err)
 	}
-
-	if err := assistantbridge.ReleaseClient(t.Context(), first); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := assistantbridge.Health(t.Context(), address); err == nil {
-		t.Fatal("Assistant Bridge survived its final owner release after restoration")
+	if _, err := os.Stat(stagedExecutable); err != nil {
+		t.Fatalf("previous executable is unavailable for recovery: %v", err)
 	}
 }
 

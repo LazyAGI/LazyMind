@@ -240,21 +240,27 @@ test("The optional Docker Assistant Bridge builds a native Windows executable", 
   assert.match(source, /local\/build\/bin\/\$\(LAZYMIND_CLI_FILENAME\)/);
   for (const target of ["up", "up-build", "down"]) {
     const recipe = source.split(new RegExp(`^${target}:[^\n]*`, "m"))[1].split(/^\S/m)[0];
-    assert.doesNotMatch(recipe, /assistant-bridge-/);
+    assert.doesNotMatch(recipe, /assistant-bridge-|_COMPOSE_ASSISTANT_COMMAND\) (?:start|stop)/);
+    if (target === "down") {
+      assert.doesNotMatch(recipe, /_COMPOSE_ASSISTANT_COMMAND/);
+    } else {
+      assert.match(recipe, /_COMPOSE_ASSISTANT_COMMAND\) publish.*\|\| true/);
+    }
   }
 });
 
 test("The optional WSL launcher starts a native Windows Assistant Bridge", () => {
   const source = readFileSync(rootMakefile, "utf8");
   const launcher = readFileSync(windowsAssistantBridgeScript, "utf8");
+  const composeLauncher = readFileSync(path.join(path.dirname(rootMakefile), "local/scripts/assistant-bridge-compose.sh"), "utf8");
 
   assert.match(source, /HOST_IS_WSL[\s\S]*WSL_INTEROP[\s\S]*WSL_DISTRO_NAME/);
   assert.match(source, /else ifeq \(\$\(HOST_IS_WSL\),1\)[\s\S]*LAZYMIND_CLI_FILENAME := lazymind\.exe/);
   assert.match(source, /else ifeq \(\$\(HOST_IS_WSL\),1\)[\s\S]*HOST_GOOS := windows/);
   assert.match(source, /_HOST_GO_BUILD := CGO_ENABLED=0 GOOS="\$\(HOST_GOOS\)" GOARCH="\$\(HOST_GOARCH\)" \$\(GO\)/);
   assert.match(source, /\$\(_HOST_GO_BUILD\) build/);
-  assert.match(source, /sh local\/scripts\/assistant-bridge-wsl\.sh start/);
-  assert.match(source, /sh local\/scripts\/assistant-bridge-wsl\.sh stop/);
+  assert.match(source, /sh local\/scripts\/assistant-bridge-compose\.sh/);
+  assert.match(composeLauncher, /exec sh local\/scripts\/assistant-bridge-wsl\.sh "\$action"/);
   assert.match(launcher, /LOCALAPPDATA[\s\S]*LazyMind\\assistant-bridge/);
   assert.match(launcher, /Copy-Item[\s\S]*Move-Item[\s\S]*assistant', 'start/);
   assert.match(launcher, /Remove-Item Env:LAZYMIND_HOME/);
