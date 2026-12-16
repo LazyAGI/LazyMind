@@ -7,7 +7,6 @@ import {
   type DatasetServiceApiDatasetServiceUpdateDatasetRequest,
   type DocumentServiceApiDocumentServiceBatchUpdateDocumentTagsRequest,
   type DocumentServiceApiDocumentServiceGetDocumentRequest,
-  type DocumentServiceApiDocumentServiceSearchDocumentsRequest,
   type DocumentServiceApiDocumentServiceUpdateDocumentRequest,
   DatasetMemberServiceApiFactory,
   DocumentServiceApiFactory,
@@ -28,6 +27,7 @@ import {
   type CreateTasksResponse as CoreCreateTasksResponse,
   type Dataset,
   type ListTasksResponse as CoreListTasksResponse,
+  type DocumentsApiApiCoreDatasetsDatasetDocumentsSearchPostRequest,
   type SearchTasksRequest as CoreSearchTasksRequest,
   type StartTaskRequest as CoreStartTaskRequest,
   type StartTasksResponse as CoreStartTasksResponse,
@@ -190,7 +190,7 @@ export function DocumentServiceApi() {
       );
     },
     documentServiceSearchDocuments(
-      requestParameters: DocumentServiceApiDocumentServiceSearchDocumentsRequest,
+      requestParameters: DocumentsApiApiCoreDatasetsDatasetDocumentsSearchPostRequest,
       options?: RawAxiosRequestConfig,
     ) {
       return coreClient.apiCoreDatasetsDatasetDocumentsSearchPost(
