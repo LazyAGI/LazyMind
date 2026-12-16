@@ -14,10 +14,8 @@ import {
   type ReactNode,
 } from "react";
 import { useTranslation } from "react-i18next";
-import {
-  extractErrorCode,
-  getLocalizedErrorMessage,
-} from "@/components/request";
+import { getLocalizedErrorMessage } from "@/components/request";
+import { guideErrorCode, invalidEvidence } from "./PaperGuide/guideErrors";
 import type {
   PaperGuideEvidence,
   PaperGuideEvidenceResponse,
@@ -39,7 +37,8 @@ import PaperGuideAsset, {
   type GuidePreview,
 } from "./PaperGuide/PaperGuideAsset";
 import { useGuideSourcePreview } from "./PaperGuide/useGuideSourcePreview";
-import type { PdfIRDocument } from "../api/pdfIR";
+import type { PdfIRController, PdfIRDocument } from "../api/pdfIR";
+import PaperStructureRecovery, { preparingStructure } from "./PaperStructureRecovery";
 
 const languageOptions = [{ value: "zh", label: "简体中文" }, { value: "en", label: "English" }];
 
@@ -85,6 +84,7 @@ interface Props {
   getPdfData: () => ArrayBuffer | null | Promise<ArrayBuffer>;
   getPdfVersion?: () => object | null;
   ir?: PdfIRDocument;
+  structure?: PdfIRController;
   onModeChange?: (guide: boolean) => void;
 }
 export default function PaperReadingWorkspace(p: Props) {
@@ -180,8 +180,24 @@ export default function PaperReadingWorkspace(p: Props) {
   );
   const awaitingGuideStatus = !guide.status && !guide.error;
   const readErrorStatus = (guide.error as { response?: { status?: number } } | undefined)?.response?.status;
-  const readErrorCode = extractErrorCode(guide.error);
-  const invalidArticle = readErrorCode === "2004406" || readErrorCode === "paper_guide_invalid_evidence";
+  const readErrorCode = guideErrorCode(guide.error);
+  const invalidArticle = invalidEvidence(readErrorCode);
+  const invalidSource = (invalidArticle && !guide.status) || invalidEvidence(guide.status?.unavailable_reason);
+  const reparsing = preparingStructure(p.structure);
+  const parseScope = useRef<string>();
+  useEffect(() => {
+    if (reparsing) {
+      parseScope.current = mutationView;
+    } else if (parseScope.current === mutationView && p.structure?.state.status === "ready") {
+      parseScope.current = undefined;
+      // A successful parser run can restore the source hash and permissions.
+      // Generation remains a separate action taken by the reader.
+      setError(undefined);
+      void guide.refresh();
+    } else {
+      parseScope.current = undefined;
+    }
+  }, [mutationView, reparsing, p.structure?.state.status, guide.refresh]);
   const initialReadFailed = !guide.status && !!guide.error && readErrorStatus !== 403 && readErrorStatus !== 404;
   const restoringGuide = (awaitingGuideStatus || initialReadFailed) && savedMode === "article";
   const showGuide = p.eligible && (restoringGuide || (canEnter &&
@@ -280,7 +296,7 @@ export default function PaperReadingWorkspace(p: Props) {
     } catch (e) {
       if (isCurrent()) {
         setPendingGeneration(false);
-        const code = extractErrorCode(e);
+        const code = guideErrorCode(e);
         const reason = action === "resume" && code ? blockedResumeReasons.get(code) : undefined;
         if (reason) {
           // Keep this revision blocked if the next status fetch fails or is stale.
@@ -381,7 +397,7 @@ export default function PaperReadingWorkspace(p: Props) {
   const resumable = !!stage && ["paused", "failed", "canceled"].includes(stage);
   const active = isGuideRunActive(stage);
   useEffect(() => { if (active || resumable || stage === "completed" || stage === "source_changed") setPendingGeneration(false); }, [active, resumable, stage]);
-  const generating = active || pendingGeneration;
+  const generating = active || (pendingGeneration && (busy || !guide.error));
   const submittingFirstGuide = pendingGeneration && !candidate && !acceptedStage;
   const generationClock = useRef<{ active: boolean; startedAt: number; generationStartedAt?: number }>({ active: false, startedAt: Date.now() });
   if (generating && !generationClock.current.active) {
@@ -536,11 +552,33 @@ export default function PaperReadingWorkspace(p: Props) {
   const failedJob = candidate?.run.error_code ? candidate.run : undefined;
   const currentFailureCode = error ? error.code : guide.error ? readErrorCode : resumeRejection || candidate?.run.error_code;
   const showMineruConfig = !busy && !generating && (currentFailureCode === "2004418" || currentFailureCode === mineruConfigCode);
+  const sourceFailureText = zh
+    ? "无法核对 PDF 解析结果中的引用位置。请重新解析 PDF，完成后再生成导读。"
+    : "Invalid evidence in the parsed PDF. Reparse the PDF before generating a guide.";
+  function savedGuideHelp() {
+    if (guide.status?.can_generate) return zh ? "可返回原文核对，或重新生成导读。" : "Check the original or generate a new guide.";
+    const reason = guide.status?.unavailable_reason;
+    if (reason === "paper_guide_disabled") return zh ? "当前已禁用新导读生成。" : "New guide generation is disabled.";
+    if (reason === "paper_guide_source_changed") return zh
+      ? "原文或解析结构已变化，请核对原文后重新检查状态。"
+      : "The PDF or its parsed structure has changed. Check the original, then check the status again.";
+    return reasonText(reason) || (zh ? "暂时无法生成新导读。" : "New guide generation is currently unavailable.");
+  }
+  const readFailureText = invalidArticle
+    ? invalidSource
+      ? sourceFailureText
+      : (zh ? "已保存的导读内容或引用无法通过原文校验。" : "Invalid evidence in the saved guide. ") + savedGuideHelp()
+    : guide.error ? getLocalizedErrorMessage(guide.error) : "";
+  const needsStructure = invalidSource || invalidEvidence(error?.code) ||
+    ["paper_guide_source_precision_unavailable", "paper_guide_preparation_required", "paper_guide_material_insufficient"].includes(guide.status?.unavailable_reason || "");
+  const repairSource = needsStructure && p.structure &&
+    <PaperStructureRecovery controller={p.structure} force disabled={busy || generating}/>;
+  const unavailableText = invalidSource ? sourceFailureText : reasonText(guide.status?.unavailable_reason);
   const toolbarDetails = <div className="guide-toolbar-details">
     {generating && <GuideGenerationProgress {...progressProps} />}
             {!showMineruConfig && Boolean(error || guide.error) && (
               <p role="alert" className="guide-error-notice">
-                <GuideSectionIcon role="limitations"/>{error?.message || getLocalizedErrorMessage(guide.error)}
+                <GuideSectionIcon role="limitations"/>{error?.message || readFailureText}
               </p>
             )}
             {(requestId || failedJob?.job_id) && (
@@ -583,14 +621,14 @@ export default function PaperReadingWorkspace(p: Props) {
                     <>
                       {resumable && !requiresRegeneration && !qualityBlocked && !budgetBlocked && (
                         <Button
-                          disabled={busy || !guide.status?.can_generate}
+                          disabled={busy || reparsing || !guide.status?.can_generate}
                           onClick={() => void run("resume")}
                         >
                           {zh ? "继续生成" : "Resume"}
                         </Button>
                       )}
                       <Button
-                        disabled={busy || !guide.status?.can_generate}
+                        disabled={busy || reparsing || !guide.status?.can_generate}
                         onClick={openRegeneration}
                       >
                         {zh ? "重新生成导读" : "Generate a new guide"}
@@ -599,6 +637,9 @@ export default function PaperReadingWorkspace(p: Props) {
                   )
                 )}
               </div>
+            )}
+            {repairSource && guide.revision && (
+              <div className="paper-guide-status"><span>{unavailableText}</span>{repairSource}</div>
             )}
             {guide.revision && !guide.revision.source_current && (
               <p className="paper-guide-warning">
@@ -620,9 +661,9 @@ export default function PaperReadingWorkspace(p: Props) {
     (guide.revision.sections.length > 0 || guide.revision.plan?.layout === "flashpapers")
     ? guide.revision : undefined;
   const showReadFailureInArticle = !readableRevision && !generating && (initialReadFailed || invalidArticle);
-  const showBalanceFailureInArticle = !readableRevision && !generating && !showReadFailureInArticle &&
-    candidate?.run.error_code === modelBalanceCode;
-  const hasDetails = !showBalanceFailureInArticle && Boolean(generating || error || guide.error || guide.availableRevision || (stage && stage !== "completed") || (guide.revision && !guide.revision.source_current) || guide.revision?.status === "limited");
+  const showRunFailureInArticle = !readableRevision && !generating && !showReadFailureInArticle &&
+    (candidate?.run.error_code === modelBalanceCode || invalidEvidence(candidate?.run.error_code));
+  const hasDetails = !showRunFailureInArticle && Boolean(generating || error || guide.error || guide.availableRevision || (stage && stage !== "completed") || (guide.revision && (!guide.revision.source_current || needsStructure)) || guide.revision?.status === "limited");
   return (
     <div
       ref={container}
@@ -687,7 +728,7 @@ export default function PaperReadingWorkspace(p: Props) {
       )}
       <Modal open={regenerateOpen && showGuide} title={zh ? "重新生成论文导读" : "Regenerate paper guide"} onCancel={() => setRegenerateOpen(false)}
         okText={zh ? "开始重新生成" : "Start regeneration"} cancelText={zh ? "取消" : "Cancel"}
-        okButtonProps={{ disabled: busy || generating || !guide.status?.can_generate }}
+        okButtonProps={{ disabled: busy || generating || reparsing || !guide.status?.can_generate }}
         onOk={() => { setRegenerateOpen(false); void run("regenerate"); }}>
         <div className="pdf-translation-config">
           <div className="pdf-translation-config-row"><label htmlFor="guide-regenerate-language">{languageLabel}</label>{languageSelect("guide-regenerate-language")}</div>
@@ -695,7 +736,8 @@ export default function PaperReadingWorkspace(p: Props) {
             options={[{ value: "", label: zh ? "跟随阅读偏好" : "Use reading preference" },
               ...(models?.options ?? []).map(({ id, label }) => ({ value: id, label }))]} /></div>
           <p>{zh ? "预计约 2 分钟。同语言重新生成期间可以继续阅读当前版本。" : "Usually about 2 minutes. You can keep reading the current version during same-language regeneration."}</p>
-          {!guide.status?.can_generate && <p role="alert">{reasonText(guide.status?.unavailable_reason)}</p>}
+          {!guide.status?.can_generate && <p role="alert">{unavailableText}</p>}
+          {repairSource}
         </div>
       </Modal>
       {showGuide && showMineruConfig && (
@@ -723,15 +765,20 @@ export default function PaperReadingWorkspace(p: Props) {
               />
             ) : showReadFailureInArticle ? (
               <div className="paper-guide-empty">
-                {!showMineruConfig && <p role="alert">{getLocalizedErrorMessage(guide.error)}</p>}
+                {!showMineruConfig && <p role="alert">{error?.message || readFailureText}</p>}
                 {statusRequestId && <p>{zh ? "请求编号" : "Request ID"} <code>{statusRequestId}</code></p>}
                 <div className="paper-guide-status">
                   {invalidArticle ? (
                     <>
                       <Button onClick={() => setReadingMode("source")}>{zh ? "返回原文" : "Return to original"}</Button>
-                      {guide.status?.can_generate && (
-                        <Button type="primary" disabled={busy} onClick={openRegeneration}>
+                      {repairSource}
+                      {guide.status?.can_generate ? (
+                        <Button type="primary" disabled={busy || reparsing} onClick={openRegeneration}>
                           {zh ? "重新生成导读" : "Generate a new guide"}
+                        </Button>
+                      ) : (!repairSource || !p.structure?.canWrite) && (
+                        <Button disabled={busy || reparsing} onClick={() => void guide.refresh()}>
+                          {zh ? "重新检查状态" : "Check status again"}
                         </Button>
                       )}
                     </>
@@ -740,8 +787,8 @@ export default function PaperReadingWorkspace(p: Props) {
                   )}
                 </div>
               </div>
-            ) : showBalanceFailureInArticle ? (
-              <div className="paper-guide-empty">{toolbarDetails}</div>
+            ) : showRunFailureInArticle ? (
+              <div className="paper-guide-empty">{toolbarDetails}{!guide.revision && repairSource}</div>
             ) : (generating && !submittingFirstGuide) || restoringGuide ? (<div className="paper-guide-preparing" aria-busy="true"><GuideSkeleton/></div>) : (
               <div className="paper-guide-empty">
                 <div className="guide-empty-symbol"><GuideSectionIcon role="glossary"/></div>
@@ -764,7 +811,7 @@ export default function PaperReadingWorkspace(p: Props) {
                   <>
                     <div className="guide-language-field"><label htmlFor="guide-start-language">{languageLabel}</label>{languageSelect("guide-start-language")}</div>
                     <button
-                      disabled={generating || busy || !guide.status?.can_generate}
+                      disabled={generating || busy || reparsing || !guide.status?.can_generate}
                       onClick={() => void run("generate")}
                     >
                       {submittingFirstGuide ? (zh ? "正在提交…" : "Submitting…") : p.ir
@@ -783,8 +830,10 @@ export default function PaperReadingWorkspace(p: Props) {
                       </p>
                     )}
                     {guide.status?.unavailable_reason && (
-                      <p>{reasonText(guide.status.unavailable_reason)}</p>
+                      <p>{unavailableText}</p>
                     )}
+                    {error && !showMineruConfig && <p>{error.message}</p>}
+                    {repairSource}
                   </>
                 )}
               </div>
