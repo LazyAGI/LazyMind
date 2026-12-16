@@ -241,9 +241,32 @@ func startTestBridge(t *testing.T, address string, client assistantbridge.Client
 	defer cancel()
 	health, err := assistantbridge.StartWithClient(ctx, address, client)
 	if err != nil {
-		t.Fatal(err)
+		t.Fatalf("start Assistant Bridge: %v\n%s", err, bridgeTestLaunchLog(client))
 	}
 	return health
+}
+
+func bridgeTestLaunchLog(client assistantbridge.ClientOptions) string {
+	home, err := connectorconfig.DeveloperEnvironmentHome(client.ServerURL)
+	if err != nil {
+		return ""
+	}
+	log, err := os.Open(filepath.Join(home, "logs", "assistant-bridge.log"))
+	if err != nil {
+		return ""
+	}
+	defer log.Close()
+	info, err := log.Stat()
+	if err != nil {
+		return ""
+	}
+	const limit = 4096
+	if _, err := log.Seek(max(0, info.Size()-limit), io.SeekStart); err != nil {
+		return ""
+	}
+	body, _ := io.ReadAll(io.LimitReader(log, limit))
+	lines := strings.Split(strings.TrimSpace(string(body)), "\n")
+	return strings.Join(lines[max(0, len(lines)-8):], "\n")
 }
 
 func TestDeveloperBridgesIsolateBrowserOrigins(t *testing.T) {
@@ -462,7 +485,7 @@ func runTestBridgeStart(t *testing.T, binary, address string, client assistantbr
 	cmd.Stderr = &stderr
 	out, err := cmd.Output()
 	if err != nil {
-		return nil, stderr.String(), err
+		return nil, stderr.String() + "\n" + bridgeTestLaunchLog(client), err
 	}
 	var health map[string]any
 	if err := json.Unmarshal(out, &health); err != nil {

@@ -3,6 +3,8 @@ package assistantbridge
 import (
 	"strings"
 	"testing"
+
+	"lazymind/agentconnector/internal/connectorconfig"
 )
 
 func TestDetachedServiceDoesNotInheritForegroundLauncherJob(t *testing.T) {
@@ -10,6 +12,8 @@ func TestDetachedServiceDoesNotInheritForegroundLauncherJob(t *testing.T) {
 	t.Setenv("LAZYMIND_CONNECTOR_CONFIG", "")
 	t.Setenv("LAZYMIND_RUNTIME_PROFILE", "")
 	t.Setenv("LAZYMIND_KEEP_TEST_VALUE", "kept")
+	deploymentID := "local-" + strings.Repeat("a", 64)
+	t.Setenv(connectorconfig.DeploymentIDEnv, deploymentID)
 	keys := []string{
 		"LAZYMIND_RUNTIME_ROOT", "LAZYMIND_RUNTIME_OWNER_TOKEN", "LAZYMIND_DESKTOP_OWNER_PID",
 		"LAZYMIND_AGENT_RUN_ID", "LAZYMIND_WORKFLOW_RUN_ID", "LAZYMIND_ASSISTANT_ORIGIN",
@@ -19,7 +23,7 @@ func TestDetachedServiceDoesNotInheritForegroundLauncherJob(t *testing.T) {
 		t.Setenv(key, "inherited")
 	}
 	t.Setenv("LAZYMIND_SERVER_URL", "http://127.0.0.1:8111")
-	kept, origin := false, ""
+	kept, origin, deployment := false, "", ""
 	for _, value := range bridgeEnvironment(t.TempDir(), "http://127.0.0.1:8090") {
 		key, _, _ := strings.Cut(value, "=")
 		if strings.EqualFold(key, "LAZYMIND_CONNECTOR_LAUNCHER_JOB") {
@@ -33,9 +37,15 @@ func TestDetachedServiceDoesNotInheritForegroundLauncherJob(t *testing.T) {
 		if key == "LAZYMIND_SERVER_URL" {
 			origin = value
 		}
+		if key == connectorconfig.DeploymentIDEnv {
+			deployment = value
+		}
 		kept = kept || value == "LAZYMIND_KEEP_TEST_VALUE=kept"
 	}
 	if !kept || origin != "LAZYMIND_SERVER_URL=http://127.0.0.1:8090" {
 		t.Fatalf("unrelated environment or the selected runtime origin was lost: %q", origin)
+	}
+	if deployment != connectorconfig.DeploymentIDEnv+"="+deploymentID {
+		t.Fatal("background service lost its deployment identity")
 	}
 }
