@@ -24,6 +24,21 @@ describe("PDF artifacts API", () => {
     await expect(retryDocumentParsed("d", "paper")).resolves.toEqual({ status: "failed", task_id: "retry-task", error: diagnostic });
   });
 
+  it("can retry from a desktop browser without crypto.randomUUID", async () => {
+    vi.stubGlobal("crypto", { getRandomValues: crypto.getRandomValues.bind(crypto) });
+    try {
+      for (let i = 0; i < 2; i++) {
+        mocks.post.mockResolvedValueOnce({ data: { items: [{ resource_status: "accepted" }] } });
+        await retryDocumentParsed("d", "paper");
+      }
+      const keys = mocks.post.mock.calls.map(call => call[2].headers["Idempotency-Key"]);
+      expect(new Set(keys).size).toBe(2);
+      for (const key of keys) expect(key).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it("keeps an unconfirmed receipt distinct from success or failure", async () => {
     const error = { code: "UNCONFIRMED", message: "Could not confirm the reparse request." };
     mocks.post.mockResolvedValueOnce({ data: { items: [{ resource_status: "unconfirmed", error }] } });

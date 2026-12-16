@@ -1,4 +1,5 @@
 import { axiosInstance, BASE_URL } from "@/components/request";
+import { v4 as uuidv4 } from "uuid";
 import type { PdfIRState } from "./pdfIR";
 
 interface Envelope<T> { data: T }
@@ -132,7 +133,7 @@ export async function ensureDocumentParsed(datasetId: string, documentId: string
   }
 }
 export async function retryDocumentParsed(datasetId: string, documentId: string): Promise<DocumentParseResult | undefined> {
-  const response = await axiosInstance.post(`${documentBase(datasetId, documentId)}:reparse`, {}, { headers: { "Idempotency-Key": crypto.randomUUID() }, silentError: true } as never);
+  const response = await axiosInstance.post(`${documentBase(datasetId, documentId)}:reparse`, {}, { headers: { "Idempotency-Key": uuidv4() }, silentError: true } as never);
   const result = response.data.data || response.data;
   const item = result.items?.[0];
   if (item?.resource_status === "failed" || item?.processing_status === "failed") {
