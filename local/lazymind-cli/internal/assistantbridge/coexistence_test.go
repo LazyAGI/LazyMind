@@ -150,13 +150,29 @@ func TestAssistantBridgeSharesLocalProcessLock(t *testing.T) {
 
 func TestAssistantBridgeBindFailureDoesNotProvisionOrRunHosts(t *testing.T) {
 	s := newTestServer(t, t.TempDir())
-	listener := httptest.NewServer(http.NotFoundHandler())
+	setDirectTestHome(t)
+	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet || r.Header.Get(managementHeader) != "" {
+			t.Errorf("foreign listener received a management request: %s %s", r.Method, r.URL.Path)
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"version": "foreign"})
+	}))
 	t.Cleanup(listener.Close)
 	s.address = listener.Listener.Addr().String()
 	if listenerAbsent(s.address) {
 		t.Fatal("active listener reported absent")
 	}
+	client := ClientOptions{ID: "checkout"}
+	if _, err := StartWithClient(t.Context(), s.address, client); err == nil || !strings.Contains(err.Error(), "already in use") {
+		t.Fatalf("start accepted a foreign listener: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(os.Getenv("LAZYMIND_HOME"), "bridge")); !os.IsNotExist(err) {
+		t.Fatalf("occupied port staged a detached build: %v", err)
+	}
 	assertBlockedStartup(t, s, "could not bind")
+	if _, err := Health(t.Context(), s.address); err != nil {
+		t.Fatalf("the foreign listener was stopped: %v", err)
+	}
 	listener.Close()
 	if !listenerAbsent(s.address) {
 		t.Fatal("closed listener reported active")

@@ -153,11 +153,11 @@ func (s *Server) Serve(ctx context.Context, provision func(context.Context, bool
 	defer cancel()
 	s.stop = cancel
 	launch := bridgeLaunch{Addresses: []string{s.address}}
+	payload := os.Getenv(bridgeLaunchEnv)
 	releaseStart := func() {}
 	if s.scope == "desktop" {
 		provision(runCtx, false)
 	} else {
-		payload := os.Getenv(bridgeLaunchEnv)
 		if payload == "" {
 			unlock, err := lockBridge(runCtx, s.store.Directory())
 			if err != nil {
@@ -233,7 +233,7 @@ func (s *Server) Serve(ctx context.Context, provision func(context.Context, bool
 		if err := s.publishDeveloperBridge(runCtx, launch); err != nil {
 			return err
 		}
-		provision(runCtx, os.Getenv(bridgeLaunchEnv) != "")
+		provision(runCtx, payload != "")
 		if runCtx.Err() != nil {
 			return nil
 		}
@@ -277,17 +277,17 @@ func (s *Server) prepareDeveloperBridge(ctx context.Context, payload string) (br
 		}
 	}
 
-	record, err := connectorconfig.ReadBridgeEndpoint(home)
-	if err == nil && record.Broker == "" && !ownerExited(record.PID) && !listenerAbsent(endpointAddress(record)) {
-		return launch, errStopFromOriginalEnvironment
-	}
-	if err != nil && !errors.Is(err, os.ErrNotExist) {
-		return launch, err
-	}
-	if err := checkLegacyBridges(ctx, ClientOptions{Home: home, ServerURL: s.origin}, s.address); err != nil {
-		return launch, err
-	}
 	if payload == "" {
+		record, err := readEndpoint(home)
+		if err != nil {
+			return launch, err
+		}
+		if activeEndpoint(record) {
+			return launch, errStopFromOriginalEnvironment
+		}
+		if err := checkLegacyBridges(ctx, home, record); err != nil {
+			return launch, err
+		}
 		build, err := openCurrentBuild()
 		if err != nil {
 			return launch, err
@@ -296,15 +296,20 @@ func (s *Server) prepareDeveloperBridge(ctx context.Context, payload string) (br
 		if _, err := build.stage(home); err != nil {
 			return launch, err
 		}
+		owner := ManagedOwner()
+		if owner == "" {
+			owner = "manual:" + home
+		}
 		launch = bridgeLaunch{
 			InstanceID: rand.Text(), BuildID: build.id, Origin: s.origin,
-			Addresses: []string{s.address}, Owner: "manual:" + home,
+			Addresses: []string{s.address}, Owner: owner,
 		}
 	}
 	s.instanceID, s.buildID = launch.InstanceID, launch.BuildID
 	s.owner = launch.Owner
 	s.deploymentID = connectorconfig.DeploymentID(home)
-	s.token, err = bridgeControlToken(home)
+	token, err := bridgeControlToken(home)
+	s.token = token
 	return launch, err
 }
 
@@ -325,13 +330,6 @@ func (s *Server) publishDeveloperBridge(ctx context.Context, launch bridgeLaunch
 	endpoint := connectorconfig.BridgeEndpoint{
 		URL: "http://" + s.address, PID: os.Getpid(), Scope: s.scope, InstanceID: s.instanceID,
 		BuildID: s.buildID, Origin: s.origin, Owner: launch.Owner, DeploymentID: s.deploymentID,
-	}
-	status, err := Health(ctx, s.address)
-	if err != nil {
-		return fmt.Errorf("Assistant Bridge startup self-check: %w", err)
-	}
-	if !endpoint.Matches(status, home) {
-		return errors.New("Assistant Bridge startup self-check returned a different identity")
 	}
 	if err := ctx.Err(); err != nil {
 		return err

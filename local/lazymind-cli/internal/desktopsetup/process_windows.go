@@ -80,23 +80,11 @@ func listenerTable(ctx context.Context) ([]byte, error) {
 }
 
 func ListenerMatches(ctx context.Context, application string, port int) bool {
-	return listenerMatches(ctx, application, 0, port)
-}
-
-func ListenerProcessMatches(ctx context.Context, executable string, pid, port int) bool {
-	return listenerMatches(ctx, executable, uint32(pid), port)
-}
-
-func listenerMatches(ctx context.Context, application string, pid uint32, port int) bool {
 	pids := loopbackListenerPIDs(ctx, port)
-	for _, listenerPID := range pids {
-		if pid != 0 && listenerPID != pid {
-			return false
-		}
-		image, err := processImage(listenerPID)
-		// The Bridge checks a resolved staging path, but Windows may report
-		// the launch path with an 8.3 directory name.
-		if err == nil && pid != 0 && !strings.EqualFold(image, application) {
+	for _, pid := range pids {
+		image, err := processImage(pid)
+		// Windows may retain an 8.3 alias in the recorded launch path.
+		if err == nil && !strings.EqualFold(image, application) {
 			image, err = filepath.EvalSymlinks(image)
 		}
 		if err != nil || !strings.EqualFold(image, application) || ctx.Err() != nil {
@@ -104,15 +92,6 @@ func listenerMatches(ctx context.Context, application string, pid uint32, port i
 		}
 	}
 	return len(pids) > 0
-}
-
-func LoopbackListenerExecutable(ctx context.Context, port int) string {
-	pids := loopbackListenerPIDs(ctx, port)
-	if len(pids) != 1 {
-		return ""
-	}
-	image, _ := processImage(pids[0])
-	return image
 }
 
 func loopbackListenerPIDs(ctx context.Context, port int) []uint32 {

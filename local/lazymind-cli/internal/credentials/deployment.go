@@ -12,8 +12,11 @@ import (
 	"lazymind/agentconnector/internal/connectorconfig"
 )
 
-func (s *Store) deploymentServer(id string) (string, error) {
-	if os.Getenv(connectorconfig.DeploymentIDEnv) == id {
+func (s *Store) configuredOrigin() (string, error) {
+	if s.deploymentID == "" {
+		return s.fixedOrigin, nil
+	}
+	if os.Getenv(connectorconfig.DeploymentIDEnv) == s.deploymentID {
 		if origin := os.Getenv("LAZYMIND_ASSISTANT_ORIGIN"); origin != "" {
 			return origin, nil
 		}
@@ -24,7 +27,7 @@ func (s *Store) deploymentServer(id string) (string, error) {
 		}
 	}
 	endpoint, err := connectorconfig.ReadBridgeEndpoint(s.home)
-	if err != nil || endpoint.DeploymentID != id || endpoint.Origin == "" {
+	if err != nil || endpoint.DeploymentID != s.deploymentID || endpoint.Origin == "" {
 		return "", ErrAuthenticationRequired
 	}
 	return endpoint.Origin, nil
@@ -40,17 +43,14 @@ func (s *Store) VerifyDeploymentServer(ctx context.Context, server string) error
 	if err := s.validateEnvironmentServer(server); err != nil {
 		return err
 	}
-	client := &http.Client{
-		Transport:     s.httpClient.Transport,
-		Timeout:       2 * time.Second,
-		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
-	}
+	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, normalizeServerURL(server)+"/_local/assistant-bridge-deployment", nil)
 	if err != nil {
 		return err
 	}
 	req.Header.Set("Cache-Control", "no-cache")
-	response, err := client.Do(req)
+	response, err := s.httpClient.Do(req)
 	if err != nil {
 		return err
 	}

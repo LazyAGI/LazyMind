@@ -31,39 +31,28 @@ func DeploymentID(home string) string {
 	return ""
 }
 
-func managedDeploymentHome() (string, error) {
+func deploymentHome(home, profile string) (string, error) {
 	id := os.Getenv(DeploymentIDEnv)
-	if id == "" || os.Getenv(EnvironmentKey) != "" {
-		return "", nil
-	}
-	profile := os.Getenv("LAZYMIND_RUNTIME_PROFILE")
-	child := profile == "bridge"
-	if child {
-		profile = os.Getenv("LAZYMIND_BRIDGE_SCOPE") + "-bridge"
-	}
-	if profile != LocalBridgeProfile && profile != ComposeBridgeProfile {
-		return "", nil
+	if profile == "bridge" {
+		if DeploymentID(home) != id {
+			return "", errors.New("Assistant Bridge home belongs to another deployment")
+		}
+		return home, nil
 	}
 	if !validDeploymentID(id, profile) {
-		return "", errors.New("invalid Assistant Bridge deployment identity")
+		return "", errors.New("Assistant Bridge requires a valid deployment identity")
 	}
-	home, err := configuredHome()
-	if err != nil {
-		return "", err
-	}
-	// A detached process inherits the already resolved home.
-	current := DeploymentID(home)
-	if child || current != "" {
+	if current := DeploymentID(home); current != "" {
 		if current != id {
 			return "", errors.New("Assistant Bridge home belongs to another deployment")
 		}
 		return home, nil
 	}
-	home, err = RootHome(home)
+	root, err := RootHome(home)
 	if err != nil {
 		return "", err
 	}
-	return filepath.Join(home, profile, id), nil
+	return filepath.Join(root, profile, id), nil
 }
 
 // DeveloperLegacyHomes identifies old Local roots for read-only process checks.

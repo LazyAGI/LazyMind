@@ -16,12 +16,7 @@ import (
 	"lazymind/agentconnector/internal/localfile"
 )
 
-// Environment homes isolate backend credentials and pairings, not business data.
-// The first (including legacy) environment retains its existing directory.
-type environmentIndex struct {
-	Primary string `json:"primary"`
-}
-
+// These records locate installations and Connectors saved by the old CLI.
 type environmentMarker struct {
 	Root     string `json:"root"`
 	Identity string `json:"identity"`
@@ -55,53 +50,79 @@ type BridgeEndpoint struct {
 }
 
 func Home() (string, error) {
-	if home, err := managedDeploymentHome(); home != "" || err != nil {
-		return home, err
-	}
-	home, err := profileHome()
-	if err != nil || os.Getenv(EnvironmentKey) != "" {
-		return home, err
-	}
-	switch os.Getenv("LAZYMIND_RUNTIME_PROFILE") {
-	case LocalBridgeProfile, ComposeBridgeProfile:
-		return environmentForOrigin(home, os.Getenv("LAZYMIND_ASSISTANT_ORIGIN"))
-	}
-	return home, nil
-}
-
-func profileHome() (string, error) {
-	if c, err := Current(); err != nil {
+	profile := os.Getenv("LAZYMIND_RUNTIME_PROFILE")
+	connection, err := Current()
+	if err != nil {
 		return "", err
-	} else if c != nil {
-		if os.Getenv("LAZYMIND_RUNTIME_PROFILE") == ComposeBridgeProfile {
-			return "", errors.New("Compose Assistant Bridge requires its own connector home")
+	}
+	if connection != nil {
+		if profile == LocalBridgeProfile || profile == ComposeBridgeProfile {
+			return "", errors.New("managed Assistant Bridge requires its own connector home")
 		}
-		return c.Home, nil
+		return connection.Home, nil
 	}
 	home, err := configuredHome()
 	if err != nil {
 		return "", err
 	}
-	profile := os.Getenv("LAZYMIND_RUNTIME_PROFILE")
 	switch profile {
-	case ComposeBridgeProfile:
-		return filepath.Join(home, ComposeBridgeProfile), nil
-	case "desktop", LocalBridgeProfile:
-		root, err := RootHome(home)
-		if err != nil {
-			return "", err
-		}
-		if root == home {
-			home, err = EnvironmentHome(home, "desktop")
-			if err != nil {
-				return "", err
-			}
-		}
-		if profile == LocalBridgeProfile {
-			return localDeveloperHome(home)
+	case "desktop":
+		return desktopHome(home)
+	case LocalBridgeProfile, ComposeBridgeProfile, "bridge":
+		return deploymentHome(home, profile)
+	default:
+		return home, nil
+	}
+}
+
+func desktopHome(home string) (string, error) {
+	if filepath.Base(filepath.Dir(home)) == "environments" && filepath.Base(home) == environmentID("desktop") {
+		return home, nil
+	}
+	root, identity, err := legacyEnvironment(home)
+	if err != nil {
+		return "", err
+	}
+	nested := filepath.Join(root, "environments", environmentID("desktop"))
+	if identity != "" && identity != "desktop" {
+		return nested, nil
+	}
+	if identity == "desktop" {
+		return home, nil
+	}
+	for _, candidate := range []string{home, nested} {
+		if recorded, err := DesktopBridgeRecorded(candidate); err != nil || recorded {
+			return candidate, err
 		}
 	}
+	// Before the registry existed, a desktop runtime ID identified desktop
+	// credentials. Leave an earlier ordinary login in its existing directory.
+	previous, err := readLegacyCredentials(home)
+	if err != nil {
+		return "", err
+	}
+	if previous.Server != "" && previous.Runtime == "" {
+		return nested, nil
+	}
 	return home, nil
+}
+
+type legacyCredentials struct {
+	Server  string `json:"server_url"`
+	Runtime string `json:"local_runtime_id"`
+}
+
+func readLegacyCredentials(home string) (legacyCredentials, error) {
+	var credentials legacyCredentials
+	body, err := os.ReadFile(filepath.Join(home, "credentials.json"))
+	if errors.Is(err, os.ErrNotExist) {
+		return credentials, nil
+	}
+	if err != nil {
+		return credentials, err
+	}
+	err = json.Unmarshal(body, &credentials)
+	return credentials, err
 }
 
 func configuredHome() (string, error) {
@@ -121,19 +142,24 @@ func RootHome(home string) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	marker, err := readEnvironmentMarker(home)
+	return marker.Root, err
+}
+
+func readEnvironmentMarker(home string) (environmentMarker, error) {
 	body, err := os.ReadFile(filepath.Join(home, "environment.json"))
 	if errors.Is(err, os.ErrNotExist) {
-		return home, nil
+		return environmentMarker{Root: home}, nil
 	}
 	if err != nil {
-		return "", err
+		return environmentMarker{}, err
 	}
 	var marker environmentMarker
 	if json.Unmarshal(body, &marker) != nil || !filepath.IsAbs(marker.Root) ||
-		filepath.Clean(home) != filepath.Join(marker.Root, "environments", environmentID(marker.Identity)) {
-		return "", errors.New("invalid LazyMind environment identity")
+		home != filepath.Join(marker.Root, "environments", environmentID(marker.Identity)) {
+		return environmentMarker{}, errors.New("invalid LazyMind environment identity")
 	}
-	return marker.Root, nil
+	return marker, nil
 }
 
 func OriginIdentity(origin string) (string, error) {
@@ -152,106 +178,35 @@ func OriginIdentity(origin string) (string, error) {
 	return "origin:" + strings.ToLower(u.Scheme) + "://" + host, nil
 }
 
-func EnvironmentIdentity(home string) (string, error) {
-	root, err := RootHome(home)
+func LegacyEnvironmentIdentity(home string) (string, error) {
+	_, identity, err := legacyEnvironment(home)
+	return identity, err
+}
+
+func legacyEnvironment(home string) (root, identity string, err error) {
+	marker, err := readEnvironmentMarker(home)
+	if err != nil || marker.Root != home {
+		return marker.Root, marker.Identity, err
+	}
+	body, err := os.ReadFile(filepath.Join(home, "environments.json"))
+	if errors.Is(err, os.ErrNotExist) {
+		return home, "", nil
+	}
 	if err != nil {
-		return "", err
+		return "", "", err
 	}
-	if root == home {
-		var index environmentIndex
-		body, err := os.ReadFile(filepath.Join(root, "environments.json"))
-		if err != nil {
-			return "", err
-		}
-		if err := json.Unmarshal(body, &index); err != nil {
-			return "", err
-		}
-		return index.Primary, nil
+	var index struct {
+		Primary string `json:"primary"`
 	}
-	var marker environmentMarker
-	body, err := os.ReadFile(filepath.Join(home, "environment.json"))
-	if err != nil {
-		return "", err
+	if json.Unmarshal(body, &index) != nil || index.Primary == "" {
+		return "", "", errors.New("invalid LazyMind environment registry")
 	}
-	if err := json.Unmarshal(body, &marker); err != nil {
-		return "", err
-	}
-	return marker.Identity, nil
+	return home, index.Primary, nil
 }
 
 func environmentID(identity string) string {
 	sum := sha256.Sum256([]byte(identity))
 	return hex.EncodeToString(sum[:16])
-}
-
-func EnvironmentHome(root, identity string) (string, error) {
-	if identity != "desktop" && !strings.HasPrefix(identity, "origin:") {
-		return "", errors.New("invalid environment identity")
-	}
-	root, err := filepath.Abs(root)
-	if err != nil {
-		return "", err
-	}
-	if err := os.MkdirAll(root, 0700); err != nil {
-		return "", err
-	}
-	unlock, err := localfile.Lock(filepath.Join(root, "environments.lock"))
-	if err != nil {
-		return "", err
-	}
-	defer unlock()
-	path := filepath.Join(root, "environments.json")
-	var index environmentIndex
-	body, err := os.ReadFile(path)
-	if err == nil {
-		if json.Unmarshal(body, &index) != nil || index.Primary == "" {
-			return "", errors.New("invalid LazyMind environment registry")
-		}
-	} else if errors.Is(err, os.ErrNotExist) {
-		// Preserve ownership of pre-existing credentials; never move or overwrite them.
-		var old struct {
-			Server  string `json:"server_url"`
-			Runtime string `json:"local_runtime_id"`
-		}
-		legacy, readErr := os.ReadFile(filepath.Join(root, "credentials.json"))
-		if readErr == nil {
-			if json.Unmarshal(legacy, &old) != nil {
-				return "", errors.New("invalid existing LazyMind credentials")
-			}
-			if old.Runtime != "" {
-				index.Primary = "desktop"
-			} else if old.Server != "" {
-				index.Primary, err = OriginIdentity(old.Server)
-				if err != nil {
-					return "", err
-				}
-			}
-		} else if !errors.Is(readErr, os.ErrNotExist) {
-			return "", readErr
-		}
-		if index.Primary == "" {
-			index.Primary = identity
-		}
-		body, _ = json.Marshal(index)
-		if err := localfile.Write(path, body, 0600); err != nil {
-			return "", err
-		}
-	} else {
-		return "", err
-	}
-	if index.Primary == identity {
-		return root, nil
-	}
-	home := filepath.Join(root, "environments", environmentID(identity))
-	marker, _ := json.Marshal(environmentMarker{Root: root, Identity: identity})
-	path = filepath.Join(home, "environment.json")
-	if previous, err := os.ReadFile(path); err == nil && string(previous) == string(marker) {
-		return home, nil
-	}
-	if err := localfile.Write(path, marker, 0600); err != nil {
-		return "", err
-	}
-	return home, nil
 }
 
 func (e BridgeEndpoint) validate() error {
@@ -278,15 +233,6 @@ func (e BridgeEndpoint) Matches(status map[string]any, home string) bool {
 		status["origin"] == e.Origin && status["pid"] == float64(e.PID) &&
 		status["build_id"] == e.BuildID && status["instance_id"] == e.InstanceID &&
 		status["deployment_id"] == e.DeploymentID && status["owner"] == e.Owner
-}
-
-// RemoveBridgeEndpoint requires the same home lock used to publish it.
-func RemoveBridgeEndpoint(home string) error {
-	err := os.Remove(filepath.Join(home, "bridge-endpoint.json"))
-	if errors.Is(err, os.ErrNotExist) {
-		return nil
-	}
-	return err
 }
 
 func ReadBridgeEndpoint(home string) (BridgeEndpoint, error) {
@@ -368,60 +314,59 @@ func DesktopBridgeRecorded(home string) (bool, error) {
 	return err == nil, err
 }
 
-func DesktopBridgeRecordedInRoot(root string) (bool, error) {
-	if owned, err := DesktopBridgeRecorded(root); err != nil || owned {
-		return owned, err
-	}
-	return DesktopBridgeRecorded(filepath.Join(root, "environments", environmentID("desktop")))
-}
-
-// DeveloperEnvironmentHome resolves the explicit deployment once. The caller's
-// inherited origin must not create a second environment or select another home.
+// DeveloperEnvironmentHome never assigns old credentials to a new deployment.
 func DeveloperEnvironmentHome(serverURL string) (string, error) {
 	if os.Getenv(EnvironmentKey) != "" && serverURL != "" {
 		return "", errors.New("a managed connection cannot switch Assistant Bridge environments")
 	}
-	if home, err := managedDeploymentHome(); home != "" || err != nil {
+	if os.Getenv("LAZYMIND_RUNTIME_PROFILE") == "desktop" {
+		return "", errors.New("open LazyMind Desktop to manage its local Agent service")
+	}
+	home, err := Home()
+	if err != nil || DeploymentID(home) != "" || os.Getenv(EnvironmentKey) != "" {
 		return home, err
 	}
-	home, err := profileHome()
-	if err != nil {
-		return "", err
-	}
-	switch os.Getenv("LAZYMIND_RUNTIME_PROFILE") {
-	case LocalBridgeProfile, ComposeBridgeProfile, "bridge":
-	default:
-		home, err = localDeveloperHome(home)
+	identity := ""
+	if serverURL != "" {
+		identity, err = OriginIdentity(serverURL)
 		if err != nil {
 			return "", err
 		}
 	}
-	return environmentForOrigin(home, serverURL)
+	if strings.TrimSpace(os.Getenv("LAZYMIND_HOME")) == "" {
+		manual := filepath.Join(home, LocalBridgeProfile, "manual")
+		if identity != "" {
+			manual = filepath.Join(manual, environmentID(identity))
+		}
+		return manual, nil
+	}
+	return home, checkManualHome(home, identity)
 }
 
-func environmentForOrigin(home, serverURL string) (string, error) {
-	if serverURL == "" {
-		return home, nil
-	}
-	identity, err := OriginIdentity(serverURL)
+func checkManualHome(home, identity string) error {
+	saved, err := LegacyEnvironmentIdentity(home)
 	if err != nil {
-		return "", err
+		return err
 	}
-	root, err := RootHome(home)
+	credentials, err := readLegacyCredentials(home)
 	if err != nil {
-		return "", err
+		return err
 	}
-	return EnvironmentHome(root, identity)
-}
-
-func localDeveloperHome(home string) (string, error) {
-	desktop, err := DesktopBridgeRecorded(home)
-	if err != nil || !desktop {
-		return home, err
+	if saved == "desktop" || credentials.Runtime != "" {
+		return errors.New("LazyMind Desktop owns this connector home")
 	}
-	root, err := RootHome(home)
-	if err != nil {
-		return "", err
+	if identity == "" {
+		return nil
 	}
-	return filepath.Join(root, LocalBridgeProfile), nil
+	endpoint, _ := ReadBridgeEndpoint(home)
+	for _, origin := range []string{strings.TrimPrefix(saved, "origin:"), credentials.Server, endpoint.Origin} {
+		if origin == "" {
+			continue
+		}
+		bound, err := OriginIdentity(origin)
+		if err != nil || bound != identity {
+			return errors.New("Assistant Bridge home is bound to another LazyMind origin; choose a separate LAZYMIND_HOME")
+		}
+	}
+	return nil
 }

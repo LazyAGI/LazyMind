@@ -31,7 +31,6 @@ import (
 )
 
 const failedBridgeFixture = "fixture-failing-assistant-bridge"
-const bridgeWorkingDirFixture = "LAZYMIND_COEXISTENCE_TEST_WORKING_DIR"
 
 // Exercise the real CLI and detached HTTP service with a temporary user home.
 func TestMain(m *testing.M) {
@@ -49,13 +48,11 @@ func TestMain(m *testing.M) {
 				fmt.Fprintln(os.Stderr, "fixture refused to start the new Assistant Bridge build")
 				os.Exit(1)
 			}
-			if path := os.Getenv(bridgeWorkingDirFixture); path != "" {
-				dir, err := os.Getwd()
-				if err == nil {
-					err = os.WriteFile(path, []byte(dir), 0600)
-				}
-				if err != nil {
-					fmt.Fprintln(os.Stderr, err)
+			if os.Getenv("LAZYMIND_BRIDGE_LAUNCH") != "" {
+				cwd, cwdErr := os.Stat(".")
+				home, homeErr := os.Stat(os.Getenv("LAZYMIND_HOME"))
+				if cwdErr != nil || homeErr != nil || !os.SameFile(cwd, home) {
+					fmt.Fprintln(os.Stderr, "detached Assistant Bridge did not start in its connector home")
 					os.Exit(1)
 				}
 			}
@@ -88,7 +85,7 @@ func developerBridgeTestEnvironment(t *testing.T, profile string) {
 	t.Setenv("LAZYMIND_RUNTIME_PROFILE", profile)
 	t.Setenv("LAZYMIND_COEXISTENCE_TEST_HELPER", "1")
 	for _, key := range []string{
-		bridgeWorkingDirFixture, connectorconfig.EnvironmentKey, "LAZYMIND_HOST_HOME", "LAZYMIND_RUNTIME_RESOURCES_ROOT",
+		connectorconfig.EnvironmentKey, "LAZYMIND_HOST_HOME", "LAZYMIND_RUNTIME_RESOURCES_ROOT",
 		"LAZYMIND_ASSISTANT_BRIDGE_URL", "LAZYMIND_ASSISTANT_ORIGIN", "LAZYMIND_DESKTOP_OWNER_PID", "LAZYMIND_DESKTOP_OWNER_ORIGIN",
 	} {
 		t.Setenv(key, "")
@@ -118,14 +115,7 @@ func unusedBridgeTestAddress(t *testing.T) string {
 
 func cleanUpBridgeClient(t *testing.T, client assistantbridge.ClientOptions) {
 	t.Helper()
-	deployment := os.Getenv("LAZYMIND_ASSISTANT_DEPLOYMENT_ID")
 	t.Cleanup(func() {
-		active := os.Getenv("LAZYMIND_ASSISTANT_DEPLOYMENT_ID")
-		if err := os.Setenv("LAZYMIND_ASSISTANT_DEPLOYMENT_ID", deployment); err != nil {
-			t.Error(err)
-			return
-		}
-		defer os.Setenv("LAZYMIND_ASSISTANT_DEPLOYMENT_ID", active)
 		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 		defer cancel()
 		if err := assistantbridge.ReleaseClient(ctx, client); err != nil {
@@ -247,26 +237,26 @@ func startTestBridge(t *testing.T, address string, client assistantbridge.Client
 }
 
 func bridgeTestLaunchLog(client assistantbridge.ClientOptions) string {
-	home, err := connectorconfig.DeveloperEnvironmentHome(client.ServerURL)
-	if err != nil {
-		return ""
-	}
-	log, err := os.Open(filepath.Join(home, "logs", "assistant-bridge.log"))
-	if err != nil {
-		return ""
-	}
-	defer log.Close()
-	info, err := log.Stat()
-	if err != nil {
-		return ""
-	}
-	const limit = 4096
-	if _, err := log.Seek(max(0, info.Size()-limit), io.SeekStart); err != nil {
-		return ""
-	}
-	body, _ := io.ReadAll(io.LimitReader(log, limit))
+	home, _ := connectorconfig.DeveloperEnvironmentHome(client.ServerURL)
+	body, _ := os.ReadFile(filepath.Join(home, "logs", "assistant-bridge.log"))
+	body = body[max(0, len(body)-4096):]
 	lines := strings.Split(strings.TrimSpace(string(body)), "\n")
 	return strings.Join(lines[max(0, len(lines)-8):], "\n")
+}
+
+func stopTestBridge(t *testing.T, address string, client assistantbridge.ClientOptions) {
+	t.Helper()
+	var output bytes.Buffer
+	if err := runAssistant(t.Context(), []string{"stop", "--client-id", client.ID, "--server-url", client.ServerURL}, &output, io.Discard); err != nil {
+		t.Fatal(err)
+	}
+	var status assistantbridge.ClientRelease
+	if err := json.Unmarshal(output.Bytes(), &status); err != nil || !status.OK || !status.Released || status.Running {
+		t.Fatalf("unexpected stop result: %s, %v", output.Bytes(), err)
+	}
+	if _, err := assistantbridge.Health(t.Context(), address); err == nil {
+		t.Fatal("Assistant Bridge survived stop")
+	}
 }
 
 func TestDeveloperBridgesIsolateBrowserOrigins(t *testing.T) {
@@ -310,12 +300,7 @@ func TestDeveloperBridgesIsolateBrowserOrigins(t *testing.T) {
 	assertBridgeLogin(t, homeA, loginA.AccessToken)
 	assertBridgeLogin(t, homeB, loginB.AccessToken)
 
-	if err := assistantbridge.ReleaseClient(t.Context(), clientA); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := assistantbridge.Health(t.Context(), addressA); err == nil {
-		t.Fatal("a browser login kept its Assistant Bridge running after the final owner released it")
-	}
+	stopTestBridge(t, addressA, clientA)
 	t.Setenv(deploymentKey, deploymentB)
 	remaining, err := assistantbridge.DeveloperHealthForClient(t.Context(), "", assistantbridge.ClientOptions{ID: clientB.ID})
 	if err != nil || remaining["instance_id"] != healthB["instance_id"] {
@@ -339,36 +324,8 @@ func TestDeveloperBridgesIsolateBrowserOrigins(t *testing.T) {
 	assertBridgeLogin(t, homeB, newLogin.AccessToken)
 }
 
-func TestAssistantStartLeavesOtherServiceRunning(t *testing.T) {
-	developerBridgeTestEnvironment(t, connectorconfig.LocalBridgeProfile)
-	other := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodGet || r.Header.Get("X-LazyMind-Bridge-Control") != "" {
-			t.Errorf("unrelated service received a management request %s %s", r.Method, r.URL.Path)
-		}
-		_ = json.NewEncoder(w).Encode(map[string]any{"ok": true, "version": "v9"})
-	}))
-	t.Cleanup(other.Close)
-	address := strings.TrimPrefix(other.URL, "http://")
-	client := assistantbridge.ClientOptions{ID: "local-third-party", ServerURL: other.URL}
-	home := bridgeTestHome(t, other.URL)
-	if _, err := assistantbridge.StartWithClient(t.Context(), address, client); err == nil || !strings.Contains(err.Error(), "already in use") {
-		t.Fatalf("start on an occupied port = %v", err)
-	}
-	if _, err := os.Stat(filepath.Join(home, "bridge")); !os.IsNotExist(err) {
-		t.Fatalf("an occupied port should fail before staging: %v", err)
-	}
-	if err := assistantbridge.ReleaseClient(t.Context(), client); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := assistantbridge.Health(t.Context(), address); err != nil {
-		t.Fatalf("unrelated listener became unavailable: %v", err)
-	}
-}
-
 func TestLocalBridgeRestartsOnNewPortAfterCrash(t *testing.T) {
 	developerBridgeTestEnvironment(t, connectorconfig.LocalBridgeProfile)
-	workingDir := filepath.Join(t.TempDir(), "working-dir")
-	t.Setenv(bridgeWorkingDirFixture, workingDir)
 	client, home := newBridgeTestClient(t, "local-restart")
 	origin := client.ServerURL
 	oldAddress := unusedBridgeTestAddress(t)
@@ -398,7 +355,7 @@ func TestLocalBridgeRestartsOnNewPortAfterCrash(t *testing.T) {
 	}
 	var legacyMutations atomic.Int32
 	legacy := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodGet {
+		if r.Method != http.MethodGet || r.Header.Get("X-LazyMind-Bridge-Control") != "" {
 			legacyMutations.Add(1)
 			http.NotFound(w, r)
 			return
@@ -413,21 +370,17 @@ func TestLocalBridgeRestartsOnNewPortAfterCrash(t *testing.T) {
 	legacy.Start()
 	t.Cleanup(legacy.Close)
 
+	if _, err := assistantbridge.StartWithClient(t.Context(), oldAddress, client); err == nil || !strings.Contains(err.Error(), "already in use") {
+		t.Fatalf("start on an occupied old port: %v", err)
+	}
+
 	newAddress := unusedBridgeTestAddress(t)
 	restarted := startTestBridge(t, newAddress, client)
 	assertDeveloperBridgeHealth(t, restarted, "http://"+newAddress, home, "local", origin)
 	if restarted["instance_id"] == original["instance_id"] || restarted["build_id"] != original["build_id"] {
 		t.Fatalf("expected a fresh instance of the same build: %+v", restarted)
 	}
-	dir, err := os.ReadFile(workingDir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	actualDir, actualErr := os.Stat(string(dir))
-	expectedDir, expectedErr := os.Stat(home)
-	if actualErr != nil || expectedErr != nil || !os.SameFile(actualDir, expectedDir) {
-		t.Fatalf("Assistant Bridge started in %q, want %q: %v, %v", dir, home, actualErr, expectedErr)
-	}
+
 	assertBridgeLogin(t, home, login.AccessToken)
 	if _, err := assistantbridge.StartWithClient(t.Context(), oldAddress, client); err == nil {
 		t.Fatal("an occupied legacy port replaced the running Assistant Bridge")
@@ -437,18 +390,7 @@ func TestLocalBridgeRestartsOnNewPortAfterCrash(t *testing.T) {
 		t.Fatalf("the legacy listener displaced the published Assistant Bridge: %+v, %v", current, err)
 	}
 
-	var output bytes.Buffer
-	if err := runAssistant(t.Context(), []string{"stop", "--client-id", client.ID, "--server-url", client.ServerURL}, &output, io.Discard); err != nil {
-		t.Fatal(err)
-	}
-	var stopped map[string]any
-	if err := json.Unmarshal(output.Bytes(), &stopped); err != nil || stopped["released"] != true ||
-		stopped["running"] != false {
-		t.Fatalf("unexpected stop result: %s, %v", output.Bytes(), err)
-	}
-	if _, err := assistantbridge.Health(t.Context(), newAddress); err == nil {
-		t.Fatal("restarted Assistant Bridge survived final release")
-	}
+	stopTestBridge(t, newAddress, client)
 	if health, err := assistantbridge.Health(t.Context(), oldAddress); err != nil || health["version"] != "v13" || legacyMutations.Load() != 0 {
 		t.Fatalf("legacy listener was managed: %+v, %v, lifecycle requests %d", health, err, legacyMutations.Load())
 	}
@@ -512,6 +454,15 @@ func TestDeveloperBridgeRequiresExplicitStopBeforeUpgrade(t *testing.T) {
 	}
 	if err := assistantbridge.ReleaseClient(t.Context(), second); err == nil || !strings.Contains(err.Error(), "original environment") {
 		t.Fatalf("different owner unexpectedly stopped the Assistant Bridge: %v", err)
+	}
+	t.Setenv("LAZYMIND_ASSISTANT_ORIGIN", origin)
+	t.Setenv("LAZYMIND_ASSISTANT_OWNER_ID", second.ID)
+	if err := run(t.Context(), []string{"internal", "agent", "codex", "connect"}, io.Discard, io.Discard); err == nil || !strings.Contains(err.Error(), "original environment") {
+		t.Fatalf("managed Codex connect bypassed its Assistant Bridge owner check: %v", err)
+	}
+	t.Setenv("LAZYMIND_ASSISTANT_OWNER_ID", first.ID)
+	if err := runAssistant(t.Context(), []string{"status"}, io.Discard, io.Discard); err != nil {
+		t.Fatalf("managed status did not use its configured owner: %v", err)
 	}
 	login := bridgeTestLogin(origin, "upgrade-account")
 	bridgeBrowserRequest(t, http.MethodPost, base+"/v1/session", origin, login, http.StatusOK, original)

@@ -1,29 +1,13 @@
 import {
-  ASSISTANT_BRIDGE_AMBIGUOUS,
-  ASSISTANT_BRIDGE_DEPLOYMENT_MISMATCH,
-  ASSISTANT_BRIDGE_DEPLOYMENT_UNKNOWN,
-  ASSISTANT_BRIDGE_IDENTITY_CHANGED,
-  ASSISTANT_BRIDGE_SESSION_UNVERIFIED,
-  ASSISTANT_BRIDGE_PLATFORM_MISMATCH,
-  ASSISTANT_BRIDGE_VERSION_MISMATCH,
   assistantBridgeCompatibilityIssue,
   assistantBridgeJSON,
-  assistantBridgeSessionJSON,
   syncLocalAssistantSession,
+  type AssistantBridgeIssue,
   type LocalAssistantSession,
   type LocalAssistantSessionClear,
 } from "./assistantSession";
 
-export type DesktopBridgeUnavailableReason =
-  | "unavailable"
-  | "failed"
-  | typeof ASSISTANT_BRIDGE_AMBIGUOUS
-  | typeof ASSISTANT_BRIDGE_DEPLOYMENT_MISMATCH
-  | typeof ASSISTANT_BRIDGE_DEPLOYMENT_UNKNOWN
-  | typeof ASSISTANT_BRIDGE_IDENTITY_CHANGED
-  | typeof ASSISTANT_BRIDGE_SESSION_UNVERIFIED
-  | typeof ASSISTANT_BRIDGE_PLATFORM_MISMATCH
-  | typeof ASSISTANT_BRIDGE_VERSION_MISMATCH;
+export type DesktopBridgeUnavailableReason = "unavailable" | "failed" | AssistantBridgeIssue;
 
 export type DesktopBridgeResult =
   | { ok: true }
@@ -195,17 +179,16 @@ export interface DesktopExecutorPolicy {
   cli_source?: "explicit" | "desktop" | "path";
 }
 
-export type DesktopRuntimeStatusResult =
-  | { ok: true; data: DesktopRuntimeStatus }
-  | { ok: false; reason: DesktopBridgeUnavailableReason; error?: unknown };
+type BridgeDataResult<T, Reason = DesktopBridgeUnavailableReason> =
+  | { ok: true; data: T }
+  | { ok: false; reason: Reason; error?: unknown };
 
-export type DesktopAgentIntegrationResult =
-  | { ok: true; data: DesktopAgentIntegrationStatus }
-  | { ok: false; reason: DesktopBridgeUnavailableReason; error?: unknown };
-
-export type DesktopAgentIntegrationStatusesResult =
-  | { ok: true; data: Partial<Record<DesktopAgent, DesktopAgentIntegrationStatus>> }
-  | { ok: false; reason: DesktopBridgeUnavailableReason | "agent_status_timeout"; error?: unknown };
+export type DesktopRuntimeStatusResult = BridgeDataResult<DesktopRuntimeStatus>;
+export type DesktopAgentIntegrationResult = BridgeDataResult<DesktopAgentIntegrationStatus>;
+export type DesktopAgentIntegrationStatusesResult = BridgeDataResult<
+  Partial<Record<DesktopAgent, DesktopAgentIntegrationStatus>>,
+  DesktopBridgeUnavailableReason | "agent_status_timeout"
+>;
 
 export interface DesktopArtifactFilePayload {
   source: string;
@@ -219,13 +202,8 @@ export type DesktopFileActionResult =
   | { ok: true; canceled: true }
   | { ok: false; reason: DesktopBridgeUnavailableReason; error?: unknown };
 
-export type DesktopExecutorPoliciesResult =
-  | { ok: true; data: Partial<Record<DesktopExecutorProvider, DesktopExecutorPolicy>> }
-  | { ok: false; reason: DesktopBridgeUnavailableReason; error?: unknown };
-
-export type DesktopExecutorPolicyResult =
-  | { ok: true; data: DesktopExecutorPolicy }
-  | { ok: false; reason: DesktopBridgeUnavailableReason; error?: unknown };
+export type DesktopExecutorPoliciesResult = BridgeDataResult<Partial<Record<DesktopExecutorProvider, DesktopExecutorPolicy>>>;
+export type DesktopExecutorPolicyResult = BridgeDataResult<DesktopExecutorPolicy>;
 
 export interface DesktopAgentExecutableBinding {
   target: DesktopAgentBindingTarget;
@@ -233,13 +211,8 @@ export interface DesktopAgentExecutableBinding {
   path: string;
 }
 
-export type DesktopAgentExecutableBindingsResult =
-  | { ok: true; data: Partial<Record<DesktopAgentBindingTarget, string>> }
-  | { ok: false; reason: DesktopBridgeUnavailableReason; error?: unknown };
-
-export type DesktopAgentExecutableBindingResult =
-  | { ok: true; data: DesktopAgentExecutableBinding }
-  | { ok: false; reason: DesktopBridgeUnavailableReason; error?: unknown };
+export type DesktopAgentExecutableBindingsResult = BridgeDataResult<Partial<Record<DesktopAgentBindingTarget, string>>>;
+export type DesktopAgentExecutableBindingResult = BridgeDataResult<DesktopAgentExecutableBinding>;
 
 type DesktopBridgeCommand =
   | "openLogsDir"
@@ -488,21 +461,6 @@ export function runtimeStatus(): Promise<DesktopRuntimeStatusResult> {
     }));
 }
 
-async function callAgentIntegration(
-  call: (bridge: LazyMindDesktopBridge) => Promise<unknown> | unknown,
-): Promise<DesktopAgentIntegrationResult> {
-  const bridge = getDesktopBridge();
-  if (!bridge) {
-    return { ok: false, reason: "unavailable" };
-  }
-  try {
-    const data = await call(bridge);
-    return { ok: true, data: data as DesktopAgentIntegrationStatus };
-  } catch (error) {
-    return { ok: false, reason: "failed", error };
-  }
-}
-
 async function syncCurrentLocalAssistantSession() {
   const { AgentAppsAuth } = await import("@/components/auth");
   await syncLocalAssistantSession(
@@ -514,43 +472,41 @@ async function syncCurrentLocalAssistantSession() {
 
 async function localAssistantSessionJSON<T>(path: string, init: RequestInit | undefined, timeoutMs: number): Promise<T> {
   const { AgentAppsAuth } = await import("@/components/auth");
-  return assistantBridgeSessionJSON(() => AgentAppsAuth.getUserInfo(), path, init, timeoutMs, ACTION_TIMEOUT_MS);
+  return assistantBridgeJSON(path, init, timeoutMs, { getUser: () => AgentAppsAuth.getUserInfo(), timeoutMs: ACTION_TIMEOUT_MS });
 }
 
-function measureAgentStatusPhase(phase: string, start: number, result: string) {
+type AgentStatusPayload = { agents?: Partial<Record<DesktopAgent, DesktopAgentIntegrationStatus>>; reason?: string };
+
+async function measureAgentStatusPhase<T>(phase: string, read: () => Promise<T>, resultCode = (_result: T) => "ok"): Promise<T> {
   const name = `Assistant Bridge Desktop ${phase}`;
-  performance.clearMeasures(name);
-  performance.measure(name, { start, detail: { result } });
+  const start = performance.now();
+  let result = "failed";
+  try {
+    const data = await read();
+    result = resultCode(data);
+    return data;
+  } finally {
+    performance.clearMeasures(name);
+    performance.measure(name, { start, detail: { result } });
+  }
 }
 
 export async function agentIntegrationStatuses(refreshInstallations = false): Promise<DesktopAgentIntegrationStatusesResult> {
   const bridge = getDesktopBridge();
+  const nativeStatus = bridge?.agentIntegrationStatuses;
   try {
-    if (bridge?.agentIntegrationStatuses) {
-      let started = performance.now();
-      let phase = "session";
-      try {
-        await syncCurrentLocalAssistantSession();
-        measureAgentStatusPhase(phase, started, "ok");
-        phase = "Agent status";
-        started = performance.now();
-        const payload = await bridge.agentIntegrationStatuses(refreshInstallations) as {
-          agents?: Partial<Record<DesktopAgent, DesktopAgentIntegrationStatus>>;
-          reason?: string;
-        };
-        const timedOut = payload?.reason === "agent_status_timeout";
-        measureAgentStatusPhase(phase, started, timedOut ? "timeout" : "ok");
-        if (timedOut) return { ok: false, reason: "agent_status_timeout" };
-        return { ok: true, data: payload?.agents || {} };
-      } catch (error) {
-        measureAgentStatusPhase(phase, started, "failed");
-        throw error;
-      }
+    let payload: AgentStatusPayload | undefined;
+    if (nativeStatus) {
+      await measureAgentStatusPhase("session", syncCurrentLocalAssistantSession);
+      payload = await measureAgentStatusPhase("Agent status", async () => (
+        await nativeStatus.call(bridge, refreshInstallations) as AgentStatusPayload
+      ), status => status?.reason === "agent_status_timeout" ? "timeout" : "ok");
+      if (payload?.reason === "agent_status_timeout") return { ok: false, reason: "agent_status_timeout" };
+    } else {
+      const path = refreshInstallations ? "/agents?refresh_installations=true" : "/agents";
+      payload = await localAssistantSessionJSON<AgentStatusPayload>(path, undefined, AGENT_STATUS_TIMEOUT_MS);
     }
-    const payload = await localAssistantSessionJSON<{
-      agents?: Partial<Record<DesktopAgent, DesktopAgentIntegrationStatus>>;
-    }>(refreshInstallations ? "/agents?refresh_installations=true" : "/agents", undefined, AGENT_STATUS_TIMEOUT_MS);
-    return { ok: true, data: payload.agents || {} };
+    return { ok: true, data: payload?.agents || {} };
   } catch (error) {
     return localBridgeFailure(error);
   }
@@ -573,7 +529,11 @@ export async function agentIntegrationAction(agent: DesktopAgent, action: Deskto
   try {
     if (bridge?.agentIntegrationAction) {
       await syncCurrentLocalAssistantSession();
-      return callAgentIntegration((value) => value.agentIntegrationAction!(agent, action));
+      try {
+        return { ok: true, data: await bridge.agentIntegrationAction(agent, action) as DesktopAgentIntegrationStatus };
+      } catch (error) {
+        return { ok: false, reason: "failed", error };
+      }
     }
     const data = await localAssistantSessionJSON<DesktopAgentIntegrationStatus>(
       `/agents/${encodeURIComponent(agent)}/${action}`,
@@ -591,16 +551,11 @@ export async function agentIntegrationAction(agent: DesktopAgent, action: Deskto
 
 export async function executorIntegrationPolicies(): Promise<DesktopExecutorPoliciesResult> {
   const bridge = getDesktopBridge();
+  type Payload = { executors?: Partial<Record<DesktopExecutorProvider, DesktopExecutorPolicy>> };
   try {
-    if (bridge?.executorIntegrationPolicies) {
-      const payload = await bridge.executorIntegrationPolicies() as {
-        executors?: Partial<Record<DesktopExecutorProvider, DesktopExecutorPolicy>>;
-      };
-      return { ok: true, data: payload.executors || {} };
-    }
-    const payload = await assistantBridgeJSON<{
-      executors?: Partial<Record<DesktopExecutorProvider, DesktopExecutorPolicy>>;
-    }>("/executors", undefined, ACTION_TIMEOUT_MS);
+    const payload = bridge?.executorIntegrationPolicies
+      ? await bridge.executorIntegrationPolicies() as Payload
+      : await assistantBridgeJSON<Payload>("/executors", undefined, ACTION_TIMEOUT_MS);
     return { ok: true, data: payload.executors || {} };
   } catch (error) {
     return localBridgeFailure(error);
@@ -651,17 +606,12 @@ export async function openAnki(): Promise<void> {
 
 export async function agentExecutableBindings(): Promise<DesktopAgentExecutableBindingsResult> {
   const bridge = getDesktopBridge();
+  type Payload = { bindings?: Partial<Record<DesktopAgentBindingTarget, string>> };
   try {
-    let payload: unknown;
-    if (bridge?.agentExecutableBindings) {
-      payload = await bridge.agentExecutableBindings();
-    } else {
-      payload = await assistantBridgeJSON("/bindings", undefined, ACTION_TIMEOUT_MS);
-    }
-    const bindings = (payload as {
-      bindings?: Partial<Record<DesktopAgentBindingTarget, string>>;
-    }).bindings;
-    return { ok: true, data: bindings || {} };
+    const payload = bridge?.agentExecutableBindings
+      ? await bridge.agentExecutableBindings() as Payload
+      : await assistantBridgeJSON<Payload>("/bindings", undefined, ACTION_TIMEOUT_MS);
+    return { ok: true, data: payload.bindings || {} };
   } catch (error) {
     return localBridgeFailure(error);
   }

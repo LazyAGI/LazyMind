@@ -26,10 +26,10 @@ if (-not $env:LOCALAPPDATA) {
 }
 
 $installDir = Join-Path $env:LOCALAPPDATA 'LazyMind\assistant-bridge'
-$deployment = $env:LAZYMIND_WSL_BRIDGE_DEPLOYMENT
+$deployment = $env:LAZYMIND_ASSISTANT_DEPLOYMENT
 if ($deployment -notin @('local', 'compose')) { throw 'Invalid LazyMind deployment type.' }
-$deploymentId = $env:LAZYMIND_WSL_BRIDGE_DEPLOYMENT_ID
-$ownerId = $env:LAZYMIND_WSL_BRIDGE_OWNER_ID
+$deploymentId = $env:LAZYMIND_ASSISTANT_DEPLOYMENT_ID
+$ownerId = $env:LAZYMIND_ASSISTANT_OWNER_ID
 if ($deploymentId -cnotmatch "^${deployment}-[a-f0-9]{64}$" -or $ownerId -cnotmatch "^${deployment}-[a-f0-9]{64}$") {
     throw 'Invalid Assistant Bridge deployment or owner identity.'
 }
@@ -41,13 +41,7 @@ if (Test-Path -LiteralPath $receiptPath -PathType Leaf) {
     if (-not $installedBinary.StartsWith($installDir + [IO.Path]::DirectorySeparatorChar, [StringComparison]::OrdinalIgnoreCase)) { throw 'Invalid Assistant Bridge launcher receipt.' }
 }
 $env:LAZYMIND_RUNTIME_PROFILE = "${deployment}-bridge"
-$env:LAZYMIND_ASSISTANT_DEPLOYMENT_ID = $deploymentId
-$env:LAZYMIND_ASSISTANT_ORIGIN = $env:LAZYMIND_WSL_BRIDGE_ORIGIN
-$clientArguments = @('--client-id', $ownerId)
-if ($env:LAZYMIND_ASSISTANT_ORIGIN) {
-    if ($env:LAZYMIND_ASSISTANT_ORIGIN -notmatch '^http://localhost:(\d{1,5})$' -or [int]$Matches[1] -lt 1 -or [int]$Matches[1] -gt 65535) { throw 'Invalid LazyMind frontend origin.' }
-    $clientArguments += @('--server-url', $env:LAZYMIND_ASSISTANT_ORIGIN)
-} elseif ($Action -in @('start', 'connect')) {
+if ($Action -in @('start', 'connect') -and -not $env:LAZYMIND_ASSISTANT_ORIGIN) {
     throw 'Missing LazyMind frontend origin.'
 }
 
@@ -77,10 +71,9 @@ if ($Action -ne 'start') {
         throw 'Native Windows Assistant Bridge launcher was not found.'
     }
     if ($Action -eq 'connect') {
-        Invoke-Bridge $binary (@('assistant', 'status') + $clientArguments) | Out-Null
         Invoke-Bridge $binary @('internal', 'agent', 'codex', 'connect')
     } else {
-        Invoke-Bridge $binary (@('assistant', $Action) + $clientArguments)
+        Invoke-Bridge $binary @('assistant', $Action)
     }
     Write-Output "LAZYMIND_ASSISTANT_BRIDGE_OK:$Action"
     return
@@ -161,8 +154,7 @@ foreach ($connectorHost in $sidecarHosts) {
         Remove-Item -LiteralPath $temporaryHost -Recurse -Force -ErrorAction SilentlyContinue
     }
 }
-Invoke-Bridge $installedBinary (@('assistant', 'start') + $clientArguments) | Out-Null
-$status = Invoke-Bridge $installedBinary (@('assistant', 'status') + $clientArguments) | ConvertFrom-Json
+$status = Invoke-Bridge $installedBinary @('assistant', 'start') | ConvertFrom-Json
 if ($status.running -isnot [bool] -or -not $status.running -or $status.platform -ne 'windows') {
     throw 'Native Windows Assistant Bridge health verification failed.'
 }

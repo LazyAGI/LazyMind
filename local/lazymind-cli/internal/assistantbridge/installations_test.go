@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"testing"
 
+	"lazymind/agentconnector/internal/adapters/codex"
 	"lazymind/agentconnector/internal/connectorconfig"
 	"lazymind/agentconnector/internal/connectorlauncher"
 )
@@ -32,7 +33,7 @@ func TestStartupPublishesLauncherWithoutChangingMCPRegistration(t *testing.T) {
 	if err := os.WriteFile(path, body, 0600); err != nil {
 		t.Fatal(err)
 	}
-	if err := ReconcileInstallations(t.Context()); err != nil {
+	if err := codex.ReconcileInstallation(t.Context()); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := os.Stat(connectorlauncher.Path(home)); err != nil {

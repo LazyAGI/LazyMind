@@ -47,7 +47,7 @@ func TestLegacyBrokerIsOnlyObserved(t *testing.T) {
 		t.Fatalf("stop with active legacy broker: %v", err)
 	}
 	old.Close()
-	if err := checkLegacyBridges(t.Context(), client, ""); err != nil {
+	if err := checkLegacyBridges(t.Context(), client.Home, record); err != nil {
 		t.Fatalf("stale legacy record blocked startup: %v", err)
 	}
 	if current, err := connectorconfig.ReadBridgeEndpoint(client.Home); err != nil || current != record {

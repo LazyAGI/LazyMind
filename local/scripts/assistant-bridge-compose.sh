@@ -50,7 +50,6 @@ if [ "$action" = publish ] || [ "$action" = start ] || [ "$action" = connect ]; 
     case "$port" in
         ''|*[!0-9]*) fail 'Unable to resolve the selected Compose frontend port.' ;;
     esac
-    LAZYMIND_FRONTEND_PORT=$port
     LAZYMIND_ASSISTANT_ORIGIN="http://localhost:$port"
     marker=$(printf '{"deployment_id":"%s"}' "$LAZYMIND_ASSISTANT_DEPLOYMENT_ID")
     if [ "$action" != connect ]; then
@@ -78,19 +77,12 @@ checkout=$(pwd -P)
 owner=$(printf '%s' "$checkout" | sha256)
 LAZYMIND_ASSISTANT_OWNER_ID=compose-${owner%% *}
 export LAZYMIND_ASSISTANT_DEPLOYMENT_ID LAZYMIND_ASSISTANT_DEPLOYMENT
-export LAZYMIND_RUNTIME_PROFILE LAZYMIND_ASSISTANT_ORIGIN LAZYMIND_FRONTEND_PORT
-export LAZYMIND_ASSISTANT_OWNER_ID
+export LAZYMIND_RUNTIME_PROFILE LAZYMIND_ASSISTANT_ORIGIN LAZYMIND_ASSISTANT_OWNER_ID
 if [ "${LAZYMIND_ASSISTANT_WSL:-}" = 1 ]; then
     exec sh local/scripts/assistant-bridge-wsl.sh "$action"
 fi
 [ -x "$LAZYMIND_CLI_BIN" ] || fail 'No Assistant Bridge launcher found. Unable to verify its state.'
 if [ "$action" = connect ]; then
-    "$LAZYMIND_CLI_BIN" assistant status --client-id "$LAZYMIND_ASSISTANT_OWNER_ID" --server-url "$LAZYMIND_ASSISTANT_ORIGIN" >/dev/null
     exec "$LAZYMIND_CLI_BIN" internal agent codex connect
 fi
-if [ -n "$LAZYMIND_ASSISTANT_ORIGIN" ]; then
-    set -- --server-url "$LAZYMIND_ASSISTANT_ORIGIN"
-else
-    set --
-fi
-exec "$LAZYMIND_CLI_BIN" assistant "$action" --client-id "$LAZYMIND_ASSISTANT_OWNER_ID" "$@"
+exec "$LAZYMIND_CLI_BIN" assistant "$action"

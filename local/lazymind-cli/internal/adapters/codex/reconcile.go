@@ -12,11 +12,34 @@ import (
 
 	"github.com/pelletier/go-toml/v2/unstable"
 
+	"lazymind/agentconnector/internal/agentexec"
 	"lazymind/agentconnector/internal/codexplugin"
 	"lazymind/agentconnector/internal/connectorconfig"
 	"lazymind/agentconnector/internal/connectorlauncher"
 	"lazymind/agentconnector/internal/localfile"
 )
+
+// ReconcileInstallation publishes the fixed launcher and repairs only owned
+// Codex paths. Startup does not need an Agent adapter or executable discovery.
+func ReconcileInstallation(ctx context.Context) error {
+	home, err := agentexec.LazyMindHome()
+	if err != nil {
+		return err
+	}
+	self, err := os.Executable()
+	if err != nil {
+		return err
+	}
+	if _, err := connectorlauncher.Publish(ctx, home, self); err != nil {
+		return err
+	}
+	hostID, err := agentexec.PersistentHostID()
+	if err != nil {
+		return err
+	}
+	adapter := Adapter{home: home, self: self, hostID: hostID}
+	return adapter.reconcileConfiguration(ctx)
+}
 
 // Reconcile repairs saved executable paths without starting Codex, changing its
 // native enable switches, or migrating a legacy MCP registration into a plugin.
@@ -24,6 +47,10 @@ func (a *Adapter) Reconcile(ctx context.Context) error {
 	if _, err := connectorlauncher.Ensure(ctx, a.home, a.self); err != nil {
 		return err
 	}
+	return a.reconcileConfiguration(ctx)
+}
+
+func (a *Adapter) reconcileConfiguration(ctx context.Context) error {
 	profile, err := codexHome()
 	if err != nil {
 		return err

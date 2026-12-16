@@ -5,7 +5,8 @@ import (
 	"net/http"
 	"testing"
 
-	"lazymind/agentconnector/internal/connectorconfig"
+	"os"
+	"path/filepath"
 )
 
 type unexpectedEnvironmentTransport struct{ t *testing.T }
@@ -15,14 +16,12 @@ func (transport unexpectedEnvironmentTransport) RoundTrip(*http.Request) (*http.
 	return nil, nil
 }
 
-func TestComposeWithoutSessionNeverBootstrapsDesktop(t *testing.T) {
+func TestSavedOriginWithoutSessionNeverBootstrapsDesktop(t *testing.T) {
 	root := t.TempDir()
-	identity, _ := connectorconfig.OriginIdentity("http://localhost:8090")
-	home, err := connectorconfig.EnvironmentHome(root, identity)
-	if err != nil {
+	if err := os.WriteFile(filepath.Join(root, "environments.json"), []byte(`{"primary":"origin:http://127.0.0.1:8090"}`), 0600); err != nil {
 		t.Fatal(err)
 	}
-	store, err := NewStore(home, "")
+	store, err := NewStore(root, "")
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -29,10 +29,11 @@ const foregroundLauncherJobEnv = "LAZYMIND_CONNECTOR_LAUNCHER_JOB"
 const bridgeLaunchEnv = "LAZYMIND_BRIDGE_LAUNCH"
 
 type ClientOptions struct {
-	ID           string `json:"id"`
-	Home         string `json:"home"`
-	ServerURL    string `json:"server_url,omitempty"`
+	ID           string
+	Home         string
+	ServerURL    string
 	deploymentID string
+	verifyOwner  bool
 }
 
 type bridgeLaunch struct {
@@ -43,20 +44,37 @@ type bridgeLaunch struct {
 	Owner      string   `json:"owner"`
 }
 
-func currentClient(options ClientOptions) (ClientOptions, error) {
-	if options.ServerURL == "" {
-		options.ServerURL = os.Getenv("LAZYMIND_ASSISTANT_ORIGIN")
+func ManagedOwner() string {
+	switch os.Getenv("LAZYMIND_RUNTIME_PROFILE") {
+	case connectorconfig.LocalBridgeProfile, connectorconfig.ComposeBridgeProfile:
+		return os.Getenv("LAZYMIND_ASSISTANT_OWNER_ID")
 	}
-	origin, err := developerOrigin(options.ServerURL)
+	return ""
+}
+
+func DeveloperSettings(serverURL string) (home, origin string, err error) {
+	if serverURL == "" {
+		serverURL = os.Getenv("LAZYMIND_ASSISTANT_ORIGIN")
+	}
+	origin, err = developerOrigin(serverURL)
 	if err != nil {
-		return options, err
+		return "", "", err
 	}
-	home, err := connectorconfig.DeveloperEnvironmentHome(origin)
+	home, err = connectorconfig.DeveloperEnvironmentHome(origin)
+	return home, origin, err
+}
+
+func currentClient(options ClientOptions) (ClientOptions, error) {
+	home, origin, err := DeveloperSettings(options.ServerURL)
 	if err != nil {
 		return options, err
 	}
 	options.Home, options.ServerURL = home, origin
 	options.deploymentID = connectorconfig.DeploymentID(home)
+	if options.ID == "" {
+		options.ID = ManagedOwner()
+	}
+	options.verifyOwner = options.ID != ""
 	if len(options.ID) > 1024 || strings.HasPrefix(options.ID, "browser:") ||
 		strings.ContainsAny(options.ID, "\x00\r\n") || strings.TrimSpace(options.ID) != options.ID {
 		return options, errors.New("invalid Assistant Bridge owner")
@@ -228,7 +246,7 @@ func DeveloperHealthForClient(ctx context.Context, address string, options Clien
 	if err != nil {
 		return nil, fmt.Errorf("read Assistant Bridge endpoint: %w", err)
 	}
-	if !client.matchesDeployment(endpoint) || options.ID != "" && endpoint.Owner != client.ID {
+	if !client.matchesDeployment(endpoint) || client.verifyOwner && endpoint.Owner != client.ID {
 		return nil, errStopFromOriginalEnvironment
 	}
 	if address != "" && address != endpointAddress(endpoint) {
@@ -242,7 +260,7 @@ func verifiedBridge(ctx context.Context, client ClientOptions, endpoint connecto
 	if err != nil {
 		return nil, fmt.Errorf("cannot verify Assistant Bridge identity: %w", err)
 	}
-	if endpoint.DeploymentID != client.deploymentID || !endpoint.Matches(status, client.Home) || status["ready"] != true {
+	if !endpoint.Matches(status, client.Home) || status["ready"] != true {
 		return nil, errors.New("Assistant Bridge listener does not match its registration")
 	}
 	status["bridge_url"] = endpoint.URL
@@ -270,6 +288,19 @@ func lockBridge(ctx context.Context, home string) (func(), error) {
 	return localfile.LockContext(ctx, filepath.Join(home, "bridge-start.lock"))
 }
 
+// A refused port or an exited PID means an old direct receipt can be replaced.
+func activeEndpoint(endpoint connectorconfig.BridgeEndpoint) bool {
+	return endpoint.Broker == "" && endpoint.PID > 0 && !ownerExited(endpoint.PID) && !listenerAbsent(endpointAddress(endpoint))
+}
+
+func readEndpoint(home string) (connectorconfig.BridgeEndpoint, error) {
+	endpoint, err := connectorconfig.ReadBridgeEndpoint(home)
+	if errors.Is(err, os.ErrNotExist) {
+		err = nil
+	}
+	return endpoint, err
+}
+
 func StartWithClient(ctx context.Context, address string, options ClientOptions) (map[string]any, error) {
 	client, err := currentClient(options)
 	if err != nil {
@@ -290,31 +321,23 @@ func StartWithClient(ctx context.Context, address string, options ClientOptions)
 	}
 	defer unlock()
 
-	endpoint, err := connectorconfig.ReadBridgeEndpoint(client.Home)
-	if err != nil && !errors.Is(err, os.ErrNotExist) {
+	endpoint, err := readEndpoint(client.Home)
+	if err != nil {
+		return nil, err
+	}
+	owned := client.owns(endpoint)
+	if activeEndpoint(endpoint) {
+		if !owned || endpoint.BuildID != build.id || address != "" && address != endpointAddress(endpoint) {
+			return nil, errStopFromOriginalEnvironment
+		}
+		return verifiedBridge(ctx, client, endpoint)
+	}
+	if err := checkLegacyBridges(ctx, client.Home, endpoint); err != nil {
 		return nil, err
 	}
 	var previousAddress, previousBuild string
-	if err == nil && endpoint.Broker == "" {
-		if !ownerExited(endpoint.PID) && !listenerAbsent(endpointAddress(endpoint)) {
-			if !client.owns(endpoint) {
-				return nil, errStopFromOriginalEnvironment
-			}
-			status, err := verifiedBridge(ctx, client, endpoint)
-			if err != nil {
-				return nil, fmt.Errorf("running Assistant Bridge was preserved: %w", err)
-			}
-			if endpoint.BuildID != build.id || address != "" && address != endpointAddress(endpoint) {
-				return nil, errStopFromOriginalEnvironment
-			}
-			return status, nil
-		}
-		if client.owns(endpoint) {
-			previousAddress, previousBuild = endpointAddress(endpoint), endpoint.BuildID
-		}
-	}
-	if err := checkLegacyBridges(ctx, client, address); err != nil {
-		return nil, err
+	if owned {
+		previousAddress, previousBuild = endpointAddress(endpoint), endpoint.BuildID
 	}
 	if address != "" && !listenerAbsent(address) {
 		return nil, fmt.Errorf("Assistant Bridge address %s is already in use", address)
@@ -445,15 +468,12 @@ func ReleaseClientStatus(ctx context.Context, options ClientOptions) (ClientRele
 	}
 	defer unlock()
 
-	endpoint, err := connectorconfig.ReadBridgeEndpoint(client.Home)
-	if err != nil && !errors.Is(err, os.ErrNotExist) {
+	endpoint, err := readEndpoint(client.Home)
+	if err != nil {
 		return ClientRelease{}, err
 	}
-	if err != nil || endpoint.Broker != "" || ownerExited(endpoint.PID) || listenerAbsent(endpointAddress(endpoint)) {
-		if err := checkLegacyBridges(ctx, client, ""); err != nil {
-			return ClientRelease{}, err
-		}
-		return ClientRelease{OK: true}, nil
+	if !activeEndpoint(endpoint) {
+		return ClientRelease{OK: true}, checkLegacyBridges(ctx, client.Home, endpoint)
 	}
 	if !client.owns(endpoint) {
 		return ClientRelease{}, errStopFromOriginalEnvironment
@@ -474,13 +494,6 @@ func stopBridge(ctx context.Context, home string, endpoint connectorconfig.Bridg
 		return err
 	}
 	target := strings.TrimSuffix(endpoint.URL, "/") + "/v1/shutdown/" + url.PathEscape(endpoint.InstanceID)
-	if err := requestShutdown(ctx, target, token); err != nil {
-		return err
-	}
-	return waitForBridgeExit(ctx, endpoint.PID)
-}
-
-func requestShutdown(ctx context.Context, target, token string) error {
 	request, err := http.NewRequestWithContext(ctx, http.MethodPost, target, nil)
 	if err != nil {
 		return err
@@ -493,7 +506,7 @@ func requestShutdown(ctx context.Context, target, token string) error {
 	if !result.OK {
 		return errors.New("Assistant Bridge did not acknowledge shutdown")
 	}
-	return nil
+	return waitForBridgeExit(ctx, endpoint.PID)
 }
 
 // A direct instance is identified by its PID even if another process reuses the port.

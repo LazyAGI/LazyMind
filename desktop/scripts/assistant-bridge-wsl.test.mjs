@@ -56,7 +56,7 @@ console.log(process.env.WINDOWS_ROOT + input.slice(input.lastIndexOf('/local/'))
 `);
   writeProbe('powershell.exe', `
 const fs = require('node:fs');
-fs.writeFileSync(process.env.PROBE_LOG, JSON.stringify({args:process.argv.slice(2),script:process.env.LAZYMIND_WSL_BRIDGE_SCRIPT,source:process.env.LAZYMIND_WSL_BRIDGE_SOURCE,action:process.env.LAZYMIND_WSL_BRIDGE_ACTION,wslenv:process.env.WSLENV,deployment:process.env.LAZYMIND_WSL_BRIDGE_DEPLOYMENT,origin:process.env.LAZYMIND_WSL_BRIDGE_ORIGIN,id:process.env.LAZYMIND_WSL_BRIDGE_DEPLOYMENT_ID,owner:process.env.LAZYMIND_WSL_BRIDGE_OWNER_ID}));
+fs.writeFileSync(process.env.PROBE_LOG, JSON.stringify({args:process.argv.slice(2),script:process.env.LAZYMIND_WSL_BRIDGE_SCRIPT,source:process.env.LAZYMIND_WSL_BRIDGE_SOURCE,action:process.env.LAZYMIND_WSL_BRIDGE_ACTION,wslenv:process.env.WSLENV,deployment:process.env.LAZYMIND_ASSISTANT_DEPLOYMENT,origin:process.env.LAZYMIND_ASSISTANT_ORIGIN,id:process.env.LAZYMIND_ASSISTANT_DEPLOYMENT_ID,owner:process.env.LAZYMIND_ASSISTANT_OWNER_ID}));
 if(process.env.CASE_MODE === 'native-failure') process.exit(1);
 // Simulate a Windows failure whose low eight bits are zero. No success receipt.
 if(process.env.CASE_MODE === 'truncated-failure') {console.error('Windows launcher failed');process.exit(0);}
@@ -117,7 +117,7 @@ if (process.argv.includes('stage-connectors')) require('node:fs').writeFileSync(
   f.writeProbe('go-probe', `
 const fs = require('node:fs');
 const output = process.argv[process.argv.indexOf('-o') + 1];
-fs.writeFileSync(output, '#!${process.execPath}\\nrequire("node:fs").writeFileSync(process.env.PROBE_LOG, JSON.stringify({args: process.argv.slice(2), cli: process.env.LAZYMIND_CLI_BIN, buildRoot: process.env.LAZYMIND_LOCAL_BUILD_ROOT}));\\n');
+fs.writeFileSync(output, '#!${process.execPath}\\nrequire("node:fs").writeFileSync(process.env.PROBE_LOG, JSON.stringify({args: process.argv.slice(2), cli: process.env.LAZYMIND_CLI_BIN, buildRoot: process.env.LAZYMIND_LOCAL_BUILD_ROOT, origin: process.env.LAZYMIND_ASSISTANT_ORIGIN, owner: process.env.LAZYMIND_ASSISTANT_OWNER_ID}));\\n');
 fs.chmodSync(output, 0o755);
 `);
   const result = runNativeMake(f, 'compose', 'assistant-bridge-start', 'PNPM=pnpm-probe', 'GO=go-probe');
@@ -126,8 +126,9 @@ fs.chmodSync(output, 0o755);
   const called = JSON.parse(readFileSync(f.log, 'utf8'));
   assert.equal(called.cli, cli);
   assert.equal(called.buildRoot, buildRoot);
-  assert.deepEqual(called.args.slice(0, 3), ['assistant', 'start', '--client-id']);
-  assert.deepEqual(called.args.slice(4), ['--server-url', 'http://localhost:8090']);
+  assert.deepEqual(called.args, ['assistant', 'start']);
+  assert.equal(called.origin, 'http://localhost:8090');
+  assert.match(called.owner, /^compose-[a-f0-9]{64}$/);
 
   f.env.DOCKER_ARGS_LOG = path.join(f.root, 'docker-args.json');
   f.writeProbe('node', 'process.exit(1)');
@@ -149,7 +150,7 @@ for (const shell of ['/bin/sh', '/bin/bash']) {
         assert.equal(called.script, f.env.WINDOWS_ROOT + '\\local\\scripts\\assistant-bridge-win.ps1');
         assert.equal(called.source, f.env.WINDOWS_ROOT + '\\local\\build\\bin\\lazymind.exe');
         assert.equal(called.action, action);
-        assert.equal(called.wslenv, 'EXISTING/p:LAZYMIND_WSL_BRIDGE_SCRIPT/w:LAZYMIND_WSL_BRIDGE_SOURCE/w:LAZYMIND_WSL_BRIDGE_ACTION/w:LAZYMIND_WSL_BRIDGE_ORIGIN/w:LAZYMIND_WSL_BRIDGE_DEPLOYMENT/w:LAZYMIND_WSL_BRIDGE_DEPLOYMENT_ID/w:LAZYMIND_WSL_BRIDGE_OWNER_ID/w');
+        assert.equal(called.wslenv, 'EXISTING/p:LAZYMIND_WSL_BRIDGE_SCRIPT/w:LAZYMIND_WSL_BRIDGE_SOURCE/w:LAZYMIND_WSL_BRIDGE_ACTION/w:LAZYMIND_ASSISTANT_ORIGIN/w:LAZYMIND_ASSISTANT_DEPLOYMENT/w:LAZYMIND_ASSISTANT_DEPLOYMENT_ID/w:LAZYMIND_ASSISTANT_OWNER_ID/w');
         assert.equal(called.deployment, 'compose');
         assert.match(called.id, /^compose-[a-f0-9]{64}$/);
         assert.match(called.owner, /^compose-[a-f0-9]{64}$/);

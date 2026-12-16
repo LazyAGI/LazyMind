@@ -431,11 +431,12 @@ and pairing files. If the new build fails to start, check the path to the log
 in the error and start the previous build from its original environment.
 
 When upgrading from a version that predates deployment-specific credentials,
-use the original stop command with the original checkout and settings. You can
-do this while the browser is closed. The previous credential and pairing files
-stay in their original directory. If the new deployment opens without a session
-or pairing, sign in and explicitly reconnect its external agents on the Assistant
-page.
+keep the previous credential and pairing files in their original directory.
+If the new deployment opens without a session or pairing, sign in and reconnect
+its external agents on the Assistant page.
+
+For a manual CLI installation, pass `--server-url` to bind the service to that
+origin. Each origin gets a directory under `~/.lazymind/local-bridge/manual`.
 
 Desktop stages the PPT export scripts into a content-addressed directory under
 the user runtime's `deps/editable-ppt/export-runtime` before linking Node

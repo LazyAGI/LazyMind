@@ -97,7 +97,7 @@ func verifiedExecutable(path, build string) (string, error) {
 const directBuildMarker = ".direct-build"
 
 // Only the direct service marks a successfully published build. An unknown
-// directory must remain protected from cleanup and trigger legacy checks.
+// directory must remain protected from cleanup.
 func publishedDirectBuild(dir string) bool {
 	id := filepath.Base(dir)
 	marker := filepath.Join(dir, directBuildMarker)
@@ -106,23 +106,6 @@ func publishedDirectBuild(dir string) bool {
 	}
 	data, err := os.ReadFile(marker)
 	return err == nil && string(data) == id
-}
-
-func mayHaveLegacyBuilds(root string) bool {
-	base := filepath.Join(root, "bridge", "bin")
-	entries, err := os.ReadDir(base)
-	if errors.Is(err, os.ErrNotExist) {
-		return false
-	}
-	if err != nil || len(entries) == 0 {
-		return true
-	}
-	for _, entry := range entries {
-		if !entry.IsDir() || !publishedDirectBuild(filepath.Join(base, entry.Name())) {
-			return true
-		}
-	}
-	return false
 }
 
 // Called under the home start lock after a successful publication. Only a

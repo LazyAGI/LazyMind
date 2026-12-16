@@ -18,34 +18,26 @@ import (
 	"lazymind/agentconnector/internal/workflowhost"
 )
 
-func recoveryServer(t *testing.T, home string, handler http.Handler) *httptest.Server {
-	t.Helper()
-	return recoveryServerForScope(t, home, "desktop", handler)
-}
-
-func recoveryServerForScope(t *testing.T, home, scope string, handler http.Handler) *httptest.Server {
+func recoveryServer(t *testing.T, home, scope string, handler http.HandlerFunc) {
 	t.Helper()
 	const pid = 42
 	status := map[string]any{
-		"service": connectorconfig.BridgeProduct, "platform": runtime.GOOS, "home": home,
-		"pid": pid, "scope": scope,
+		"service": connectorconfig.BridgeProduct, "platform": runtime.GOOS, "home": home, "pid": pid, "scope": scope,
+		"version": connectorconfig.DesktopProtocol, "isolated": true,
 	}
-	if scope == "desktop" {
-		status["version"] = connectorconfig.DesktopProtocol
-		status["isolated"] = true
-	} else {
-		status["version"] = connectorconfig.DeveloperProtocol
-		status["origin"] = ""
-		status["build_id"] = "build"
-		status["instance_id"] = "test"
-		status["owner"] = "recovery-fixture"
-		status["deployment_id"] = ""
-		status["desktop_owned_home"] = false
-		status["ready"] = true
+	var record connectorconfig.BridgeEndpoint
+	if scope != "desktop" {
+		record = connectorconfig.BridgeEndpoint{Scope: scope, PID: pid, BuildID: "build", InstanceID: "test", Owner: "recovery-fixture"}
+		status = map[string]any{
+			"service": connectorconfig.BridgeProduct, "platform": runtime.GOOS, "home": home, "pid": pid, "scope": scope,
+			"version": connectorconfig.DeveloperProtocol, "origin": record.Origin, "build_id": record.BuildID,
+			"instance_id": record.InstanceID, "owner": record.Owner, "deployment_id": record.DeploymentID,
+			"desktop_owned_home": false, "ready": true,
+		}
 	}
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/v1/health" {
-			handler.ServeHTTP(w, r)
+			handler(w, r)
 			return
 		}
 		if r.Header.Get("Authorization") != "" {
@@ -53,19 +45,18 @@ func recoveryServerForScope(t *testing.T, home, scope string, handler http.Handl
 		}
 		json.NewEncoder(w).Encode(status)
 	}))
+	t.Cleanup(server.Close)
+	t.Setenv("LAZYMIND_ASSISTANT_BRIDGE_URL", server.URL)
 	var err error
 	if scope == "desktop" {
 		err = connectorconfig.WriteDesktopBridgeEndpoint(home, connectorconfig.DesktopBridgeEndpoint{URL: server.URL, PID: pid})
 	} else {
-		err = connectorconfig.WriteBridgeEndpoint(home, connectorconfig.BridgeEndpoint{
-			URL: server.URL, Scope: scope, PID: pid, BuildID: "build", InstanceID: "test", Owner: "recovery-fixture",
-		})
+		record.URL = server.URL
+		err = connectorconfig.WriteBridgeEndpoint(home, record)
 	}
 	if err != nil {
-		server.Close()
 		t.Fatal(err)
 	}
-	return server
 }
 
 func recoveryFixture(t *testing.T) (string, *credentials.Store, workflowhost.Pairing) {
@@ -103,7 +94,7 @@ func TestExecutionRequestsRecoveryButTransientAndDisabledConnectionsDoNot(t *tes
 			if scenario == "offline-developer" {
 				scope = "local"
 			}
-			server := recoveryServerForScope(t, home, scope, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			recoveryServer(t, home, scope, func(w http.ResponseWriter, r *http.Request) {
 				requests++
 				if r.Method != "POST" || r.URL.Path != "/v1/codex/recovery" || r.Header.Get("Authorization") != "Bearer "+pair.Token || r.Header.Get("X-LazyMind-Connector-Id") != pair.ConnectorID {
 					t.Error("unpaired recovery request")
@@ -113,9 +104,7 @@ func TestExecutionRequestsRecoveryButTransientAndDisabledConnectionsDoNot(t *tes
 					t.Error("missing restart issue")
 				}
 				_, _ = w.Write([]byte(`{"request":null}`))
-			}))
-			defer server.Close()
-			t.Setenv("LAZYMIND_ASSISTANT_BRIDGE_URL", server.URL)
+			})
 			checks := 0
 			startupDesktopReady = func(context.Context, int) (bool, error) {
 				checks++
@@ -222,14 +211,12 @@ func TestOfflineExecutionSavesItsExactRecoveryIntentBeforeReturning(t *testing.T
 	startupDesktopReady = func(context.Context, int) (bool, error) { return false, nil }
 	intent := RecoveryIntent{ID: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", ThreadID: "11111111-2222-3333-4444-555555555555", Tool: "workflow.start", Arguments: json.RawMessage(`{"workflow_id":"ppt","idempotency_key":"same-start-key-123456"}`)}
 	var received RecoverySubmission
-	server := recoveryServer(t, home, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	recoveryServer(t, home, "desktop", func(w http.ResponseWriter, r *http.Request) {
 		if err := json.NewDecoder(r.Body).Decode(&received); err != nil {
 			t.Error(err)
 		}
 		w.Write([]byte(`{"request":{"id":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"}}`))
-	}))
-	defer server.Close()
-	t.Setenv("LAZYMIND_ASSISTANT_BRIDGE_URL", server.URL)
+	})
 	ctx := WithRecoveryIntent(context.Background(), func() (*RecoveryIntent, error) { return &intent, nil })
 	if err := EnsureConnection(ctx, home); err == nil {
 		t.Fatal("disconnected operation was admitted")
@@ -245,7 +232,7 @@ func TestCompletedResultPresentationRequestsNoExecutionReplay(t *testing.T) {
 			home, _, _ := recoveryFixture(t)
 			startupDesktopReady = func(context.Context, int) (bool, error) { return scenario == "connected", nil }
 			posts, gets := 0, 0
-			server := recoveryServer(t, home, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			recoveryServer(t, home, "desktop", func(w http.ResponseWriter, r *http.Request) {
 				if r.Method == "GET" {
 					gets++
 					if scenario == "denied" {
@@ -266,9 +253,7 @@ func TestCompletedResultPresentationRequestsNoExecutionReplay(t *testing.T) {
 					t.Error("result viewing queued an execution")
 				}
 				w.Write([]byte(`{"request":null}`))
-			}))
-			defer server.Close()
-			t.Setenv("LAZYMIND_ASSISTANT_BRIDGE_URL", server.URL)
+			})
 			requested, err := EnsurePresentation(context.Background(), home, "11111111-2222-3333-4444-555555555555")
 			if scenario == "completed" {
 				if !requested || err != nil || posts != 1 {

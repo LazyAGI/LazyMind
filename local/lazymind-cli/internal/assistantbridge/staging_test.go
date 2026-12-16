@@ -39,14 +39,7 @@ func TestPruneOnlyUnreferencedDirectBuilds(t *testing.T) {
 	if _, err := connectorlauncher.Publish(t.Context(), home, executable); err != nil {
 		t.Fatal(err)
 	}
-	pruneStagedBuilds(home, filepath.Base(current), filepath.Base(previous))
-	if mayHaveLegacyBuilds(home) {
-		t.Fatal("published direct builds triggered legacy discovery")
-	}
 	legacy := stage("e")
-	if !mayHaveLegacyBuilds(home) {
-		t.Fatal("unmarked build did not trigger legacy discovery")
-	}
 	pruneStagedBuilds(home, filepath.Base(current), filepath.Base(previous))
 	for _, dir := range []string{current, previous, target, legacy, stale} {
 		if _, err := os.Stat(dir); dir == stale && !os.IsNotExist(err) || dir != stale && err != nil {

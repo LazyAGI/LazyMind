@@ -387,6 +387,11 @@ func newExecutorPolicy() (*executorpolicy.Store, error) {
 }
 
 func runInternalCodex(ctx context.Context, action, binary string, bridge *mcpbridge.Bridge, stdout io.Writer) error {
+	if owner := assistantbridge.ManagedOwner(); action == "connect" && owner != "" {
+		if _, err := assistantbridge.DeveloperHealthForClient(ctx, "", assistantbridge.ClientOptions{ID: owner}); err != nil {
+			return err
+		}
+	}
 	adapter, err := codex.New(binary, "", bridge)
 	if err != nil {
 		return err
@@ -515,25 +520,19 @@ func runAssistant(ctx context.Context, args []string, stdout, stderr io.Writer) 
 }
 
 func serveAssistant(ctx context.Context, address string, desktop bool, serverURL string, stderr io.Writer) error {
-	var home string
-	if serverURL != "" {
+	var home, origin string
+	if !desktop {
 		var err error
-		home, err = connectorconfig.DeveloperEnvironmentHome(serverURL)
+		home, origin, err = assistantbridge.DeveloperSettings(serverURL)
 		if err != nil {
 			return err
 		}
-		// Foreground serve runs in this process. Agent setup must resolve the
-		// same directory as its HTTP handlers, including nested environments.
-		if profile := os.Getenv("LAZYMIND_RUNTIME_PROFILE"); profile == connectorconfig.ComposeBridgeProfile || profile == connectorconfig.LocalBridgeProfile {
-			err = os.Setenv("LAZYMIND_ASSISTANT_ORIGIN", serverURL)
-		} else {
-			err = os.Setenv("LAZYMIND_HOME", home)
-		}
-		if err != nil {
+		// Foreground Agent setup must resolve the same home as the service.
+		if err := os.Setenv("LAZYMIND_HOME", home); err != nil {
 			return err
 		}
 	}
-	store, err := credentials.NewStore(home, "")
+	store, err := credentials.NewStore(home, origin)
 	if err != nil {
 		return err
 	}
@@ -560,8 +559,8 @@ func serveAssistant(ctx context.Context, address string, desktop bool, serverURL
 		if err := server.SetDesktopOwner(os.Getenv("LAZYMIND_DESKTOP_OWNER_ORIGIN")); err != nil {
 			return err
 		}
-	} else if serverURL != "" {
-		if err := server.SetDeveloperOrigin(serverURL); err != nil {
+	} else if origin != "" {
+		if err := server.SetDeveloperOrigin(origin); err != nil {
 			return err
 		}
 	}
@@ -721,7 +720,7 @@ func newAgentRunner(ctx context.Context, provider, binary string) (chatagent.Run
 func runAgentHosts(ctx context.Context, api *coreapi.Client, policy *executorpolicy.Store, providers []string, binary string, stderr io.Writer) error {
 	// This runs once per desktop/Assistant startup, rather than in a provider's
 	// retry loop. A still-running older process must not republish its location.
-	reconcileErr := assistantbridge.ReconcileInstallations(ctx)
+	reconcileErr := codex.ReconcileInstallation(ctx)
 	if err := ctx.Err(); err != nil {
 		return err
 	}

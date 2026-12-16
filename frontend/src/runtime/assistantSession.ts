@@ -16,7 +16,7 @@ export const ASSISTANT_BRIDGE_SESSION_UNVERIFIED = "bridge_session_unverified";
 const discoveryIssues = [ASSISTANT_BRIDGE_PLATFORM_MISMATCH, ASSISTANT_BRIDGE_VERSION_MISMATCH,
   ASSISTANT_BRIDGE_DEPLOYMENT_UNKNOWN, ASSISTANT_BRIDGE_DEPLOYMENT_MISMATCH, ASSISTANT_BRIDGE_AMBIGUOUS,
   ASSISTANT_BRIDGE_IDENTITY_CHANGED, ASSISTANT_BRIDGE_SESSION_UNVERIFIED] as const;
-type DiscoveryIssue = typeof discoveryIssues[number];
+export type AssistantBridgeIssue = typeof discoveryIssues[number];
 
 interface DiscoveredBridge {
   base: string;
@@ -24,7 +24,13 @@ interface DiscoveredBridge {
   deploymentID: string;
 }
 
-type BridgeProbeResult = DiscoveredBridge | DiscoveryIssue | undefined;
+type BridgeProbeResult = DiscoveredBridge | AssistantBridgeIssue | undefined;
+
+const PROBE_ISSUES = [
+  [ASSISTANT_BRIDGE_DEPLOYMENT_MISMATCH, "Assistant Bridge belongs to another LazyMind deployment."],
+  [ASSISTANT_BRIDGE_VERSION_MISMATCH, "The local Assistant Bridge uses an incompatible protocol version."],
+  [ASSISTANT_BRIDGE_PLATFORM_MISMATCH, "The local Assistant Bridge is running on another platform."],
+] as const;
 
 let discoveredBridge: DiscoveredBridge | undefined;
 let bridgeDiscovery: Promise<DiscoveredBridge> | undefined;
@@ -152,14 +158,8 @@ function selectAssistantBridge(results: BridgeProbeResult[]): DiscoveredBridge {
   if (matches.length > 1) {
     throw new AssistantBridgeRequestError("Multiple Assistant Bridge instances match this deployment.", ASSISTANT_BRIDGE_AMBIGUOUS);
   }
-  if (results.includes(ASSISTANT_BRIDGE_DEPLOYMENT_MISMATCH)) {
-    throw new AssistantBridgeRequestError("Assistant Bridge belongs to another LazyMind deployment.", ASSISTANT_BRIDGE_DEPLOYMENT_MISMATCH);
-  }
-  if (results.includes(ASSISTANT_BRIDGE_VERSION_MISMATCH)) {
-    throw new AssistantBridgeRequestError("The local Assistant Bridge uses an incompatible protocol version.", ASSISTANT_BRIDGE_VERSION_MISMATCH);
-  }
-  if (results.includes(ASSISTANT_BRIDGE_PLATFORM_MISMATCH)) {
-    throw new AssistantBridgeRequestError("The local Assistant Bridge is running on another platform.", ASSISTANT_BRIDGE_PLATFORM_MISMATCH);
+  for (const [issue, message] of PROBE_ISSUES) {
+    if (results.includes(issue)) throw new AssistantBridgeRequestError(message, issue);
   }
   throw unavailableBridge();
 }
@@ -238,20 +238,11 @@ function getDesktopSessionBridge(): DesktopSessionBridge | undefined {
   return (window as Window & { lazymindDesktop?: DesktopSessionBridge }).lazymindDesktop;
 }
 
-export async function assistantBridgeFetch(
-  path: string,
-  init: RequestInit | undefined,
-  timeoutMs: number,
-): Promise<Response> {
-  return requestAtBridge(await discoverAssistantBridge(), path, init, timeoutMs, async response => response);
-}
-
-async function requestAtBridge<T>(
+async function jsonAtBridge<T>(
   bridge: DiscoveredBridge,
   path: string,
   init: RequestInit | undefined,
   timeoutMs: number,
-  read: (response: Response) => Promise<T>,
 ): Promise<T> {
   const controller = new AbortController();
   const timeout = window.setTimeout(() => controller.abort(), timeoutMs);
@@ -268,28 +259,6 @@ async function requestAtBridge<T>(
       redirect: "error",
       signal: init?.signal ? AbortSignal.any([init.signal, controller.signal]) : controller.signal,
     });
-    return await read(response);
-  } catch (error) {
-    const invalidatesDiscovery = error instanceof AssistantBridgeRequestError
-      ? error.code === ASSISTANT_BRIDGE_IDENTITY_CHANGED
-      : !init?.signal?.aborted && !controller.signal.aborted;
-    if (invalidatesDiscovery && discoveredBridge === bridge) discoveredBridge = undefined;
-    throw error;
-  } finally {
-    window.clearTimeout(timeout);
-  }
-}
-
-export async function assistantBridgeJSON<T>(
-  path: string,
-  init: RequestInit | undefined,
-  timeoutMs: number,
-): Promise<T> {
-  return jsonAtBridge(await discoverAssistantBridge(), path, init, timeoutMs);
-}
-
-function jsonAtBridge<T>(bridge: DiscoveredBridge, path: string, init: RequestInit | undefined, timeoutMs: number): Promise<T> {
-  return requestAtBridge(bridge, path, init, timeoutMs, async response => {
     const payload = await response.json() as T & {
       code?: string;
       error?: string;
@@ -305,7 +274,15 @@ function jsonAtBridge<T>(bridge: DiscoveredBridge, path: string, init: RequestIn
       );
     }
     return payload;
-  });
+  } catch (error) {
+    const invalidatesDiscovery = error instanceof AssistantBridgeRequestError
+      ? error.code === ASSISTANT_BRIDGE_IDENTITY_CHANGED
+      : !init?.signal?.aborted && !controller.signal.aborted;
+    if (invalidatesDiscovery && discoveredBridge === bridge) discoveredBridge = undefined;
+    throw error;
+  } finally {
+    window.clearTimeout(timeout);
+  }
 }
 
 function assistantSession(user: SessionUser | null, serverURL: string): LocalAssistantSession | undefined {
@@ -343,19 +320,9 @@ export async function recordAssistantBridgeLogin(getSessionId: () => string | un
 }
 
 function assertSessionDeployment(bridge: DiscoveredBridge, expectedDeployment: string | undefined) {
-  if (expectedDeployment && bridge.deploymentID !== expectedDeployment) {
-    throw new AssistantBridgeRequestError("Sign in again to use Assistant Bridge with the current deployment.", ASSISTANT_BRIDGE_SESSION_UNVERIFIED);
-  }
-}
-
-function verifyBrowserSession(bridge: DiscoveredBridge, sessionId: string | undefined) {
-  // Local mode receives fresh credentials from its admin-session endpoint at startup.
-  if (assistantBridgeRuntimeMode() === "local") return;
-  const stored = storedSessionDeployment(sessionId);
-  if (!stored) {
+  if (bridge.deploymentID !== expectedDeployment) {
     throw new AssistantBridgeRequestError("Sign in again to verify this LazyMind login for Assistant Bridge.", ASSISTANT_BRIDGE_SESSION_UNVERIFIED);
   }
-  assertSessionDeployment(bridge, stored);
 }
 
 let sessionWrites = Promise.resolve<unknown>(undefined);
@@ -375,7 +342,8 @@ function assertCurrentSession(isCurrent: () => boolean) {
 function syncBrowserSession(bridge: DiscoveredBridge, sessionId: string | undefined, body: string, timeoutMs: number, isCurrent: () => boolean): Promise<void> {
   return queueSessionWrite(async () => {
     assertCurrentSession(isCurrent);
-    verifyBrowserSession(bridge, sessionId);
+    // Local mode receives fresh credentials from its admin-session endpoint at startup.
+    if (assistantBridgeRuntimeMode() !== "local") assertSessionDeployment(bridge, storedSessionDeployment(sessionId));
     const previous = lastSyncedSession?.bridge;
     if (lastSyncedSession?.body === body && previous?.instanceID === bridge.instanceID &&
       previous.deploymentID === bridge.deploymentID && previous.base === bridge.base) return;
@@ -387,27 +355,29 @@ function syncBrowserSession(bridge: DiscoveredBridge, sessionId: string | undefi
   });
 }
 
-// The session write and its dependent request must use the same discovered instance.
-export async function assistantBridgeSessionJSON<T>(
-  getUser: () => SessionUser | null,
+// A session write and its dependent request must use the same discovered instance.
+export async function assistantBridgeJSON<T>(
   path: string,
   init: RequestInit | undefined,
   timeoutMs: number,
-  sessionTimeoutMs: number,
+  session?: { getUser: () => SessionUser | null; timeoutMs: number },
 ): Promise<T> {
   const revision = logoutRevision;
   const bridge = await discoverAssistantBridge();
-  const user = getUser();
-  const session = assistantSession(user, window.location.origin);
-  const body = JSON.stringify(session);
-  const isCurrent = () => {
-    const current = getUser();
-    return revision === logoutRevision && user?.sessionId === current?.sessionId &&
-      body === JSON.stringify(assistantSession(current, window.location.origin));
-  };
-  if (session) await syncBrowserSession(bridge, user?.sessionId, body, sessionTimeoutMs, isCurrent);
-  else lastSyncedSession = undefined;
-  assertCurrentSession(isCurrent);
+  if (session) {
+    const { getUser } = session;
+    const user = getUser();
+    const snapshot = assistantSession(user, window.location.origin);
+    const body = JSON.stringify(snapshot);
+    const isCurrent = () => {
+      const current = getUser();
+      return revision === logoutRevision && user?.sessionId === current?.sessionId &&
+        body === JSON.stringify(assistantSession(current, window.location.origin));
+    };
+    if (snapshot) await syncBrowserSession(bridge, user?.sessionId, body, session.timeoutMs, isCurrent);
+    else lastSyncedSession = undefined;
+    assertCurrentSession(isCurrent);
+  }
   return jsonAtBridge(bridge, path, init, timeoutMs);
 }
 
@@ -445,7 +415,7 @@ export async function clearLocalAssistantSession(
     // Explicit logout should look for a restarted Bridge even during discovery backoff.
     retryAssistantBridgeDiscovery();
     const bridge = await discoverAssistantBridge();
-    assertSessionDeployment(bridge, expectedDeployment);
+    if (expectedDeployment) assertSessionDeployment(bridge, expectedDeployment);
     await jsonAtBridge(bridge, "/session", {
       method: "DELETE", headers: { "Content-Type": "application/json" }, body: JSON.stringify(request),
     }, timeoutMs);
