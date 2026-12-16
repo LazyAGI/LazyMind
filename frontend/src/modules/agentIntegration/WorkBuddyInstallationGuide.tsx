@@ -6,7 +6,7 @@ import { useTranslation } from "react-i18next";
 import { agentIntegrationStatuses, type DesktopAgentIntegrationStatus } from "@/runtime/desktopBridge";
 
 import { workbuddyErrorMessage } from "./workbuddyErrors";
-import { codexErrorMessage } from "./codexErrors";
+import { codexControlUnavailable, codexErrorMessage } from "./codexErrors";
 import { requiresAgentQuit } from "./agentActions";
 import { agentConnectionReady, lazyMindConnectionIssue } from "./agentConnection";
 import RepairRequestCopy from "./RepairRequestCopy";
@@ -59,13 +59,14 @@ export default function WorkBuddyInstallationGuide({ status, startWithConnect, o
   let initialStage: Stage = "prepare";
   if (startWithConnect) initialStage = "installing";
   else if (requiresAgentQuit(status)) initialStage = "quitRequired";
+  else if (codexControlUnavailable(agent, status)) initialStage = "notReady";
   else if (configured && (!issue || ["mcp_trust_required", "mcp_enable_required"].includes(issue))) {
     if (agent === "workbuddy" || connection.control_ready) initialStage = confirmationStage;
   } else if (configured && connection.control_ready && ["pending", "authorization_required", "unavailable"].includes(connection.lazymind_state ?? "")) {
     initialStage = "verify";
   }
   const [stage, setStage] = useState<Stage>(initialStage);
-  const [error, setError] = useState("");
+  const [error, setError] = useState(() => initialStage === "notReady" ? codexErrorMessage(status, t) : "");
   const [zoomed, setZoomed] = useState(false);
   const [diagnostics, setDiagnostics] = useState(status);
   const diagnostic = diagnostics?.diagnostic_id || diagnostics?.issue?.operation_id;
@@ -195,15 +196,19 @@ export default function WorkBuddyInstallationGuide({ status, startWithConnect, o
     return () => { window.clearInterval(timer); window.removeEventListener("focus", recheck); };
   }, [stage, agent]);
   const installing = stage === "installing", checking = stage === "checking", loggingIn = stage === "login";
+  // Keep the failed Connect diagnostic through background polls, but offer a
+  // read-only check first when the plugin is installed and control is missing.
+  const controlFailure = (stage === "installFailed" || stage === "notReady") && codexControlUnavailable(agent, diagnostics);
+  const retryCheck = stage === "notReady" || controlFailure;
   const current = ["prepare", "nodeRequired"].includes(stage) ? 0 : ["installing", "login", "quitRequired", "installFailed", "entry", "trust", "enable"].includes(stage) ? 1 : 2;
   let primary;
-  if (stage === "prepare" || stage === "installFailed") primary = <Button type="primary" onClick={() => void install()}>{text(stage === "prepare" ? "saveAndContinue" : "retryInstall")}</Button>;
+  if (stage === "verify" || retryCheck) primary = <Button type="primary" onClick={() => void check()}>{text(retryCheck ? "retryCheck" : "check")}</Button>;
+  else if (stage === "prepare" || stage === "installFailed") primary = <Button type="primary" onClick={() => void install()}>{text(stage === "prepare" ? "saveAndContinue" : "retryInstall")}</Button>;
   else if (stage === "nodeRequired") primary = <Space><Button onClick={() => void install()}>{t("nodeDependency.refresh")}</Button><Button type="primary" href="/settings?section=system_tools#node-dependency">{t("nodeDependency.goto")}</Button></Space>;
   else if (stage === "quitRequired") primary = <Button type="primary" onClick={() => void install()}>{t("agentIntegration.quitRequired.retryInstall")}</Button>;
   else if (stage === "entry") primary = <Button type="primary" onClick={() => setStage(agent === "codex" ? "enable" : "trust")}>{text("next")}</Button>;
   else if (stage === "trust") primary = <Button type="primary" onClick={() => setStage("enable")}>{text("trustConfirmation")}</Button>;
   else if (stage === "enable") primary = <Button type="primary" onClick={() => setStage("verify")}>{text("enabledConfirmation")}</Button>;
-  else if (stage === "verify" || stage === "notReady") primary = <Button type="primary" onClick={() => void check()}>{text(stage === "notReady" ? "retryCheck" : "check")}</Button>;
   else if (stage === "success") primary = <Button type="primary" onClick={onClose}>{text("done")}</Button>;
   else primary = <Button type="primary" loading disabled>{text(loggingIn ? "waitingForLogin" : installing ? "installing" : "checking")}</Button>;
 
@@ -212,7 +217,11 @@ export default function WorkBuddyInstallationGuide({ status, startWithConnect, o
     : `/installation-guides/workbuddy/${imageStage}.${imageStage === "trust" ? "png" : "jpg"}`;
   const imageAlt = text(`${imageStage}ImageAlt`);
   const showInstructions = ["entry", "trust", "enable"].includes(stage)
-    || agent === "codex" && ["prepare", "installing", "installFailed", "notReady"].includes(stage);
+    || agent === "codex" && !controlFailure && ["prepare", "installing", "installFailed", "notReady"].includes(stage);
+  const repairRequest = ["nodeRequired", "installFailed", "quitRequired", "notReady"].includes(stage) &&
+    <RepairRequestCopy agent={agent} status={diagnostics} stage={stage}
+      error={error || (stage === "nodeRequired" ? t("nodeDependency.required")
+        : stage === "quitRequired" ? t("agentIntegration.quitRequired.description", { agent: diagnostics?.display_name || agent }) : "")} />;
   return <><Modal open centered width={640} className="agent-integration-installation-guide"
     title={text("title")} onCancel={onClose} closable={!installing && !checking}
     maskClosable={false} keyboard={!installing && !checking}
@@ -220,7 +229,7 @@ export default function WorkBuddyInstallationGuide({ status, startWithConnect, o
       <Button onClick={onClose} disabled={installing || checking}>{text(stage === "prepare" ? "cancel" : stage === "success" ? "close" : "later")}</Button>
       <Space wrap key={stage}>
         {agent === "workbuddy" && (stage === "trust" || stage === "enable") && <Button onClick={() => setStage(stage === "trust" ? "entry" : "trust")}>{text("back")}</Button>}
-        {["verify", "notReady"].includes(stage) && <Button onClick={() => setStage(agent === "codex" ? stage === "notReady" ? "prepare" : "enable" : "trust")}>{text(agent === "codex" && stage === "notReady" ? "reconnect" : "viewEnableSteps")}</Button>}
+        {(stage === "verify" || retryCheck) && <Button onClick={() => setStage(agent === "codex" ? retryCheck ? "prepare" : "enable" : "trust")}>{text(agent === "codex" && retryCheck ? "reconnect" : "viewEnableSteps")}</Button>}
         {agent === "workbuddy" && stage === "notReady" && <Button onClick={() => setStage("prepare")}>{text("reconnect")}</Button>}
         {primary}
       </Space>
@@ -235,12 +244,13 @@ export default function WorkBuddyInstallationGuide({ status, startWithConnect, o
         message={t("agentIntegration.quitRequired.title", { agent: status?.display_name || (agent === "codex" ? "Codex" : "WorkBuddy") })}
         description={t("agentIntegration.quitRequired.description", { agent: status?.display_name || (agent === "codex" ? "Codex" : "WorkBuddy") })} />}
       {(installing || checking) && <Space direction="vertical" align="center" className="agent-integration-installation-progress"><Spin /><Typography.Text>{text(installing ? "installingDescription" : "checkingDescription")}</Typography.Text></Space>}
-      {stage === "installFailed" && <Alert type="error" showIcon message={text("installFailedTitle")} description={error} />}
-      {["installFailed", "quitRequired", "notReady"].includes(stage) && diagnostic && <Typography.Text type="secondary">{t("agentIntegration.setupFeedback.diagnosticID")}: {diagnostic}</Typography.Text>}
-      {["nodeRequired", "installFailed", "quitRequired", "notReady"].includes(stage) &&
-        <RepairRequestCopy agent={agent} status={diagnostics} stage={stage}
-          error={error || (stage === "nodeRequired" ? t("nodeDependency.required")
-            : stage === "quitRequired" ? t("agentIntegration.quitRequired.description", { agent: diagnostics?.display_name || agent }) : "")} />}
+      {stage === "installFailed" && !controlFailure && <Alert type="error" showIcon message={text("installFailedTitle")} description={error} />}
+      {controlFailure ? <Alert type="warning" showIcon message={text("controlUnavailableTitle")}
+        description={<>{error} {repairRequest}</>} /> : <>
+        {stage === "notReady" && <Alert type="warning" showIcon message={text("notReadyTitle")} description={error || text("notReadyDescription")} />}
+        {["installFailed", "quitRequired", "notReady"].includes(stage) && diagnostic && <Typography.Text type="secondary">{t("agentIntegration.setupFeedback.diagnosticID")}: {diagnostic}</Typography.Text>}
+        {repairRequest}
+      </>}
       {(stage === "entry" || stage === "trust" || stage === "enable") &&
         <Alert type="success" showIcon message={text("installedTitle")} description={text("installedDescription")} />
       }
@@ -251,7 +261,6 @@ export default function WorkBuddyInstallationGuide({ status, startWithConnect, o
         <Typography.Paragraph type="secondary" className="agent-integration-installation-note">{text("imageNote")}</Typography.Paragraph>
       </>}
       {stage === "verify" && <Typography.Paragraph>{text("verifyDescription")}</Typography.Paragraph>}
-      {stage === "notReady" && <Alert type="warning" showIcon message={text("notReadyTitle")} description={error || text("notReadyDescription")} />}
       {stage === "success" && <>
         <Alert type="success" showIcon message={text("successTitle")} description={text("successDescription")} />
       </>}

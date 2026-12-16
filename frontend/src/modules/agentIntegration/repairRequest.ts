@@ -1,5 +1,7 @@
 import type { TFunction } from "i18next";
 import type { DesktopAgent, DesktopAgentConnectionStatus, DesktopAgentIntegrationStatus } from "@/runtime/desktopBridge";
+import { AGENTS } from "./catalog";
+import { codexControlUnavailable } from "./codexErrors";
 
 export const AGENT_REPAIR_DOCS_URL = "https://modelscope.cn/datasets/CarlosShaoting/lazymind-cst/tree/master/docs";
 const AGENT_REPAIR_DOCS_LIST_URL = "https://modelscope.cn/api/v1/datasets/209835/repo/tree?Revision=master&Root=docs&Recursive=True&PageNumber=1&PageSize=100";
@@ -15,6 +17,10 @@ export interface AgentRepairContext {
   status?: DesktopAgentIntegrationStatus;
   error?: string;
   stage?: string;
+}
+
+export function repairAgentName(agent: DesktopAgent): string {
+  return AGENTS.find(item => item.id === agent)?.name ?? agent;
 }
 
 function recoveryHint(status?: DesktopAgentIntegrationStatus): string {
@@ -87,11 +93,9 @@ export function buildAgentRepairRequest({ agent, status, error, stage }: AgentRe
     ...(item.configured_cli ? [field("configuredCLI", item.configured_cli)] : []),
     ...(item.reason ? [field("configurationReason", item.reason)] : []),
   ]);
+  const intro = codexControlUnavailable(agent, status) ? "controlIntro" : "intro";
   return [
-    text("intro"),
-    `${text("guide")}: ${AGENT_REPAIR_DOCS_URL}`,
-    `${text("guideListing")}: ${AGENT_REPAIR_DOCS_LIST_URL}`,
-    text("guideInstructions"),
+    t(`agentIntegration.repairRequest.${intro}`, { agent: repairAgentName(agent) }),
     "",
     text("snapshot"),
     field("agent", status?.display_name ? `${status.display_name} (${agent})` : agent),
@@ -123,6 +127,10 @@ export function buildAgentRepairRequest({ agent, status, error, stage }: AgentRe
     text("instructions"),
     ...(reloadArguments ? [text("connectorRepair")] : []),
     text("handoff"),
+    "",
+    `${text("guide")}: ${AGENT_REPAIR_DOCS_URL}`,
+    `${text("guideListing")}: ${AGENT_REPAIR_DOCS_LIST_URL}`,
+    text("guideInstructions"),
     text("verification"),
   ].join("\n");
 }
