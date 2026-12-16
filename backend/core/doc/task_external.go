@@ -2,6 +2,7 @@ package doc
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"time"
 
@@ -65,41 +66,31 @@ func callExternalAddDocs(r *http.Request, req addRequest) ([]addResultItem, erro
 	return callExternalAddDocsContext(r.Context(), req)
 }
 
+// Model/OCR credentials can appear in both the request and a validation
+// error's echoed input. Keep transport diagnostics independent of either body.
+func logParseSubmissionError(handler string, count int, err error) {
+	event := log.Logger.Error().Str("handler", handler).Int("doc_count", count)
+	var upstream *common.HTTPError
+	if errors.As(err, &upstream) {
+		event.Int("http_status", upstream.StatusCode)
+	}
+	event.Msg("document service submission failed")
+}
+
 func callExternalAddDocsContext(ctx context.Context, req addRequest) ([]addResultItem, error) {
 	url := common.JoinURL(parsingServiceEndpoint(), "/v1/docs/add")
 	log.Logger.Info().
 		Str("handler", "StartTask").
-		Str("external_url", url).
 		Int("items_count", len(req.Items)).
-		Any("request_body", req).
 		Msg("calling external add-docs request")
-	for i, item := range req.Items {
-		log.Logger.Info().
-			Str("handler", "StartTask").
-			Str("external_url", url).
-			Int("item_index", i).
-			Str("doc_id", item.DocID).
-			Str("file_path", item.FilePath).
-			Any("metadata", item.Metadata).
-			Msg("calling external add-docs item")
-	}
 	var resp any
 	if err := common.ApiPost(ctx, url, req, nil, &resp, 15*time.Second); err != nil {
-		log.Logger.Error().
-			Err(err).
-			Str("handler", "StartTask").
-			Str("external_url", url).
-			Int("items_count", len(req.Items)).
-			Any("request_body", req).
-			Msg("external add-docs request failed")
+		logParseSubmissionError("StartTask", len(req.Items), err)
 		return nil, err
 	}
 	log.Logger.Info().
 		Str("handler", "StartTask").
-		Str("external_url", url).
 		Int("items_count", len(req.Items)).
-		Any("request_body", req).
-		Any("response_body", resp).
 		Msg("external add-docs request succeeded")
 	return parseAddResponse(resp, req), nil
 }
@@ -108,31 +99,18 @@ func callExternalReparseDocs(r *http.Request, req reparseRequest) ([]string, err
 	url := common.JoinURL(parsingServiceEndpoint(), "/v1/docs/reparse")
 	log.Logger.Info().
 		Str("handler", "StartReparseTask").
-		Str("external_url", url).
 		Int("doc_count", len(req.DocIDs)).
-		Strs("doc_ids", req.DocIDs).
-		Str("kb_id", req.KbID).
-		Strs("ng_names", req.NgNames).
 		Msg("calling external reparse-docs request")
 	var resp reparseResponse
 	if err := common.ApiPost(r.Context(), url, req, nil, &resp, 15*time.Second); err != nil {
-		log.Logger.Error().
-			Err(err).
-			Str("handler", "StartReparseTask").
-			Str("external_url", url).
-			Int("doc_count", len(req.DocIDs)).
-			Strs("ng_names", req.NgNames).
-			Msg("external reparse-docs request failed")
+		logParseSubmissionError("StartReparseTask", len(req.DocIDs), err)
 		return nil, err
 	}
 	taskIDs := parseReparseTaskIDs(resp)
 	log.Logger.Info().
 		Str("handler", "StartReparseTask").
-		Str("external_url", url).
 		Int("doc_count", len(req.DocIDs)).
-		Strs("ng_names", req.NgNames).
 		Int("task_id_count", len(taskIDs)).
-		Strs("lazyllm_task_ids", taskIDs).
 		Msg("external reparse-docs request succeeded")
 	return taskIDs, nil
 }

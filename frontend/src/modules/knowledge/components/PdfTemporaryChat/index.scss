@@ -80,6 +80,15 @@
 .pdf-temporary-chat__parse-status {
   flex-shrink: 0;
   margin: 8px 12px 0;
+  overflow-wrap: anywhere;
+}
+
+.pdf-temporary-chat__parse-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-top: 8px;
 }
 
 .pdf-temporary-chat .paper-chat-composer .input-bottom-actions-left{flex:1;min-width:0;}

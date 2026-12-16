@@ -1596,8 +1596,9 @@ func startTasksInternal(r *http.Request, datasetID string, taskIDs []string) ([]
 
 func taskSubmissionFailure(results []StartTaskResult) error {
 	err := common.ResolveAppError("no tasks submitted successfully", http.StatusInternalServerError)
+	err.Message = submissionReasonMissing
 	for _, result := range results {
-		if result.Message != "" {
+		if strings.TrimSpace(result.Message) != "" && !isSubmissionSummary(result.Message) && result.Message != submissionReasonMissing {
 			err.Message = SafeProcessingMessage(result.Message)
 			break
 		}
@@ -1794,9 +1795,9 @@ func startParseTasksAtLevel(ctx context.Context, userID, datasetID string, taskI
 			}
 			extResults, err := callExternalAddDocsContext(ctx, addRequest{Items: items, KbID: kbID, SourceType: "EXTERNAL", IdempotencyKey: parseSubmissionKey(submissionScope, baseTasks), ModelConfig: llmConfig, OCRConfig: ocrConfig, ProcessingLevel: processingLevel})
 			if err != nil {
+				reason := parseSubmissionMessage(err)
 				for i, taskRow := range baseTasks {
-					resolved := common.ResolveAppError(err.Error(), http.StatusBadGateway)
-					resultsByTaskID[taskRow.ID] = StartTaskResult{TaskID: taskRow.ID, DocumentID: baseDocs[i].ID, DisplayName: baseDocs[i].DisplayName, Status: "FAILED", SubmitStatus: "FAILED", Message: resolved.Message, Detail: fmt.Sprint(resolved.Detail)}
+					resultsByTaskID[taskRow.ID] = StartTaskResult{TaskID: taskRow.ID, DocumentID: baseDocs[i].ID, DisplayName: baseDocs[i].DisplayName, Status: "FAILED", SubmitStatus: "FAILED", Message: reason}
 				}
 			} else {
 				created, bindErr := bindExternalBatchAddResults(datasetID, baseTasks, baseDocs, baseDocExts, extResults)
@@ -1850,8 +1851,7 @@ func startParseTasksAtLevel(ctx context.Context, userID, datasetID string, taskI
 				item := buildAddFileItem(datasetID, candidate.task, candidate.doc, dExt, parsePath)
 				extResults, err := callExternalAddDocsContext(ctx, addRequest{Items: []addFileItem{item}, KbID: kbID, SourceType: "EXTERNAL", IdempotencyKey: newTaskID(), ModelConfig: llmConfig, OCRConfig: ocrConfig, ProcessingLevel: processingLevel})
 				if err != nil {
-					resolved := common.ResolveAppError(err.Error(), http.StatusBadGateway)
-					outcomes[idx] = officeOutcome{task: candidate.task, doc: candidate.doc, docExt: dExt, result: StartTaskResult{TaskID: candidate.task.ID, DocumentID: candidate.doc.ID, DisplayName: candidate.doc.DisplayName, Status: "FAILED", SubmitStatus: "FAILED", Message: resolved.Message, Detail: fmt.Sprint(resolved.Detail)}}
+					outcomes[idx] = officeOutcome{task: candidate.task, doc: candidate.doc, docExt: dExt, result: StartTaskResult{TaskID: candidate.task.ID, DocumentID: candidate.doc.ID, DisplayName: candidate.doc.DisplayName, Status: "FAILED", SubmitStatus: "FAILED", Message: parseSubmissionMessage(err)}}
 					return
 				}
 				created, bindErr := bindExternalBatchAddResults(datasetID, []orm.Task{candidate.task}, []orm.Document{candidate.doc}, []documentExt{dExt}, extResults)
@@ -3138,16 +3138,15 @@ func startReparseTasksInternalAtLevel(r *http.Request, datasetID string, taskIDs
 	}
 	lazyllmTaskIDs, err := callExternalReparseDocs(r, reparseRequest{DocIDs: docIDs, KbID: kbID, NgNames: ngNames, Strategy: strategy, IdempotencyKey: parseSubmissionKey(datasetID, taskRows), ModelConfig: llmConfig, OCRConfig: ocrConfig, ProcessingLevel: processingLevel})
 	if err != nil {
-		errMsg := common.ResolveAppError(err.Error(), http.StatusBadGateway).Message
+		errMsg := parseSubmissionMessage(err)
 		applog.Logger.Error().
-			Err(err).
 			Str("handler", "StartReparseTask").
 			Str("dataset_id", datasetID).
 			Strs("ng_names", ngNames).
 			Msg("reparse batch submission failed")
 		for i, taskRow := range taskRows {
 			markTaskStartFailed(r.Context(), datasetID, taskRow, errMsg)
-			results = append(results, StartTaskResult{TaskID: taskRow.ID, DocumentID: docRows[i].ID, DisplayName: docRows[i].DisplayName, Status: "FAILED", SubmitStatus: "FAILED", Message: errMsg, Detail: fmt.Sprint(common.ResolveAppError(err.Error(), http.StatusBadGateway).Detail)})
+			results = append(results, StartTaskResult{TaskID: taskRow.ID, DocumentID: docRows[i].ID, DisplayName: docRows[i].DisplayName, Status: "FAILED", SubmitStatus: "FAILED", Message: errMsg})
 		}
 		return results, err
 	}

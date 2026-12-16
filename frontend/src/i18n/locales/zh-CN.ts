@@ -6215,6 +6215,8 @@ const zhCN = {
     pdfChatUnknown: "暂时无法确认文档正文的准备状态",
     pdfChatNotParsed: '文档尚未解析',
     pdfChatParseFailed: "文档问答正文准备失败",
+    pdfChatMissingBinding: "当前知识库缺少解析算法绑定，请恢复知识库配置后重试。",
+    pdfChatSubmissionReasonMissing: "解析任务未能提交，服务未提供具体原因。请检查知识库解析配置和解析服务后重试。",
     pdfChatParserRequired: "需要先配置文档解析服务，才能使用文档问答。",
     pdfChatSavedSource: "来自 PDF 预览",
     pdfChatTitle: "PDF 对话：{{fileName}}",

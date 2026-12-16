@@ -6308,6 +6308,8 @@ const enUS = {
     pdfChatUnknown: "Document text status could not be confirmed",
     pdfChatNotParsed: 'Document has not been parsed',
     pdfChatParseFailed: "Document text preparation failed",
+    pdfChatMissingBinding: "This library has no parsing algorithm assigned. Restore its parsing configuration and try again.",
+    pdfChatSubmissionReasonMissing: "The parsing request failed without a reason. Check the library settings and parsing service before retrying.",
     pdfChatParserRequired: "Configure a document parsing service before using document chat.",
     pdfChatHistoryPlaceholder: "Select chat history",
     backToKnowledgeSettings: "Back to Knowledge & Data settings",

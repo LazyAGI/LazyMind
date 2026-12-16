@@ -24,6 +24,18 @@ describe("PDF artifacts API", () => {
     await expect(retryDocumentParsed("d", "paper")).resolves.toEqual({ status: "failed", task_id: "retry-task", error: diagnostic });
   });
 
+  it("keeps an unconfirmed receipt distinct from success or failure", async () => {
+    const error = { code: "UNCONFIRMED", message: "Could not confirm the reparse request." };
+    mocks.post.mockResolvedValueOnce({ data: { items: [{ resource_status: "unconfirmed", error }] } });
+    await expect(retryDocumentParsed("d", "paper")).resolves.toEqual({ status: "unknown", error });
+  });
+
+  it.each([422, 502])("keeps the structured submission failure from HTTP %i", async status => {
+    const result = { status: "failed", task_id: "task", error: { code: "READER_SUBMIT_FAILED", message: "当前知识库缺少解析算法绑定，请恢复知识库配置后重试。" } };
+    mocks.post.mockRejectedValueOnce({ response: { status, data: status === 422 ? result : { code: 2000110, data: result } } });
+    await expect(ensureDocumentParsed("d", "paper")).resolves.toEqual(result);
+  });
+
   it("normalizes MinerU zero-based pages and preserves bbox dimensions", async () => {
     mocks.get.mockResolvedValueOnce({ data: { data: { segments: [{
       segment_id: "s1", content: "Caption", meta: JSON.stringify({ page: 2, bbox: [10, 20, 110, 60], page_width: 600, page_height: 800, type: "caption" }),

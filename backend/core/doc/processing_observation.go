@@ -259,8 +259,9 @@ func (snapshot processingSnapshot) observe(document orm.Document) (orm.DocumentP
 	}
 	// An upload receipt for an original-only paper is not a parser result.
 	// Older receipts have no submitted level or remote task ID.
-	if snapshot.dataset.Scene == "academic_papers" && task.TaskType == string(TaskTypeParseUploaded) &&
-		task.LazyllmTaskID == "" && ext.ProcessingLevel == "" && ext.TaskState == string(TaskStateSucceeded) {
+	if snapshot.dataset.Scene == "academic_papers" && (task.TaskType == string(TaskTypeParseUploaded) || task.TaskType == string(TaskTypeParse)) &&
+		task.LazyllmTaskID == "" && ext.ProcessingLevel == "" &&
+		(ext.TaskState == string(TaskStateSucceeded) || ext.TaskState == string(TaskStateUploaded)) {
 		return state, ""
 	}
 	nativeIndexing := (state.ParseArtifactRef != "" || (state.EmbeddingVersion == embeddingVersionRebuildRequired && state.ParseStatus == "succeeded") || state.EmbeddingVersion == embeddingVersionReembedPending || (state.EmbeddingVersion == embeddingVersionReembedManual && state.ParseStatus == "succeeded")) && ext.ProcessingLevel == ProcessingLevelIndexed
