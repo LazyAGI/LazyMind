@@ -1324,6 +1324,62 @@ describe("ChatInput saved mentions", () => {
   });
 });
 
+describe("ChatInput knowledge scope", () => {
+  it("keeps selected libraries visible outside the picker and clears the send snapshot without removing other settings", async () => {
+    onTestFinished(() => { useChatMessageStore.getState().clearPendingMessage(); });
+    datasets.list.mockResolvedValueOnce({ data: { datasets: [{ dataset_id: "vectors", display_name: "向量生命周期验收-1112" }] } });
+    function Composer() {
+      const [config, setConfig] = useState({ databaseBaseId: "db" });
+      return <ChatInput isChatContent={false} value="查找" onChange={vi.fn()}
+        chatConfig={config} setChatConfig={next => setConfig({ ...config, ...next })}
+        showConversationConfig={false} showPromptSuggestions={false} />;
+    }
+    render(<Composer />);
+    fireEvent.click(screen.getByRole("button", { name: "chat.addResource" }));
+    fireEvent.click(await screen.findByRole("button", { name: /chat\.knowledgeBase/ }));
+    const row = await screen.findByRole("button", { name: "向量生命周期验收-1112", pressed: false });
+    expect(row.tabIndex).toBe(0);
+    fireEvent.click(row);
+    fireEvent.keyDown(row, { key: "Escape" });
+    const summary = screen.getByRole("button", { name: /chat\.selectedLibraries.*向量生命周期验收-1112/ });
+    expect(summary).toHaveAttribute("aria-expanded", "false");
+    fireEvent.click(summary);
+    expect(await screen.findByRole("button", { name: "向量生命周期验收-1112", pressed: true })).toBeEnabled();
+    fireEvent.keyDown(screen.getByPlaceholderText("chat.searchKnowledge"), { key: "Escape" });
+    fireEvent.click(screen.getByRole("button", { name: "chat.clearSelectedLibraries" }));
+    expect(screen.queryByRole("button", { name: "chat.clearSelectedLibraries" })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "chat.send" }));
+    await waitFor(() => expect(useChatMessageStore.getState().pendingMessage).toMatchObject({
+      chatConfigSnapshot: { knowledgeBaseId: [], databaseBaseId: "db" },
+    }));
+  });
+
+  it("loads pinned defaults only for a fresh draft and never reapplies them after clear", async () => {
+    const data = { datasets: [{ dataset_id: "pinned", display_name: "Infra", default_dataset: true }] };
+    datasets.list.mockResolvedValueOnce({ data }).mockResolvedValueOnce({ data });
+    const update = vi.fn();
+    function Composer({ revision }: { revision: number }) {
+      const [config, setConfig] = useState({});
+      return <ChatInput isChatContent={false} value="" onChange={vi.fn()} chatConfig={config} knowledgeRefreshKey={revision}
+        setChatConfig={next => { setConfig(next); update(next); }} showConversationConfig={false} />;
+    }
+    const view = render(<Composer revision={1} />);
+    fireEvent.click(await screen.findByRole("button", { name: "chat.clearSelectedLibraries" }));
+    await act(async () => view.rerender(<Composer revision={2} />));
+    expect(update).toHaveBeenCalledTimes(2);
+    expect(update).toHaveBeenLastCalledWith(expect.objectContaining({ knowledgeBaseId: [] }));
+    expect(screen.queryByRole("button", { name: "chat.clearSelectedLibraries" })).toBeNull();
+  });
+
+  it("does not add a picker to embedded or inherited inputs", () => {
+    const props = { isChatContent: true, value: "", onChange: vi.fn(), chatConfig: { knowledgeBaseId: ["id"] } };
+    const view = render(<ChatInput {...props} composerVariant="paper" />);
+    expect(screen.queryByRole("button", { name: "chat.clearSelectedLibraries" })).toBeNull();
+    view.rerender(<ChatInput {...props} allowKnowledgeBaseSelection={false} />);
+    expect(screen.queryByRole("button", { name: "chat.clearSelectedLibraries" })).toBeNull();
+  });
+});
+
 describe("ChatInput optional reranking", () => {
   afterEach(() => vi.restoreAllMocks());
 
@@ -1343,7 +1399,7 @@ describe("ChatInput optional reranking", () => {
     if (source === "selected") {
       fireEvent.click(screen.getByRole("button", { name: "chat.addResource" }));
       fireEvent.click(await screen.findByRole("button", { name: /chat\.knowledgeBase/ }));
-      expect(await screen.findByText("Test KB")).toBeInTheDocument();
+      expect(await screen.findByRole("button", { name: "Test KB", pressed: true })).toBeInTheDocument();
       expect(screen.getByPlaceholderText("chat.searchKnowledge")).toBeEnabled();
     }
 

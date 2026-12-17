@@ -119,19 +119,33 @@ class KBToolkit:
         image_topk: Optional[int] = None,
         filters: Optional[Dict[str, Any]] = None,
         kb_ids: Optional[List[str]] = None,
+        comparison_queries: Optional[List[str]] = None,
     ) -> Any:
         """Search selected knowledge bases semantically and return cited evidence.
+
+        For cross-paper comparisons, pass comparison_queries as a JSON array
+        of 2–4 distinct questions, one per source or condition. Include the paper
+        name and requested metric in each, using the source language when known.
+        The questions share the text result budget. Verify each claim separately.
+        Never put the expected answer in a question.
 
         ``kb_ids`` must be a JSON array such as ``["ds_example"]``, not a
         string containing the array.
         """
         return self._toolkit().kb_search(
             query, retriever_topk, rerank_topk, k_max, image_topk, filters, kb_ids,
+            **({'comparison_queries': comparison_queries} if comparison_queries is not None else {}),
         )
 
     @fc_register(host_file='NONE')
-    def read_document(self, knowledge_base_id: str, document_id: str) -> Dict[str, Any]:
-        """Read a document without requiring an embedding model."""
+    def read_document(self, knowledge_base_id: str, document_id: str, evidence_query: str = '') -> Dict[str, Any]:
+        """Read a document without requiring an embedding model.
+
+        For a specific PDF result use evidence_query with the metric and conditions
+        in the original language. Cite each matching passage by its own ref.
+        Without a match this returns a full read. Cite its ref for the whole
+        document. It links to the document, not a verified page or passage.
+        """
         from urllib.parse import quote
         from lazyllm.tools.agent import ToolExecutionError
         from .infra.core_api_client import get_core_api
@@ -145,9 +159,9 @@ class KBToolkit:
         # Core authorizes the current user and owns parsing. Importing the RAG
         # toolkit here would prevent stored/parsed libraries from being read
         # when the optional retrieval component is not installed.
-        return get_core_api(
-            f'/datasets/{quote(kb_id, safe="")}/documents/{quote(doc_id, safe="")}:read'
-        )
+        from .infra.paper_evidence import focused_read
+        path = f'/datasets/{quote(kb_id, safe="")}/documents/{quote(doc_id, safe="")}'
+        return focused_read(get_core_api, path, kb_id, doc_id, evidence_query)
 
     @fc_register(host_file='NONE')
     def kb_get_parent_node(self, node_id: str) -> Dict[str, Any]:

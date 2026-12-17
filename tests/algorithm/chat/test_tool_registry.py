@@ -266,6 +266,8 @@ def test_knowledge_base_priority_policy_is_not_globally_attached():
         'Selected Knowledge Base Rules' in item
         for item in default_appendices.get('tool_policy', [])
     )
+    assert any('comparison_queries' in item and 'in this conversation' in item
+               for item in selected_appendices['tool_policy'])
     assert any(
         'Selected Knowledge Base Rules' in item
         for item in selected_appendices['tool_policy']

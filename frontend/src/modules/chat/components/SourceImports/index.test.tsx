@@ -408,3 +408,18 @@ it("shares concurrent loads for the same owner and source context", async () => 
   await waitFor(() => expect(api.inspectSources).toHaveBeenCalledTimes(1));
   expect(api.listSourceImports).toHaveBeenCalledTimes(1);
 });
+
+it("groups passages by library and document while retaining each excerpt and page", async () => {
+  const rows = ["a:b","a:b","a"].map((dataset_id,i)=>({
+    dataset_id,document_id:i===2?"b:c":"c",file_name:"Paper.pdf",index:"1."+(i+1),
+    content:"passage "+i,group_name:"paper_ir",metadata:{page:i+10,source_sha256:"a".repeat(64)},
+  }));
+  render(<ChatSourcePanel sources={rows} onClose={()=>{}} />);
+  fireEvent.click(screen.getByRole("button",{name:/2 个片段/}));
+  expect(screen.getByText("文档片段")).toBeInTheDocument();
+  fireEvent.click(screen.getByRole("button",{name:/1.2 · 解析第 12 页/}));
+  expect(screen.getByText("passage 1")).toBeInTheDocument();
+  expect(screen.queryByText("passage 2")).toBeNull();
+  fireEvent.click(screen.getByRole("button",{name:"返回文档片段"}));
+  expect(screen.getByText("passage 0")).toBeInTheDocument();
+});

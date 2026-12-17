@@ -1,3 +1,4 @@
+import { remarkDocumentEmphasis } from "./remarkDocumentEmphasis";
 import ExternalLink from '@/components/ExternalLink';
 import { PaperCitationNavigation, parsePaperCitation } from "./paperCitation";
 import Markdown, { defaultUrlTransform } from "react-markdown";
@@ -102,6 +103,7 @@ const markdownRehypeWorkflows = [
   [rehypeSanitize, customSchema],
 ];
 
+
 export function markdownUrlTransform(value: string): string {
   return SAFE_INLINE_IMAGE_DATA.test(value) ? value : defaultUrlTransform(value);
 }
@@ -124,6 +126,14 @@ const MarkdownRenderContext = createContext<{
 const SOURCE_PREVIEW_TEXT_LIMIT = 280;
 
 function getSourceBrandName(source: ChatSource) {
+  if (!isExternalSource(source)) {
+    // Internal retrieval groups such as "block" are not publication names.
+    const id = getSourceCitationId(source);
+    const page = source.pdf_page;
+    const physical = typeof page === 'number' && Number.isSafeInteger(page) && page > 0;
+    const label = getSourceLabel(source);
+    return [id, physical && `p. ${page}`, label !== "title_example" && label].filter(Boolean).join(" · ") || "Source";
+  }
   const subtitle = getSourceSubtitle(source).replace(/^www\./i, "");
   return subtitle || getSourceLabel(source);
 }
@@ -888,16 +898,13 @@ const MarkdownViewer = memo((props: any) => {
     void loadConversationArtifacts(conversationId);
   }, [conversationId, hasFileIdLink, loadConversationArtifacts]);
 
-  const [markSources, setMarkSources] = useState<ChatSource[]>([]);
-
-  useEffect(() => {
-    const citationSources = getCitationSources(sources);
-    if (citationSources.length) setMarkSources(citationSources);
-  }, [sources]);
+  const markSources = useMemo(() => getCitationSources(sources), [sources]);
 
   const markdownRemarkWorkflows = useMemo(() => [
     [remarkGfm, { singleTilde: false }],
-    [remarkSourceCitations, new Set(markSources.map(getSourceCitationId))],
+    ...(markSources.some(source => !isExternalSource(source)) ? [remarkDocumentEmphasis] : []),
+    [remarkSourceCitations, new Set(markSources.map(getSourceCitationId)),
+      new Set(markSources.filter(source => !isExternalSource(source) && source.document_id).map(getSourceCitationId))],
     remarkMath,
     remarkTexDelimiters,
     remarkLocalFiles,

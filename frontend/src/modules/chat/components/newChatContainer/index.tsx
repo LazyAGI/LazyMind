@@ -472,8 +472,10 @@ const ChatContainerComponent = forwardRef<ChatImperativeProps, ChatContainerProp
       [collapseAllThinking, conversation.sendMessage],
     );
 
+    // PDF previews reserve the final ID locally. The queue exists only after
+    // the first SSE acknowledgement, when the same ID stops being a draft.
     const followUps = useConversationFollowUps({
-      conversationId: sessionId,
+      conversationId: modelSelectionDraft ? "" : sessionId,
       isStreaming: conversation.isStreaming,
       sendNow,
       onSteerAccepted: conversation.showAcceptedSteering,
@@ -488,7 +490,8 @@ const ChatContainerComponent = forwardRef<ChatImperativeProps, ChatContainerProp
           activeConversationId &&
           !activeConversationId.startsWith("temp_")
         ) {
-          return params.workflowAskHistoryId ? Promise.resolve(false) : followUps.enqueue(params, activeConversationId);
+          if (modelSelectionDraft || params.workflowAskHistoryId) return Promise.resolve(false);
+          return followUps.enqueue(params, activeConversationId);
         }
         return sendNow(params);
       },
@@ -497,6 +500,7 @@ const ChatContainerComponent = forwardRef<ChatImperativeProps, ChatContainerProp
         conversation.currentConversationIdRef,
         conversation.isStreaming,
         followUps.enqueue,
+        modelSelectionDraft,
         sendNow,
         sessionId,
       ],

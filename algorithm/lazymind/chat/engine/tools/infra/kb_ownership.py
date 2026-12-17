@@ -6,7 +6,7 @@ from typing import Any
 from .core_api_client import post_core_api
 
 
-def _identity(node: Any) -> tuple[str, str]:
+def document_identity(node: Any) -> tuple[str, str]:
     if isinstance(node, dict):
         metadata = node.get('global_metadata') or node.get('metadata') or {}
         direct = node
@@ -21,6 +21,11 @@ def _identity(node: Any) -> tuple[str, str]:
     return str(kb or '').strip(), str(doc or '').strip()
 
 
+def block_identity(node: Any) -> tuple[str, str, str]:
+    """Block UIDs are scoped to the KB and document used for authorization."""
+    return (*document_identity(node), node.uid)
+
+
 def filter_active_nodes(nodes: list, *, user_id: str | None = None,
                         require_current_index: bool = False) -> list:
     """Authorize exact KB/document pairs before exposing text, images or references.
@@ -30,7 +35,7 @@ def filter_active_nodes(nodes: list, *, user_id: str | None = None,
     not evidence of ownership. Transport/backfill failures propagate closed.
     """
     nodes = list(nodes or [])
-    identities = [_identity(node) for node in nodes]
+    identities = [document_identity(node) for node in nodes]
     pairs = list(dict.fromkeys(pair for pair in identities if all(pair)))
     allowed = set()
     for offset in range(0, len(pairs), 500):

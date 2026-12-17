@@ -3095,6 +3095,7 @@ export interface ConversationDetailItem {
     'has_fork_descendants'?: boolean;
     'history_order'?: number | null;
     'is_pinned'?: boolean;
+    'library_scope_unavailable'?: boolean;
     'metadata_pending'?: boolean;
     'models'?: Array<string>;
     'name'?: string;
@@ -7328,6 +7329,7 @@ export interface PDFIRState {
     'document'?: PDFIRDocument;
     'error_code'?: string;
     'error_message'?: string;
+    'evidence_pages'?: Array<PDFIRStateEvidencePagesInner>;
     'source_sha256'?: string;
     'status': PDFIRStateStatusEnum;
 }
@@ -7343,6 +7345,11 @@ export const PDFIRStateStatusEnum = {
 
 export type PDFIRStateStatusEnum = typeof PDFIRStateStatusEnum[keyof typeof PDFIRStateStatusEnum];
 
+export interface PDFIRStateEvidencePagesInner {
+    'page': number;
+    'parent_block_id': string;
+    'text': string;
+}
 export interface PDFPaperReadingRequest {
     'force'?: boolean;
     'language'?: PDFPaperReadingRequestLanguageEnum;
@@ -26013,10 +26020,11 @@ export const DefaultApiAxiosParamCreator = function (configuration?: Configurati
          * @summary Read PDF structure without triggering parsing or retrieval
          * @param {string} dataset
          * @param {string} document
+         * @param {boolean} [evidencePages] Include verified physical page fragments of merged body paragraphs when available. Pages are zero-based. The original document is unchanged.
          * @param {*} [options] Override http request option.
          * @throws {RequiredError}
          */
-        apiCoreDatasetsDatasetDocumentsDocumentPdfIrGet: async (dataset: string, document: string, options: RawAxiosRequestConfig = {}): Promise<RequestArgs> => {
+        apiCoreDatasetsDatasetDocumentsDocumentPdfIrGet: async (dataset: string, document: string, evidencePages?: boolean, options: RawAxiosRequestConfig = {}): Promise<RequestArgs> => {
             // verify required parameter 'dataset' is not null or undefined
             assertParamExists('apiCoreDatasetsDatasetDocumentsDocumentPdfIrGet', 'dataset', dataset)
             // verify required parameter 'document' is not null or undefined
@@ -26034,6 +26042,10 @@ export const DefaultApiAxiosParamCreator = function (configuration?: Configurati
             const localVarRequestOptions = { method: 'GET', ...baseOptions, ...options};
             const localVarHeaderParameter = {} as any;
             const localVarQueryParameter = {} as any;
+
+            if (evidencePages !== undefined) {
+                localVarQueryParameter['evidence_pages'] = evidencePages;
+            }
 
             localVarHeaderParameter['Accept'] = 'application/json';
 
@@ -38542,11 +38554,12 @@ export const DefaultApiFp = function(configuration?: Configuration) {
          * @summary Read PDF structure without triggering parsing or retrieval
          * @param {string} dataset
          * @param {string} document
+         * @param {boolean} [evidencePages] Include verified physical page fragments of merged body paragraphs when available. Pages are zero-based. The original document is unchanged.
          * @param {*} [options] Override http request option.
          * @throws {RequiredError}
          */
-        async apiCoreDatasetsDatasetDocumentsDocumentPdfIrGet(dataset: string, document: string, options?: RawAxiosRequestConfig): Promise<(axios?: AxiosInstance, basePath?: string) => AxiosPromise<PDFIREnvelope>> {
-            const localVarAxiosArgs = await localVarAxiosParamCreator.apiCoreDatasetsDatasetDocumentsDocumentPdfIrGet(dataset, document, options);
+        async apiCoreDatasetsDatasetDocumentsDocumentPdfIrGet(dataset: string, document: string, evidencePages?: boolean, options?: RawAxiosRequestConfig): Promise<(axios?: AxiosInstance, basePath?: string) => AxiosPromise<PDFIREnvelope>> {
+            const localVarAxiosArgs = await localVarAxiosParamCreator.apiCoreDatasetsDatasetDocumentsDocumentPdfIrGet(dataset, document, evidencePages, options);
             const localVarOperationServerIndex = configuration?.serverIndex ?? 0;
             const localVarOperationServerBasePath = operationServerMap['DefaultApi.apiCoreDatasetsDatasetDocumentsDocumentPdfIrGet']?.[localVarOperationServerIndex]?.url;
             return (axios, basePath) => createRequestFunction(localVarAxiosArgs, globalAxios, BASE_PATH, configuration)(axios, localVarOperationServerBasePath || basePath);
@@ -44037,7 +44050,7 @@ export const DefaultApiFactory = function (configuration?: Configuration, basePa
          * @throws {RequiredError}
          */
         apiCoreDatasetsDatasetDocumentsDocumentPdfIrGet(requestParameters: DefaultApiApiCoreDatasetsDatasetDocumentsDocumentPdfIrGetRequest, options?: RawAxiosRequestConfig): AxiosPromise<PDFIREnvelope> {
-            return localVarFp.apiCoreDatasetsDatasetDocumentsDocumentPdfIrGet(requestParameters.dataset, requestParameters.document, options).then((request) => request(axios, basePath));
+            return localVarFp.apiCoreDatasetsDatasetDocumentsDocumentPdfIrGet(requestParameters.dataset, requestParameters.document, requestParameters.evidencePages, options).then((request) => request(axios, basePath));
         },
         /**
          *
@@ -47999,6 +48012,11 @@ export interface DefaultApiApiCoreDatasetsDatasetDocumentsDocumentPdfIrGetReques
     readonly dataset: string
 
     readonly document: string
+
+    /**
+     * Include verified physical page fragments of merged body paragraphs when available. Pages are zero-based. The original document is unchanged.
+     */
+    readonly evidencePages?: boolean
 }
 
 /**
@@ -51269,7 +51287,7 @@ export class DefaultApi extends BaseAPI {
      * @throws {RequiredError}
      */
     public apiCoreDatasetsDatasetDocumentsDocumentPdfIrGet(requestParameters: DefaultApiApiCoreDatasetsDatasetDocumentsDocumentPdfIrGetRequest, options?: RawAxiosRequestConfig) {
-        return DefaultApiFp(this.configuration).apiCoreDatasetsDatasetDocumentsDocumentPdfIrGet(requestParameters.dataset, requestParameters.document, options).then((request) => request(this.axios, this.basePath));
+        return DefaultApiFp(this.configuration).apiCoreDatasetsDatasetDocumentsDocumentPdfIrGet(requestParameters.dataset, requestParameters.document, requestParameters.evidencePages, options).then((request) => request(this.axios, this.basePath));
     }
 
     /**

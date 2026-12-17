@@ -4,6 +4,7 @@ import type { PublicSource } from "@/modules/chat/types/ordinaryTask";
 interface BaseChatSource {
   index?: string | number;
   citation_id?: string;
+  display_name?: string;
   display_index?: string | number;
   title?: string;
   platform?: string;
@@ -15,6 +16,8 @@ interface BaseChatSource {
   dataset_id?: string;
   group_name?: string;
   segment_number?: number;
+  pdf_page?: number;
+  metadata?: { page?: number; source_sha256?: string; [key: string]: unknown };
   source_roles?: Array<"cited" | "fetched" | "searched">;
 }
 
@@ -84,7 +87,7 @@ export function getSourceLabel(source: ChatSource) {
   if (isExternalSource(source)) {
     return source.title?.trim() || externalHostname(source) || source.url || "Source";
   }
-  return source.file_name?.trim() || source.title?.trim() || "Source";
+  return source.display_name?.trim() || source.file_name?.trim() || source.title?.trim() || "Source";
 }
 
 export function getSourceSubtitle(source: ChatSource) {
@@ -173,6 +176,17 @@ export function getSourceHref(source: ChatSource) {
     number: String(source.segment_number ?? ""),
     from: "chat",
   });
+  if (source.group_name === "paper_ir" && !source.segement_id) {
+    const { page, source_sha256: digest } = source.metadata ?? {};
+    if (typeof page === "number" && Number.isSafeInteger(page) && page >= 0 && page < 999999 &&
+        typeof digest === "string" && /^[a-f0-9]{64}$/.test(digest)) {
+      query.set("parsedPage", String(page + 1));
+      query.set("pdfHash", digest);
+    }
+  }
+  if (source.segement_id && Number.isSafeInteger(source.pdf_page) && (source.pdf_page ?? 0) > 0) {
+    query.set("pdf_page", String(source.pdf_page));
+  }
   return `/lib/knowledge/knowledge/${encodeURIComponent(datasetId)}/${encodeURIComponent(documentId)}?${query}`;
 }
 

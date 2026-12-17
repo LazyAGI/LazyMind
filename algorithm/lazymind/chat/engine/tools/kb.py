@@ -1,3 +1,5 @@
+import re
+from math import isfinite
 from mimetypes import guess_type
 from typing import Any, Dict, List, Literal, Optional
 
@@ -30,6 +32,7 @@ from lazymind.config import EMBED_IMAGE, EMBED_MAIN, config as _cfg
 from lazymind.model_config import is_model_role_available
 
 _MAX_TEXT_LEN = 1200
+_MAX_SHARED_TEXT_LEN = 1500
 _MAX_RESULT_ITEMS = 50
 _DEFAULT_RETRIEVER_TOPK = 20
 _DEFAULT_RERANK_TOPK = 20
@@ -73,7 +76,46 @@ def _ensure_kb_search_runtime(*, include_images: bool = True) -> tuple[
     return _kb_retrievers, _build_reranker(), image_retriever
 
 
-def _serialize_doc_node_like(node: Any) -> Dict[str, Any]:
+def _pdf_page(group: Any, text: Any, meta: Any, global_meta: Any) -> Optional[int]:
+    """Return the physical page of a native PDF table header, not continuation rows."""
+    if group != 'block' or not isinstance(text, str) or not text.strip():
+        return None
+    if not isinstance(meta, dict) or not isinstance(global_meta, dict):
+        return None
+    if (global_meta.get('core_original_content_type') != 'application/pdf'
+            or global_meta.get('core_parse_content_type') != 'application/pdf'
+            or global_meta.get('core_convert_required') is not False):
+        return None
+    # MinerU and PaddleOCR emit zero-based PageRefs and section_path. A
+    # paragraph may inherit the first page of a cross-page merge even after
+    # re-splitting, so neither its page nor its synthetic lines are sufficient.
+    page = meta.get('page')
+    if (meta.get('type') != 'table' or not isinstance(meta.get('section_path'), list)
+            or type(page) is not int or not 0 <= page <= 100000):
+        return None
+    # Captions may be detached from figures, and table captions are copied
+    # onto later chunks. Only the original header has the Markdown divider.
+    if not re.search(r'^\|[^\n]*\|\n\|(?: *--- *\|)+ *$', text, re.MULTILINE):
+        return None
+    bbox = meta.get('bbox')
+    if (not isinstance(bbox, list) or len(bbox) != 4
+            or not all(type(x) is int or (type(x) is float and isfinite(x)) for x in bbox)
+            or bbox[0] >= bbox[2] or bbox[1] >= bbox[3]):
+        return None
+    lines = meta.get('lines')
+    if not isinstance(lines, list) or len(lines) != 1 or not isinstance(lines[0], dict):
+        return None
+    line = lines[0]
+    if (line.get('type') != 'table' or type(line.get('page')) is not int or line['page'] != page
+            or line.get('bbox') != bbox or not isinstance(line.get('content'), str)
+            or text not in line['content']):
+        return None
+    return page + 1
+
+
+def _serialize_doc_node_like(
+    node: Any, *, text_pool: Optional[List[tuple[Dict[str, Any], str]]] = None,
+) -> Dict[str, Any]:
     metadata = getattr(node, 'metadata', {}) or {}
     if not isinstance(metadata, dict):
         metadata = {}
@@ -168,6 +210,12 @@ def _serialize_doc_node_like(node: Any) -> Dict[str, Any]:
     if image_markdown:
         serialized['image_markdown'] = image_markdown
         serialized['local_path'] = render_path or local_path
+    elif not is_image:
+        page = _pdf_page(group, text, metadata, global_md)
+        if page is not None:
+            serialized['pdf_page'] = page
+        if text_pool is not None and isinstance(text, str):
+            text_pool.append((serialized, text))
     return serialized
 
 
@@ -178,7 +226,7 @@ def _store_dict_to_result(d: Dict[str, Any]) -> Dict[str, Any]:
     global_meta = d.get('global_meta', {})
     if isinstance(global_meta, str):
         global_meta = parse_json_dict(global_meta)
-    return {
+    result = {
         'uid': d.get('uid'),
         'number': d.get('number'),
         'group': d.get('group'),
@@ -192,15 +240,32 @@ def _store_dict_to_result(d: Dict[str, Any]) -> Dict[str, Any]:
         'global_metadata': global_meta,
         'highlights': d.get('highlights', []),
     }
+    page = _pdf_page(d.get('group'), d.get('content'), meta, global_meta)
+    if page is not None:
+        result['pdf_page'] = page
+    return result
 
 
-def _serialize_kb_result(result: Any) -> Any:
+def _share_text_budget(pool: List[tuple[Dict[str, Any], str]]) -> None:
+    # Keep every existing prefix. Direct hits precede expanded neighbors, so
+    # distribute unused characters in this order, excluding truncation markers.
+    spare = sum(max(0, _MAX_TEXT_LEN - len(text)) for _, text in pool)
+    for item, text in pool:
+        if not spare:
+            break
+        if len(text) > _MAX_TEXT_LEN:
+            limit = min(len(text), _MAX_SHARED_TEXT_LEN, _MAX_TEXT_LEN + spare)
+            item['text'] = truncate_text(text, limit)
+            spare -= limit - _MAX_TEXT_LEN
+
+
+def _serialize_kb_result(result: Any, *, share_text_budget: bool = False) -> Any:
     if isinstance(result, (str, int, float, bool)) or result is None:
         return result
     if isinstance(result, dict):
         result = dict(result)
         if isinstance(result.get('items'), list):
-            serialized = _serialize_kb_result(result['items'])
+            serialized = _serialize_kb_result(result['items'], share_text_budget=share_text_budget)
             if isinstance(serialized, dict):
                 result['items'] = serialized.get('items', result['items'])
                 result.setdefault('total', serialized.get('total'))
@@ -209,6 +274,7 @@ def _serialize_kb_result(result: Any) -> Any:
         result = list(result)
     if isinstance(result, list):
         serialized_items = []
+        text_pool = [] if share_text_budget else None
         for item in result[:_MAX_RESULT_ITEMS]:
             if isinstance(item, (str, int, float, bool)) or item is None:
                 serialized_items.append(item)
@@ -217,9 +283,11 @@ def _serialize_kb_result(result: Any) -> Any:
                 serialized_items.append(item)
                 continue
             if getattr(item, 'uid', None) is not None or getattr(item, 'text', None) is not None:
-                serialized_items.append(_serialize_doc_node_like(item))
+                serialized_items.append(_serialize_doc_node_like(item, text_pool=text_pool))
                 continue
             serialized_items.append(truncate_text(item, 400))
+        if text_pool:
+            _share_text_budget(text_pool)
         return {
             'total': len(result),
             'items': serialized_items,
@@ -349,7 +417,7 @@ class KBToolkit:
         }
         return post_core_api('/system-query/documents:aggregate', payload)
 
-    def read_document(self, knowledge_base_id: str, document_id: str) -> Dict[str, Any]:
+    def read_document(self, knowledge_base_id: str, document_id: str, evidence_query: str = '') -> Dict[str, Any]:
         """Read a knowledge-base document through Core's authorized content service.
 
         This works independently of semantic retrieval and is therefore suitable
@@ -365,9 +433,9 @@ class KBToolkit:
         # Core owns the full read lifecycle: it starts or joins the document's
         # single parse task, waits for readable root text, and reports the
         # terminal parse error. The chat layer only performs one authorized read.
-        return get_core_api(
-            f'/datasets/{quote(kb_id, safe="")}/documents/{quote(doc_id, safe="")}:read'
-        )
+        from .infra.paper_evidence import focused_read
+        path = f'/datasets/{quote(kb_id, safe="")}/documents/{quote(doc_id, safe="")}'
+        return focused_read(get_core_api, path, kb_id, doc_id, evidence_query)
 
     @staticmethod
     def _accessible_kb_ids() -> set[str]:
@@ -433,25 +501,33 @@ class KBToolkit:
         image_topk: Optional[int] = None,
         filters: Optional[Dict[str, Any]] = None,
         kb_ids: Optional[List[str]] = None,
+        comparison_queries: Optional[List[str]] = None,
     ) -> Any:
         """Search the knowledge base and return text and image retrieval results.
 
         Use this semantic search method for open-ended knowledge-base questions.
         Search with the user's core question, and treat the returned text and
         image retrieval results as the primary evidence before answering.
+        If evidence is insufficient and the sources use another language,
+        retry the same intent once in the source language. Preserve names,
+        acronyms, metrics, and experimental conditions. Do not add a guessed
+        answer to the query. Report missing evidence explicitly.
 
-        IMPORTANT: Each call handles exactly ONE search intent. If the user asks
-        about multiple unrelated keywords or topics, you MUST call this tool
-        separately for each keyword/topic — do NOT combine unrelated terms into
-        one query with spaces, commas, or list-like text.
+        When present, pdf_page locates the table header in the PDF viewer
+        (one-based). Do not assume every row is on that page. Cite it as
+        given for the table. Never infer a page from metadata.page,
+        which may be an inherited layout index. If pdf_page is absent,
+        cite the source and table or figure label, or verify the original.
 
-        For example, if the user asks "What is the difference between Redis and
-        Kafka?", call this tool twice: once with query="Redis" and once with
-        query="Kafka", rather than a single call with query="Redis Kafka".
+        For a comparison, set comparison_queries to one self-contained question
+        per paper or experimental condition, including the metric in each. Verify
+        each claim against its own results. A mention alone is not a measurement.
+        Search unrelated topics separately.
 
         Args:
-            query: A SINGLE natural language query for retrieval. Do NOT put
-                multiple unrelated keywords in this field.
+            query: The user's main question.
+            comparison_queries: Optional list of 2–4 distinct comparison targets.
+                Replaces the single text query. They share the same result budget.
             retriever_topk: Candidate count used by each retriever route before
                 fusion. Defaults to 20.
             rerank_topk: Number of nodes the reranker keeps before adaptive-k
@@ -463,6 +539,12 @@ class KBToolkit:
             kb_ids: Knowledge-base IDs. Overrides the knowledge bases selected
                 in the current request.
         """
+        if comparison_queries is not None:
+            if (not isinstance(comparison_queries, list) or not 2 <= len(comparison_queries) <= 4
+                    or not all(isinstance(q, str) and q.strip() for q in comparison_queries)
+                    or len({q.strip() for q in comparison_queries}) != len(comparison_queries)):
+                raise ToolExecutionError('comparison_queries requires 2–4 distinct, non-empty questions.')
+            comparison_queries = [q.strip() for q in comparison_queries]
         agentic_config = lazyllm.globals['agentic_config']
         selected_ids = self._kb_ids(kb_ids)
         if not is_model_role_available(EMBED_MAIN):
@@ -480,6 +562,8 @@ class KBToolkit:
             ),
         }
 
+        if comparison_queries:
+            payload['comparison_queries'] = comparison_queries
         result = search_kb(
             payload,
             retrievers=retrievers,
@@ -490,8 +574,7 @@ class KBToolkit:
             k_max=k_max or _DEFAULT_K_MAX,
             image_topk=image_topk,
         )
-        serialized = _serialize_kb_result(result)
-        return serialized
+        return _serialize_kb_result(result, share_text_budget=True)
 
     def kb_get_parent_node(self, node_id: str) -> Dict[str, Any]:
         """Get the parent node of a target document node.
@@ -613,6 +696,9 @@ class KBToolkit:
         Use this method only when the user names a specific document and asks for
         an exact term or phrase inside that document. For open-ended semantic
         questions, use kb_search instead.
+
+        Optional pdf_page is the one-based PDF viewer page of the table
+        header. Never derive a page from metadata.page.
 
         Args:
             keyword: Keyword or phrase to search in ``content``.

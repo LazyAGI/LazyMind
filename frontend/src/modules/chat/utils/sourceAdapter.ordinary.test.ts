@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { getReferenceSources, getSourceHref, getSourceSubtitle, publicSourcesToChatSources } from "./sourceAdapter";
+import { getSourceLabel, getReferenceSources, getSourceHref, getSourceSubtitle, publicSourcesToChatSources } from "./sourceAdapter";
 
 describe("ordinary public sources", () => {
   it("keeps platform, domain, query identity and knowledge resource routing", () => {
@@ -16,4 +16,18 @@ describe("ordinary public sources", () => {
     const [source] = publicSourcesToChatSources([{ source_id: "unsafe", kind: "web", title: "Unsafe", platform: "Web", domain: null, url }]);
     expect(getSourceHref(source)).toBe("#source-unsafe");
   });
+});
+
+it("carries physical pages only on page-backed citations", () => {
+  const source = { group_name: "block", segement_id: "segment" };
+  expect(getSourceHref({ ...source, pdf_page: 17 })).toContain("pdf_page=17");
+  for (const pdf_page of [undefined, -1, 0, 3.2, Infinity]) {
+    expect(getSourceHref({ ...source, pdf_page })).not.toContain("pdf_page=");
+  }
+});
+
+it("prefers the paper title over the storage filename without changing navigation", () => {
+  const source = { display_name: "Research title", file_name: "paper.pdf", document_id: "doc-1" };
+  expect(getSourceLabel(source)).toBe("Research title");
+  expect(getSourceHref(source)).toContain("/doc-1?");
 });

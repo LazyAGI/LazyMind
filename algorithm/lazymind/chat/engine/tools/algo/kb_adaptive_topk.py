@@ -139,12 +139,12 @@ class AdaptiveKComponent(ModuleBase):
         self.kwargs = kwargs or {}
 
     def forward(self, nodes: List[Any], **kwargs) -> List[Any]:
-        self.kwargs.update(kwargs or {})
+        options = {**self.kwargs, **kwargs}
         selected, k, diag = adaptive_k_select_from_nodes(
             nodes,
             get_score=self.get_score,
             get_token_len=self.get_token_len,
-            **self.kwargs
+            **options
         )
         LOG.info(f'[AdaptiveKComponent] AdaptiveK selected {k} / {len(nodes)} nodes, diag={diag}')
         return selected

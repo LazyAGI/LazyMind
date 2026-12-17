@@ -252,6 +252,22 @@ describe("NewChatPage featured templates", () => {
     mocks.latestChatLayoutProps = null;
   });
 
+  it("starts a fresh composer with default libraries suppressed for just one recovery chat", async () => {
+    render(<MemoryRouter initialEntries={["/agent/chat/home/old"]}><Routes>
+      <Route path="/agent/chat/home/:conversationId?" element={<NewChatPage />} />
+    </Routes></MemoryRouter>);
+    const layout = mocks.latestChatLayoutProps;
+    act(() => layout.setChatConfigFn({ knowledgeBaseId: ["old"] }));
+    await act(async () => {
+      layout.setIsChatContent(false);
+      layout.setChatConfigFn({ knowledgeBaseId: [] });
+    });
+    expect(screen.queryByTestId("chat-layout")).not.toBeInTheDocument();
+    expect(mocks.latestChatInputProps.chatConfig).toEqual({ knowledgeBaseId: [] });
+    await act(async () => mocks.latestChatInputProps.openNewChat());
+    expect(mocks.latestChatInputProps.chatConfig.knowledgeBaseId).toBeUndefined();
+  });
+
   it('keeps the selected capability failure details action available without retrying preparation', async () => {
     const retry = vi.fn();
     vi.mocked(showBuiltinSkillInstallDetails).mockClear();

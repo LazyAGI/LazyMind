@@ -471,6 +471,9 @@ func ChatConversations(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	target := resolvePersistTarget(histories, raw, seq)
+	if hasExplicitSearchConfig && !target.IsRegeneration && !isSidechat && !specialized && workflowControl == nil {
+		target.LibrarySelection = explicitLibrarySelection(raw, searchConfigJSON, *conversationRecord)
+	}
 	if isPaperAssistantTurn(raw) {
 		document := raw["document_context"].(map[string]any)
 		if conversationRecord.SourceType != "pdf_preview" || isSidechat ||
@@ -2189,60 +2192,49 @@ func collectedInputsForConversation(ctx context.Context, db *gorm.DB, convID str
 	return result
 }
 
-func filterConversationSearchConfigDatasetList(ctx context.Context, db *gorm.DB, searchCfg any) any {
-	sc, ok := searchCfg.(map[string]any)
-	if !ok || db == nil {
-		return searchCfg
-	}
-
-	rawList, ok := sc["dataset_list"].([]any)
-	if !ok || len(rawList) == 0 {
-		return searchCfg
-	}
-
-	ids := make([]string, 0, len(rawList))
-	for _, item := range rawList {
-		selector, _ := item.(map[string]any)
-		if selector == nil {
-			continue
-		}
-		id, _ := selector["id"].(string)
-		id = strings.TrimSpace(id)
-		if id != "" {
-			ids = append(ids, id)
-		}
-	}
+// Use the same owner/ACL rule as chat admission, including legacy selectors.
+// Never persist this projection: even a deleted selector still protects prior
+// tool outputs and summaries from being replayed after access is lost.
+func filterConversationSearchConfigDatasetList(ctx context.Context, db *gorm.DB, userID string, searchCfg any) (bool, error) {
+	sc, _ := searchCfg.(map[string]any)
+	ids := conversationSearchConfigDatasetIDs(sc)
 	if len(ids) == 0 {
-		sc["dataset_list"] = []any{}
-		return sc
+		return false, nil
 	}
 
 	var rows []orm.Dataset
 	if err := db.WithContext(ctx).
-		Select("id").
+		Select("id", "create_user_id").
 		Where("id IN ? AND deleted_at IS NULL", ids).
 		Find(&rows).Error; err != nil {
-		return searchCfg
+		return false, err
 	}
 
-	existing := make(map[string]struct{}, len(rows))
+	readable := make(map[string]bool, len(rows))
 	for _, row := range rows {
-		existing[row.ID] = struct{}{}
+		if row.CreateUserID == userID || acl.Can(userID, acl.ResourceTypeDB, row.ID, acl.PermRead) {
+			readable[row.ID] = true
+		}
 	}
-
-	filtered := make([]any, 0, len(rawList))
-	for _, item := range rawList {
-		selector, _ := item.(map[string]any)
-		if selector == nil {
+	for _, key := range []string{"dataset_list", "dataset_ids"} {
+		values, ok := sc[key].([]any)
+		if !ok {
 			continue
 		}
-		id, _ := selector["id"].(string)
-		if _, ok := existing[strings.TrimSpace(id)]; ok {
-			filtered = append(filtered, item)
+		filtered := make([]any, 0, len(values))
+		for _, item := range values {
+			id, _ := item.(string)
+			if key == "dataset_list" {
+				selector, _ := item.(map[string]any)
+				id, _ = selector["id"].(string)
+			}
+			if readable[strings.TrimSpace(id)] {
+				filtered = append(filtered, item)
+			}
 		}
+		sc[key] = filtered
 	}
-	sc["dataset_list"] = filtered
-	return sc
+	return len(readable) != len(ids), nil
 }
 
 func conversationGroupState(ctx context.Context, db *gorm.DB, userID string, conversationIDs []string) (map[string]string, map[string]string, map[string]string, error) {
@@ -2303,9 +2295,18 @@ func GetConversationDetail(w http.ResponseWriter, r *http.Request) {
 	}
 	// textConversationtext
 	var searchCfg any
+	var libraryUnavailable bool
 	if len(c.SearchConfig) > 0 {
 		_ = json.Unmarshal(c.SearchConfig, &searchCfg)
-		searchCfg = filterConversationSearchConfigDatasetList(r.Context(), db, searchCfg)
+		var err error
+		libraryUnavailable, err = filterConversationSearchConfigDatasetList(r.Context(), db, userID, searchCfg)
+		if err != nil {
+			common.ReplyErr(w, "validate knowledge bases failed", http.StatusInternalServerError)
+			return
+		}
+		if !libraryUnavailable {
+			restoreLegacyLibrarySelection(r.Context(), db, c, searchCfg)
+		}
 	}
 	var models []string
 	if len(c.Models) > 0 {
@@ -2356,6 +2357,9 @@ func GetConversationDetail(w http.ResponseWriter, r *http.Request) {
 		"assistant":             source.Assistant,
 		"project_key":           source.ProjectKey,
 		"project_name":          source.ProjectName,
+	}
+	if libraryUnavailable && systemdeps.PythonComponentActive("rag") {
+		conversationItem["library_scope_unavailable"] = true
 	}
 	if source.Assistant == ChatExecutorDSH && source.InactiveImport {
 		// Keep the imported transcript readable without offering a native continuation.

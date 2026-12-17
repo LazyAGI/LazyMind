@@ -13,6 +13,7 @@ from lazyllm.tools.tools.search import SearchBase
 from lazymind.chat.engine.tools.lazy_kb import KBToolkit
 from lazymind.chat.service.utils.citations import (
     annotate_citations,
+    register_citation_item,
     register_external_search_result,
     upsert_external_source,
 )
@@ -25,7 +26,6 @@ _EXTERNAL_SEARCH_METHODS = {
 }
 _FETCHED_METHODS = {'get_content', 'get_contents'}
 _KNOWLEDGE_SEARCH_METHODS = {
-    'kb_search',
     'kb_get_parent_node',
     'kb_get_window_nodes',
     'kb_keyword_search',
@@ -73,6 +73,60 @@ def _annotate_page_results(value: Any, state: dict[str, Any], roles: Any) -> Any
     return annotated
 
 
+def _annotate_document_read(value: Any, state: dict[str, Any], roles: Any) -> Any:
+    if not isinstance(value, dict):
+        return value
+    identity = {key: value.get(key) for key in ('dataset_id', 'document_id', 'file_name')}
+    if not all(isinstance(field, str) and field.strip() for field in identity.values()):
+        return value
+    if value.get('passages') and value.get('source_sha256'):
+        annotated = []
+        for hit in value['passages']:
+            item = {**identity, 'group': 'paper_ir', 'text': hit['text'], 'number': hit['position'],
+                    'metadata': {'page': hit['parsed_page'] - 1, 'source_sha256': value['source_sha256']}}
+            source = register_citation_item(item, state, roles)
+            annotated.append({**hit, 'ref': source['ref'], 'citation_index': source['citation_index']})
+        return {**value, 'passages': annotated}
+    if not isinstance(value.get('content'), dict):
+        return value
+    text = value['content'].get('text')
+    if not isinstance(text, str) or not text.strip():
+        return value
+    source = register_citation_item({**identity, 'group': 'document'}, state, roles, document_only=True)
+    # Keep the marker ahead of the full text when the result spills to a file.
+    return {'ref': source['ref'], 'citation_index': source['citation_index'], **value}
+
+
+def _model_search_result(value: Any) -> Any:
+    """Keep all ranked evidence; storage and layout data stay in the citation registry."""
+    if not isinstance(value, dict) or not isinstance(value.get('items'), list):
+        return value
+    items = []
+    for hit in value['items']:
+        if not isinstance(hit, dict) or not isinstance(hit.get('global_metadata'), dict):
+            items.append(hit)
+            continue
+        item = dict(hit)
+        provenance = item.pop('global_metadata')
+        title = provenance.get('display_name')
+        if isinstance(title, str) and title.strip():
+            item['file_name'] = title.strip()
+        if not item.get('docid') and provenance.get('docid'):
+            item['docid'] = provenance['docid']
+        if not item.get('kb_id') and provenance.get('kb_id'):
+            item['kb_id'] = provenance['kb_id']
+        if str(item.get('docid', '')).startswith('prebuiltv_') and provenance.get('core_document_id'):
+            item['core_document_id'] = provenance['core_document_id']
+            item['core_dataset_id'] = provenance.get('dataset_id')
+        if isinstance(item.get('metadata'), dict):
+            # Unverified layout pages are not physical PDF page numbers.
+            # The verified pdf_page and signed image URL remain available.
+            item['metadata'] = {k: v for k, v in item['metadata'].items()
+                                if k in ('type', 'node_type', 'image_url')}
+        items.append(item)
+    return {**value, 'items': items}
+
+
 class CitationResultMiddleware:
     """Register citations after ToolManager returns ordered results."""
 
@@ -89,6 +143,10 @@ class CitationResultMiddleware:
         if isinstance(instance, SearchBase) and method in _EXTERNAL_SEARCH_METHODS:
             roles = {'fetched'} if method in _FETCHED_METHODS else {'searched'}
             return 'external_search', roles
+        if isinstance(instance, KBToolkit) and method == 'read_document':
+            return 'document_read', {'fetched'}
+        if isinstance(instance, KBToolkit) and method == 'kb_search':
+            return 'knowledge_search', {'searched'}
         if isinstance(instance, KBToolkit) and method in _KNOWLEDGE_SEARCH_METHODS:
             return 'knowledge_base', {'searched'}
         if name in _KNOWLEDGE_FUNCTIONS:
@@ -118,12 +176,26 @@ class CitationResultMiddleware:
             processed = value
         elif kind == 'external_search':
             processed = _annotate_external_results(value, state, roles)
-        elif kind == 'knowledge_base':
+        elif kind == 'document_read':
+            processed = _annotate_document_read(value, state, roles)
+        elif kind in ('knowledge_base', 'knowledge_search'):
             processed = copy.deepcopy(value)
             annotate_citations(processed, state, roles=roles)
         else:
             processed = _annotate_page_results(value, state, roles)
-        processed_result = {**result, 'value': value if collect_only else processed}
+        # Register the full source before reducing model context. Delegated
+        # tasks consume the unannotated hits, not raw storage metadata or refs.
+        visible = value if collect_only else processed
+        # Only the reader needs the parsed start page. A paragraph may span a page break.
+        if kind == 'document_read' and isinstance(visible, dict) and visible.get('passages'):
+            passages = [
+                {k: v for k, v in hit.items() if k in ('text', 'ref', 'citation_index')}
+                for hit in visible['passages']
+            ]
+            visible = {**visible, 'passages': passages}
+        if kind == 'knowledge_search':
+            visible = _model_search_result(visible)
+        processed_result = {**result, 'value': visible}
         if kind == 'external_search' and roles == {'searched'}:
             return bound_external_search_result(processed_result)
         return processed_result

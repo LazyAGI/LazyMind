@@ -10,6 +10,7 @@ const mocks = vi.hoisted(() => ({
   regenerate: vi.fn(),
   conversationSendMessage: vi.fn(() => Promise.resolve(true)),
   getHistory: vi.fn(),
+  listQueue: vi.fn().mockResolvedValue({ items: [] }),
   mergeHistoryPage: vi.fn(),
   error: vi.fn(),
   latestTrailProps: null as any,
@@ -132,7 +133,10 @@ vi.mock("../AssistantMessage", () => ({
 vi.mock("./components/ChatMessageContent", () => ({ default: () => null }));
 vi.mock("./components/ScrollToBottomButton", () => ({ default: () => null }));
 vi.mock("./components/ConversationTrail", () => ({ default: (props: any) => { mocks.latestTrailProps = props; return null; } }));
-vi.mock("@/modules/chat/utils/request", () => ({ ChatServiceApi: () => ({ conversationServiceGetConversationHistory: mocks.getHistory }) }));
+vi.mock("@/modules/chat/utils/request", () => ({
+  ChatServiceApi: () => ({ conversationServiceGetConversationHistory: mocks.getHistory }),
+  ConversationFollowUpApi: { list: mocks.listQueue },
+}));
 vi.mock("./components/StreamRecoveryBanner", () => ({ default: () => null }));
 vi.mock("../CapabilityConfigCard", () => ({ default: () => null }));
 
@@ -247,6 +251,41 @@ describe("ChatContainerComponent wheel forwarding", () => {
     mocks.canStopGeneration = false;
     mocks.loading = false;
     mocks.runtimeWaiting = false;
+  });
+
+  it("polls the PDF queue only after the server confirms the same client-generated ID", async () => {
+    vi.useFakeTimers();
+    mocks.listQueue.mockClear();
+    const chat = (draft: boolean) => <ChatContainerComponent
+      sessionId="pdf-client" modelSelectionDraft={draft} onOpenSSE={vi.fn()}
+      parseErrorData={data => data} setIsChatContent={vi.fn()} setChatConfigFn={vi.fn()}
+    />;
+    const view = render(chat(true));
+    try {
+      await act(async () => { await vi.advanceTimersByTimeAsync(10000); });
+      expect(mocks.listQueue).not.toHaveBeenCalled();
+      fireEvent.click(screen.getByRole("button", { name: "send through container" }));
+      expect(mocks.conversationSendMessage).toHaveBeenCalledOnce();
+      mocks.isStreaming = true;
+      view.rerender(chat(true));
+      await act(async () => {
+        expect(await mocks.latestChatInputProps.onSend({ text: "next message" })).toBe(false);
+        await vi.advanceTimersByTimeAsync(3000);
+      });
+      expect(mocks.listQueue).not.toHaveBeenCalled();
+      expect(mocks.conversationSendMessage).toHaveBeenCalledOnce();
+      mocks.isStreaming = false;
+      await act(async () => { view.rerender(chat(false)); });
+      expect(mocks.listQueue).toHaveBeenCalledWith("pdf-client");
+      await act(async () => { await vi.advanceTimersByTimeAsync(5000); });
+      expect(mocks.listQueue).toHaveBeenCalledTimes(2);
+      view.rerender(chat(true));
+      await act(async () => { await vi.advanceTimersByTimeAsync(5000); });
+      expect(mocks.listQueue).toHaveBeenCalledTimes(2);
+    } finally {
+      view.unmount();
+      vi.useRealTimers();
+    }
   });
 
   it('updates skill deposit counts live and excludes archived regeneration attempts', () => {

@@ -1634,6 +1634,21 @@ const ChatInput = forwardRef<ChatInputImperativeProps, ChatInputProps>(
           <div className={`chat-input-surface${showWorkspaceEnvironment ? " has-environment" : ""}`}>
           <div className="input-top">
             <div className="input-field">
+              {composerVariant !== "paper" && allowKnowledgeBaseSelection && (
+                <ChatSelector
+                  ref={knowledgeSelectorRef}
+                  sessionId={sessionId}
+                  chatConfig={chatConfig ?? {}}
+                  refreshKey={knowledgeRefreshKey}
+                  embeddingReady={embeddingReady}
+                  multimodalEmbeddingReady={multimodalEmbeddingReady}
+                  disabled={!knowledgeBaseEnabled}
+                  locked={disabled || isPromptPolishing}
+                  disabledReason={knowledgeBaseDisabledReason}
+                  onChange={onKnowledgeBaseChange}
+                  onReturnFocus={() => textAreaRef.current?.focus?.()}
+                />
+              )}
               <ShowChatFileList fileList={displayedFiles} onRemove={uid => uid.startsWith("upload:") ? removeTransferredFiles([uid]) : removeImage(uid)} />
               {showcaseAttachmentLoad.status === "preparing" ? (
                 <div className="chat-input-example-attachments" role="status">
@@ -1837,20 +1852,6 @@ const ChatInput = forwardRef<ChatInputImperativeProps, ChatInputProps>(
                         </button>
                       </Tooltip>
                     </Popover>}
-                    {composerVariant !== "paper" && allowKnowledgeBaseSelection ? (
-                      <div className="chat-add-resource-hidden-selector">
-                        <ChatSelector
-                          ref={knowledgeSelectorRef}
-                          chatConfig={chatConfig ?? {}}
-                          refreshKey={knowledgeRefreshKey}
-                          embeddingReady={embeddingReady}
-                          multimodalEmbeddingReady={multimodalEmbeddingReady}
-                          disabled={!knowledgeBaseEnabled}
-                          disabledReason={knowledgeBaseDisabledReason}
-                          onChange={onKnowledgeBaseChange}
-                        />
-                      </div>
-                    ) : null}
                     <div className="chat-add-resource-hidden-upload">
                       <ImageUpload
                         key={inputDraftKey}
