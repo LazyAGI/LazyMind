@@ -25,7 +25,7 @@ test("both public launchers consult persistent recovery state before executing E
     const source=readFileSync(new URL(`../../local/local-runtime-manager/cmd/desktop-launcher/main_${platform}.go`,import.meta.url),"utf8");
     const startupGuard = platform === "darwin" ? "checkPendingDesktopUpdate" : "checkWindowsDesktopStartup";
     const guard = source.indexOf(`${startupGuard}(launcherPath)`);
-    const execute = source.indexOf(platform === "darwin" ? "syscall.Exec(" : "command.Run()");
+    const execute = source.indexOf(platform === "darwin" ? "syscall.Exec(" : "runWindowsDesktop(command, launcherPath)");
     assert.ok(guard>=0 && guard<execute,`${platform} launcher bypasses pending transaction`);
   }
   const windowsRecovery = readFileSync(new URL("../../local/local-runtime-manager/cmd/desktop-launcher/recovery_windows.go", import.meta.url), "utf8");
