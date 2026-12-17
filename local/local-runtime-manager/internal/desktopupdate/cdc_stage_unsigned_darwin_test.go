@@ -35,7 +35,7 @@ func TestAdhocCDCDownloadHandsOffOnlyAuthenticatedZIP(t *testing.T) {
 	stage := func(b []byte) (string, error) {
 		return stageMacPackage(t.Context(), Config{Mode: "unsigned-test", Platform: "darwin", SigningIdentity: "adhoc"}, Decision{Next: &Release{Package: Artifact{UnpackedBytes: 4096}}}, cache, runtime, pin,
 			func(context.Context, string, Config) error {
-			t.Error("download unpacked a disposable app before native prepare")
+				t.Error("download unpacked a disposable app before native prepare")
 				return nil
 			},
 			func(w io.Writer) (int64, error) { return io.Copy(w, bytes.NewReader(b)) })
