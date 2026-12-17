@@ -72,6 +72,7 @@ interface Props {
   document: string;
   title: string;
   eligible: boolean;
+  initialSourcePage?: number;
   source: ReactNode | ((readingModeSwitch: ReactNode) => ReactNode);
   auxiliary: ReactNode;
   dock: ReactNode;
@@ -110,13 +111,15 @@ export default function PaperReadingWorkspace(p: Props) {
     setLanguageChoice({ key: languageKey, value });
     setDraftLanguage(undefined);
     localStorage.setItem(languageKey, value);
-    setModeChoice({ key: storageKey, value: "article" });
+    setModeChoice({ key: storageKey, page: p.initialSourcePage, value: "article" });
     localStorage.setItem(storageKey, "article");
   };
   const guide = usePaperGuide(p.dataset, p.document, language, p.eligible);
   const storageKey = `paper-guide-mode/${guide.identity}/${p.dataset}/${p.document}`;
-  const [modeChoice, setModeChoice] = useState<{ key: string; value: string }>();
-  const savedMode = modeChoice?.key === storageKey ? modeChoice.value : localStorage.getItem(storageKey);
+  const [modeChoice, setModeChoice] = useState<{ key: string; page?: number; value: string }>();
+  // A link to evidence opens the original without changing the user's preferred mode.
+  const savedMode = modeChoice?.key === storageKey && modeChoice.page === p.initialSourcePage
+    ? modeChoice.value : p.initialSourcePage ? "source" : localStorage.getItem(storageKey);
   const [mountedSourceKey, setMountedSourceKey] = useState<string>();
   const [sourceOpen, setSourceOpen] = useState(false);
   const [width, setWidth] = useState(0);
@@ -228,7 +231,7 @@ export default function PaperReadingWorkspace(p: Props) {
       .catch(() => {});
   }, [showGuide, storageKey, language]);
   const setReadingMode = (value: string) => {
-    setModeChoice({ key: storageKey, value });
+    setModeChoice({ key: storageKey, page: p.initialSourcePage, value });
     localStorage.setItem(storageKey, value);
     setSourceOpen(false);
     if (value === "article") p.onAuxiliary(undefined);

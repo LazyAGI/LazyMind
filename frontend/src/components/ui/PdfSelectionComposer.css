@@ -44,3 +44,5 @@
 .pdf-selection-composer .pdf-selection-close[data-tooltip]::after{top:calc(100% + 5px);bottom:auto;left:auto;right:0;transform:translateY(-3px)}
 .pdf-selection-composer .pdf-selection-close[data-tooltip]:is(:hover,:focus-visible)::after{transform:translateY(0)}
 @media(prefers-reduced-motion:reduce){.pdf-selection-composer [data-tooltip]::after{transition:none}}
+
+.pdf-selection-scope{margin:0 2px 8px;color:var(--color-text-secondary,#5f6b7e);font-size:12px;line-height:1.5;}

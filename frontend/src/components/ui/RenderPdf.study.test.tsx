@@ -91,7 +91,7 @@ it('isolates saved and mounted note highlights when the account changes',async()
   Object.defineProperty(range,'getClientRects',{value:()=>[rect]});
   window.getSelection()?.removeAllRanges();window.getSelection()?.addRange(range);
   fireEvent.mouseUp(text);
-  fireEvent.click(screen.getByRole('button',{name:'高亮并记笔记'}));
+  fireEvent.click(screen.getByRole('button',{name:'仅临时高亮'}));
   expect(view.container.querySelector('[data-pdf-note-highlight]')).not.toBeNull();
   act(()=>signIn('bob'));
   expect(view.container.querySelector('[data-pdf-note-highlight]')).toBeNull();
@@ -358,6 +358,23 @@ it('opens an external page request in the original PDF without requiring parsed 
  await act(async()=>{});
 });
 
+
+it.each([2, 4, -1, 1.5])("resolves page request %s once after load, ahead of saved progress only if in bounds", async page => {
+  state.deferLoad = true;
+  const onHandled = vi.fn();
+  const props = {fileData:"deep-link.pdf", viewPosition:{page:1,progress:.4}, pdfNavigateToPage:{page,requestId:1,onHandled}};
+  const view = render(<RenderPdf {...props}/>);
+  await act(async()=>{});
+  expect(onHandled).not.toHaveBeenCalled();
+  await act(async () => { state.load?.(); });
+  expectPage(page === 2 ? 2 : 1);
+  fireEvent.click(screen.getByRole("button",{name:"pdfReader.nextPage"}));
+  view.rerender(<RenderPdf {...props} defaultPageWidth={480} pdfNavigateToPage={{...props.pdfNavigateToPage}}/>);
+  expectPage(page === 2 ? 3 : 2);
+  expect(onHandled).toHaveBeenCalledTimes(1);
+  if (page === 4) expect(await screen.findByText(/Page 4 is unavailable|无法跳转到第 4 页/)).toBeVisible();
+  await act(async () => {});
+});
 
 it('keeps transferable PDF bytes for downloading and blocks navigation until the new source loads',async()=>{
  const file=new ArrayBuffer(16);
@@ -897,4 +914,15 @@ it('opens a table result in the original visual study dialog', async () => {
   } finally {
     view.unmount();host.remove();get.mockRestore();
   }
+});
+
+it('exposes hash-checked citation data for a regular PDF without enabling paper preparation',()=>{
+ const notify=vi.fn();
+ const props={fileData:'regular.pdf',citationIRTarget:{...target,canWrite:false},pdfSourceHash:'hash',onPdfIRDocumentChange:notify};
+ const view=render(<RenderPdf {...props}/>);
+ expect(notify).toHaveBeenLastCalledWith(state.document);
+ expect(view.container.querySelector('.pdf-study-highlight')).toBeNull();
+ expect(state.start).not.toHaveBeenCalled();
+ view.rerender(<RenderPdf {...props} pdfSourceHash="different"/>);
+ expect(notify).toHaveBeenLastCalledWith(undefined);
 });

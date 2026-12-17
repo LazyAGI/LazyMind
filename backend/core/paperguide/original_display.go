@@ -10,12 +10,25 @@ import (
 
 var originalEquationTag = regexp.MustCompile(`(?:^|[^\\])\\tag\*?\{([[:alnum:]](?:[[:alnum:].-]{0,30}[[:alnum:]])?)\}[[:space:]]*$`)
 
+func bindsFigureProofs(version string) bool {
+	return version == SourceCatalogVersion || version == sourceCatalogV6
+}
+
+// MatchesSnapshotFilename keeps both versions bound to their original proofs,
+// including when a newer file is replaced by an unbound historical catalog.
+func (s GuideSourceSnapshot) MatchesSnapshotFilename(name string) bool {
+	if bindsFigureProofs(s.CatalogVersion) || strings.Contains(name, "-"+sourceCatalogV6+"-") || strings.Contains(name, "-"+SourceCatalogVersion+"-") {
+		return name == s.SnapshotFilename()
+	}
+	return true
+}
+
 // SnapshotFilename anchors new proof bytes in the trusted revision's path.
 // This makes tampering detectable even when the original archive is no longer
 // available for a historical read. Historical catalog paths remain readable.
 func (s GuideSourceSnapshot) SnapshotFilename() string {
 	name := s.Identity.SourceSHA256 + "-" + s.IRDigest + "-" + s.CatalogVersion
-	if s.CatalogVersion == SourceCatalogVersion {
+	if bindsFigureProofs(s.CatalogVersion) {
 		name += "-" + digest([]any{s.Identity, s.IRDigest, s.FigureProofs})
 	}
 	return name + ".json"

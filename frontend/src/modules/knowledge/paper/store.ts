@@ -84,8 +84,16 @@ export function removeLibraryPapers(dataset: string, papers: PaperRecord[]) { re
 export function deleteLibraryPapers(dataset: string, papers: PaperRecord[]) { return mutation(dataset, 'post', 'library/papers:delete', { items: targets(papers) }); }
 export function detachLibraryAttachment(dataset: string, paper: PaperRecord, id: string) { return mutation(dataset, 'post', `library/papers/${encodeURIComponent(paper.id)}/attachments/${encodeURIComponent(id)}:detach`, { revision: paper.revision }); }
 export function addLibraryNote(dataset: string, paperId: string, id: string, content: string, source?: PdfNoteSource) { return mutation(dataset, 'post', `library/papers/${encodeURIComponent(paperId)}/notes`, { id, content, ...(source ? { source } : {}) }); }
-export function updateLibraryNote(dataset: string, paperId: string, id: string, content: string) { return mutation(dataset, 'patch', `library/papers/${encodeURIComponent(paperId)}/notes/${encodeURIComponent(id)}`, { content }); }
-export function deleteLibraryNote(dataset: string, paperId: string, id: string) { return mutation(dataset, 'post', `library/papers/${encodeURIComponent(paperId)}/notes/${encodeURIComponent(id)}:delete`, {}); }
+// Hash the exact saved text, including legacy source quotations and line endings.
+function notePrecondition(original?: string) {
+    return original === undefined ? {} : { expected_content_sha256: computeTextSha256(original) };
+}
+export function updateLibraryNote(dataset: string, paperId: string, id: string, content: string, original?: string) {
+    return mutation(dataset, 'patch', `library/papers/${encodeURIComponent(paperId)}/notes/${encodeURIComponent(id)}`, { content, ...notePrecondition(original) });
+}
+export function deleteLibraryNote(dataset: string, paperId: string, id: string, original?: string) {
+    return mutation(dataset, 'post', `library/papers/${encodeURIComponent(paperId)}/notes/${encodeURIComponent(id)}:delete`, notePrecondition(original));
+}
 export function createLibraryFolder(dataset: string, id: string, name: string, parentId: string | null) { return mutation(dataset, 'post', 'library/folders', { id, name, parent_id: parentId || '' }); }
 export function renameLibraryFolder(dataset: string, folder: PaperFolder, name: string) { return mutation(dataset, 'patch', `library/folders/${encodeURIComponent(folder.id)}`, { revision: folder.revision, name }); }
 export function deleteLibraryFolder(dataset: string, folder: PaperFolder) { return mutation(dataset, 'post', `library/folders/${encodeURIComponent(folder.id)}:delete`, { revision: folder.revision }); }

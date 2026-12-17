@@ -10628,6 +10628,75 @@ components:
                 - title
                 - workflow_step_id
             type: object
+        OriginalEvidenceFile:
+            properties:
+                document_id:
+                    type: string
+                source_sha256:
+                    type: string
+            required:
+                - document_id
+            type: object
+        OriginalEvidenceMatch:
+            properties:
+                highlights:
+                    items:
+                        items:
+                            type: integer
+                        type: array
+                    type: array
+                kind:
+                    type: string
+                page:
+                    type: integer
+                snippet:
+                    type: string
+            required:
+                - kind
+                - page
+                - snippet
+            type: object
+        OriginalEvidenceRequest:
+            properties:
+                query:
+                    type: string
+                sources:
+                    items:
+                        $ref: '#/components/schemas/OriginalEvidenceFile'
+                    type: array
+            required:
+                - query
+            type: object
+        OriginalEvidenceResponse:
+            properties:
+                dataset_id:
+                    type: string
+                results:
+                    items:
+                        $ref: '#/components/schemas/OriginalEvidenceResult'
+                    type: array
+            required:
+                - dataset_id
+            type: object
+        OriginalEvidenceResult:
+            properties:
+                count:
+                    type: integer
+                document_id:
+                    type: string
+                matches:
+                    items:
+                        $ref: '#/components/schemas/OriginalEvidenceMatch'
+                    type: array
+                source_sha256:
+                    type: string
+                status:
+                    type: string
+            required:
+                - count
+                - document_id
+                - status
+            type: object
         PDFBlockTranslation:
             properties:
                 block_id:
@@ -10861,6 +10930,21 @@ components:
                     type: string
                 error_message:
                     type: string
+                evidence_pages:
+                    items:
+                        properties:
+                            page:
+                                type: integer
+                            parent_block_id:
+                                type: string
+                            text:
+                                type: string
+                        required:
+                            - parent_block_id
+                            - page
+                            - text
+                        type: object
+                    type: array
                 source_sha256:
                     type: string
                 status:
@@ -22383,6 +22467,47 @@ paths:
             summary: Add a note idempotently by stable note ID
             tags:
                 - AcademicWorkflows
+    /api/core/academic/library/papers/{library_paper_id}/notes/{note_id}:
+        patch:
+            parameters:
+                - in: query
+                  name: target_dataset_id
+                  required: true
+                  schema:
+                    type: string
+                - in: path
+                  name: library_paper_id
+                  required: true
+                  schema:
+                    type: string
+                - in: path
+                  name: note_id
+                  required: true
+                  schema:
+                    type: string
+            requestBody:
+                content:
+                    application/json:
+                        schema:
+                            properties:
+                                content:
+                                    type: string
+                                expected_content_sha256:
+                                    type: string
+                            required:
+                                - content
+                            type: object
+                required: true
+            responses:
+                "200":
+                    content:
+                        application/json:
+                            schema:
+                                $ref: '#/components/schemas/PaperLibraryChanges'
+                    description: Update a paper note with optional SHA-256 of its previous UTF-8 content
+            summary: Update a paper note with optional SHA-256 of its previous UTF-8 content
+            tags:
+                - AcademicWorkflows
     /api/core/academic/library/papers/{library_paper_id}/notes/{note_id}:delete:
         post:
             parameters:
@@ -22405,7 +22530,9 @@ paths:
                 content:
                     application/json:
                         schema:
-                            properties: {}
+                            properties:
+                                expected_content_sha256:
+                                    type: string
                             type: object
                 required: false
             responses:
@@ -22414,8 +22541,8 @@ paths:
                         application/json:
                             schema:
                                 $ref: '#/components/schemas/PaperLibraryChanges'
-                    description: Delete one saved paper note
-            summary: Delete one saved paper note
+                    description: Delete a paper note with optional SHA-256 of its previous UTF-8 content
+            summary: Delete a paper note with optional SHA-256 of its previous UTF-8 content
             tags:
                 - AcademicWorkflows
     /api/core/academic/library/papers:delete:
@@ -28931,6 +29058,11 @@ paths:
     /api/core/datasets/{dataset}/documents/{document}/pdf-ir:
         get:
             parameters:
+                - description: Include verified physical page fragments of merged body paragraphs when available. Pages are zero-based. The original document is unchanged.
+                  in: query
+                  name: evidence_pages
+                  schema:
+                    type: boolean
                 - in: path
                   name: dataset
                   required: true
@@ -29468,6 +29600,30 @@ paths:
                 "200":
                     description: OK
             summary: POST /datasets/{dataset}/documents:batchUpdateTags
+    /api/core/datasets/{dataset}/documents:find-evidence:
+        post:
+            parameters:
+                - in: path
+                  name: dataset
+                  required: true
+                  schema:
+                    type: string
+            requestBody:
+                content:
+                    application/json:
+                        schema:
+                            $ref: '#/components/schemas/OriginalEvidenceRequest'
+                required: true
+            responses:
+                "200":
+                    content:
+                        application/json:
+                            schema:
+                                $ref: '#/components/schemas/OriginalEvidenceResponse'
+                    description: Source versions, coverage, pages and excerpts in request order
+            summary: Find passages in up to twelve parsed PDF originals in this dataset
+            tags:
+                - documents
     /api/core/datasets/{dataset}/documents:search:
         post:
             parameters:

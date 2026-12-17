@@ -326,11 +326,49 @@
 .paper-guide-table-scroll th { font-weight: 600; background: var(--paper-tint); }
 .paper-guide-table-scroll:focus-visible { outline: 2px solid var(--paper-accent); outline-offset: -2px; }
 
-.paper-guide-back { min-width: 0; justify-self: start; }
+.paper-guide-back { min-width: 0; justify-self: stretch; }
+.paper-reading-workspace .paper-reader-source {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  min-width: 0;
+  container: reader-source / inline-size;
+  .paper-library-back { flex: none; max-width: 42%; }
+  .paper-reader-filename {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    color: var(--paper-ink);
+    font-size: 13px;
+    font-weight: 500;
+    line-height: 20px;
+  }
+  @container reader-source (max-width: 265px) {
+    .paper-library-back { max-width: none; }
+    .paper-library-back-label { display: none; }
+  }
+}
 
 .paper-reading-workspace .pdf-reader-workspace .pdf-reader-header:has(.paper-mode-switch-slot) {
+  // Keep the switch centered while there is room, then yield space to the
+  // page controls. A right-aligned scroll box hides the previous page and
+  // leading digits when its contents are wider than its column.
+  grid-template-columns: minmax(0, 1fr) auto minmax(max-content, 1fr);
   .pdf-reader-header-start { grid-column: 1; grid-row: 1; }
-  .pdf-reader-header-end { grid-column: 3; grid-row: 1; width: auto; flex-wrap: nowrap; overflow-x: auto; }
+  .pdf-reader-header-end { grid-column: 3; grid-row: 1; width: auto; flex-wrap: nowrap; }
+  @container pdf-reader (max-width: 700px) {
+    grid-template-columns: minmax(92px, 1fr) auto minmax(0, 1fr);
+    .pdf-reader-header-end {
+      grid-column: 1 / -1; grid-row: 2; justify-content: center; flex-wrap: wrap;
+      padding-bottom: 6px;
+      > .pdf-reader-tools { flex: 0 1 auto; justify-content: center; }
+    }
+  }
+  @container pdf-reader (max-width: 520px) {
+    grid-template-columns: minmax(0, 1fr) auto;
+  }
 }
 .paper-reading-workspace :is(.paper-guide-toolbar > .paper-reading-mode-switch, .paper-mode-switch-slot) {
   grid-column: 2;
@@ -609,10 +647,10 @@
   @media (max-width: 720px) { --library-back-inset: 8px; }
   @media (pointer: coarse) { --library-back-height: 44px; }
 
+  .paper-guide-toolbar { grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr); }
   .pdf-reader-workspace .pdf-reader-header:has(.paper-mode-switch-slot),
   .paper-guide-toolbar {
     display: grid;
-    grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
     grid-template-rows: minmax(51px, auto);
     align-items: center;
     min-height: 52px;

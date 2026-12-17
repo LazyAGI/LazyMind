@@ -2,7 +2,7 @@ import i18n from "@/i18n";
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { axiosInstance, BASE_URL, getLocalizedErrorMessage } from '@/components/request';
 
-export interface PdfIRTarget { dataset: string; document: string; canWrite?: boolean }
+export interface PdfIRTarget { dataset: string; document: string; canWrite?: boolean; evidencePages?: boolean }
 export interface PdfIRTableCell { text: string; row_span: number; col_span: number; header?: boolean }
 export interface PdfIRTable {
   rows: Array<{cells: PdfIRTableCell[]}>;
@@ -15,7 +15,9 @@ export interface PdfIRTable {
 }
 export interface PdfIRImage {captions:string[];footnotes:string[];number?:string;related_blocks:Array<{block_id:string;relation:"caption"|"mention"}>;warnings?:string[]}
 export interface PdfIRBlock { id: string; type: string; page: number; bbox?: [number, number, number, number]; latex?: string; formula_study?: { latex?: string; bbox?: PdfIRBlock['bbox']; combined_into?: string; incomplete?: boolean }; text?: string; table?: PdfIRTable; image?: PdfIRImage }
+export interface EvidencePart {parent_block_id: string; page: number; text: string}
 export interface PdfIRDocument {
+  evidenceParts?: EvidencePart[];
   version: 1; projection_version?: number; source_sha256: string;
   parser: { name: string; model: string };
   coordinate_space: 'normalized_top_left';
@@ -67,9 +69,12 @@ export function pdfIRDiagnostic(errorMessage?: string, errorCode?: string): stri
 const pdfIRUrl = (dataset: string, document: string) =>
   `${BASE_URL}/api/core/datasets/${encodeURIComponent(dataset)}/documents/${encodeURIComponent(document)}/pdf-ir`;
 
-export async function getPdfIR(dataset: string, document: string, signal?: AbortSignal): Promise<PdfIRState> {
-  const response = await axiosInstance.get<{ data: PdfIRState }>(pdfIRUrl(dataset, document), { signal, silentError: true } as never);
-  return response.data.data;
+export async function getPdfIR(dataset: string, document: string, signal?: AbortSignal, evidence = false): Promise<PdfIRState> {
+  const url = pdfIRUrl(dataset, document) + (evidence ? '?evidence_pages=true' : '');
+  const response = await axiosInstance.get<{ data: PdfIRState & {evidence_pages?: EvidencePart[]} }>(url, { signal, silentError: true } as never);
+  const state = response.data.data;
+  if (!evidence || !state.document || !Array.isArray(state.evidence_pages)) return state;
+  return {...state, document: {...state.document, evidenceParts: state.evidence_pages}};
 }
 
 class PdfIRSubmissionError extends Error {}
@@ -95,7 +100,8 @@ export async function requestPdfIR(dataset: string, document: string, force: boo
 const initial: PdfIRState = {status: 'not_requested'};
 export function usePdfIR(target?: PdfIRTarget) {
   const dataset = target?.dataset, document = target?.document;
-  const key = dataset && document ? JSON.stringify([dataset, document]) : '';
+  const evidence = !!target?.evidencePages;
+  const key = dataset && document ? JSON.stringify([dataset, document, evidence]) : '';
   const [result, setResult] = useState<{key: string; state: PdfIRState}>({key:'',state:initial});
   const [revision, setRevision] = useState(0);
   const currentKey = useRef(key);
@@ -116,7 +122,7 @@ export function usePdfIR(target?: PdfIRTarget) {
     if (dataset && document) {
       const poll = async () => {
         try {
-          const state = await getPdfIR(dataset, document, controller.signal);
+          const state = await getPdfIR(dataset, document, controller.signal, evidence);
           if (controller.signal.aborted) return;
           setResult({key,state});
           if (state.status === 'queued' || state.status === 'running') pollTimer.current = setTimeout(poll, pdfIRQuotaWaiting(state) ? 30_000 : 2_000);
@@ -130,7 +136,7 @@ export function usePdfIR(target?: PdfIRTarget) {
       void poll();
     }
     return () => { controller.abort(); startRequest.current?.abort(); clearTimeout(pollTimer.current); };
-  }, [key, dataset, document, revision]);
+  }, [key, dataset, document, revision, evidence]);
   const start = useCallback(async (force = false) => {
     if (!key || target?.canWrite === false || startRequest.current && !startRequest.current.signal.aborted) return;
     pollRequest.current?.abort();

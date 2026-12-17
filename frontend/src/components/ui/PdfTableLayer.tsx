@@ -6,6 +6,13 @@ export function hasTableGeometry(block:PdfIRBlock):boolean {
  const b=block.bbox;
  return block.type==='table'&&!!block.table&&!!b&&b.length===4&&b.every(v=>Number.isFinite(v)&&v>=0&&v<=1)&&b[0]<b[2]&&b[1]<b[3];
 }
+// Prefer the outer page margin, away from the adjacent column of a
+// two-column paper. At very narrow margins the marker appears on demand.
+function markerSide([left,,right]: NonNullable<PdfIRBlock['bbox']>) {
+ if (right <= .55) return left >= .08 ? 'left' : 'compact';
+ if (right <= .92) return 'right';
+ return left >= .08 && left < .45 ? 'left' : 'compact';
+}
 export function PdfTableLayer({blocks,onSelect}:{blocks:PdfIRBlock[];onSelect:(block:PdfIRBlock)=>void}){
  const {t}=useTranslation(),root=useRef<HTMLDivElement>(null);
  const tables=useMemo(()=>blocks.filter(hasTableGeometry),[blocks]);
@@ -45,5 +52,5 @@ export function PdfTableLayer({blocks,onSelect}:{blocks:PdfIRBlock[];onSelect:(b
   page.addEventListener('pointermove',move);page.addEventListener('pointerleave',leave);page.addEventListener('pointerdown',start);page.addEventListener('pointerup',end);page.addEventListener('pointercancel',leave);page.addEventListener('click',click);document.addEventListener('selectionchange',selection);
   return()=>{page.removeEventListener('pointermove',move);page.removeEventListener('pointerleave',leave);page.removeEventListener('pointerdown',start);page.removeEventListener('pointerup',end);page.removeEventListener('pointercancel',leave);page.removeEventListener('click',click);document.removeEventListener('selectionchange',selection);};
  },[tables]);
- return <div ref={root} className="pdf-table-layer">{tables.map((block,index)=><div key={block.id} className={`pdf-table-region${hovered===block.id?' is-hovered':''}`} style={{left:`${block.bbox![0]*100}%`,top:`${block.bbox![1]*100}%`,width:`${(block.bbox![2]-block.bbox![0])*100}%`,height:`${(block.bbox![3]-block.bbox![1])*100}%`}}><button className="pdf-table-marker" aria-label={`${t('pdfTable.open',{defaultValue:'Explore table'})} · ${block.table?.number?t('pdfTable.numbered',{number:block.table.number,defaultValue:'Table {{number}}'}):t('pdfTable.unnumbered',{defaultValue:'Unnumbered table'})} · ${t('pdfTable.catalogLocation',{page:block.page+1,index:index+1,defaultValue:'p. {{page}} · item {{index}}'})}`} title={t('pdfTable.open',{defaultValue:'Explore table'})} onMouseDown={event=>event.preventDefault()} onMouseUp={event=>event.stopPropagation()} onClick={event=>{event.stopPropagation();onSelect(block);}}><svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><rect x="1.5" y="2" width="13" height="12" rx="1.5" fill="none" stroke="currentColor"/><path d="M2 6h12M2 10h12M6 2v12M10 6v8" stroke="currentColor" fill="none"/></svg><span>{t('pdfTable.explore',{defaultValue:'Explore'})}</span></button></div>)}</div>;
+ return <div ref={root} className="pdf-table-layer">{tables.map((block,index)=><div key={block.id} className={`pdf-table-region${hovered===block.id?' is-hovered':''}`} style={{left:`${block.bbox![0]*100}%`,top:`${block.bbox![1]*100}%`,width:`${(block.bbox![2]-block.bbox![0])*100}%`,height:`${(block.bbox![3]-block.bbox![1])*100}%`}}><button className="pdf-table-marker" data-side={markerSide(block.bbox!)} aria-label={`${t('pdfTable.open',{defaultValue:'Explore table'})} · ${block.table?.number?t('pdfTable.numbered',{number:block.table.number,defaultValue:'Table {{number}}'}):t('pdfTable.unnumbered',{defaultValue:'Unnumbered table'})} · ${t('pdfTable.catalogLocation',{page:block.page+1,index:index+1,defaultValue:'p. {{page}} · item {{index}}'})}`} title={t('pdfTable.open',{defaultValue:'Explore table'})} onMouseDown={event=>event.preventDefault()} onMouseUp={event=>event.stopPropagation()} onClick={event=>{event.stopPropagation();onSelect(block);}}><svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><rect x="1.5" y="2" width="13" height="12" rx="1.5" fill="none" stroke="currentColor"/><path d="M2 6h12M2 10h12M6 2v12M10 6v8" stroke="currentColor" fill="none"/></svg><span>{t('pdfTable.explore',{defaultValue:'Explore'})}</span></button></div>)}</div>;
 }

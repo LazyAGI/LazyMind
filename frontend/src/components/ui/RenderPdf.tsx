@@ -1,3 +1,4 @@
+import { selectionToolbarTop } from './pdfSelectionPosition';
 import { findPdfQuotePage } from "./findPdfQuotePage";
 import { externalWebURL, openExternalUrl } from '@/runtime/externalNavigation';
 import type { PdfScrollSyncEndpoint } from "./pdfScrollSync";
@@ -77,11 +78,12 @@ interface RenderPdfProps {
   onPdfOutlineChange?: (outline: PdfNativeOutlineItem[]) => void;
   pdfNavigateTo?: {id: string; requestId: number};
   pdfQuoteRequest?: {quote: string; requestId: number};
-  pdfNavigateToPage?: {page:number;requestId:number};
+  pdfNavigateToPage?: PdfPageRequest;
   pdfNavigateToPosition?: {page:number;progress:number;requestId:number;sourceLocator?:boolean;bbox?:number[]};
   savedNoteHighlights?: PdfNoteHighlight[];
   onNoteHighlightClick?: (id:string) => void;
   pdfIRTarget?: PdfIRTarget;
+  citationIRTarget?: PdfIRTarget;
   pdfSourceHash?: string;
   onPreviewError?: () => void;
   fileData: string | ArrayBuffer | File | null;
@@ -114,6 +116,12 @@ interface RenderPdfProps {
   onViewPositionChange?: (position: PdfViewPosition) => void;
 }
 
+export interface PdfPageRequest {
+  page: number;
+  requestId: number;
+  onHandled?: () => void;
+}
+
 export interface PdfViewPosition {
   page: number;
   progress: number;
@@ -135,6 +143,7 @@ interface SelectionAction {
   selection: PdfTextSelection;
   left: number;
   top: number;
+  bottom: number;
   highlightPaths?: ReadonlyMap<number, string>;
   referenceAction?: PdfReferenceAction;
   referenceHover?: boolean;
@@ -179,6 +188,7 @@ export default function RenderPdf({
   savedNoteHighlights = [],
   onNoteHighlightClick,
   pdfIRTarget,
+  citationIRTarget,
   pdfSourceHash,
   fileData,
   metadata,
@@ -236,9 +246,12 @@ export default function RenderPdf({
   const readerFrame=useRef<HTMLDivElement>(null);
   const [visualPreview,setVisualPreview]=useState<string>();
   const lastRequestedNavigation=useRef("");
-  const pdfIR = usePdfIR(pdfIRTarget);
-  const formulaDocument = usablePdfIR(pdfIR.state, pdfSourceHash);
-  useEffect(()=>{onPdfIRDocumentChange?.(formulaDocument);return()=>onPdfIRDocumentChange?.(undefined);},[formulaDocument,onPdfIRDocumentChange]);
+  // A regular library PDF may have a parsed citation. Only load its read-only
+  // location data, without enabling paper study tools or starting preparation.
+  const pdfIR = usePdfIR(pdfIRTarget ?? citationIRTarget);
+  const verifiedDocument = usablePdfIR(pdfIR.state, pdfSourceHash);
+  const formulaDocument = pdfIRTarget ? verifiedDocument : undefined;
+  useEffect(()=>{onPdfIRDocumentChange?.(verifiedDocument);return()=>onPdfIRDocumentChange?.(undefined);},[verifiedDocument,onPdfIRDocumentChange]);
   const imageBlocks=useMemo(()=>(formulaDocument?.blocks || []).filter(block=>isPaperFigure(block.type)),[formulaDocument]);
   const studyReaderRef = useRef<HTMLDivElement>(null);
   const studyLayout = usePdfStudyLayout(studyReaderRef);
@@ -318,6 +331,25 @@ export default function RenderPdf({
   useEffect(()=>()=>{clearTimeout(positionIdleTimer.current);if(pendingPosition.current)reportPosition.current?.(pendingPosition.current);},[]);
   const [selectionAction, setSelectionAction] =
     useState<SelectionAction | null>(null);
+  const selectionPanel = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    const panel = selectionPanel.current;
+    const viewport = containerRef.current;
+    if (!selectionAction || !panel || !viewport) return;
+    const place = () => {
+      const {scrollTop, scrollLeft, clientWidth, clientHeight} = viewport;
+      panel.style.top = selectionToolbarTop(selectionAction.top, selectionAction.bottom,
+        scrollTop, clientHeight, panel.offsetHeight) + "px";
+      const left = selectionAction.left - panel.offsetWidth / 2;
+      panel.style.left = Math.max(scrollLeft + 8, Math.min(left, scrollLeft + clientWidth - panel.offsetWidth - 8)) + "px";
+    };
+    place();
+    if (typeof ResizeObserver === 'undefined') return;
+    const observer = new ResizeObserver(place);
+    observer.observe(panel);
+    observer.observe(viewport);
+    return () => observer.disconnect();
+  }, [selectionAction]);
   const [selectionComposerMode,setSelectionComposerMode]=useState<'ask'|'note'>('ask');
   const referenceHoverTimer = useRef<number | undefined>(undefined);
   const referenceHoverCloseTimer = useRef<number | undefined>(undefined);
@@ -590,6 +622,7 @@ export default function RenderPdf({
     const selectionRect = firstPageBounds ? {
       left: pageRect.left + pageRect.width * firstPageBounds[0],
       top: pageRect.top + pageRect.height * firstPageBounds[1],
+      bottom: pageRect.top + pageRect.height * firstPageBounds[3],
       width: pageRect.width * (firstPageBounds[2] - firstPageBounds[0]),
     } : range.getBoundingClientRect();
     const pageSize = pageSizesMap[selectedPageIndex];
@@ -610,7 +643,8 @@ export default function RenderPdf({
         Math.max(selectionRect.left - containerRect.left + selectionRect.width / 2, 72),
         containerRect.width - 72,
       ),
-      top: container.scrollTop + Math.max(selectionRect.top - containerRect.top - 44, 8),
+      top: container.scrollTop + selectionRect.top - containerRect.top,
+      bottom: container.scrollTop + selectionRect.bottom - containerRect.top,
       highlightPaths,
       referenceAction: (() => {
         const tagged = Array.from(pageElement?.querySelectorAll<HTMLElement>("[data-reference-id]") || [])
@@ -661,7 +695,8 @@ export default function RenderPdf({
       setSelectionAction({
         selection: { text: action.rawText, page: selectedPageIndex + 1, referenceId: action.referenceId },
         left: containerRef.current.scrollLeft + Math.min(Math.max(rect.left - containerRect.left + rect.width / 2, 72), containerRect.width - 72),
-        top: containerRef.current.scrollTop + Math.max(rect.top - containerRect.top - 44, 8),
+        top: containerRef.current.scrollTop + rect.top - containerRect.top,
+        bottom: containerRef.current.scrollTop + rect.bottom - containerRect.top,
         referenceAction: action,
         referenceHover: true,
       });
@@ -745,12 +780,23 @@ export default function RenderPdf({
     onViewPositionChange?.({page,progress:0});
   };
   useEffect(() => {
-    if (!pdfNavigateToPage || !Number.isFinite(pdfNavigateToPage.page) || !pdfLoaded || pdfDocument.current?.source !== fileData) return;
-    const key = `${pdfNavigateToPage.requestId}:${pdfNavigateToPage.page}`;
+    if (!pdfNavigateToPage || !pdfLoaded || pdfDocument.current?.source !== fileData || !containerRef.current || pageTops.length !== numPages) return;
+    const {page, requestId, onHandled} = pdfNavigateToPage;
+    const key = `${requestId}:${page}`;
     if (lastPageNavigation.current === key) return;
     lastPageNavigation.current = key;
-    jumpPage(pdfNavigateToPage.page);
-  }, [pdfNavigateToPage?.page,pdfNavigateToPage?.requestId,pdfLoaded,pageTops,numPages,fileData]);
+    if (Number.isSafeInteger(page) && page >= 1 && page <= numPages) {
+      // A fresh page request supersedes the saved progress arriving in this
+      // same render. Do not let restoration jump back after the PDF loads.
+      if (viewPosition) reportedScrollPositions.current.add(viewPosition);
+      jumpPage(page);
+    } else {
+      message.info(readerLanguage === "zh"
+        ? `无法跳转到第 ${page} 页，当前 PDF 共 ${numPages} 页。`
+        : `Page ${page} is unavailable. This PDF has ${numPages} pages.`);
+    }
+    onHandled?.();
+  }, [pdfNavigateToPage,pdfLoaded,pageTops,numPages,fileData,viewPosition,readerLanguage]);
   useEffect(() => {
     const loaded = pdfDocument.current;
     if (!pdfQuoteRequest || !loaded || loaded.source !== fileData || !pdfLoaded) return;
@@ -943,14 +989,17 @@ export default function RenderPdf({
     div.style.top = `${top}px`;
     div.style.width = `${width}px`;
     div.style.height = `${height}px`;
-    div.style.backgroundColor = "rgba(255, 255, 0, 0.4)";
-    div.style.border = "2px solid rgba(255, 255, 0, 0.8)";
+    div.style.backgroundColor = "rgba(255, 209, 62, 0.16)";
+    div.style.border = "2px solid rgba(213, 151, 0, 0.85)";
     div.style.pointerEvents = "none";
     div.style.zIndex = "10";
     dom.appendChild(div);
+    // Center short passages. Keep the header of a tall table in view.
+    const tall = height > (containerRef.current?.clientHeight ?? Infinity) * 0.8;
+    div.style.scrollMarginTop = "24px";
     div.scrollIntoView({
       behavior: "smooth",
-      block: "center",
+      block: tall ? "start" : "center",
       inline: "nearest",
     });
   };
@@ -1526,11 +1575,11 @@ export default function RenderPdf({
     >
 
       {selectionAction ? (
-        <div data-pdf-selection-toolbar
+        <div ref={selectionPanel} data-pdf-selection-toolbar
           onMouseDown={event=>event.stopPropagation()}
           onMouseUp={event=>event.stopPropagation()}
           onMouseEnter={()=>window.clearTimeout(referenceHoverCloseTimer.current)}
-          style={{position:"absolute",zIndex:30,left:(containerRef.current?.scrollLeft||0)+Math.max(8,Math.min(selectionAction.left-(containerRef.current?.scrollLeft||0)-190,(containerRef.current?.clientWidth || 396)-388)),top:Math.max((containerRef.current?.scrollTop||0)+8,Math.min(selectionAction.top-86,(containerRef.current?.scrollTop||0)+(containerRef.current?.clientHeight||720)-160)),width:"min(380px, calc(100% - 16px))"}}>
+          style={{position:"absolute",zIndex:30,width:"min(380px, calc(100% - 16px))"}}>
           <PdfSelectionComposer
             key={`${selectionAction.selection.page}:${selectionAction.selection.text}`}
             selection={selectionAction.selection}
@@ -1538,7 +1587,7 @@ export default function RenderPdf({
             onNote={onNoteSelection}
             initialMode={selectionComposerMode}
             onModeChange={setSelectionComposerMode}
-            onHighlight={onNoteSelection ? commitNoteHighlight : undefined}
+            onHighlight={onNoteSelection && selectionAction.selection.rects?.length ? commitNoteHighlight : undefined}
             onClose={()=>dismissSelection()}
             onTranslate={onTranslateSelection ? ()=>onTranslateSelection(selectionAction.selection) : undefined}
             translationDisabled={translationUnavailable}

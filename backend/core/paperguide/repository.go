@@ -82,7 +82,11 @@ type JobPayload struct {
 // Contract identity is independent of PDF/IR identity. A software upgrade must
 // never make an old paid checkpoint appear to have used the new task contract.
 func contractFingerprint(sourceHash, irDigest string, model ModelIdentity) string {
-	return digest([]any{sourceHash, irDigest, SourceCatalogVersion, TaskVersion, model})
+	return catalogFingerprint(sourceHash, irDigest, SourceCatalogVersion, model)
+}
+
+func catalogFingerprint(sourceHash, irDigest, version string, model ModelIdentity) string {
+	return digest([]any{sourceHash, irDigest, version, TaskVersion, model})
 }
 func (r Repository) CheckContract(ctx context.Context, rev orm.PaperGuideRevision) error {
 	var model ModelIdentity
@@ -90,6 +94,10 @@ func (r Repository) CheckContract(ctx context.Context, rev orm.PaperGuideRevisio
 		return ErrRegenerate
 	}
 	if rev.Fingerprint == contractFingerprint(rev.SourceSHA256, rev.IRDigest, model) {
+		return nil
+	}
+	// A paused v6 job must keep using its original evidence IDs and steps.
+	if rev.SnapshotPath != "" && rev.IRDigest != "" && rev.Fingerprint == catalogFingerprint(rev.SourceSHA256, rev.IRDigest, sourceCatalogV6, model) {
 		return nil
 	}
 	// A source dependency without any model attempt has no old generated contract

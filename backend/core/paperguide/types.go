@@ -4,7 +4,8 @@ package paperguide
 import "lazymind/core/pdfir"
 
 const TaskVersion = "paper-guide-v28"
-const SourceCatalogVersion = "paper-guide-source-v6"
+const SourceCatalogVersion = "paper-guide-source-v7"
+const sourceCatalogV6 = "paper-guide-source-v6"
 const sourceCatalogV5 = "paper-guide-source-v5"
 const legacySourceNamespace = "paper-guide-v1"
 

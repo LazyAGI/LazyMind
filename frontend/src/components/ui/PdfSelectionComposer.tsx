@@ -34,7 +34,7 @@ export function PdfSelectionComposer({selection,onAsk,onNote,initialMode,onModeC
   if(saving)return;
   if(mode==='ask'&&onAsk){onAsk({...selection,...(draft.trim()?{question:draft.trim()}:{})});onClose();return;}
   if(mode!=='note'||!onNote)return;
-  if(!draft.trim()){onHighlight?.(noteColor);onClose();return;}
+  if(!draft.trim()){if(onHighlight){onHighlight(noteColor);onClose();}return;}
   setSaveError('');setSaving(true);
   try{await onNote(selection,draft.trim(),noteColor,noteId.current);onClose();}
   catch(error){setSaveError(error instanceof Error?error.message:'笔记保存失败，请重试。');}
@@ -43,6 +43,9 @@ export function PdfSelectionComposer({selection,onAsk,onNote,initialMode,onModeC
  return <div className={`pdf-selection-composer${composing?' is-composing':''}${mode==='note'?' is-note-mode':''}`} role="dialog" aria-label="选中文本操作" aria-busy={saving} onKeyDown={event=>{if(event.key==='Escape'&&!saving){event.stopPropagation();onClose();}if(event.key==='Enter'&&(event.metaKey||event.ctrlKey)){event.preventDefault();void submit();}}}>
   <button className="pdf-selection-close" type="button" aria-label="关闭" data-tooltip="关闭" disabled={saving} onClick={onClose}><CloseOutlined/></button>
   <textarea aria-label="向 AI 提问或记笔记" placeholder={mode==='note'?'记下这段文字带给你的想法…':'向 AI 提问或记笔记'} value={draft} disabled={saving} onChange={event=>{if(saveError&&event.target.value!==draft){noteId.current=uuidv4();setSaveError('');}setDraft(event.target.value);}} rows={2}/>
+  {mode==='note'&&onNote&&<p className="pdf-selection-scope" role="status">
+    {composing||!onHighlight?'保存后，能查看本库的人都能看到笔记和摘录。':'临时高亮仅在当前标签页保留，最多 200 条。'}
+  </p>}
   {saveError&&<p className="pdf-selection-save-error" role="alert">{saveError}</p>}
   <div className="pdf-selection-composer-footer">
    <div className="pdf-selection-modes" aria-label="操作类型">
@@ -51,7 +54,7 @@ export function PdfSelectionComposer({selection,onAsk,onNote,initialMode,onModeC
    </div>
    <div className="pdf-selection-icons">
     {mode==='note'&&onNote&&<div className="pdf-selection-colors" role="group" aria-label="高亮颜色">{PDF_NOTE_COLORS.map(color=><button type="button" key={color.key} className="pdf-selection-color" style={{background:color.swatch}} aria-label={color.label} data-tooltip={color.label} aria-pressed={noteColor===color.key} disabled={saving} onClick={()=>{if(saveError&&color.key!==noteColor){noteId.current=uuidv4();setSaveError('');}setNoteColor(color.key);}}/>)}</div>}
-    {mode==='note'&&!composing&&onNote&&<button type="button" className="pdf-selection-mark" aria-label="高亮并记笔记" data-tooltip="高亮并记笔记" disabled={saving} onClick={()=>void submit()}><EditOutlined/></button>}
+    {mode==='note'&&!composing&&onNote&&onHighlight&&<button type="button" className="pdf-selection-mark" aria-label="仅临时高亮" data-tooltip="仅临时高亮" disabled={saving} onClick={()=>void submit()}><EditOutlined/></button>}
     {(mode==='ask'||!onAsk)&&onTranslate&&<span className="pdf-selection-translation" data-tooltip={translationDisabled&&translationTitle?`翻译 · ${translationTitle}`:translationTitle||'翻译'}><button type="button" className="pdf-selection-icon" aria-label="翻译" disabled={translationDisabled} onClick={()=>{onTranslate();onClose();}}><TranslationOutlined/></button></span>}
     {(mode==='ask'||!onAsk)&&!composing&&primaryActions.map(action=><button type="button" className="pdf-selection-primary-action" key={action.key} aria-label={action.label} disabled={action.disabled} data-tooltip={`${action.key==='explanation'?'快速解释选中文字':action.label}${action.title?` · ${action.title}`:''}`} onClick={()=>{action.onClick();onClose();}}>{action.key==='explanation'?<QuestionCircleOutlined/>:<BookOutlined/>}</button>)}
     {composing&&(onAsk||onNote)&&<button type="button" className="pdf-selection-send" aria-label={mode==='ask'?'向 AI 提问':'保存笔记'} data-tooltip={mode==='ask'?'向 AI 提问':'保存笔记'} disabled={saving} onClick={()=>void submit()}>{saving?'…':<ArrowUpOutlined/>}</button>}

@@ -1,0 +1,28 @@
+.paper-evidence-search {
+    color: #344054;
+    p { margin: 12px 0; }
+    form, header, a { display: flex; gap: 12px; }
+    input { flex: 1; padding: 5px 10px; border-radius: 6px; border: 1px solid #ced6e2; }
+    input:focus-visible { outline: 2px solid #5181ea; }
+    .evidence-list { margin-top: 16px; max-height: 54vh; overflow: auto; scrollbar-gutter: stable; }
+    section { padding: 12px 6px; border-top: 1px solid #e5eaf2; overflow-wrap: anywhere; }
+    header { justify-content: space-between; padding: 2px 6px; }
+    header span { white-space: nowrap; color: #596780; }
+    a { padding: 10px 6px; margin-top: 4px; line-height: 1.6; color: inherit; border-radius: 6px; }
+    a:hover, a:focus-visible { background: #f1f6ff; }
+    a > span:first-child { flex: 0 0 76px; color: #285dc0; }
+    small { display: block; color: #667085; }
+    mark { background: #ffe69a; color: #332000; }
+}
+.paper-evidence-search .evidence-excerpt {
+    min-width: 0;
+    table { width: 100%; border-collapse: collapse; font-size: 13px; }
+    td, th { border: 1px solid #dde4ed; padding: 5px 9px; text-align: left; font-variant-numeric: tabular-nums; }
+    th { background: #f5f8fc; font-weight: 600; }
+    small { margin-top: 4px; }
+}
+.paper-evidence-search {
+    article + article { margin-top: 12px; border-top: 1px dashed #dde4ed; }
+    article > button { margin-left: 81px; font-size: 13px; }
+    .evidence-caption { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; margin-bottom: 8px; }
+}

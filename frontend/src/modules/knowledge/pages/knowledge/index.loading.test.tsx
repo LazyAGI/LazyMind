@@ -8,7 +8,7 @@ import {useDatasetPermissionStore} from '@/modules/knowledge/store/dataset_permi
 import Detail from './index';
 vi.mock('react-pdf', () => ({pdfjs: {GlobalWorkerOptions: {}}, Document: () => null, Page: () => null}));
 const surfaces=vi.hoisted(()=>({viewer:{} as Record<string,unknown>,viewerRenders:0,chat:{} as Record<string,unknown>,vocabularyEnabled:false,vocabulary:{} as Record<string,unknown>,vocabularyModal:{} as Record<string,unknown>,learningModal:{} as Record<string,unknown>}));
-vi.mock('@/modules/knowledge/components/FileViewer', async () => ({default: (await import('react')).forwardRef((_props:Record<string,unknown>, _ref) => { const props = _props; surfaces.viewer=props;surfaces.viewerRenders++;return <div>{props.pdfHeaderEnd as React.ReactNode}<div data-testid="file-viewer" data-file={String(props.file || "")} data-filename={String(props.fileName || "")}/></div>;})}));
+vi.mock('@/modules/knowledge/components/FileViewer', async () => ({default: (await import('react')).forwardRef((_props:Record<string,unknown>, _ref) => { const props = _props; surfaces.viewer=props;surfaces.viewerRenders++;return <div>{props.pdfHeaderStart as React.ReactNode}{props.pdfHeaderEnd as React.ReactNode}<div data-testid="file-viewer" data-file={String(props.file || "")} data-filename={String(props.fileName || "")}/></div>;})}));
 vi.mock('@/modules/knowledge/components/PdfTemporaryChat', async () => ({default: (await import('react')).forwardRef((props:Record<string,unknown>, _ref) => {surfaces.chat=props;return null;})}));
 vi.mock('@/runtime/mode', async()=>({...await vi.importActual<any>('@/runtime/mode'),isVocabularyEnabled:()=>surfaces.vocabularyEnabled}));
 vi.mock('@/modules/vocabulary/DocumentVocabularyPanel',()=>({default:(props:Record<string,unknown>)=>{surfaces.vocabulary=props;return <div data-testid="document-vocabulary">Document vocabulary</div>;}}));
@@ -124,6 +124,22 @@ it('routes paper quick explanation to the assistant without a Local learning cap
   expect(container.querySelector('.paper-chat-pane.is-collapsed')).toBeNull();
 });
 
+it.each(["14", "0", "1.5", "-3", "2e2", "9007199254740993", "3&evidencePage=4"])("issues only a single valid evidence page command for %s", async value => {
+  useDatasetPermissionStore.getState().setCurrentDataset({dataset_id:"library",scene:"academic_papers"} as Dataset);
+  axiosInstance.defaults.adapter = config => config.url?.endsWith("/documents/paper")
+    ? Promise.resolve({config,status:200,statusText:"OK",headers:{},data:{display_name:"paper.pdf"}})
+    : new Promise(()=>{});
+  renderDocument(`/doc/library/paper?evidencePage=${value}`);
+  await screen.findByTestId("file-viewer");
+  if (value === "14") {
+    await waitFor(() => expect(surfaces.viewer.pdfNavigateToPage).toMatchObject({page:14}));
+    const request = surfaces.viewer.pdfNavigateToPage as {onHandled: () => void};
+    act(() => request.onHandled());
+    act(() => (surfaces.viewer.onPdfViewPositionChange as (position:{page:number;progress:number})=>void)({page:7, progress:0}));
+  }
+  expect(surfaces.viewer.pdfNavigateToPage).toBeUndefined();
+});
+
 it('persists same-page reading progress without rerendering the PDF workspace',async()=>{
  useDatasetPermissionStore.getState().setCurrentDataset({dataset_id:'library',scene:'academic_papers'} as Dataset);
  axiosInstance.defaults.adapter=config=>config.url?.endsWith('/documents/paper')
@@ -179,14 +195,37 @@ it('keeps non-PDF navigation available after the file type is known', async () =
   expect(screen.queryByRole('status')).toBeNull();
 });
 
+it("identifies the source in the tab and toolbar and restores the tab title on return", async () => {
+  const original = document.title;
+  const name = "FlashAttention-4_ Algorithm and Kernel Pipelining (2603.05451v1).pdf";
+  useDatasetPermissionStore.getState().setCurrentDataset({dataset_id:"library",scene:"academic_papers"} as Dataset);
+  axiosInstance.defaults.adapter = config => config.url?.endsWith("/documents/paper")
+    ? Promise.resolve({config,status:200,statusText:"OK",headers:{},data:{display_name:name}})
+    : new Promise(()=>{});
+  render(<MemoryRouter initialEntries={["/doc/library/paper?evidencePage=11&title=wrong"]}><Routes>
+    <Route path="/doc/:knowledgeBaseId/:knowledgeId" element={<Detail/>}/>
+    <Route path="/lib/knowledge/detail/library" element={<div>Library overview</div>}/>
+  </Routes></MemoryRouter>);
+  const toolbar = (await screen.findByTestId("file-viewer")).parentElement!;
+  expect(document.title).toBe(name + " · LazyMind");
+  expect(within(toolbar).getByTitle(name)).toHaveTextContent(name);
+  fireEvent.click(within(toolbar).getByRole("button", {name:/^Paper collection$|^论文集$/}));
+  expect(await screen.findByText("Library overview")).toBeVisible();
+  expect(document.title).toBe(original);
+  expect(screen.queryByTitle(name)).toBeNull();
+});
+
 it('does not show the previous document while the next document metadata loads', async () => {
+  const original = document.title;
   useDatasetPermissionStore.getState().setCurrentDataset({dataset_id:'library',scene:'general'} as Dataset);
   axiosInstance.defaults.adapter = config => config.url?.endsWith('/documents/paper')
     ? Promise.resolve({config,status:200,statusText:'OK',headers:{},data:{display_name:'first.pdf'}})
     : new Promise(()=>{});
   render(<MemoryRouter initialEntries={['/doc/library/paper']}><Link to="/doc/library/next">Next document</Link><Routes><Route path="/doc/:knowledgeBaseId/:knowledgeId" element={<Detail/>}/></Routes></MemoryRouter>);
   await waitFor(()=>expect(surfaces.viewer.fileName).toBe('first.pdf'));
+  expect(document.title).toBe('first.pdf · LazyMind');
   fireEvent.click(screen.getByRole('link',{name:'Next document'}));
+  expect(document.title).toBe(original);
   expect(screen.getByRole('status')).toBeVisible();
   expect(screen.queryAllByText('first.pdf')).toHaveLength(0);
 });
@@ -558,4 +597,46 @@ it('opens and closes document actions without rerendering the PDF workspace', as
   expect(surfaces.viewerRenders).toBe(renders);
   fireEvent.click(trigger);
   expect(surfaces.viewerRenders).toBe(renders);
+});
+
+it("uses the PDF metadata for a renamed ordinary document with no extension",async()=>{
+  useDatasetPermissionStore.getState().setCurrentDataset({dataset_id:"library",scene:"general"} as Dataset);
+  axiosInstance.defaults.adapter = config => config.url?.endsWith("/documents/paper")
+    ? Promise.resolve({config,status:200,statusText:"OK",headers:{},data:{
+      display_name:"Renamed document", type:"PDF", file_url:"/preview", download_file_url:"/original",
+    }}) : new Promise(()=>{});
+  renderDocument("/doc/library/paper?evidencePage=9");
+  await waitFor(()=>expect(surfaces.viewer.pdfNavigateToPage).toMatchObject({page:9}));
+  expect(surfaces.viewer.originalExtension).toBe("pdf");
+  expect(surfaces.viewer.file).toMatch(/\/original$/);
+  expect(surfaces.viewer.fileName).toBe("Renamed document");
+});
+
+it("binds collection search links to the hash of the downloaded PDF, including renamed files", async () => {
+  const hash = "c".repeat(64);
+  useDatasetPermissionStore.getState().setCurrentDataset({dataset_id:"library",scene:"academic_papers"} as Dataset);
+  axiosInstance.defaults.adapter = config => config.url?.endsWith("/documents/paper")
+    ? Promise.resolve({config,status:200,statusText:"OK",headers:{},data:{display_name:"paper",type:"PDF",file_url:"/original"}})
+    : new Promise(()=>{});
+  renderDocument("/doc/library/paper?evidencePage=3&evidenceSha256="+hash);
+  await screen.findByTestId("file-viewer");
+  expect(surfaces.viewer.expectedSha256).toBe(hash);
+  expect(surfaces.viewer.originalExtension).toBe("pdf");
+  act(()=> (surfaces.viewer.onPreviewError as () => void)());
+  expect(screen.queryByTestId("file-viewer")).toBeNull();
+  expect(screen.getByText(/无法核对检索|Could not verify the original PDF/)).toBeVisible();
+});
+
+it.each(["duplicate","invalid","non-pdf"])("rejects a conflicting evidence link (%s)", async reason => {
+  useDatasetPermissionStore.getState().setCurrentDataset({dataset_id:"library",scene:"general"} as Dataset);
+  axiosInstance.defaults.adapter = config => {
+    if (config.url?.endsWith("/documents/paper")) return Promise.resolve({config,status:200,statusText:"OK",headers:{},
+      data:{display_name:reason==="non-pdf"?"paper.txt":"paper.pdf",file_url:"/original"}});
+    return new Promise(()=>{});
+  };
+  const hash = reason==="invalid" ? "" : "c".repeat(64);
+  const extra = reason==="duplicate" ? "&evidenceSha256="+hash : "";
+  renderDocument("/doc/library/paper?evidencePage=3&evidenceSha256="+hash+extra);
+  await screen.findByText(/无法核对检索|Could not verify the original PDF|无法核对原件|Cannot verify this original/);
+  expect(surfaces.viewerRenders).toBe(0);
 });

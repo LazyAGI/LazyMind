@@ -682,8 +682,8 @@ describe('paper library behavior', () => {
     it("groups search, filter, export and import notifications in the document toolbar", async () => {
         await renderLibrary();
         const tools = libraryTools();
-        expect(tools.getAllByRole("button")).toHaveLength(5);
-        for (const name of ["搜索", "筛选", "导出", "预设 / AI 阅读准备"])
+        expect(tools.getAllByRole("button")).toHaveLength(6);
+        for (const name of ["查找原文", "搜索", "筛选", "导出", "预设 / AI 阅读准备"])
             expect(tools.getByRole("button", { name })).toBeInTheDocument();
         expect(tools.getByRole("button", { name: /通知/ })).toHaveAttribute("aria-expanded", "false");
         expect(screen.queryByRole("textbox", { name: "搜索文献" })).not.toBeInTheDocument();
@@ -1327,4 +1327,50 @@ it('keeps PDF identifiers outside the title and author confirmation form', async
     openUploadDetail(dialog);
     await within(dialog).findByRole('textbox', { name: '题名' });
     expect(within(dialog).queryByRole('textbox', { name: 'DOI' })).not.toBeInTheDocument();
+});
+
+it.each(['document', 'hash', 'unverified'])('selects a verified original despite a hidden title and clears it on a %s change', async change => {
+    const warning = vi.spyOn(message, 'warning');
+    const {axiosInstance} = await import('@/components/request');
+    const post = vi.spyOn(axiosInstance, 'post').mockResolvedValue({data:{
+        dataset_id:datasetId, results:[{document_id:'stored-pdf-a', status:'ready', count:1,
+            source_sha256:'c'.repeat(64), matches:[{page:3,kind:'text',snippet:'baseline'}]}],
+    }});
+    try {
+        await renderLibrary();
+        fireEvent.click(libraryTools().getByRole('button', {name:'搜索'}));
+        fireEvent.change(await screen.findByRole('textbox', {name:'搜索文献'}), {target:{value:'baseline'}});
+        expect(screen.queryByRole('heading', {name:'Folder paper'})).toBeNull();
+        const shortcut = libraryTools().getByRole('button', {name:'查找原文'});
+        fireEvent.mouseDown(shortcut);
+        expect(screen.getByRole('textbox', {name:'搜索文献'})).toHaveValue('baseline');
+        fireEvent.mouseUp(shortcut);
+        fireEvent.click(shortcut);
+        expect(screen.queryByRole('textbox', {name:'搜索文献'})).toBeNull();
+        const panel = within(await screen.findByRole('dialog', {name:'查找论文原文'}));
+        expect(panel.getByRole('textbox', {name:'原文关键词'})).toHaveValue('baseline');
+        fireEvent.click(panel.getByRole('button', {name:/^查\s*找$/}));
+        fireEvent.click(await panel.findByRole('checkbox'));
+        fireEvent.click(panel.getByRole('button', {name:/在论文列表中选中/}));
+        await waitFor(()=>expect(screen.getByRole('checkbox', {name:'选择 Folder paper'})).toBeChecked());
+        await waitFor(()=>expect(screen.queryByRole("dialog", {name:"查找论文原文"})).toBeNull());
+        expect(screen.getByRole('region', {name:'已选论文'})).toBeInTheDocument();
+        fireEvent.click(screen.getByRole('checkbox', {name:'选择 Other favorite'}));
+        const next = readLibrary(datasetId);
+        next.attachments[0].contentHash = 'c'.repeat(64);
+        writeLibrary(datasetId, next);
+        await act(async () => {fireEvent(window, new Event('online'));});
+        expect(screen.getByRole('checkbox', {name:'选择 Folder paper'})).toBeChecked();
+        expect(warning).not.toHaveBeenCalled();
+        if (change === 'document') next.attachments[0].contentRef = 'replacement';
+        if (change === 'hash') next.attachments[0].contentHash = 'd'.repeat(64);
+        if (change === 'unverified') delete next.attachments[0].contentHash;
+        writeLibrary(datasetId, next);
+        await act(async () => {fireEvent(window, new Event('online'));});
+        expect(screen.getByRole('checkbox', {name:'选择 Folder paper'})).not.toBeChecked();
+        expect(screen.getByRole('checkbox', {name:'选择 Other favorite'})).toBeChecked();
+        expect(warning).toHaveBeenCalledWith(expect.stringContaining('已取消对应选择'));
+        fireEvent.click(screen.getByRole('checkbox', {name:'选择 Folder paper'}));
+        expect(screen.getByRole('checkbox', {name:'选择 Folder paper'})).toBeChecked();
+    } finally { post.mockRestore(); }
 });

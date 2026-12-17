@@ -1,3 +1,5 @@
+import CollectionEvidence from "./CollectionEvidence";
+import PaperEvidenceSearch from "./PaperEvidenceSearch";
 import { externalWebURL, openExternalUrl } from '@/runtime/externalNavigation';
 import DocumentPdfParseStatus from './DocumentPdfParseStatus';
 import { requestPdfIR, pdfIRQuotaWaiting, pdfIRSubmissionMessage } from '../api/pdfIR';
@@ -11,7 +13,7 @@ import { ArrowLeftOutlined, DownOutlined, FileTextOutlined, FolderOutlined, Link
 import { v4 as uuidv4 } from "uuid";
 import { applyPaperEdits, citationLabel, descendantFolderIds, papersInView, paperBelongsToFolders, paperFolderPath, filterPapers, filterLibraryView, formatCitation, getPaperTags, paperLink, paperTagOrder, venueName, safePaperUrl, statusLabel, type PaperEdits, type CitationStyle, type LibraryView, type PaperRecord, type PaperLibraryData, type ReadingStatus } from "./model";
 import { loadPersistedPaperLibrary, mergeLibraryChanges, deleteLibraryTag, patchLibraryPaper, moveLibraryPapers, deleteLibraryPapers, detachLibraryAttachment, addLibraryNote, createLibraryFolder, deleteLibraryFolder, type LibraryChanges, type PersistedPaperLibrary } from "./store";
-import { emptyLibrary } from "./libraryModel";
+import { emptyLibrary, type Attachment } from "./libraryModel";
 import PaperDetailDrawer, { type PaperDetailTab } from "./PaperDetailDrawer";
 import PaperAuthors from './PaperAuthors';
 import { copySavedCitation } from "./copyCitation";
@@ -119,8 +121,17 @@ function PaperLibraryContent({ userId, datasetId, onUploadPdf, title = "论文�
     const [folderId, setFolderId] = useState<string | null>(null);
     const [libraryView, setLibraryView] = useState<LibraryView>("all");
     const [filters, setFilters] = useState<PaperFilters>(DEFAULT_PAPER_FILTERS);
+    const [showEvidence, setShowEvidence] = useState(false);
     const [keyword, setKeyword] = useState("");
-    const [selected, setSelected] = useState<string[]>([]);
+    // A manual selection follows the paper. An evidence selection follows the verified PDF.
+    type Original = { document: string; hash: string; unhashedAttachment?: Attachment };
+    const [selection, setSelection] = useState(() => new Map<string, Original | undefined>());
+    const setSelected = useCallback((update: string[] | ((ids: string[]) => string[])) => {
+        setSelection(previous => {
+            const ids = typeof update === "function" ? update([...previous.keys()]) : update;
+            return new Map(ids.map(id => [id, previous.get(id)]));
+        });
+    }, []);
     const [draggedIds, setDraggedIds] = useState<string[]>([]);
     const [dropFolderId, setDropFolderId] = useState<string | null>(null);
     const [activeTool, setActiveTool] = useState<"search" | "filter" | "imports" | null>(null);
@@ -437,6 +448,31 @@ function PaperLibraryContent({ userId, datasetId, onUploadPdf, title = "论文�
     const pagePapers = visible.slice((currentPage - 1) * pageSize, currentPage * pageSize);
     useEffect(() => { if (listScrollRef.current) listScrollRef.current.scrollTop = 0; }, [currentPage]);
     useEffect(() => setListPage(1), [datasetId, libraryView, folderId, keyword, filters]);
+    const primaryAttachment = useCallback((paperId: string) => {
+        const attachments = materialByPaper.get(paperId)?.pdfs || [];
+        return attachments.find(item => item.isPrimary) || attachments[0];
+    }, [materialByPaper]);
+    const primaryDocument = (paperId: string) => primaryAttachment(paperId)?.contentRef;
+    const evidenceFile = (paper: PaperRecord) => {
+        const attachment = primaryAttachment(paper.id);
+        return {paperId:paper.id, dataset_id:datasetId, document_id:attachment?.contentRef || "",
+            file_name:attachment?.name || "", title:paper.metadata.title,
+            source_sha256:attachment?.contentHash || attachment?.pdf_structure?.source_sha256};
+    };
+    // Filter synchronously so no action can see a replacement file before cleanup runs.
+    const selected = useMemo(() => [...selection.keys()].filter(id => {
+        const original = selection.get(id);
+        if (!original) return true;
+        const attachment = primaryAttachment(id);
+        if (!attachment || attachment.contentRef !== original.document) return false;
+        const hash = attachment.contentHash || attachment.pdf_structure?.source_sha256;
+        return hash ? hash.toLowerCase() === original.hash : attachment === original.unhashedAttachment;
+    }), [selection, primaryAttachment]);
+    useEffect(() => {
+        if (selected.length === selection.size) return;
+        setSelected(selected);
+        message.warning("部分论文的主 PDF 已变化或无法核对版本，已取消对应选择。请重新查找原文。");
+    }, [selected, selection, setSelected]);
     const selectedIds = useMemo(() => new Set(selected), [selected]);
     const selectedPapers = data.papers.filter((item) => selectedIds.has(item.id));
     const selectedVisibleCount = visible.filter((item) => selectedIds.has(item.id)).length;
@@ -472,6 +508,8 @@ function PaperLibraryContent({ userId, datasetId, onUploadPdf, title = "论文�
     const hasFilters = hasPaperFilters(filters);
     const confirmedDocument = (id: string) => {
         const identity = libraryIndex.identities.get(id);
+        const original = selection.get(id);
+        if (original && identity?.state.document_id !== original.document) return undefined;
         const paper = libraryIndex.papers.get(id);
         if (paper?.associationConflict || (paper?.academicWorkId && identity?.state.paper_id && paper.academicWorkId !== identity.state.paper_id))
             return undefined;
@@ -595,11 +633,7 @@ function PaperLibraryContent({ userId, datasetId, onUploadPdf, title = "论文�
         }
     };
     const folderOptions = [{ value: "none", label: title }, ...data.folders.map((folder) => ({ value: folder.id, label: paperFolderPath(data.folders, folder.id) }))];
-    const primaryAttachment = (paperId: string) => {
-        const attachments = materialByPaper.get(paperId)?.pdfs || [];
-        return attachments.find(item => item.isPrimary) || attachments[0];
-    };
-    const primaryDocument = (paperId: string) => primaryAttachment(paperId)?.contentRef;
+    const evidenceScope = showEvidence ? filterPaperRecords(viewed, libraryIndex.attachments, filters).map(evidenceFile) : [];
     const originalUrl = (item: PaperRecord) => safePaperUrl(primaryAttachment(item.id)?.sourceUrl) || safePaperUrl(item.sourceUrl) || paperLink(item);
     const parseRequestKey = (document: string) => JSON.stringify([datasetId, document]);
     const reparseDisabledReason = (document?: string) => !canWrite ? '当前文档为只读'
@@ -710,6 +744,28 @@ function PaperLibraryContent({ userId, datasetId, onUploadPdf, title = "论文�
 
         </div>
         <div className="paper-library-tools" role="toolbar" aria-label="文献工具">
+          {/* Keep the inline search in place until click, or its outside mousedown handler moves the target. */}
+          <Button type="text"
+            onMouseDown={(event: React.MouseEvent<HTMLButtonElement>) => { if (activeTool === "search") event.stopPropagation(); }}
+            onClick={() => { setActiveTool(null); setShowEvidence(true); }}>查找原文</Button>
+          {showEvidence && <CollectionEvidence key={`evidence:${datasetId}`} dataset={datasetId} initial={keyword}
+            current={isCurrentScope} sources={evidenceScope} close={() => setShowEvidence(false)}
+            onAccessFailure={() => void reload()}
+            onSelect={files => {
+                const originals = new Map<string, Original>();
+                for (const file of files) {
+                    const match = evidenceScope.find(item => item.paperId === file.paperId && item.document_id === file.document_id);
+                    if (!match || !file.source_sha256 || (match.source_sha256 && match.source_sha256.toLowerCase() !== file.source_sha256)) return false;
+                    originals.set(match.paperId, {
+                        document: file.document_id, hash: file.source_sha256,
+                        // Legacy rows can lack a digest. Trust only this exact attachment until refresh.
+                        unhashedAttachment: match.source_sha256 ? undefined : primaryAttachment(match.paperId),
+                    });
+                }
+                setKeyword("");
+                setSelection(originals);
+                return true;
+            }}/>}
           <PaperSearch open={activeTool === "search"} value={keyword} onChange={setKeyword} onOpenChange={setSearchOpen}/>
           <Popover trigger="click" placement="bottomRight" align={{ overflow: { adjustX: true, adjustY: true, shiftX: true, shiftY: true } }} arrow={false} destroyOnHidden overlayClassName="paper-library-tool-popover" open={activeTool === "filter"} onOpenChange={(open: boolean) => setActiveTool((current) => open ? "filter" : current === "filter" ? null : current)} content={<div role="dialog" aria-label="筛选文献" onKeyDown={(event) => {
                 if (event.key === "Escape")
@@ -776,6 +832,10 @@ function PaperLibraryContent({ userId, datasetId, onUploadPdf, title = "论文�
           <PaperTasks key={datasetId} dataset={datasetId} historyContainer={historyContainer} selected={selectedDocuments} selectedTitles={selectedPapers.map(item => item.metadata.title)} selectionError={selectionError} canImport={canWrite} onImportSubmitted={() => setSyncRevision(value => value + 1)} onNotification={notify} onNotificationResolved={resolve}/>
           {selectedPapers.length > 0 && (<div className="paper-library-selection-bar" role="region" aria-label="已选论文">
           <div className="paper-library-selection-summary"><Button type="text" size="small" aria-label="取消选择" icon={<CloseOutlined />} onClick={() => setSelected([])}/><span>已选 <strong>{selectedPapers.length}</strong> 篇</span></div>
+          <PaperEvidenceSearch dataset={datasetId} onAccessFailure={() => void reload()}
+            key={JSON.stringify(selectedPapers.map(evidenceFile))}
+            sources={selectedPapers.map(p => ({title:p.metadata.title, doi:p.metadata.identifiers.doi, file:primaryAttachment(p.id)?.name,
+                document:primaryDocument(p.id), hash:selection.get(p.id)?.hash || evidenceFile(p).source_sha256}))}/>
           <Dropdown trigger={["click"]} menu={{ items: (Object.keys(statusLabel) as ReadingStatus[]).map(status => ({ key: status, label: `标为${statusLabel[status]}`, onClick: () => void updateReadingStatuses(selectedPapers, status) })) }}><Button type="text" size="small" disabled={personalDisabled}>阅读状态<DownOutlined/></Button></Dropdown>
           <Dropdown trigger={["click"]} menu={{ items: folderOptions.map((folder) => ({ key: folder.value, label: folder.label, onClick: () => placePapers(selected, folder.value) })) }}><Button type="text" size="small" disabled={disabled} icon={<FolderOutlined />}>移动到<DownOutlined /></Button></Dropdown>
           <Button type="text" size="small" disabled={disabled || !selectedPapers.some(paper => paper.folderId || paper.collectionIds?.length)} onClick={() => void placePapers(selected, 'none')}>从文件夹中移出</Button>

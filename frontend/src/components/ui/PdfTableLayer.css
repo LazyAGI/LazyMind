@@ -4,3 +4,14 @@
 .pdf-table-marker{position:absolute;right:0;top:0;display:flex;align-items:center;gap:5px;pointer-events:auto;min-height:28px;padding:4px 7px;background:#eef9f7;color:#216b62;border:1px solid #9bc9c2;border-radius:5px;font:12px/1.4 system-ui,sans-serif;cursor:pointer;box-shadow:0 1px 5px #234c4520;}
 .pdf-table-marker:hover,.pdf-table-marker:focus-visible{background:#ddf2ee;outline:2px solid #338e80;outline-offset:2px;}
 @media(pointer:coarse){.pdf-table-marker{min-height:44px;min-width:44px;}}
+/* Keep the original numbers and column headings unobstructed. */
+.pdf-table-layer { container-type: inline-size; }
+.pdf-table-marker { min-width: 28px; padding: 4px 5px; justify-content: center; }
+.pdf-table-marker span { display: none; }
+.pdf-table-marker[data-side="right"] { left: calc(100% + 5px); right: auto; }
+.pdf-table-marker[data-side="left"] { right: calc(100% + 5px); }
+.pdf-table-region:not(.is-hovered):not(:focus-within) .pdf-table-marker[data-side="compact"]:not(:hover) { opacity: 0; pointer-events: none; }
+@container (max-width: 460px) {
+  .pdf-table-region .pdf-table-marker { left: auto; right: 0; }
+  .pdf-table-region:not(.is-hovered):not(:focus-within) .pdf-table-marker:not(:hover) { opacity: 0; pointer-events: none; }
+}
