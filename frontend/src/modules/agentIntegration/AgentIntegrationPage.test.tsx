@@ -1964,7 +1964,8 @@ describe("AgentIntegrationPage", () => {
     mocks.statuses.mockResolvedValue({ ok: true, data: { codex: { ...installed,
       connection: { ...installed.connection, control_ready: false }, issue: issue ? { code: issue } : undefined } } });
     fireEvent.click(within(dialog).getByRole("button", { name: zhCN.agentIntegration.codexInstallGuide.check }));
-    expect(await within(dialog).findByText(zhCN.agentIntegration.codexInstallGuide.notReadyTitle)).toBeInTheDocument();
+    const labels = zhCN.agentIntegration.codexInstallGuide;
+    expect(await within(dialog).findByText(issue === "capability_unavailable" ? labels.controlUnavailableTitle : labels.notReadyTitle)).toBeInTheDocument();
     expect(within(dialog).getByText(issue
       ? retryI18n.t(`agentIntegration.connectionErrors.${issue}`, { agent: "Codex" })
       : zhCN.agentIntegration.codexInstallGuide.controlUnavailableDescription)).toBeInTheDocument();
@@ -2308,7 +2309,8 @@ describe("AgentIntegrationPage", () => {
       else fireEvent.focus(window);
       await within(card).findByText(labels.inspectionUnavailable, {}, { timeout: 3000 });
       expect(within(card).getByRole("switch", { name: "Codex 桌面端使用 LazyMind" })).toBeChecked();
-      const copyButton = within(card).getByRole("button", { name: labels.copyHint });
+      const copyButton = within(card).getByRole("button", { name: retryI18n.t("agentIntegration.setupFeedback.copyRepairRequest", { agent: "Codex" }) });
+      expect(copyButton).toBeVisible();
       fireEvent.click(copyButton);
       await waitFor(() => expect(copied).toContain(labels.inspectionUnavailable));
       for (const key of ["code", "control", "runtime", "diagnosticID"] as const) {

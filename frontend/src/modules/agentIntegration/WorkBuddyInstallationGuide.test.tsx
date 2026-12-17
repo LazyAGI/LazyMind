@@ -61,7 +61,7 @@ describe("manual agent shutdown", () => {
     render(<WorkBuddyInstallationGuide onConnect={connect} onStatus={vi.fn()} onClose={vi.fn()} />);
     fireEvent.click(screen.getByRole("button", { name: copy.saveAndContinue }));
     await screen.findByText(copy.installFailedTitle);
-    expect(screen.getByRole("button", { name: zhCN.agentIntegration.repairRequest.copyHint })).toBeEnabled();
+    expect(screen.getByRole("button", { name: guideI18n.t("agentIntegration.setupFeedback.copyRepairRequest", { agent: "WorkBuddy" }) })).toBeEnabled();
     expect(screen.queryByRole("button", { name: zhCN.agentIntegration.quitRequired.retryInstall })).not.toBeInTheDocument();
   });
 });
@@ -73,21 +73,22 @@ describe("installation status recovery", () => {
     const pending: DesktopAgentIntegrationStatus = { ...installed, agent, state: "error",
       issue: { code: "capability_unavailable", operation_id: "startup-test" },
       connection: { ...installed.connection!, mcp_trusted: true, mcp_enabled: true, control_ready: false } };
+    const title = agent === "codex" ? labels.controlUnavailableTitle : labels.installFailedTitle;
     const connect = vi.fn().mockResolvedValue(pending);
     const update = vi.fn();
     mocks.statuses.mockResolvedValue({ ok: true, data: { [agent]: pending } });
     render(<WorkBuddyInstallationGuide agent={agent} onConnect={connect} onStatus={update} onClose={vi.fn()} />);
     fireEvent.click(screen.getByRole("button", { name: labels.saveAndContinue }));
-    await screen.findByText(labels.installFailedTitle);
+    await screen.findByText(title);
     await act(async () => { await vi.advanceTimersByTimeAsync(3100); });
-    expect(screen.getByText(labels.installFailedTitle)).toBeInTheDocument();
+    expect(screen.getByText(title)).toBeInTheDocument();
     const healthy: DesktopAgentIntegrationStatus = { ...pending, state: "enabled", issue: undefined,
       connection: { ...pending.connection!, control_ready: true, runtime_state: "connected", lazymind_state: "connected" } };
     mocks.statuses.mockResolvedValue({ ok: true, data: { [agent]: healthy } });
     fireEvent(window, new Event("focus"));
     await screen.findByText(labels.successTitle);
     expect(update).toHaveBeenCalledWith(healthy);
-    expect(screen.queryByText(labels.installFailedTitle)).not.toBeInTheDocument();
+    expect(screen.queryByText(title)).not.toBeInTheDocument();
     expect(connect).toHaveBeenCalledTimes(1);
   });
 });
@@ -96,6 +97,28 @@ describe("Codex connection diagnostics", () => {
   const labels = zhCN.agentIntegration.codexInstallGuide;
   const connected: DesktopAgentIntegrationStatus = { ...installed, agent: "codex", display_name: "Codex",
     connection: { ...installed.connection!, mcp_trusted: true, mcp_enabled: true, control_ready: true, runtime_state: "connected", lazymind_state: "connected" } };
+
+  it.each(["connect", "reopen"])("offers a read-only check for missing Codex control on %s", async (source) => {
+    const failed: DesktopAgentIntegrationStatus = { ...connected, state: "error", diagnostic_id: "control-failure",
+      issue: { code: "capability_unavailable", stage: "control" },
+      connection: { ...connected.connection!, control_ready: false, runtime_state: "unavailable" } };
+    const connect = vi.fn().mockResolvedValue(failed);
+    mocks.statuses.mockResolvedValue({ ok: true, data: { codex: connected } });
+    render(<WorkBuddyInstallationGuide agent="codex" status={source === "reopen" ? failed : undefined}
+      onConnect={connect} onStatus={vi.fn()} onClose={vi.fn()} />);
+    if (source === "connect") fireEvent.click(screen.getByRole("button", { name: labels.saveAndContinue }));
+    await screen.findByText(labels.controlUnavailableTitle);
+    const copyButton = screen.getByRole("button", { name: guideI18n.t("agentIntegration.setupFeedback.copyRepairRequest", { agent: "Codex" }) });
+    expect(screen.getByRole("alert")).toContainElement(copyButton);
+    expect(screen.queryByText(/control-failure/)).not.toBeInTheDocument();
+    expect(screen.queryByText(labels.enableTitle)).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: labels.retryInstall })).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: labels.reconnect })).toBeEnabled();
+    fireEvent.click(screen.getByRole("button", { name: labels.retryCheck }));
+    await screen.findByText(labels.successTitle);
+    expect(mocks.statuses).toHaveBeenCalledOnce();
+    expect(connect).toHaveBeenCalledTimes(source === "connect" ? 1 : 0);
+  });
 
   const beginCheck = async (next: DesktopAgentIntegrationStatus) => {
     mocks.statuses.mockResolvedValue({ ok: true, data: { codex: next } });
@@ -131,13 +154,28 @@ describe("Codex connection diagnostics", () => {
     await act(async () => { finishCheck?.({ ok: true, data: { codex: { ...connected, diagnostic_id: "latest-check",
       issue: { code: "capability_unavailable" }, connection: { ...connected.connection!, control_ready: false } } } }); });
     expect(screen.getByText(guideI18n.t("agentIntegration.connectionErrors.capability_unavailable", { agent: "Codex" }))).toBeInTheDocument();
-    expect(screen.getByText(/诊断编号: latest-check/)).toBeInTheDocument();
+    // Keep the current ID in the copied diagnostics without a separate line in the dialog.
+    const descriptor = Object.getOwnPropertyDescriptor(document, "execCommand");
+    let copied = "";
+    Object.defineProperty(document, "execCommand", { configurable: true, value: () => {
+      copied = document.getSelection()?.toString() || "";
+      return true;
+    } });
+    try {
+      fireEvent.click(screen.getByRole("button", { name: guideI18n.t("agentIntegration.setupFeedback.copyRepairRequest", { agent: "Codex" }) }));
+      expect(copied).toContain("诊断编号: latest-check");
+      expect(copied).not.toContain("first-check");
+    } finally {
+      if (descriptor) Object.defineProperty(document, "execCommand", descriptor);
+      else Reflect.deleteProperty(document, "execCommand");
+    }
+    expect(screen.queryByText(/latest-check/)).not.toBeInTheDocument();
     expect(screen.queryByText(/first-check/)).not.toBeInTheDocument();
     expect(screen.queryByText(labels.successTitle)).not.toBeInTheDocument();
     mocks.statuses.mockResolvedValueOnce({ ok: false, reason: "failed" });
     await act(async () => { await vi.advanceTimersByTimeAsync(3000); });
     expect(screen.getByText(labels.checkFailedDescription)).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: zhCN.agentIntegration.repairRequest.copyHint })).toBeEnabled();
+    expect(screen.getByRole("button", { name: guideI18n.t("agentIntegration.setupFeedback.copyRepairRequest", { agent: "Codex" }) })).toBeEnabled();
     expect(screen.queryByText(/latest-check/)).not.toBeInTheDocument();
     expect(screen.queryByText(labels.checkingDescription)).not.toBeInTheDocument();
   });

@@ -136,7 +136,7 @@ describe("DeepSeek Harness connection verification", () => {
     render(<DSHInstallationGuide status={configured} onConnect={vi.fn()} onStatus={update} onClose={vi.fn()} />);
     fireEvent.click(screen.getByRole("button", { name: copy.check }));
     await screen.findByText(copy.checkFailedDescription);
-    expect(screen.getByRole("button", { name: zhCN.agentIntegration.repairRequest.copyHint })).toBeEnabled();
+    expect(screen.getByRole("button", { name: guideI18n.t("agentIntegration.setupFeedback.copyRepairRequest", { agent: "DeepSeek Harness" }) })).toBeEnabled();
     expect(update).not.toHaveBeenCalled();
     expect(screen.getByRole("button", { name: copy.retryCheck })).toBeEnabled();
   });
