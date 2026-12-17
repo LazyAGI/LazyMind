@@ -56,6 +56,8 @@ jobs:
     with:
       update_track: tag
       platform: macos
+      macos_build_attempt: ${{ needs.macos.outputs.build_attempt }}
+      macos_evidence_attempt: ${{ needs.macos.outputs.evidence_attempt }}
       tag_config_sha256: ${{ needs.macos.outputs.tag_config_sha256 }}
       unsigned_update_test: ${{ needs.macos && needs.macos.outputs && needs.macos.outputs.official_release == 'false' || false }}
 
