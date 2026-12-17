@@ -1,6 +1,6 @@
-import {axiosInstance, BASE_URL} from '@/components/request';
+import {axiosInstance} from '@/components/request';
 import {pdfArtifactContentUrl, type PdfArtifact} from '../api/pdfArtifacts';
-import {confirmLibraryPdf, decodePersistedLibrary} from './store';
+import {confirmLibraryPdf, readSavedPaperLibrary} from './store';
 import {createPaperPdfUploader} from './pdfUpload';
 
 export async function fetchTranslationFile(datasetId:string,documentId:string,artifact:PdfArtifact):Promise<File>{
@@ -13,8 +13,7 @@ export function createTranslationAttachmentSaver(datasetId:string,documentId:str
   let file:File|undefined;
   let uploadedDocumentId:string|undefined;
   return async()=>{
-    const response=await axiosInstance.get(`${BASE_URL}/api/core/academic/library`,{params:{target_dataset_id:datasetId,include_processing:false}});
-    const library=decodePersistedLibrary(response.data);
+    const library=await readSavedPaperLibrary(datasetId,undefined,documentId);
     if(!library.canWrite)throw new Error('没有向该文献添加附件的权限');
     const ids=new Set(library.data.attachments.filter(a=>a.contentRef===documentId).map(a=>a.paperId));
     const paper=ids.size===1?library.data.papers.find(p=>ids.has(p.id)):undefined;

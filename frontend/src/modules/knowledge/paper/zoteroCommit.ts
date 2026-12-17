@@ -1,5 +1,6 @@
 import { axiosInstance, BASE_URL } from '@/components/request';
 import type { PaperLibraryData } from './model';
+import { librarySnapshotBody } from './libraryBackup';
 import { decodePersistedLibrary, type PersistedPaperLibrary } from './store';
 import {
   buildZoteroImport, matchLocalZoteroFile, zoteroImportError,
@@ -95,7 +96,7 @@ export async function storeZoteroAttachment(datasetId: string, file: File, candi
 
 /** The server atomically merges stable Zotero identities into authoritative entities. */
 export async function importZoteroSnapshot(datasetId: string, data: PaperLibraryData, sourceId: string, idempotencyKey: string, sourceKeys?: string[]): Promise<PersistedPaperLibrary> {
-  const response = await axiosInstance.post(`${BASE_URL}/api/core/academic/zotero/import`, { data, source_id: sourceId, idempotency_key: idempotencyKey, source_keys: sourceKeys }, {
+  const response = await axiosInstance.post(`${BASE_URL}/api/core/academic/zotero/import`, librarySnapshotBody(data, sourceId, idempotencyKey, sourceKeys), {
     params: { target_dataset_id: datasetId }, timeout: 120_000, ...{ silentError: true },
   });
   return decodePersistedLibrary(response.data);

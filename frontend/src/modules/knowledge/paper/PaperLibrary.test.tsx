@@ -8,7 +8,7 @@ import PaperTasks from '../components/PaperTasks';
 import { MemoryRouter } from 'react-router-dom';
 import { libraryFixture, paperFixture } from './__tests__/fixtures';
 import { emptyLibrary, type PaperLibraryData } from './libraryModel';
-import { readLibraryViewCache, writeLibraryViewCache } from './libraryViewCache';
+import { takeReaderReturn } from './libraryViewCache';
 import type { PaperRecord } from './model';
 import * as paperModel from './model';
 import { readSavedPaperLibrary, deleteLibraryTag, importLibraryPapers, loadPersistedPaperLibrary, previewLibraryPapers, patchLibraryPaper, confirmLibraryPdf, createLibraryFolder, moveLibraryPapers, deleteLibraryPapers, deleteLibraryFolder } from './store';
@@ -47,7 +47,7 @@ async function openImportDialog(method: string, title: string) { fireEvent.click
 function openUploadDetail(dialog: HTMLElement) { expect(dialog.querySelector('.paper-batch-detail')).not.toBeNull(); }
 beforeEach(() => {
     vi.resetAllMocks();
-    writeLibraryViewCache('', datasetId, null);
+    takeReaderReturn('', datasetId);
     vi.mocked(PaperTasks).mockImplementation(() => <></>);
     localStorage.clear();
     libraries.clear();
@@ -228,7 +228,7 @@ describe('paper library behavior', () => {
         });
         vi.mocked(loadPersistedPaperLibrary).mockImplementation(async id => snapshot(readLibrary(id), false));
         await renderLibrary();
-        fireEvent.click(screen.getByRole('checkbox', { name: '选择当前列表全部论文' }));
+        fireEvent.click(screen.getByRole('checkbox', { name: '选择本页全部论文' }));
         fireEvent.click(within(screen.getByRole('region', { name: '已选论文' })).getByRole('button', { name: /阅读状态/ }));
         fireEvent.click(await screen.findByRole('menuitem', { name: '标为已读' }));
         const retry = await screen.findByRole('button', { name: '仅重试失败项' });
@@ -247,7 +247,7 @@ describe('paper library behavior', () => {
         await renderLibrary();
         expect(libraryTools().queryByRole('button', { name: '列表显示设置' })).not.toBeInTheDocument();
         expect(screen.getByRole('combobox', { name: 'Folder paper 的阅读状态' })).toBeEnabled();
-        expect(document.querySelector('.paper-library-view-heading')?.textContent).toBe('全部论文');
+        expect(document.querySelector('.paper-library-view-heading h2')?.textContent).toBe('全部论文');
         expect(patchLibraryPaper).not.toHaveBeenCalled();
     });
     it('does not apply an old users pending status response after switching users', async () => {
@@ -328,6 +328,20 @@ describe('paper library behavior', () => {
         expect(screen.getByRole('heading', { name: 'Folder paper' })).toBeInTheDocument();
     });
 
+    it('dismisses a stale delete confirmation and reloads without replaying the deletion', async () => {
+        vi.mocked(deleteLibraryPapers).mockRejectedValueOnce(Object.assign(new Error('论文已更新'), {response: {status: 409}}));
+        await renderLibrary();
+        fireEvent.click(screen.getByRole('checkbox', { name: '选择 Folder paper' }));
+        fireEvent.click(within(screen.getByRole('region', {name:'已选论文'})).getByRole('button', {name:'彻底删除'}));
+        const confirm = await screen.findByRole('dialog', {name: '彻底删除 1 篇论文？'});
+        const before = vi.mocked(loadPersistedPaperLibrary).mock.calls.length;
+        fireEvent.click(within(confirm).getByRole('button', {name:/彻底删除/}));
+        await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+        await waitFor(() => expect(loadPersistedPaperLibrary).toHaveBeenCalledTimes(before + 1));
+        expect(deleteLibraryPapers).toHaveBeenCalledTimes(1);
+        expect(screen.getByRole('checkbox', {name:'选择 Folder paper'})).not.toBeChecked();
+    });
+
     it('refreshes import notifications immediately after permanently deleting a paper', async () => {
         let removed = false;
         const operation = (): ImportOperation => ({ id: 'upload', entry_type: 'pdf_upload', target_dataset_id: datasetId, source: { file_name: 'paper.pdf' }, status: removed ? 'removed' : 'succeeded', created_at: '2026-10-27T01:00:00Z', summary: { total: 1, ready: removed ? 0 : 1, metadata_only: 0, skipped: 0, active: 0, failed: 0, canceled: 0, deleted: 0, removed: removed ? 1 : 0, resolved_later: 0, retryable: 0, needs_action: 0 } });
@@ -379,7 +393,10 @@ describe('paper library behavior', () => {
         });
         await renderLibrary();
         fireEvent.click(screen.getByRole('checkbox', { name: '选择 Folder paper' }));
-        fireEvent.click(within(screen.getByRole('region', { name: '已选论文' })).getByRole('button', { name: '从文件夹中移出' }));
+        fireEvent.click(within(screen.getByRole('region', { name: '已选论文' })).getByRole('button', { name: /整理文件夹/ }));
+        fireEvent.mouseEnter(await screen.findByText('从文件夹中移出'));
+        fireEvent.click(await screen.findByText('第一个文件夹（1 篇）'));
+        expect(moveLibraryPapers).toHaveBeenCalledWith(datasetId, [expect.objectContaining({ id: 'a' })], null, 'first');
         await waitFor(() => expect(readLibrary(datasetId).papers.find(paper => paper.id === 'a')?.folderId).toBeNull());
         expect(readLibrary(datasetId).attachments.some(attachment => attachment.paperId === 'a')).toBe(true);
         expect(readLibrary(datasetId).notes.some(note => note.paperId === 'a')).toBe(true);
@@ -692,6 +709,23 @@ describe('paper library behavior', () => {
         expect(screen.queryByRole("combobox", { name: "排序" })).not.toBeInTheDocument();
         expect(screen.queryByRole("button", { name: /添加筛选|添加条件|加上这条/ })).not.toBeInTheDocument();
     });
+    it("distinguishes arXiv editions and offers a way back to all versions", async () => {
+        const data = readLibrary(datasetId);
+        data.papers[0].metadata.identifiers = { arxiv: "2205.14135" };
+        data.papers[0].arxivVersion = "v1";
+        data.attachments = [];
+        writeLibrary(datasetId, data);
+        await renderLibrary();
+        fireEvent.click(libraryTools().getByRole("button", { name: "搜索" }));
+        const search = await screen.findByRole("textbox", { name: "搜索文献" });
+        fireEvent.change(search, { target: { value: "2205.14135v1" } });
+        expect(screen.getByText("题录 · 2205.14135v1")).toBeInTheDocument();
+        fireEvent.change(search, { target: { value: "2205.14135v2" } });
+        expect(screen.queryByRole("heading", { name: "Folder paper" })).not.toBeInTheDocument();
+        fireEvent.click(screen.getByRole("button", { name: "查看所有版本" }));
+        expect(screen.getByRole("heading", { name: "Folder paper" })).toBeInTheDocument();
+        expect(screen.queryByRole("heading", { name: "Other favorite" })).not.toBeInTheDocument();
+    });
     it("replaces the search button inline and keeps the query active after it closes", async () => {
         await renderLibrary();
         fireEvent.click(libraryTools().getByRole("button", { name: "搜索" }));
@@ -794,7 +828,7 @@ describe('paper library behavior', () => {
         const dialog = await screen.findByRole('dialog');
         fireEvent.click(within(dialog).getByRole('button', { name: '删除目录' }));
         await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
-        expect(document.querySelector('.paper-library-view-heading')?.textContent).toBe('全部论文');
+        expect(document.querySelector('.paper-library-view-heading h2')?.textContent).toBe('全部论文');
         expect(screen.getByRole('heading', { name: 'Other favorite' })).toBeInTheDocument();
         expect(screen.getByRole('heading', { name: 'Folder paper' })).toBeInTheDocument();
     });
@@ -1275,23 +1309,29 @@ it('opens the PDF using app navigation instead of document navigation', async ()
   await waitFor(() => expect(readLibrary(datasetId).papers[0].status).toBe('reading'));
 });
 
-it('keeps the cached library visible while revalidating after returning from a reader', async () => {
-  vi.spyOn(AgentAppsAuth, 'getAccessToken').mockReturnValue('navigation-test-session');
+it('never exposes an old snapshot before access is rechecked or after revocation', async () => {
   const mounted = await renderLibrary();
   mounted.unmount();
-  // Earlier tests can finish an asynchronous library mutation after cleanup.
-  seedLibrary();
-  vi.spyOn(Date, 'now').mockReturnValue(2_000_000_000_000);
-  writeLibraryViewCache('navigation-test-session', datasetId, snapshot(readLibrary(datasetId)));
-  expect(readLibraryViewCache('navigation-test-session', datasetId)?.data.papers.map(paper => paper.metadata.title)).toContain('Folder paper');
-  expect(AgentAppsAuth.getAccessToken()).toBe('navigation-test-session');
-  let finish!: (value: ReturnType<typeof snapshot>) => void;
-  vi.mocked(loadPersistedPaperLibrary).mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+  let deny!: (reason: unknown) => void;
+  vi.mocked(loadPersistedPaperLibrary).mockImplementationOnce(() => new Promise((_, reject) => { deny = reject; }));
   await renderLibrary();
-  expect(screen.getByRole('heading', { name: 'Folder paper' })).toBeInTheDocument();
-  expect(browse().getByRole('button', { name: /导入/ })).toBeEnabled();
-  expect(screen.queryByText('正在加载文献…')).not.toBeInTheDocument();
-  await act(async () => finish(snapshot(readLibrary(datasetId))));
+  expect(screen.queryByRole('heading', { name: 'Folder paper' })).toBeNull();
+  expect(screen.getByText('正在加载文献…')).toBeInTheDocument();
+  await act(async () => deny({ response: { status: 403 } }));
+  expect(screen.getByText('当前无法访问此论文集')).toBeVisible();
+  expect(screen.queryByText('Folder paper')).toBeNull();
+});
+
+it('closes open details and removes note text on a denied refresh', async () => {
+  await renderLibrary();
+  fireEvent.mouseEnter(screen.getByRole('button', {name: 'Folder paper 的更多操作'}));
+  fireEvent.click(await screen.findByRole('menuitem', {name: '查看详情'}));
+  expect(await screen.findByRole('dialog', { name: '文献详情' })).toBeVisible();
+  vi.mocked(loadPersistedPaperLibrary).mockRejectedValueOnce({ response: { status: 403 } });
+  fireEvent(window, new Event('online'));
+  expect(await screen.findByText('当前无法访问此论文集')).toBeVisible();
+  expect(screen.queryByRole('dialog')).toBeNull();
+  expect(screen.queryByText('Folder paper')).toBeNull();
 });
 
 it('persists corrected PDF metadata from the confirmation form', async () => {
@@ -1327,4 +1367,359 @@ it('keeps PDF identifiers outside the title and author confirmation form', async
     openUploadDetail(dialog);
     await within(dialog).findByRole('textbox', { name: '题名' });
     expect(within(dialog).queryByRole('textbox', { name: 'DOI' })).not.toBeInTheDocument();
+});
+
+it('keeps bulk actions scoped to the page unless explicitly expanded, and clears on search', async () => {
+    const data = seedLibrary();
+    data.papers.push(...Array.from({ length: 48 }, (_, i) => makePaper('extra-' + i, 'Test ' + i, null)));
+    writeLibrary(datasetId, data);
+    await renderLibrary();
+    fireEvent.click(screen.getByRole('checkbox', { name: '选择本页全部论文' }));
+    const region = screen.getByRole('region', { name: '已选论文' });
+    expect(region).toHaveTextContent('已选 50 篇');
+    fireEvent.click(within(region).getByRole('button', { name: '选择全部 51 篇' }));
+    expect(region).toHaveTextContent('其他页 1 篇');
+    fireEvent.click(libraryTools().getByRole('button', { name: '搜索' }));
+    fireEvent.change(screen.getByRole('textbox', { name: '搜索文献' }), { target: { value: 'missing' } });
+    expect(screen.queryByRole('region', { name: '已选论文' })).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: '移除条件 搜索「missing」' }));
+    expect(screen.getByRole('checkbox', { name: '选择本页全部论文' })).not.toBeChecked();
+});
+
+it('restores the search and scroll after reading, without reviving selected actions', async () => {
+    vi.spyOn(AgentAppsAuth, 'getAccessToken').mockReturnValue('reader-return');
+    const mounted = await renderLibrary({ onOpenAttachment: vi.fn() });
+    fireEvent.click(screen.getByRole('checkbox', { name: '选择本页全部论文' }));
+    fireEvent.click(libraryTools().getByRole('button', { name: '搜索' }));
+    fireEvent.change(screen.getByRole('textbox', { name: '搜索文献' }), { target: { value: 'Folder' } });
+    expect(screen.queryByRole('region', { name: '已选论文' })).toBeNull();
+    fireEvent.click(screen.getByRole('checkbox', { name: '选择 Folder paper' }));
+    document.querySelector('.paper-library-board')!.scrollTop = 130;
+    fireEvent.click(screen.getByRole('link', { name: 'Folder paper' }));
+    await waitFor(() => expect(readLibrary(datasetId).papers[0].status).toBe('reading'));
+    mounted.unmount();
+    await renderLibrary();
+    expect(screen.getByRole('button', { name: '移除条件 搜索「Folder」' })).toBeInTheDocument();
+    expect(screen.queryByRole('region', { name: '已选论文' })).toBeNull();
+    expect(document.querySelector('.paper-library-board')!.scrollTop).toBe(130);
+});
+
+it('searches linked notes and abstracts on demand and opens the actual matched passage for a reader', async () => {
+    const data = readLibrary(datasetId);
+    data.papers[0].metadata.abstract = 'Selective scan scheduling';
+    data.papers[0].metadata.authors = ['Ada'];
+    data.notes.push({ ...data.notes[0], id: 'second-note', content: '复核传输开销' });
+    data.notes.push({ ...data.notes[0], id: 'foreign-note', paperId: 'b', content: '其他论文的笔记' });
+    data.papers[0].noteIds.push('second-note', 'foreign-note');
+    mockReload({ data, canWrite: false });
+    await renderLibrary();
+    fireEvent.click(libraryTools().getByRole('button', { name: '搜索' }));
+    fireEvent.change(screen.getByRole('textbox', { name: '搜索文献' }), { target: { value: 'Ada scan 传输' } });
+    expect(screen.queryByText('Folder paper')).toBeNull();
+    fireEvent.click(screen.getByRole('checkbox', { name: '含摘要和笔记' }));
+    expect(screen.getByText('Folder paper')).toBeVisible();
+    fireEvent.click(screen.getByRole('button', { name: /笔记.*传输/ }));
+    const drawer = await screen.findByRole('dialog', { name: '文献详情' });
+    expect(drawer.querySelector('mark')).toHaveTextContent('传输');
+    expect(drawer).not.toHaveTextContent('其他论文的笔记');
+    expect(within(drawer).getByRole('button', { name: '添加笔记' })).toBeDisabled();
+    fireEvent.click(within(drawer).getByRole('button', { name: '关闭' }));
+    fireEvent.click(screen.getByRole('button', { name: /摘要.*scan/ }));
+    expect((await screen.findByRole('dialog', { name: '文献详情' })).querySelector('dd mark')).toHaveTextContent('scan');
+});
+
+it('rechecks access before restoring note search and clears the content scope with the query', async () => {
+    vi.spyOn(AgentAppsAuth, 'getAccessToken').mockReturnValue('note-scope-session');
+    const mounted = await renderLibrary({ onOpenAttachment: vi.fn() });
+    fireEvent.click(libraryTools().getByRole('button', { name: '搜索' }));
+    fireEvent.change(screen.getByRole('textbox', { name: '搜索文献' }), { target: { value: 'Keep' } });
+    fireEvent.click(screen.getByRole('checkbox', { name: '含摘要和笔记' }));
+    fireEvent.click(screen.getByRole('link', { name: 'Folder paper' }));
+    mounted.unmount();
+    let finish!: (value: ReturnType<typeof snapshot>) => void;
+    vi.mocked(loadPersistedPaperLibrary).mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+    await renderLibrary();
+    expect(screen.queryByText('Keep')).toBeNull();
+    expect(screen.queryByRole('checkbox', { name: '含摘要和笔记' })).toBeNull();
+    await act(async () => finish(snapshot(readLibrary(datasetId))));
+    expect(screen.getByRole('checkbox', { name: '含摘要和笔记' })).toBeChecked();
+    expect(screen.getByText('Keep')).toBeVisible();
+    fireEvent.click(screen.getByRole('button', { name: '移除条件 搜索「Keep」' }));
+    fireEvent.click(libraryTools().getByRole('button', { name: '搜索' }));
+    fireEvent.change(screen.getByRole('textbox', { name: '搜索文献' }), { target: { value: 'Keep' } });
+    expect(screen.getByRole('checkbox', { name: '含摘要和笔记' })).not.toBeChecked();
+    expect(screen.queryByText('Folder paper')).toBeNull();
+});
+
+it('can reveal another note containing the same word as an abstract and earlier note', async () => {
+    const data = readLibrary(datasetId);
+    data.papers[0].metadata.abstract = 'Keep examples';
+    data.notes.push({ ...data.notes[0], id: 'next', content: 'Keep more details' });
+    data.papers[0].noteIds.push('next');
+    writeLibrary(datasetId, data);
+    await renderLibrary();
+    fireEvent.click(libraryTools().getByRole('button', { name: '搜索' }));
+    fireEvent.change(screen.getByRole('textbox', { name: '搜索文献' }), { target: { value: 'Keep' } });
+    fireEvent.click(screen.getByRole('checkbox', { name: '含摘要和笔记' }));
+    fireEvent.click(screen.getByRole('button', { name: '展开其余 1 条摘录' }));
+    fireEvent.click(screen.getByRole('button', { name: /笔记.*more details/ }));
+    const drawer = await screen.findByRole('dialog', { name: '文献详情' });
+    expect(drawer.querySelector('mark')?.parentElement).toHaveTextContent('Keep more details');
+});
+
+it('stops the batch at the first access denial and verifies library access again', async () => {
+    await renderLibrary();
+    const denial = {response:{status:403}};
+    vi.mocked(patchLibraryPaper).mockRejectedValueOnce(denial);
+    vi.mocked(loadPersistedPaperLibrary).mockRejectedValueOnce(denial);
+    fireEvent.click(screen.getByRole('checkbox', { name: '选择本页全部论文' }));
+    fireEvent.click(within(screen.getByRole('region', { name: '已选论文' })).getByRole('button', { name: /阅读状态/ }));
+    fireEvent.click(await screen.findByRole('menuitem', { name: '标为已读' }));
+    expect(await screen.findByText('当前无法访问此论文集')).toBeVisible();
+    expect(patchLibraryPaper).toHaveBeenCalledTimes(1);
+});
+
+describe('paper list density', () => {
+    const toggle = () => screen.getByRole('button', { name: '紧凑列表' });
+    it('preserves selection, long titles, author disclosure and reading controls when toggled', async () => {
+        const data = readLibrary(datasetId);
+        const title = 'Detailed evidence for '.repeat(8).trim();
+        data.papers[0].metadata.title = title;
+        data.papers[0].metadata.authors = ['Alpha', 'Bravo', 'Charlie', 'Delta'];
+        writeLibrary(datasetId, data);
+        await renderLibrary();
+        const check = screen.getByRole('checkbox', { name: '选择 ' + title });
+        const board = check.closest('.paper-library-board');
+        expect(toggle()).toHaveAttribute('aria-pressed', 'false');
+        expect(board).toHaveAttribute('data-density', 'standard');
+        fireEvent.click(check);
+        fireEvent.click(toggle());
+        expect(board).toHaveAttribute('data-density', 'compact');
+        expect(check).toBeChecked();
+        expect(screen.getByText(title, { selector: '.paper-library-title-button' })).toBeVisible();
+        expect(screen.getByRole('combobox', { name: title + ' 的阅读状态' })).toBeEnabled();
+        fireEvent.click(screen.getByRole('button', { name: '查看全部 4 位作者' }));
+        const authors = within(await screen.findByRole('dialog', { name: '全部作者' }));
+        await waitFor(() => expect(authors.getByText('Delta')).toBeVisible());
+        fireEvent.click(screen.getByRole('button', { name: '关闭作者名单' }));
+        fireEvent.click(toggle());
+        expect(board).toHaveAttribute('data-density', 'standard');
+        expect(check).toBeChecked();
+        expect(patchLibraryPaper).not.toHaveBeenCalled();
+    });
+    it('remembers density across mounts in both directions', async () => {
+        const first = await renderLibrary();
+        fireEvent.click(toggle());
+        first.unmount();
+        const next = await renderLibrary();
+        expect(toggle()).toHaveAttribute('aria-pressed', 'true');
+        fireEvent.click(toggle());
+        next.unmount();
+        await renderLibrary();
+        expect(toggle()).toHaveAttribute('aria-pressed', 'false');
+    });
+    it('keeps toggling when browser storage is unavailable', async () => {
+        const get = localStorage.getItem.bind(localStorage);
+        const set = localStorage.setItem.bind(localStorage);
+        const read = vi.spyOn(localStorage, 'getItem').mockImplementation(key => {
+            if (key === 'lazymind:paper-library:density') throw new DOMException('blocked', 'SecurityError');
+            return get(key);
+        });
+        const write = vi.spyOn(localStorage, 'setItem').mockImplementation((key, value) => {
+            if (key === 'lazymind:paper-library:density') throw new DOMException('blocked', 'SecurityError');
+            set(key, value);
+        });
+        await renderLibrary();
+        expect(read).toHaveBeenCalledWith('lazymind:paper-library:density');
+        expect(toggle()).toHaveAttribute('aria-pressed', 'false');
+        fireEvent.click(toggle());
+        expect(toggle()).toHaveAttribute('aria-pressed', 'true');
+        expect(write).toHaveBeenCalledWith('lazymind:paper-library:density', 'compact');
+        fireEvent.click(toggle());
+        expect(toggle()).toHaveAttribute('aria-pressed', 'false');
+    });
+});
+
+describe('summary list and complete content', () => {
+    const list = () => {
+        const data = readLibrary(datasetId);
+        data.notes = [];
+        data.papers.forEach(p => { delete p.metadata.abstract; });
+        return { ...snapshot(data), summaryOnly: true as const };
+    };
+    function deferFull() {
+        let finish!: (saved: ReturnType<typeof snapshot>) => void;
+        vi.mocked(loadPersistedPaperLibrary).mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+        return async (saved = snapshot(readLibrary(datasetId))) => act(async () => finish(saved));
+    }
+    it('keeps direct PDF links and note counts usable without hydrating the list', async () => {
+        vi.mocked(loadPersistedPaperLibrary).mockResolvedValueOnce(list());
+        const open = vi.fn();
+        await renderLibrary({onOpenAttachment: open});
+        expect(vi.mocked(loadPersistedPaperLibrary).mock.calls[0][3]).toBe(true);
+        expect(screen.getByRole('button', {name: '1 条笔记'})).toBeVisible();
+        await act(async () => { fireEvent.click(screen.getByRole('link', {name: 'Folder paper'})); });
+        expect(open).toHaveBeenCalledWith('stored-pdf-a');
+        expect(loadPersistedPaperLibrary).toHaveBeenCalledOnce();
+    });
+    it('opens only the latest detail after one complete read and keeps the abstract and latest revision on edit', async () => {
+        const full = readLibrary(datasetId);
+        full.papers[0].metadata.abstract = 'Preserve the complete abstract';
+        full.papers[0].revision = 8;
+        full.papers.forEach(p => {p.status = 'read';});
+        writeLibrary(datasetId, full);
+        const first = list();
+        first.data.papers[0].revision = 6;
+        vi.mocked(loadPersistedPaperLibrary).mockResolvedValueOnce(first);
+        await renderLibrary();
+        const finish = deferFull();
+        fireEvent.click(screen.getByRole('button', {name: 'Other favorite'}));
+        fireEvent.click(screen.getByRole('button', {name: 'Folder paper'}));
+        expect(screen.queryByRole('dialog', { name: '文献详情' })).toBeNull();
+        expect(screen.getByText('正在加载摘要、笔记和批注…')).toBeVisible();
+        expect(loadPersistedPaperLibrary).toHaveBeenCalledTimes(2);
+        expect(vi.mocked(loadPersistedPaperLibrary).mock.calls[1][3]).toBe(false);
+        await finish();
+        const detail = within(await screen.findByRole('dialog', {name: '文献详情'}));
+        expect(detail.getByText('Preserve the complete abstract')).toBeVisible();
+        fireEvent.click(detail.getByRole('button', {name: '编辑题录'}));
+        fireEvent.change(detail.getByLabelText('题名'), {target: {value: 'Updated title'}});
+        fireEvent.click(detail.getByRole('button', {name: '保存'}));
+        await waitFor(() => expect(patchLibraryPaper).toHaveBeenCalledWith(datasetId, expect.objectContaining({revision: 8}), expect.objectContaining({
+            metadata: expect.objectContaining({title: 'Updated title', abstract: 'Preserve the complete abstract'}),
+        })));
+        await waitFor(() => expect(detail.getByRole('heading', {name: 'Updated title'})).toBeVisible());
+        const calls = vi.mocked(loadPersistedPaperLibrary).mock.calls.length;
+        fireEvent(window, new Event('online'));
+        await waitFor(() => expect(loadPersistedPaperLibrary).toHaveBeenCalledTimes(calls + 1));
+        expect(vi.mocked(loadPersistedPaperLibrary).mock.calls.at(-1)?.[3]).toBe(false);
+    });
+    it('waits out a list refresh and does not show a false zero while loading notes', async () => {
+        vi.mocked(loadPersistedPaperLibrary).mockResolvedValueOnce(list());
+        await renderLibrary();
+        const finishList = deferFull();
+        fireEvent(window, new Event('online'));
+        fireEvent.click(libraryTools().getByRole('button', { name: '搜索' }));
+        fireEvent.change(screen.getByRole('textbox', { name: '搜索文献' }), {target: {value: 'Keep'}});
+        fireEvent.click(screen.getByRole('checkbox', {name: '含摘要和笔记'}));
+        expect(loadPersistedPaperLibrary).toHaveBeenCalledTimes(2);
+        const finish = deferFull();
+        await finishList(list());
+        expect(loadPersistedPaperLibrary).toHaveBeenCalledTimes(3);
+        expect(vi.mocked(loadPersistedPaperLibrary).mock.calls[2][3]).toBe(false);
+        expect(screen.queryByText('0 篇')).toBeNull();
+        expect(screen.queryByText(/没有符合条件的论文/)).toBeNull();
+        expect(screen.getByRole('checkbox', {name:'选择本页全部论文'})).toBeDisabled();
+        await finish();
+        expect(screen.getByText('Keep')).toBeVisible();
+        expect(screen.getByText('Folder paper')).toBeVisible();
+        expect(screen.getByText('1 篇')).toBeVisible();
+    });
+    it('never mounts editors from a failed read and retries the same detail without writing the summary', async () => {
+        vi.mocked(loadPersistedPaperLibrary).mockResolvedValueOnce(list()).mockRejectedValueOnce(new Error('offline'));
+        await renderLibrary();
+        fireEvent.click(screen.getByRole('button', {name: '1 条笔记'}));
+        expect(await screen.findByText(/摘要、笔记和批注加载失败/)).toBeVisible();
+        expect(screen.queryByRole('dialog', { name: '文献详情' })).toBeNull();
+        expect(patchLibraryPaper).not.toHaveBeenCalled();
+        fireEvent.click(screen.getByRole('button', {name: '重试'}));
+        const drawer = within(await screen.findByRole('dialog', {name: '文献详情'}));
+        expect(drawer.getByText('Keep these notes')).toBeVisible();
+    });
+    it('ignores a delayed full response after a switch and starts the next library in list mode', async () => {
+        vi.mocked(loadPersistedPaperLibrary).mockResolvedValueOnce(list());
+        const mounted = await renderLibrary();
+        const finish = deferFull();
+        fireEvent.click(screen.getByRole('button', {name: '1 条笔记'}));
+        mounted.rerender(<PaperLibrary datasetId="another"/>);
+        await finish();
+        expect(screen.queryByRole('dialog', { name: '文献详情' })).toBeNull();
+        expect(screen.queryByText('Folder paper')).toBeNull();
+        expect(vi.mocked(loadPersistedPaperLibrary).mock.calls.at(-1)?.[3]).toBe(true);
+    });
+
+    it.each([
+        ['直接上传', '上传文献'], ['恢复文献库备份', '恢复文献库备份'], ['从 Zotero 导入', '从 Zotero 导入'],
+    ])('requires full content before opening %s', async (method, heading) => {
+        vi.mocked(loadPersistedPaperLibrary).mockResolvedValueOnce(list());
+        await renderLibrary();
+        const finish = deferFull();
+        fireEvent.click(browse().getByRole('button', {name: /导入/}));
+        fireEvent.click(await screen.findByRole('menuitem', {name: new RegExp(method)}));
+        expect(screen.queryByRole('dialog')).toBeNull();
+        expect(vi.mocked(loadPersistedPaperLibrary).mock.calls[1][3]).toBe(false);
+        await finish();
+        expect(await screen.findByRole('dialog')).toHaveTextContent(heading);
+    });
+    it('keeps a newer DOI draft when a queued upload finishes loading', async () => {
+        vi.mocked(loadPersistedPaperLibrary).mockResolvedValueOnce(list());
+        await renderLibrary();
+        const finish = deferFull();
+        fireEvent.click(browse().getByRole('button', {name: /导入/}));
+        fireEvent.click(await screen.findByRole('menuitem', {name: /直接上传/}));
+        await screen.findByText('正在加载摘要、笔记和批注…');
+        const dialog = await openImportDialog('DOI', '通过链接导入');
+        fireEvent.change(within(dialog).getByRole('textbox'), {target: {value: '10.1234/draft'}});
+        await finish();
+        expect(screen.getByDisplayValue('10.1234/draft')).toBeInTheDocument();
+        expect(screen.queryByRole('dialog', {name: '上传文献'})).toBeNull();
+        expect(importLibraryPapers).not.toHaveBeenCalled();
+    });
+    it('cancels pending details before opening a bibliography form', async () => {
+        vi.mocked(loadPersistedPaperLibrary).mockResolvedValueOnce(list());
+        await renderLibrary();
+        const finish = deferFull();
+        fireEvent.click(screen.getByRole('button', {name: '1 条笔记'}));
+        await screen.findByText('正在加载摘要、笔记和批注…');
+        await openImportDialog('BibTeX', '导入文献题录');
+        await finish();
+        expect(screen.getByRole('dialog', {name: '导入文献题录'})).toBeInTheDocument();
+        expect(screen.queryByRole('dialog', {name: '文献详情'})).toBeNull();
+        expect(patchLibraryPaper).not.toHaveBeenCalled();
+    });
+    it.each([true, false])('rechecks access when automatic reading status is denied (read allowed: %s)', async allowed => {
+        vi.mocked(loadPersistedPaperLibrary).mockResolvedValueOnce(list());
+        vi.mocked(patchLibraryPaper).mockRejectedValueOnce({response: {status: 403}});
+        await renderLibrary();
+        const finish = deferFull();
+        if (!allowed) vi.mocked(loadPersistedPaperLibrary).mockRejectedValueOnce({response: {status: 403}});
+        fireEvent.click(screen.getByRole('button', {name: '1 条笔记'}));
+        await finish();
+        await waitFor(() => expect(loadPersistedPaperLibrary).toHaveBeenCalledTimes(3));
+        expect(patchLibraryPaper).toHaveBeenCalledOnce();
+        if (allowed) {
+            expect(await screen.findByText('Keep these notes')).toBeInTheDocument();
+        } else {
+            expect(await screen.findByText('当前无法访问此论文集')).toBeVisible();
+            expect(screen.queryByText('Keep these notes')).toBeNull();
+            expect(screen.queryByRole('dialog')).toBeNull();
+        }
+    });
+    it('cancels a queued editor when the complete read loses access', async () => {
+        vi.mocked(loadPersistedPaperLibrary).mockResolvedValueOnce(list()).mockRejectedValueOnce({response:{status:403}});
+        await renderLibrary();
+        fireEvent.click(screen.getByRole('button', {name:'Folder paper'}));
+        expect(await screen.findByText('当前无法访问此论文集')).toBeVisible();
+        expect(screen.queryByText('Folder paper')).toBeNull();
+        expect(screen.queryByRole('dialog')).toBeNull();
+        expect(patchLibraryPaper).not.toHaveBeenCalled();
+        expect(loadPersistedPaperLibrary).toHaveBeenCalledTimes(2);
+    });
+});
+
+it('finds a reader quote on demand and reopens its exact attachment without requiring write access', async () => {
+    const data = readLibrary(datasetId);
+    data.notes[0].source = { attachmentId: data.attachments[0].id, page: 15, quote: 'relative to FasterMoE' };
+    mockReload({ data, canWrite: false });
+    await renderLibrary();
+    fireEvent.click(libraryTools().getByRole('button', { name: '搜索' }));
+    fireEvent.change(screen.getByRole('textbox', { name: '搜索文献' }), { target: { value: 'FasterMoE' } });
+    expect(screen.queryByText('Folder paper')).toBeNull();
+    fireEvent.click(screen.getByRole('checkbox', { name: '含摘要和笔记' }));
+    fireEvent.click(await screen.findByRole('button', { name: /原文摘录.*FasterMoE/ }));
+    const drawer = await screen.findByRole('dialog', { name: '文献详情' });
+    expect(drawer.querySelector('blockquote mark')).toHaveTextContent('FasterMoE');
+    expect(within(drawer).getByRole('link', { name: /第 15 页/ })).toHaveAttribute('href',
+        `/lib/knowledge/knowledge/${encodeURIComponent(datasetId)}/stored-pdf-a?evidencePage=15`);
+    expect(within(drawer).getByRole('button', { name: '添加笔记' })).toBeDisabled();
 });

@@ -32,7 +32,7 @@ export default function PaperSearch({ open, value, onOpenChange, onChange }: Pro
     {open ? <div role="dialog" aria-label="搜索文献" className="paper-library-search-inline"
       onKeyDown={(event) => { if (event.key === "Escape" && !event.nativeEvent.isComposing && event.keyCode !== 229) { event.stopPropagation(); close(); } }}>
       <Input ref={input} aria-label="搜索文献" value={value} allowClear prefix={<SearchOutlined />}
-        placeholder="题名、作者、DOI 或 arXiv" onChange={(event: ChangeEvent<HTMLInputElement>) => onChange(event.target.value)}
+        placeholder="题名、作者、DOI 等，可用双引号搜索短语" onChange={(event: ChangeEvent<HTMLInputElement>) => onChange(event.target.value)}
         onPressEnter={(event: KeyboardEvent<HTMLInputElement>) => { if (!event.nativeEvent.isComposing && event.keyCode !== 229) close(); }} />
       <Button type="text" aria-label="收起搜索" icon={<CloseOutlined />} onClick={close} />
     </div> : <Button ref={trigger} type="text" className={`paper-library-tool ${value ? "is-active" : ""}`}

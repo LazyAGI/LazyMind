@@ -31,7 +31,7 @@ export default function PaperReaderDetails({datasetId,documentId,canWrite,draftR
   const controller=new AbortController();generation.current+=1;
   if(draftDocument.current!==key){draftDocument.current=key;setDraft('');setEditing(undefined);setEditError('');setEditSaving(false);noteId.current='';noteSources.current=[];if(editorRef.current)editorRef.current.open=false;}
   setSaveError('');setSaving(false);setEditSaving(false);
-   readSavedPaperLibrary(datasetId,controller.signal)
+   readSavedPaperLibrary(datasetId,controller.signal,documentId)
    .then(library=>{if(!controller.signal.aborted&&currentKey.current===key)setResult({key,library});})
    .catch(error=>{if(!controller.signal.aborted&&currentKey.current===key)setResult({key,error:error instanceof Error?error.message:label('Could not load paper details.','无法加载论文资料。')});});
   return()=>controller.abort();

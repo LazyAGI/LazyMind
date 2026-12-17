@@ -6,6 +6,7 @@ import (
 	"gorm.io/gorm"
 	"lazymind/core/doc"
 	"lazymind/core/paperlibrary"
+	"lazymind/core/pdfir"
 	"lazymind/core/store"
 )
 
@@ -24,6 +25,10 @@ func loadLibraryView(r *http.Request, db *gorm.DB, dataset string, ids []string,
 	if err != nil {
 		return view, err
 	}
+	return withLibraryProcessing(r, db, dataset, view)
+}
+
+func withLibraryProcessing(r *http.Request, db *gorm.DB, dataset string, view paperlibrary.View) (paperlibrary.View, error) {
 	documents := []string{}
 	for _, attachment := range view.Data.Attachments {
 		if attachment.Kind == "pdf" && attachment.Available && attachment.ContentRef != "" {
@@ -38,8 +43,23 @@ func loadLibraryView(r *http.Request, db *gorm.DB, dataset string, ids []string,
 	if err != nil {
 		return view, err
 	}
+	applyLibraryProcessing(&view, metadata, structures)
+	return view, nil
+}
+
+func applyLibraryProcessing(view *paperlibrary.View, metadata map[string]doc.DocumentMetadata, structures map[string]pdfir.StructureStatus) {
+	// Paper IDs are unique within this dataset. Index only when attachments
+	// are present, so a bibliography-only view pays no map allocation.
+	var byID map[string]*paperlibrary.Paper
+	if len(view.Data.Attachments) > 0 {
+		byID = make(map[string]*paperlibrary.Paper, len(view.Data.Papers))
+	}
 	for i := range view.Data.Papers {
-		view.Data.Papers[i].Parse = "unknown"
+		paper := &view.Data.Papers[i]
+		paper.Parse = "unknown"
+		if byID != nil {
+			byID[paper.ID] = paper
+		}
 	}
 	for i := range view.Data.Attachments {
 		attachment := &view.Data.Attachments[i]
@@ -93,14 +113,10 @@ func loadLibraryView(r *http.Request, db *gorm.DB, dataset string, ids []string,
 			view.Active = true
 		}
 		if attachment.IsPrimary {
-			for j := range view.Data.Papers {
-				paper := &view.Data.Papers[j]
-				if paper.ID == attachment.PaperID {
-					paper.Parse = attachment.Parse
-					paper.ProcessingError = attachment.ProcessingError
-				}
+			if paper := byID[attachment.PaperID]; paper != nil {
+				paper.Parse = attachment.Parse
+				paper.ProcessingError = attachment.ProcessingError
 			}
 		}
 	}
-	return view, nil
 }

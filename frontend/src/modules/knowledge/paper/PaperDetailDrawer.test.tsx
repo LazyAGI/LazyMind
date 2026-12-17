@@ -14,7 +14,7 @@ describe('durable paper notes', () => {
     it('offers PDF association from the paper details', () => {
         const data = fixture(), onAddPdf = vi.fn();
         render(<PaperDetailDrawer datasetId="library" paper={data.papers[0]} data={data} onAddPdf={onAddPdf} onClose={vi.fn()} onAddNote={vi.fn()}/>);
-        const actions = screen.getByRole('dialog', {name:'文献详情'}).querySelector('.paper-detail-actions')!;
+        const actions = screen.getByRole('dialog', {name:'文献详情'}).querySelector<HTMLElement>('.paper-detail-actions')!;
         fireEvent.click(within(actions).getByRole('button', {name:'添加 PDF'}));
         expect(onAddPdf).toHaveBeenCalledOnce();
     });
@@ -116,6 +116,22 @@ describe('durable paper notes', () => {
         expect(within(screen.getByRole('dialog', { name: '文献详情' })).getByText('阅读中')).toBeVisible();
         expect(screen.queryByRole('alert')).not.toBeInTheDocument();
     });
+    it('keeps supplements available without silently treating them as the missing main PDF', async () => {
+        const data = fixture();
+        Object.assign(data.attachments[0], {contentRef:'main', isPrimary:true, available:false});
+        data.attachments.push({...data.attachments[0], id:'other', name:'Appendix.pdf', contentRef:'appendix', isPrimary:false, available:true});
+        data.papers[0].attachmentIds.push('other');
+        const open = vi.fn(), setPrimary = vi.fn().mockResolvedValue(undefined);
+        render(<PaperDetailDrawer datasetId="library" paper={data.papers[0]} data={data} initialTab="attachments" onClose={vi.fn()} onAddNote={vi.fn()} onOpenAttachment={open} onSetPrimaryAttachment={setPrimary} />);
+        expect(screen.getByRole('button',{name:'阅读 PDF'})).toBeDisabled();
+        expect(screen.getByText(/主 PDF 暂不可用/)).toBeVisible();
+        expect(screen.getByLabelText('附件预览')).toHaveTextContent('Appendix.pdf');
+        fireEvent.click(screen.getByRole('button',{name:'阅读此附件'}));
+        expect(open).toHaveBeenCalledWith('appendix');
+        expect(setPrimary).not.toHaveBeenCalled();
+        fireEvent.click(screen.getByRole('button',{name:'设为主附件'}));
+        await waitFor(()=>expect(setPrimary).toHaveBeenCalledWith(data.attachments[1]));
+    });
     it('previews versions independently and changes the main reading target only after a primary update', async () => {
         const data = fixture();
         data.attachments[0].contentRef = 'main-document';
@@ -210,4 +226,44 @@ it.each(['unknown', 'not_requested', 'ready'] as const)('shows %s beside the PDF
  const label = { unknown: '状态未知', not_requested: '尚未解析', ready: '已解析' }[state];
  expect(screen.getByRole('button', { name: `PDF 解析：${label}` })).toBeInTheDocument();
  expect(screen.getByRole('link', { name: '阅读 PDF' })).toHaveAttribute('href', '/lib/knowledge/knowledge/library/pdf');
+});
+
+describe('returning from a saved note to the PDF it came from', () => {
+    function noted() {
+        const data = fixture();
+        const paper = data.papers[0];
+        paper.noteIds = ['n'];
+        data.attachments[0].contentRef = 'primary';
+        data.attachments.push({ ...data.attachments[0], id: 'second', isPrimary: false, name: 'Appendix.pdf', sourceVersion: 'v2', contentRef: 'supplement #1' });
+        paper.attachmentIds.push('second');
+        data.notes = [{id:'n', paperId:paper.id, kind:'note', title:'复核', content:'需要检查基线', createdAt:'', updatedAt:'',
+            source:{attachmentId:'second', page:15, quote:'relative to FasterMoE'}}];
+        return { data, paper, datasetId:'team & papers', onAddNote:vi.fn(), onClose:vi.fn(), initialTab:'notes' as const };
+    }
+    it('separates comments from highlighted quotes and opens the exact non-primary attachment', () => {
+        render(<PaperDetailDrawer {...noted()} searchMatch={{source:'noteQuote',noteId:'n',term:'fastermoe'}} />);
+        expect(screen.getByText('FasterMoE').closest('blockquote')).toHaveTextContent('relative to FasterMoE');
+        expect(screen.getByText('需要检查基线')).toBeInTheDocument();
+        expect(screen.getByText(/能查看本库的人/)).toBeInTheDocument();
+        const link = screen.getByRole('link', {name:/第 15 页/});
+        expect(link).toHaveAttribute('href','/lib/knowledge/knowledge/team%20%26%20papers/supplement%20%231?evidencePage=15');
+        expect(link).toHaveAttribute('target','_blank');
+        expect(link.closest('article')).toHaveTextContent('Appendix.pdf · v2');
+    });
+    it.each(['unavailable','detached','foreign','undeclared','ambiguous','invalid-page','external','non-pdf'])('keeps the quote without substituting the primary PDF when %s', reason => {
+        const props=noted();
+        const item=props.data.attachments[1];
+        if(reason==='unavailable')item.available=false;
+        if(reason==='detached')props.data.attachments.pop();
+        if(reason==='foreign')item.paperId='other';
+        if(reason==='undeclared')props.paper.attachmentIds.pop();
+        if(reason==='ambiguous')props.data.attachments.push({...item,contentRef:'other'});
+        if(reason==='invalid-page')props.data.notes[0].source!.page=1.5;
+        if(reason==='external'){item.contentRef=undefined;item.sourceUrl='https://example.org';}
+        if(reason==='non-pdf')item.kind='supplement';
+        render(<PaperDetailDrawer {...props} />);
+        expect(screen.getByText('relative to FasterMoE')).toBeInTheDocument();
+        expect(screen.getByText(/无法定位原文/)).toBeInTheDocument();
+        expect(screen.queryByRole('link',{name:/第 .* 页/})).toBeNull();
+    });
 });

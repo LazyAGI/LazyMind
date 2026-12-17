@@ -388,6 +388,23 @@ func convertSnapshot(ctx context.Context, tx *gorm.DB, ds orm.Dataset, user stri
 		}
 		knownFolders[id] = true
 	}
+	// Children of a new paper are part of revision 1. For existing entries,
+	// fence a pending permanent deletion once per real change, including DOI aliases.
+	versioned := map[string]bool{}
+	touchParent := func(id string) error {
+		if versioned[id] {
+			return nil
+		}
+		res := tx.Model(&orm.PaperLibraryEntry{}).Where("dataset_id=? AND id=? AND removed_at IS NULL", ds.ID, id).Updates(map[string]any{"revision": gorm.Expr("revision + 1"), "updated_at": now})
+		if res.Error != nil {
+			return res.Error
+		}
+		if res.RowsAffected != 1 {
+			return ErrConflict
+		}
+		versioned[id] = true
+		return nil
+	}
 	aliases := map[string]string{}
 	workIDs := map[string]string{}
 	for _, item := range papers {
@@ -438,6 +455,7 @@ func convertSnapshot(ctx context.Context, tx *gorm.DB, ds orm.Dataset, user stri
 		if err = tx.Create(&row).Error; err != nil {
 			return err
 		}
+		versioned[p.ID] = true
 		aliases[p.ID] = p.ID
 		workIDs[p.ID] = work.ID
 		if user != "" && (p.Important || p.Status == "reading" || p.Status == "read") {
@@ -458,28 +476,6 @@ func convertSnapshot(ctx context.Context, tx *gorm.DB, ds orm.Dataset, user stri
 		workIDs[id] = row.AcademicWorkID
 		return id, nil
 	}
-	for _, n := range notes {
-		id := textField(n, "id")
-		paper, e := resolvePaper(textField(n, "paperId"))
-		if e != nil {
-			return e
-		}
-		var existing orm.PaperLibraryNote
-		e = tx.Where("dataset_id=? AND id=?", ds.ID, id).Take(&existing).Error
-		if e == nil {
-			if existing.PaperID != paper {
-				return errors.New("note identity belongs to another paper")
-			}
-			continue
-		}
-		if !errors.Is(e, gorm.ErrRecordNotFound) {
-			return e
-		}
-		row := orm.PaperLibraryNote{DatasetID: ds.ID, ID: id, PaperID: paper, Title: textField(n, "title"), Content: textField(n, "content"), Kind: defaultText(textField(n, "kind"), "note"), CreatedAt: timeField(n, "createdAt", now), UpdatedAt: timeField(n, "updatedAt", now)}
-		if err = tx.Create(&row).Error; err != nil {
-			return err
-		}
-	}
 	for _, a := range attachments {
 		id := textField(a, "id")
 		paper, e := resolvePaper(textField(a, "paperId"))
@@ -495,6 +491,9 @@ func convertSnapshot(ctx context.Context, tx *gorm.DB, ds orm.Dataset, user stri
 			continue
 		}
 		if !errors.Is(e, gorm.ErrRecordNotFound) {
+			return e
+		}
+		if e = touchParent(paper); e != nil {
 			return e
 		}
 		document := textField(a, "contentRef")
@@ -538,16 +537,50 @@ func convertSnapshot(ctx context.Context, tx *gorm.DB, ds orm.Dataset, user stri
 			}
 		}
 	}
+	for _, n := range notes {
+		id := textField(n, "id")
+		paper, e := resolvePaper(textField(n, "paperId"))
+		if e != nil {
+			return e
+		}
+		var existing orm.PaperLibraryNote
+		e = tx.Where("dataset_id=? AND id=?", ds.ID, id).Take(&existing).Error
+		if e == nil {
+			if existing.PaperID != paper {
+				return errors.New("note identity belongs to another paper")
+			}
+			continue
+		}
+		if !errors.Is(e, gorm.ErrRecordNotFound) {
+			return e
+		}
+		source, e := snapshotNoteSource(tx, ds.ID, paper, n["source"], historical, legacy)
+		if e != nil {
+			return e
+		}
+		if e = touchParent(paper); e != nil {
+			return e
+		}
+		row := orm.PaperLibraryNote{SourceJSON: source, DatasetID: ds.ID, ID: id, PaperID: paper, Title: textField(n, "title"), Content: textField(n, "content"), Kind: defaultText(textField(n, "kind"), "note"), CreatedAt: timeField(n, "createdAt", now), UpdatedAt: timeField(n, "updatedAt", now)}
+		if err = tx.Create(&row).Error; err != nil {
+			return err
+		}
+	}
 	// Rebind extension references when a new source matched an existing identity.
 	remapped, err := remapSnapshot(raw, aliases)
 	if err != nil {
 		return err
 	}
-	state := orm.PaperLibraryLegacyState{DatasetID: ds.ID, ExtrasJSON: json.RawMessage(`{}`), UpdatedAt: now}
+	return mergeDatasetExtras(tx, ds.ID, remapped, now)
+}
+
+func mergeDatasetExtras(tx *gorm.DB, dataset string, remapped json.RawMessage, now time.Time) error {
+	var err error
+	state := orm.PaperLibraryLegacyState{DatasetID: dataset, ExtrasJSON: json.RawMessage(`{}`), UpdatedAt: now}
 	if err = tx.Clauses(clause.OnConflict{DoNothing: true}).Create(&state).Error; err != nil {
 		return err
 	}
-	if err = tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("dataset_id=?", ds.ID).Take(&state).Error; err != nil {
+	if err = tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("dataset_id=?", dataset).Take(&state).Error; err != nil {
 		return err
 	}
 	state.ExtrasJSON, err = mergeAuxiliary(state.ExtrasJSON, remapped)

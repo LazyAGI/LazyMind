@@ -1,17 +1,21 @@
-import type { PersistedPaperLibrary } from './store';
-// Disposable, bounded navigation cache. The server remains authoritative.
-let session = '';
-const entries = new Map<string, { saved: PersistedPaperLibrary; at: number }>();
-function scope(token: string) { if (session !== token) { entries.clear(); session = token; } }
-export function readLibraryViewCache(token: string, dataset: string) {
-  scope(token);
-  const entry = entries.get(dataset);
-  return token && entry && Date.now() - entry.at < 60_000 ? entry.saved : undefined;
+// Remember only the last reader launch in this tab. Never restore action targets.
+export interface ReaderReturn {
+  folderId: string | null;
+  view: import('./model').LibraryView;
+  filters: import('./paperFilters').PaperFilters;
+  keyword: string;
+  includeContent: boolean;
+  page: number;
+  scrollTop: number;
+  sort: PaperSort;
 }
-export function writeLibraryViewCache(token: string, dataset: string, saved: PersistedPaperLibrary | null) {
-  scope(token);
-  entries.delete(dataset);
-  if (!token || !saved) return;
-  entries.set(dataset, { saved, at: Date.now() });
-  while (entries.size > 2) entries.delete(entries.keys().next().value!);
+export type PaperSort = 'default' | 'year' | 'citations' | 'title';
+let pending: { token: string; dataset: string; state: ReaderReturn } | undefined;
+export function rememberReaderReturn(token: string, dataset: string, state: ReaderReturn) {
+  if (token) pending = { token, dataset, state };
+}
+export function takeReaderReturn(token: string, dataset: string) {
+  const state = pending?.token === token && pending.dataset === dataset ? pending.state : undefined;
+  pending = undefined;
+  return state;
 }

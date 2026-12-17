@@ -1,3 +1,4 @@
+import { memberships } from './paperFiling';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Button, Tree, Tooltip, type TreeDataNode } from 'antd';
 import { DeleteOutlined, DownOutlined, FolderOutlined, PlusOutlined } from '@ant-design/icons';
@@ -81,8 +82,8 @@ export default function PaperDirectoryTree(props: Props) {
     return <Tree<DirectoryNode> className="paper-directory-tree" aria-label="论文目录" showIcon blockNode switcherIcon={<DownOutlined />} treeData={nodes} expandedKeys={expanded} selectedKeys={active && folderId ? [folderId] : []} onExpand={keys => setExpanded(keys.map(String))} onSelect={(_, info) => {
             onSelectFolder(info.node.folderId || null);
         }} titleRender={node => {
-            const target = node.folderId || 'none';
-            const acceptsDrop = !disabled && draggedPapers.some(paper => (paper.folderId !== (node.folderId || null) || paper.collectionIds?.some(id => id !== node.folderId)));
-            return <FolderTitle node={node} acceptsDrop={acceptsDrop} dropTarget={dropFolderId === target} disabled={disabled} onCreateFolder={onCreateFolder} onDeleteFolder={onDeleteFolder}/>;
+            const target = node.folderId || null;
+            const acceptsDrop = !disabled && !!target && draggedPapers.some(paper => !memberships(paper).has(target));
+            return <FolderTitle node={node} acceptsDrop={acceptsDrop} dropTarget={acceptsDrop && dropFolderId === target} disabled={disabled} onCreateFolder={onCreateFolder} onDeleteFolder={onDeleteFolder}/>;
         }}/>;
 }

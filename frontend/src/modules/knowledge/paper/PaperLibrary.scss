@@ -243,15 +243,9 @@
 .paper-library-table th:last-child, .paper-library-table td:last-child { padding-right: 24px; }
 .paper-library-table tbody tr:last-child td { border-bottom: 0; }
 .paper-library-table .paper-library-controls-cell { padding-right: 0; }
-.paper-library-table .paper-library-selection-head { padding-left: 16px; }
+.paper-library-table .paper-library-selection-head { padding-left: 12px; }
 .paper-library-row-controls { display: flex; align-items: center; gap: 4px; min-height: 24px; }
-.paper-library-checkbox { width: 15px; height: 15px; margin: 0 4px; accent-color: var(--blue); cursor: pointer; opacity: 0; }
-.paper-library-row:hover .paper-library-checkbox,
-.paper-library-row:focus-within .paper-library-checkbox,
-.paper-library-row.selected .paper-library-checkbox,
-.paper-library-table thead:hover .paper-library-checkbox,
-.paper-library-selection-head.has-selection .paper-library-checkbox,
-.paper-library-checkbox:focus-visible { opacity: 1; }
+.paper-library-checkbox { width: 15px; height: 15px; margin: 0 4px; accent-color: var(--blue); cursor: pointer; }
 .paper-library-checkbox:focus-visible { outline: 2px solid var(--blue); outline-offset: 3px; }
 .paper-library-drag-handle { display: grid; place-items: center; flex: none; width: 24px; height: 26px; padding: 0; border: 0; border-radius: 4px; background: transparent; color: #98a2b3; font-size: 16px; cursor: grab; touch-action: none; }
 .paper-library-drag-handle:hover { color: var(--blue); background: var(--blue-soft); }
@@ -420,8 +414,9 @@
 .paper-library-modal-actions { display: flex; justify-content: flex-end; }
 .paper-library-import-confirm { border-top: 1px solid #e6e9ef; padding-top: 16px; }
 .paper-library-import-confirm h3 { margin: 0 0 12px; font-size: 14px; }
-.paper-library-import-preview { max-height: 220px; overflow-y: auto; margin-bottom: 16px; }
+.paper-library-import-preview { max-height: clamp(100px, 100vh - 545px, 220px); overflow-wrap: anywhere; overflow-y: auto; margin-bottom: 16px; }
 .paper-library-import-preview p { font-size: 13px; line-height: 1.6; margin: 0 0 8px; }
+.paper-library-import-preview small.paper-preview-details { color: #58677e; font-size: 12px; }
 .paper-library-import-preview small { display: block; color: #a26810; }
 .paper-library-import-skipped { color: #8d9aae; }
 .paper-library-results { max-height: 260px; overflow-y: auto; }
@@ -561,3 +556,50 @@
 
 .paper-library-table th.paper-library-reading-heading { padding-left: 20px; }
 .paper-library-row-actions { justify-content: flex-start; }
+
+.paper-library-active-tags > [role="status"] { color: var(--muted); font-size: 13px; margin-right: 6px; }
+.paper-library-active-tags button > span:first-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.paper-library-selection-summary { flex-wrap: wrap; }
+.paper-library-view-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  > .ant-btn { flex: none; color: var(--muted); font-size: 13px; }
+}
+.paper-row-folders {
+  max-width: 220px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.paper-library-view-heading h2 { margin-right: auto; }
+.paper-library-view-heading > .paper-library-density.ant-btn[aria-pressed="true"] {
+  background: var(--blue-soft);
+  color: var(--blue);
+}
+.paper-library-bibliographic-line { display: contents; }
+.paper-library-board[data-density="compact"] {
+  .paper-library-view-heading { padding-block: 13px; }
+  .paper-library-table th { height: 32px; }
+  .paper-library-row td { padding-block: 8px; }
+  .paper-library-title { font-size: 14px; line-height: 20px; }
+  .paper-library-title-button { font: inherit; overflow-wrap: anywhere; text-wrap: pretty; }
+  .paper-library-star { flex: none; height: 20px; }
+  .paper-library-bibliographic-line {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 2px 12px;
+    margin-top: 2px;
+  }
+  .paper-library-cite { flex: 1 1 min(260px, 100%); min-width: 0; margin: 0; line-height: 18px; }
+  .paper-library-meta { flex-wrap: nowrap; min-width: 0; max-width: 44%; margin: 0; line-height: 18px; }
+  .paper-library-year, .paper-library-warn { flex: none; }
+  .paper-library-state, .paper-content-hit, .paper-content-more { flex-basis: 100%; text-align: left; }
+  .paper-library-materials { max-width: 100%; margin: 0; gap: 4px 8px; }
+  .pdf-parse-status { padding-block: 1px; min-height: 22px; }
+}

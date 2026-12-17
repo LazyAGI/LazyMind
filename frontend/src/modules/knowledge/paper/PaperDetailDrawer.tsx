@@ -1,3 +1,8 @@
+import { citationArxiv } from "./paperVersion";
+import { CopyPaperNote, type NoteScope } from './PaperNoteExport';
+import { noteEntry, noteOrigin, uniqueIndex } from './noteExport';
+import { resolvePrimaryPdf } from './libraryDocuments';
+import PaperGuideText from '../components/PaperGuide/PaperGuideText';
 import { externalLinkProps } from '@/runtime/externalNavigation';
 import ExternalLink from '@/components/ExternalLink';
 import DocumentPdfParseStatus from './DocumentPdfParseStatus';
@@ -9,7 +14,7 @@ import { Alert, Button, Dropdown, Input, message, Modal, Select, Tabs, Tag, Tool
 import { EditOutlined, ArrowLeftOutlined, CheckCircleOutlined, CloseOutlined, ClockCircleOutlined, DownOutlined, EllipsisOutlined, ExclamationCircleOutlined, FilePdfOutlined, InfoCircleOutlined, LoadingOutlined, PlusOutlined, PushpinOutlined, ReadOutlined } from '@ant-design/icons';
 import type { PaperLibraryData, PaperRecord, Attachment } from './libraryModel';
 import { readingSummary } from './libraryModel';
-import { getPaperTags, paperImportMethodName, paperSourceProviderLabels, safePaperUrl, sourceLabel, statusLabel, type PaperEdits } from './model';
+import { paperMatchText, type PaperMatch, getPaperTags, paperImportMethodName, paperSourceProviderLabels, safePaperUrl, sourceLabel, statusLabel, type PaperEdits } from './model';
 import type { PdfViewPosition } from '@/components/ui/RenderPdf';
 import { recognizeAttachment } from './attachmentPdf';
 import { getBibliographyCompletion, retryBibliographyCompletion, type BibliographyCompletionState } from '../api/academicReferences';
@@ -23,10 +28,12 @@ import type { PaperNotification } from './usePaperNotifications';
 import './PaperDetailDrawer.scss';
 export type PaperDetailTab = 'overview' | 'attachments' | 'notes' | 'annotations' | 'relations';
 interface Props {
+    noteScope?: NoteScope;
     datasetId: string;
     paper: PaperRecord;
     data: PaperLibraryData;
     initialTab?: PaperDetailTab;
+    searchMatch?: PaperMatch;
     initialEditing?: boolean;
     mode?: 'drawer' | 'page';
     importanceControl?: ReactNode;
@@ -63,7 +70,7 @@ function sourceName(attachment?: Attachment) {
         return new URL(url).hostname;
     return '未记录';
 }
-export default function PaperDetailDrawer({ datasetId, paper, data, initialTab = 'overview', initialEditing = false, mode = 'drawer', importanceControl, onStatusChange, onSetPrimaryAttachment, academic, onClose, onAddNote, onOpenAttachment, onOpenPaper, onEdit, onSave, editError, onRetryIdentification, onBibliographyUpdated, onReparse, reparseDisabledReason, onAddPdf, onDetachAttachment, onNotification, onNotificationResolved, disabled = false, personalDisabled = disabled }: Props) {
+export default function PaperDetailDrawer({ noteScope, datasetId, paper, data, searchMatch, initialTab = 'overview', initialEditing = false, mode = 'drawer', importanceControl, onStatusChange, onSetPrimaryAttachment, academic, onClose, onAddNote, onOpenAttachment, onOpenPaper, onEdit, onSave, editError, onRetryIdentification, onBibliographyUpdated, onReparse, reparseDisabledReason, onAddPdf, onDetachAttachment, onNotification, onNotificationResolved, disabled = false, personalDisabled = disabled }: Props) {
     const [tab, setTab] = useState<PaperDetailTab>(initialEditing ? 'overview' : initialTab);
     const [editing, setEditing] = useState(initialEditing);
     const [recognized, setRecognized] = useState<PaperMetadata>();
@@ -96,20 +103,52 @@ export default function PaperDetailDrawer({ datasetId, paper, data, initialTab =
     const [positions, setPositions] = useState<Record<string, PdfViewPosition>>({});
     const current = data.papers.find((item) => item.id === paper.id) || paper;
     const draftMetadata = recognized || current.metadata;
-    const notes = useMemo(() => data.notes.filter((item) => current.noteIds.includes(item.id)), [data.notes, current.noteIds]);
-    const attachments = data.attachments.filter((item) => current.attachmentIds.includes(item.id) && item.available !== false);
+    const notes = useMemo(() => {
+        const ids = new Set(current.noteIds);
+        return data.notes.filter(item => item.paperId === current.id && ids.has(item.id));
+    }, [data.notes, current.noteIds, current.id]);
+    const drawerRef = useRef<HTMLElement>(null);
+    useEffect(() => {
+        if (mode !== 'drawer') return;
+        const trigger = document.activeElement;
+        drawerRef.current?.focus({ preventScroll: true });
+        return () => {
+            if (trigger instanceof HTMLElement && trigger.isConnected) trigger.focus({ preventScroll: true });
+        };
+    }, [mode]);
+    const matchRef = useRef<HTMLElement>(null);
+    useEffect(() => {
+        if (!searchMatch) return;
+        const frame = requestAnimationFrame(() => matchRef.current?.scrollIntoView?.({ block: 'center' }));
+        return () => cancelAnimationFrame(frame);
+    }, [searchMatch]);
+    const highlight = (text: string, source: PaperMatch['source'], noteId?: string) => {
+        const display = (value: string) => source === 'abstract' && value.includes('$')
+            ? <PaperGuideText text={value} mapSource={false} /> : value;
+        if (searchMatch?.source !== source || searchMatch.noteId !== noteId) return display(text);
+        const part = paperMatchText(text, searchMatch.term);
+        return part ? <>{display(part.before)}<mark className="paper-content-highlight" ref={matchRef}>{part.hit}</mark>{display(part.after)}</> : display(text);
+    };
+    const attached = data.attachments.filter((item) => item.paperId === current.id && current.attachmentIds.includes(item.id));
+    const attachments = attached.filter(item => item.available !== false);
+    // Resolve historical anchors only by their original attachment. A replacement
+    // primary or a similarly named PDF must never inherit the old page number.
+    const noteAttachments = useMemo(() => {
+        const linked = new Set(current.attachmentIds);
+        return uniqueIndex(data.attachments.filter(item => linked.has(item.id)));
+    }, [current.attachmentIds, data.attachments]);
     const pdfs = attachments.filter(isStoredPdfAttachment);
     const summary = { ...readingSummary(data, current.id), attachments: attachments.length };
-    const primaryPdf = pdfs.find(item => item.isPrimary) || pdfs[0];
-    const primary = primaryPdf || attachments[0];
-    const selectedAttachment = attachments.find(item => item.id === selectedAttachmentId) || primary;
+    const {primary:primaryPdf, unavailablePrimary} = resolvePrimaryPdf(attached);
+    const primary = primaryPdf || unavailablePrimary || attachments[0];
+    const selectedAttachment = attachments.find(item => item.id === selectedAttachmentId) || primaryPdf || attachments[0];
     const sourceUrl = safePaperUrl(current.sourceUrl);
     const attachmentSourceUrl = safePaperUrl(primary?.sourceUrl);
     const { titleSource, authorsSource } = current.metadata;
     const hasFieldSources = !!(titleSource || authorsSource);
     const sourceNames = { filename: '文件名暂填', missing: '待补全', pdf: 'PDF 识别', manual: '人工编辑' };
     const identifyStatus = academic?.state.manual ? '已手动确认' : ({ pending: '待识别', processing: '识别中', succeeded: '识别成功', failed: '识别失败' }[academic?.state.status || ''] || '未记录');
-    const readButton = <Tooltip title={!primaryPdf ? '请先在附件中添加 PDF' : undefined}><Button type="primary" aria-label="阅读 PDF" icon={<ReadOutlined aria-hidden />} disabled={!primaryPdf} href={primaryPdf?.contentRef && !onOpenAttachment ? `/lib/knowledge/knowledge/${encodeURIComponent(datasetId)}/${encodeURIComponent(primaryPdf.contentRef)}` : undefined} onClick={primaryPdf?.contentRef && onOpenAttachment ? () => onOpenAttachment(primaryPdf.contentRef!) : undefined}>阅读 PDF</Button></Tooltip>;
+    const readButton = <Tooltip title={unavailablePrimary ? '主 PDF 暂不可用' : !primaryPdf ? '请先在附件中添加 PDF' : undefined}><Button type="primary" aria-label="阅读 PDF" icon={<ReadOutlined aria-hidden />} disabled={!primaryPdf} href={primaryPdf?.contentRef && !onOpenAttachment ? `/lib/knowledge/knowledge/${encodeURIComponent(datasetId)}/${encodeURIComponent(primaryPdf.contentRef)}` : undefined} onClick={primaryPdf?.contentRef && onOpenAttachment ? () => onOpenAttachment(primaryPdf.contentRef!) : undefined}>阅读 PDF</Button></Tooltip>;
     const run = async (action: () => Promise<void>, fallback: string, personal = false) => {
         if ((personal ? personalDisabled : disabled) || savingRef.current)
             return;
@@ -147,14 +186,19 @@ export default function PaperDetailDrawer({ datasetId, paper, data, initialTab =
     return <div className={mode === 'drawer' ? 'paper-detail-mask' : 'paper-detail-page'} onClick={(event) => { if (mode === 'drawer' && event.target === event.currentTarget && !saving)
         onClose(); }}>
     {messageHolder}
-    <section className={mode === 'drawer' ? 'paper-detail-drawer' : 'paper-detail-content'} role={mode === 'drawer' ? 'dialog' : 'region'} aria-modal={mode === 'drawer' ? true : undefined} aria-label="文献详情">
-      <header className="paper-detail-head">
-        <div className="paper-detail-toolbar">
+    <section ref={drawerRef} tabIndex={-1} onKeyDown={event => {
+        if (mode === 'drawer' && event.key === 'Escape' && !event.defaultPrevented && !event.nativeEvent.isComposing && !saving && !editing && !note.trim()) {
+            event.stopPropagation();
+            onClose();
+        }
+    }} className={mode === 'drawer' ? 'paper-detail-drawer' : 'paper-detail-content'} role={mode === 'drawer' ? 'dialog' : 'region'} aria-modal={mode === 'drawer' ? true : undefined} aria-label="文献详情">
+      <div className="paper-detail-toolbar">
           {mode === 'page' ? <Button type="text" icon={<ArrowLeftOutlined />} disabled={saving} onClick={onClose}>返回目录</Button> : <span className="paper-detail-kicker">文献档案</span>}
           <div className="paper-detail-head-actions">
             {mode === 'drawer' && <Button type="text" aria-label="关闭" icon={<CloseOutlined />} disabled={saving || (editing && disabled)} onClick={onClose}/>}
           </div>
         </div>
+      <header className="paper-detail-head">
         <div className="paper-detail-title"><h2>{current.metadata.title}</h2>{importanceControl}</div>
         <p className="paper-detail-authors"><PaperAuthors authors={current.metadata.authors} empty="作者待补全" /></p>
         <p className="paper-detail-publication">{current.metadata.venue} {current.metadata.year || ''}</p>
@@ -181,7 +225,8 @@ export default function PaperDetailDrawer({ datasetId, paper, data, initialTab =
           }}>{editing ? '取消编辑' : '编辑题录'}</Button>}
         </div>
       </header>
-      {!pdfs.length && <p className="paper-detail-read-hint"><InfoCircleOutlined /><span>请先在<button type="button" className="paper-detail-tab-link" disabled={saving || editing} onClick={() => changeTab('attachments')}>附件</button>中添加 PDF</span></p>}
+      {unavailablePrimary && <p className="paper-detail-read-hint"><InfoCircleOutlined /><span>主 PDF 暂不可用（{unavailablePrimary.name}）。<button type="button" className="paper-detail-tab-link" disabled={saving || editing} onClick={() => changeTab('attachments')}>查看附件</button>{onSetPrimaryAttachment && !disabled && pdfs.length > 0 ? '，核对版本后可另设主附件。' : '，请检查原文件。'}</span></p>}
+      {!unavailablePrimary && !pdfs.length && <p className="paper-detail-read-hint"><InfoCircleOutlined /><span>当前只有题录，可添加本地 PDF 或查看<button type="button" className="paper-detail-tab-link" disabled={saving || editing} onClick={() => changeTab('attachments')}>附件</button></span></p>}
       {error && (onNotification ? <p className="paper-detail-error" role="status">{error}</p> : <Alert className="paper-detail-error" type="error" showIcon message="操作未完成" description={error}/>)}
       {current.associationConflict && <Alert type="warning" showIcon message="附件归属待核对" description={current.associationConflict}/>}
       <Tabs activeKey={tab} onChange={(next: string) => changeTab(next as PaperDetailTab)} items={[
@@ -240,11 +285,11 @@ export default function PaperDetailDrawer({ datasetId, paper, data, initialTab =
                         }, '论文信息保存失败，请重试')}/>
             <Button disabled={disabled || saving} onClick={() => setEditing(false)}>取消编辑</Button>
           </> : <>
-            <dl><dt>标题</dt><dd>{current.metadata.title}</dd>{titleSource && <><dt>标题来源</dt><dd>{sourceNames[titleSource]}</dd></>}{authorsSource && <><dt>作者来源</dt><dd>{sourceNames[authorsSource]}</dd></>}<dt>年份</dt><dd>{current.metadata.year || '待补全'}</dd><dt>会议／期刊</dt><dd>{current.metadata.venue || '待补全'}</dd><dt>DOI</dt><dd>{current.metadata.identifiers.doi || '未填写'}</dd><dt>arXiv</dt><dd>{current.metadata.identifiers.arxiv ? `${current.metadata.identifiers.arxiv}${current.arxivVersion || ''}` : '未填写'}</dd><dt>摘要</dt><dd>{current.metadata.abstract || '待补全'}</dd></dl>
+            <dl><dt>标题</dt><dd>{current.metadata.title}</dd>{titleSource && <><dt>标题来源</dt><dd>{sourceNames[titleSource]}</dd></>}{authorsSource && <><dt>作者来源</dt><dd>{sourceNames[authorsSource]}</dd></>}<dt>年份</dt><dd>{current.metadata.year || '待补全'}</dd><dt>会议／期刊</dt><dd>{current.metadata.venue || '待补全'}</dd>{current.metadata.citationKeys?.length ? <><dt>引用键</dt><dd>{current.metadata.citationKeys.join("、")}</dd></> : null}{current.metadata.bibtex?.pages && <><dt>页码</dt><dd>{current.metadata.bibtex.pages}</dd></>}<dt>DOI</dt><dd>{current.metadata.identifiers.doi || '未填写'}</dd><dt>arXiv</dt><dd>{citationArxiv(current) || '未填写'}</dd><dt>摘要</dt><dd>{highlight(current.metadata.abstract || '待补全', 'abstract')}</dd></dl>
             <div className="paper-detail-tags">{getPaperTags(current.tags).map(tag => <Tag key={tag}>{tag}</Tag>)}</div>
           </>}
           <div className="paper-detail-section-head"><h3>全文附件</h3></div>
-          <p className="paper-detail-muted">{pdfs.length ? <button type="button" className="paper-detail-tab-link" onClick={() => changeTab('attachments')}>PDF · {pdfs.length} 份，查看附件与版本</button> : attachments.length ? '尚未添加入库 PDF，可在附件页查看其他材料。' : '仅题录，尚未添加 PDF。'}</p>
+          <p className="paper-detail-muted">{unavailablePrimary && !pdfs.length ? '已关联的主 PDF 暂不可用。' : pdfs.length ? <button type="button" className="paper-detail-tab-link" onClick={() => changeTab('attachments')}>PDF · {pdfs.length} 份，查看附件与版本</button> : attachments.length ? '尚未添加入库 PDF，可在附件页查看其他材料。' : '仅题录，尚未添加 PDF。'}</p>
           <div className="paper-detail-section-head"><h3>导入信息</h3></div>
           <dl aria-label="论文导入信息"><dt>导入方式</dt><dd>{paperImportMethodName(current.importMethod)}</dd><dt>导入来源</dt><dd>{sourceLabel[current.source] || '未记录'}</dd><dt>原始链接</dt><dd>{sourceUrl ? <ExternalLink href={sourceUrl} target="_blank" rel="noopener noreferrer">{sourceUrl}</ExternalLink> : '未记录'}</dd></dl>
           {primary && <><div className="paper-detail-section-head"><h3>主附件来源</h3></div>
@@ -271,7 +316,33 @@ export default function PaperDetailDrawer({ datasetId, paper, data, initialTab =
               </div>
               {selectedAttachment.contentRef ? <PaperAttachmentPreview key={`${datasetId}:${selectedAttachment.contentRef}`} datasetId={datasetId} attachment={selectedAttachment} canWrite={!!onReparse && !disabled && !saving && !editing} position={positions[selectedAttachment.contentRef]} onPositionChange={position => setPositions(current => ({ ...current, [selectedAttachment.contentRef!]: position }))} /> : <p className="paper-attachment-preview-status">此附件尚无入库原文件，可通过原始链接阅读。</p>}
             </div> : <div className="paper-detail-section"><p className="paper-detail-muted">尚未添加 PDF。</p>{onAddPdf && <Button disabled={disabled || saving || editing} onClick={onAddPdf}>添加 PDF</Button>}</div> },
-            { key: 'notes', label: `笔记 ${summary.notes}`, children: <div className="paper-detail-section"><p className="paper-detail-muted">这篇论文的所有 PDF 附件共用笔记。</p><Input.TextArea disabled={disabled || saving} value={note} rows={3} placeholder="写下这篇文献的阅读笔记" onChange={(event: ChangeEvent<HTMLTextAreaElement>) => setNote(event.target.value)}/><Button type="primary" loading={saving} disabled={disabled || saving || !note.trim()} onClick={addNote}>添加笔记</Button>{notes.map(item => <div className="paper-detail-note" key={item.id}><strong>{item.title}</strong><p>{item.content}</p></div>)}</div> },
+            { key: 'notes', label: `笔记 ${notes.length}`, children: <div className="paper-detail-section">
+                <div className="paper-detail-muted">
+                    <span>这篇论文的所有 PDF 附件共用笔记。</span>
+                    <span>能查看本库的人都能看到已保存的笔记。</span>
+                </div>
+                <Input.TextArea disabled={disabled || saving} value={note} rows={3} placeholder="写下这篇文献的阅读笔记" onChange={(event: ChangeEvent<HTMLTextAreaElement>) => setNote(event.target.value)}/>
+                <Button type="primary" loading={saving} disabled={disabled || saving || !note.trim()} onClick={addNote}>添加笔记</Button>
+                {notes.map(item => {
+                    const source = item.source;
+                    const attachment = source && noteAttachments.get(source.attachmentId);
+                    const origin = noteOrigin(datasetId, item, attachment);
+                    const { page, href } = origin || {};
+                    return <article className="paper-detail-note" key={item.id}>
+                        <strong>{highlight(item.title, 'noteTitle', item.id)}</strong>
+                        <p>{highlight(item.content, 'noteContent', item.id)}</p>
+                        {source && <>
+                            {source.quote && <blockquote>{highlight(source.quote, 'noteQuote', item.id)}</blockquote>}
+                            <div className="paper-note-origin">
+                                {origin?.label && <span>{origin.label}</span>}
+                                {href ? <a href={href} target="_blank" rel="noopener noreferrer">查看原文第 {page} 页 ↗</a>
+                                    : <span>{page ? `第 ${page} 页 · ` : ''}无法定位原文</span>}
+                            </div>
+                        </>}
+                        {noteScope && <CopyPaperNote scope={noteScope} entry={noteEntry(current, item, origin)}/>}
+                    </article>;
+                })}
+            </div> },
             { key: 'annotations', label: '批注', children: <div className="paper-detail-section">{(data.annotations || []).filter(item => item.paperId === current.id).map(item => <article className="paper-detail-note" key={item.id}>{item.page && <strong>第 {item.page} 页</strong>}{item.quote && <blockquote>{item.quote}</blockquote>}<p>{item.comment}</p></article>)}</div> },
             { key: 'relations', label: '关系', children: <PaperRelations key={current.id} datasetId={datasetId} paper={current} data={data} attachments={attachments} onOpenPaper={onOpenPaper} onAttachments={() => changeTab('attachments')} onNotification={onNotification} onNotificationResolved={onNotificationResolved}/> },
         ]}/>

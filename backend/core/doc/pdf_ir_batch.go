@@ -17,7 +17,7 @@ func ObservePDFStructures(ctx context.Context, db *gorm.DB, dataset string, ids 
 		return out, nil
 	}
 	var rows []orm.Document
-	if err := db.WithContext(ctx).Where("dataset_id=? AND id IN ?", dataset, ids).Find(&rows).Error; err != nil {
+	if err := db.WithContext(ctx).Where("dataset_id=? AND id IN ?", dataset, orm.StringIDSet(db, ids)).Find(&rows).Error; err != nil {
 		return nil, err
 	}
 	resources := make([]string, 0, len(rows))
@@ -25,7 +25,7 @@ func ObservePDFStructures(ctx context.Context, db *gorm.DB, dataset string, ids 
 		resources = append(resources, pdfIRResource(dataset, row.ID))
 	}
 	var jobs []orm.AsyncJob
-	if err := db.WithContext(ctx).Where("job_type=? AND resource_type=? AND resource_id IN ?", pdfIRJobType, "document_pdf_ir", resources).Order("created_at DESC, id DESC").Find(&jobs).Error; err != nil {
+	if err := db.WithContext(ctx).Where("job_type=? AND resource_type=? AND resource_id IN ?", pdfIRJobType, "document_pdf_ir", orm.StringIDSet(db, resources)).Order("created_at DESC, id DESC").Find(&jobs).Error; err != nil {
 		return nil, err
 	}
 	byResource := map[string][]orm.AsyncJob{}

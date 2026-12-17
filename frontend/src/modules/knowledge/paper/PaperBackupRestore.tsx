@@ -1,8 +1,9 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState, type ChangeEvent } from 'react';
+import type { CheckboxChangeEvent } from 'antd/es/checkbox';
 import { Alert, Checkbox, Input, Modal } from 'antd';
 import { v4 as uuidv4 } from 'uuid';
 import type { PaperLibraryData } from './model';
-import { parseLibraryBackup, prepareLibraryRestore } from './libraryBackup';
+import { parseLibraryBackup, prepareLibraryRestore, RESTORE_REQUEST_BYTES } from './libraryBackup';
 import { readBlobText } from './zoteroImport';
 
 interface Props {
@@ -30,7 +31,7 @@ export default function PaperBackupRestore({ open, datasetId, disabled, onCancel
         if (!file) return;
         setBusy(true);
         try {
-            if (file.size > 20 * 1024 * 1024) throw new Error('备份文件超过 20 MiB 上限');
+            if (file.size > RESTORE_REQUEST_BYTES) throw new Error('备份文件超过 48 MiB，无法在此页面直接恢复。请保留原备份。');
             const parsed = parseLibraryBackup(await readBlobText(file));
             if (scope !== generation.current) return;
             setData(parsed); setIncludeReferences(parsed.backupDatasetId === datasetId);
@@ -51,10 +52,11 @@ export default function PaperBackupRestore({ open, datasetId, disabled, onCancel
     };
     return <Modal title="恢复文献库备份" open={open} onCancel={() => { if (!busy) onCancel(); }} onOk={restore} okText="确认恢复" cancelText="取消" confirmLoading={busy} okButtonProps={{ disabled: !data || disabled }} closable={!busy} maskClosable={!busy} keyboard={!busy} destroyOnHidden>
         <p>恢复题录、整理信息、笔记、批注和 PDF 引用。已有文献的当前信息会保留；备份不包含 PDF 文件。</p>
-        <Input key={`${datasetId}:${open}`} type="file" accept=".json,application/json" aria-label="文献库备份文件" disabled={busy || disabled} onChange={event => { void selectFile(event.target.files?.[0]); }} />
+        <p>文件上限为 48 MiB。恢复时还会附加一份原始快照，完整请求也须在 48 MiB 以内，提交前会自动检查。</p>
+        <Input key={`${datasetId}:${open}`} type="file" accept=".json,application/json" aria-label="文献库备份文件" disabled={busy || disabled} onChange={(event: ChangeEvent<HTMLInputElement>) => { void selectFile(event.target.files?.[0]); }} />
         {data && <>
             <p role="status">{data.papers.length} 篇文献 · {data.folders.length} 个文件夹 · {data.notes.length} 条笔记 · {data.annotations?.length || 0} 条批注</p>
-            <Checkbox checked={includeReferences && !crossLibrary} disabled={busy || disabled || crossLibrary} onChange={event => setIncludeReferences(event.target.checked)}>恢复当前知识库中已存在的 PDF 关联</Checkbox>
+            <Checkbox checked={includeReferences && !crossLibrary} disabled={busy || disabled || crossLibrary} onChange={(event: CheckboxChangeEvent) => setIncludeReferences(event.target.checked)}>恢复当前知识库中已存在的 PDF 关联</Checkbox>
             {(crossLibrary || !includeReferences) && <p>PDF 附件信息会保留，恢复后需要重新选择 PDF 文件。</p>}
         </>}
         {error && <Alert type="error" showIcon message={error} />}

@@ -1,0 +1,17 @@
+.paper-notes-toolbar,
+.paper-notes-preview header div,
+.paper-notes-preview footer {
+    color: var(--color-text-secondary, #526174);
+    font-size: 13px;
+}
+.paper-notes-toolbar { padding: 6px 0 12px; }
+.paper-notes-preview {
+    max-height: 56vh;
+    overflow: auto;
+    overflow-wrap: anywhere;
+    header { padding: 10px 12px; background: var(--color-bg-secondary, #f3f6fc); }
+    article { padding: 12px; border-bottom: 1px solid #e8ecf2; }
+    p, blockquote { margin: 6px 0 6px 24px; white-space: pre-wrap; }
+    blockquote { padding-left: 10px; border-left: 3px solid #a7bad7; }
+    footer { margin: 6px 0 0 24px; }
+}

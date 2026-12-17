@@ -29,3 +29,16 @@ it('keeps invalid backups visible as errors without submitting a restore', async
     expect(screen.getByRole('button', { name: /确认恢复/ })).toBeDisabled();
     expect(restore).not.toHaveBeenCalled();
 });
+
+it('checks the prepared request before submitting a large backup, retaining the original file', async () => {
+    const restore = vi.fn(), close = vi.fn();
+    render(<PaperBackupRestore open datasetId="same" disabled={false} onCancel={close} onRestore={restore} />);
+    const raw = JSON.stringify({ ...libraryFixture(), schemaVersion: 4, legacy: '研'.repeat(8 * 1024 * 1024) });
+    const file = new File([raw], 'large.json', { type: 'application/json' });
+    fireEvent.change(screen.getByLabelText('文献库备份文件'), { target: { files: [file] } });
+    await waitFor(() => expect(screen.getByRole('status')).toHaveTextContent('1 篇文献'), { timeout: 5000 });
+    fireEvent.click(screen.getByRole('button', { name: /确认恢复/ }));
+    expect(await screen.findByRole('alert')).toHaveTextContent('恢复请求包含原始备份快照');
+    expect(restore).not.toHaveBeenCalled();
+    expect(close).not.toHaveBeenCalled();
+}, 10000);

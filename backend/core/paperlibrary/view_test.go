@@ -31,6 +31,9 @@ func TestLibraryReadAndStatisticsUseExplicitMembership(t *testing.T) {
 	if e != nil {
 		t.Fatal(e)
 	}
+	if view.Counts != counts["papers"] {
+		t.Fatalf("snapshot counts %+v disagree with statistics %+v", view.Counts, counts["papers"])
+	}
 	if len(view.Data.Papers) != 1 || view.Data.Papers[0].Metadata.Title != "Confirmed title" || len(view.Data.Papers[0].Metadata.Authors) != 2 || counts["papers"].PaperCount != 1 || counts["papers"].PDFAttachmentCount != 1 {
 		t.Fatal("membership or explicit metadata was overwritten", view, counts)
 	}
@@ -97,5 +100,45 @@ func TestOriginalAvailabilityHonorsCancellation(t *testing.T) {
 	_, err := originalAvailability(ctx, map[string]orm.Document{"test": {ID: "test"}})
 	if err != context.Canceled {
 		t.Fatalf("expected cancellation, got %v", err)
+	}
+}
+
+func TestLibrarySnapshotCountsDistinctLivePDFDocuments(t *testing.T) {
+	db := orm.MigrateAllModelsForTest(t)
+	now := time.Now().UTC()
+	for _, row := range []any{
+		&orm.AcademicWork{ID: "work", CanonicalTitle: "Paper", AuthorsJSON: json.RawMessage(`[]`), ExternalIDsJSON: json.RawMessage(`{}`), ProvenanceJSON: json.RawMessage(`{}`)},
+		&orm.PaperLibraryEntry{DatasetID: "papers", ID: "entry", AcademicWorkID: "work", MetadataJSON: json.RawMessage(`{}`), TagsJSON: json.RawMessage(`[]`), Revision: 1},
+		&orm.Document{ID: "live", DatasetID: "papers", DisplayName: "live.pdf"},
+		&orm.Document{ID: "gone", DatasetID: "papers", DisplayName: "gone.pdf"},
+		&orm.Document{ID: "unlinked", DatasetID: "papers", DisplayName: "other.pdf"},
+		&orm.Document{ID: "foreign", DatasetID: "other", DisplayName: "other.pdf"},
+	} {
+		if err := db.Create(row).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := db.Model(&orm.Document{}).Where("id=?", "gone").Update("deleted_at", now).Error; err != nil {
+		t.Fatal(err)
+	}
+	for id, doc := range map[string]string{"original": "live", "copy": "live", "removed": "gone", "foreign": "foreign", "missing": "missing", "unbound": "", "extra": "unlinked", "detached": "unlinked"} {
+		a := orm.PaperLibraryAttachment{DatasetID: "papers", PaperID: "entry", ID: id, Kind: "pdf", DocumentID: doc, Name: id}
+		if id == "extra" {
+			a.Kind = "supplement"
+		}
+		if id == "detached" {
+			a.DetachedAt = &now
+		}
+		if err := db.Create(&a).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	view, err := Load(t.Context(), db.DB, "papers", "", nil, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	counts, err := Statistics(t.Context(), db.DB, []string{"papers"})
+	if err != nil || counts["papers"] != (Counts{PaperCount: 1, PDFAttachmentCount: 1}) || view.Counts != counts["papers"] {
+		t.Fatal(err, view.Counts, counts)
 	}
 }
