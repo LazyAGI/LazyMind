@@ -1,4 +1,6 @@
 import builtins
+from concurrent.futures import ThreadPoolExecutor
+from threading import Barrier
 
 import pytest
 
@@ -85,6 +87,31 @@ def test_sensitive_filter_matches_injected_gray_words_as_whole_tokens(tmp_path):
     assert filter_.evaluate('SB/JB').word == 'SB'
     for query in ('USB接口', 'JAVA教程', 'UNISEX', 'DICKENS'):
         assert filter_.evaluate(query) is None
+
+
+def test_sensitive_filter_loads_dictionary_only_for_gray_candidates(tmp_path):
+    filter_ = SensitiveFilter(*_word_files(tmp_path))
+
+    assert not filter_._gray_tokenizer.initialized
+    assert filter_.evaluate('clean text') is None
+    assert filter_.evaluate('blocked').tier == 'red'
+    assert not filter_._gray_tokenizer.initialized
+    assert filter_.evaluate('gray').tier == 'gray'
+    assert filter_._gray_tokenizer.initialized
+
+
+def test_sensitive_filter_concurrent_first_gray_queries_keep_all_words(tmp_path):
+    words = ('傻逼', '口交', 'SB', 'JB')
+    filter_ = SensitiveFilter(*_word_files(tmp_path, gray='\n'.join(words)))
+    barrier = Barrier(len(words))
+
+    def evaluate(word):
+        barrier.wait(timeout=10)
+        return filter_.evaluate(word)
+
+    with ThreadPoolExecutor(max_workers=len(words)) as pool:
+        matches = list(pool.map(evaluate, words))
+    assert [(match.word, match.tier) for match in matches] == [(word, 'gray') for word in words]
 
 
 @pytest.mark.parametrize('missing_tier', ['red', 'gray', 'whitelist'])

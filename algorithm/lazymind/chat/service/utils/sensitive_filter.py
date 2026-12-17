@@ -1,5 +1,6 @@
 from dataclasses import dataclass
 from pathlib import Path
+from threading import Lock
 from typing import Literal, Optional
 
 
@@ -40,8 +41,18 @@ class SensitiveFilter:
         )
         self._gray_word_set = frozenset(self._gray_words)
         self._gray_tokenizer = jieba.Tokenizer()
-        for word in self._gray_words:
-            self._gray_tokenizer.add_word(word)
+        self._gray_tokenizer_ready = False
+        self._gray_tokenizer_lock = Lock()
+
+    def _ensure_gray_tokenizer(self):
+        # add_word loads Jieba's full dictionary. Defer that work until a query
+        # can contain a gray match; publish readiness only after all words exist.
+        with self._gray_tokenizer_lock:
+            if not self._gray_tokenizer_ready:
+                for word in self._gray_words:
+                    self._gray_tokenizer.add_word(word)
+                self._gray_tokenizer_ready = True
+        return self._gray_tokenizer
 
     @staticmethod
     def _read_words(path: str | Path, tier: str) -> tuple[str, ...]:
@@ -85,7 +96,11 @@ class SensitiveFilter:
             if self._is_covered(start, end, whitelist_spans):
                 continue
             return SensitiveMatch(word=word, tier='red', start=start, end=end)
-        for word, start, end in self._gray_tokenizer.tokenize(text):
+        # Token matches are substrings, so this rejects only impossible matches.
+        # Candidates still use the same tokenizer, boundaries and whitelist.
+        if not any(word in text for word in self._gray_words):
+            return None
+        for word, start, end in self._ensure_gray_tokenizer().tokenize(text):
             if word not in self._gray_word_set:
                 continue
             if word.isascii() and not self._has_ascii_word_boundaries(text, start, end):

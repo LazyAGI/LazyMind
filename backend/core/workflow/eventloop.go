@@ -1573,7 +1573,7 @@ func resolveSlotBinding(workflowID, slot string) (slotID, cardinality string) {
 	return "", ""
 }
 
-// Existing DriverAgent request timeout, shared by adaptive quality evaluations.
+// DriverAgent routing requests do not prepare or judge complete artifact evidence.
 const workflowEvaluationTimeout = 2 * time.Minute
 
 func callWorkflowDriverAgent(

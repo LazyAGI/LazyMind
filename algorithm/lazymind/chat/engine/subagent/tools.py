@@ -830,11 +830,7 @@ def get_artifact(key: str, sort_order: Optional[int] = None, task_ref: Optional[
 
     if workflow_session_id:
         local = ctx.local_artifacts(keys=[key])
-        remote_inputs = ctx.params.get('remote_inputs') or {}
-        has_remote_input = key in remote_inputs
-        remote_value = remote_inputs.get(key)
-        remote_type = str((ctx.params.get('remote_input_types') or {}).get(key) or '').lower()
-        direct_value = key in set(ctx.params.get('remote_input_value_slots') or [])
+        bound = _bound_input_artifacts(ctx, key, sort_order) if not local else None
         if local:
             artifacts = local
             if sort_order is not None:
@@ -842,47 +838,14 @@ def get_artifact(key: str, sort_order: Optional[int] = None, task_ref: Optional[
             result = {
                 'status': 'ok', 'key': key, 'artifacts': artifacts,
             }
-        elif has_remote_input:
-            remote_values = remote_value if isinstance(remote_value, list) else [remote_value]
-            remote_values = [value for value in remote_values if value is not None and value != '']
-            if sort_order is not None:
-                remote_values = remote_values[sort_order - 1:sort_order] if sort_order > 0 else []
-            if not remote_values:
+        elif bound is not None:
+            if not bound:
                 return {
                     'status': 'empty',
                     'message': f"No artifact found for key '{key}' at sort_order={sort_order}.",
                 }
-            if direct_value:
-                content_type = remote_type if remote_type in {'json', 'image'} else 'text'
-                artifacts = []
-                for value in remote_values:
-                    if content_type == 'json':
-                        artifact_value = {'data': value}
-                    elif content_type == 'image':
-                        if isinstance(value, dict):
-                            artifact_value = dict(value)
-                            path = (
-                                artifact_value.get('path')
-                                or artifact_value.get('image_url')
-                                or artifact_value.get('url')
-                            )
-                            artifact_value['path'] = str(path or '')
-                        else:
-                            artifact_value = {'path': str(value)}
-                    else:
-                        artifact_value = {'text': str(value)}
-                    artifacts.append({
-                        'slot': key,
-                        'content_type': content_type,
-                        'value': artifact_value,
-                    })
-            else:
-                artifacts = [{
-                    'slot': key, 'content_type': 'file',
-                    'value': {'path': str(path), 'filename': os.path.basename(str(path))},
-                } for path in remote_values]
             result = {
-                'status': 'ok', 'key': key, 'artifacts': artifacts,
+                'status': 'ok', 'key': key, 'artifacts': bound,
             }
             return result
         else:
@@ -997,6 +960,52 @@ def _materialize_artifact_locator(ctx: Any, key: str, result: Dict[str, Any]) ->
     return locator
 
 
+def _bound_input_artifacts(ctx: Any, key: str, sort_order: Optional[int] = None) -> Optional[List[Dict[str, Any]]]:
+    """Resolve only this attempt's explicit bindings, including its own checkpoint sources.
+
+    None means unbound; an empty list is an authoritative empty binding. A tool
+    reading an original output name can use its explicitly mapped prior revision
+    without selecting stale session outputs or searching unrelated history.
+    """
+    params = ctx.params or {}
+    inputs = params.get('remote_inputs') or {}
+    prior = params.get('remote_prior_outputs') or {}
+    source = key
+    if key in prior and key not in inputs:
+        raise ToolExecutionError(f'Frozen checkpoint input {key!r} is unavailable')
+    if source not in inputs:
+        aliases = [alias for alias, output in prior.items() if output == key]
+        if len(aliases) > 1:
+            raise ToolExecutionError(f'Ambiguous checkpoint input for {key!r}')
+        if not aliases:
+            return None
+        source = aliases[0]
+    if source not in inputs:
+        raise ToolExecutionError(f'Frozen checkpoint input {source!r} is unavailable')
+    values = inputs[source] if isinstance(inputs[source], list) else [inputs[source]]
+    values = [value for value in values if value is not None and value != '']
+    if sort_order is not None:
+        values = values[sort_order - 1:sort_order] if sort_order > 0 else []
+    material_type = str((params.get('remote_input_types') or {}).get(source) or '').lower()
+    direct = source in set(params.get('remote_input_value_slots') or [])
+    content_type = (material_type if material_type in {'json', 'image'} else 'text') if direct else 'file'
+    artifacts = []
+    for value in values:
+        if content_type == 'json':
+            body = {'data': value}
+        elif content_type == 'image':
+            body = dict(value) if isinstance(value, dict) else {'path': str(value)}
+            body['path'] = str(body.get('path') or body.get('image_url') or body.get('url') or '')
+        elif content_type == 'text':
+            body = {'text': str(value)}
+        else:
+            body = {'path': str(value), 'filename': os.path.basename(str(value))}
+            if material_type == 'json':
+                body['type'] = 'json'
+        artifacts.append({'slot': key, 'content_type': content_type, 'value': body})
+    return artifacts
+
+
 def _resolve_artifact_text(
     ctx: Any, key: str, sort_order: Optional[int] = None
 ) -> tuple[Optional[str], str]:
@@ -1004,7 +1013,7 @@ def _resolve_artifact_text(
 
     Resolution priority:
     1. Draft file (reflects latest patch_artifact edits in this step).
-    2. Exact revision frozen in the current workflow attempt's input binding.
+    2. Exact frozen input or mapped checkpoint revision, superseded by this step's new output.
     3. Workflow session selected revision via load_slot_artifact_by_sort_order —
        this is the ONLY path that surfaces human-edited artifacts stored in
        workflow_human_artifacts; must be checked before sub_agent_artifacts.
@@ -1017,6 +1026,23 @@ def _resolve_artifact_text(
     draft = ctx.read_draft(key)
     if draft is not None:
         return draft[0], draft[1]
+
+    bound = _bound_input_artifacts(ctx, key, sort_order)
+    if bound is not None:
+        local = ctx.local_artifacts(keys=[key]) if key in ctx.output_slots else []
+        if local:
+            bound = local
+            if sort_order is not None:
+                bound = local[sort_order - 1:sort_order] if sort_order > 0 else []
+        if not bound:
+            return None, 'text'
+        artifact = bound[-1] if local else bound[0]
+        value = artifact.get('value') or {}
+        content_type = 'json' if artifact.get('content_type') == 'json' or value.get('type') == 'json' else 'text'
+        text = _extract_text_from_value(ctx, value, content_type)
+        if text is None:
+            raise ToolExecutionError(f'Bound artifact {key!r} has no readable text')
+        return text, content_type
 
     # 2. Workflow session: use the full resolution chain that knows about human edits.
     try:
@@ -1181,6 +1207,8 @@ def _get_public_workflow_artifacts(
 
 
 def _validate_generic_artifact_write(ctx, key: str) -> None:
+    if key in ((ctx.params or {}).get('remote_prior_outputs') or {}):
+        raise ToolExecutionError(f'Checkpoint input {key!r} is read-only; publish to the original output slot')
     policy = (ctx.params or {}).get('workflow_runtime') or {}
     owned = policy.get('publisher_owned_slots') or [] if isinstance(policy, dict) else []
     if key in {str(slot).strip() for slot in owned}:

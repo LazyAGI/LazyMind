@@ -5,11 +5,65 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+	"unicode/utf8"
 
 	"gorm.io/gorm"
 	"lazymind/core/common/orm"
 	"lazymind/core/workflow/executor"
 )
+
+func TestAdaptiveAttachmentReadsPreserveActualWindowsWithoutBindingOrFileAccess(t *testing.T) {
+	for _, tc := range []struct {
+		name, kind         string
+		ok, called         bool
+		offset, end, total int
+		eof                bool
+	}{
+		{"complete", "attachment_text", true, true, 1, 3, 3, true},
+		{"partial", "attachment_document", true, true, 2, 3, 9, false},
+		{"failed", "attachment_text", false, true, 1, 3, 3, true},
+		{"unmatched", "attachment_text", true, false, 1, 3, 3, true},
+		{"workspace is not original evidence", "workspace", true, true, 1, 3, 3, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			payload := mustJSON(map[string]any{"tool_results": []any{map[string]any{
+				"name": "read_file_resource", "tool_call_id": "read", "result": map[string]any{"ok": tc.ok, "value": map[string]any{
+					"display_name": "original.txt", "kind": tc.kind, "text": "原始来源内容", "offset": tc.offset,
+					"end_line": tc.end, "total_lines": tc.total, "eof": tc.eof, "target": "/private/must-not-leak", "secret": "must-not-leak",
+				}},
+			}}})
+			records := []orm.SubAgentStep{{Role: "tool", Content: payload}}
+			if tc.called {
+				records = append(records, orm.SubAgentStep{Role: "assistant", Content: json.RawMessage(`{"tool_calls":[{"id":"read","name":"read_file_resource","args":{"target":"original.txt","turn":1}}]}`)})
+			}
+			receipts, _, err := adaptiveToolReceipts(records)
+			if err != nil {
+				t.Fatal(err)
+			}
+			source := receipts[0].SourceRead
+			want := tc.ok && tc.called && tc.kind != "workspace"
+			if (source != nil) != want {
+				t.Fatalf("source evidence = %+v", source)
+			}
+			if want && (source.Text != "原始来源内容" || source.Offset != tc.offset || source.EndLine != tc.end || source.TotalLines != tc.total || source.EOF != tc.eof || source.Truncated) {
+				t.Fatalf("read window changed: %+v", source)
+			}
+			if strings.Contains(string(mustJSON(receipts)), "must-not-leak") {
+				t.Fatal("unselected source fields leaked")
+			}
+		})
+	}
+}
+
+func TestAdaptiveAttachmentReadBudgetKeepsUTF8AndExplicitOmissions(t *testing.T) {
+	raw := mustJSON(map[string]any{"display_name": "large.txt", "kind": "attachment_text", "text": "字字字", "offset": 1, "end_line": 1, "total_lines": 1, "eof": true})
+	remaining := 4
+	first := adaptiveSourceRead(raw, &remaining)
+	second := adaptiveSourceRead(raw, &remaining)
+	if first.Text != "字" || !utf8.ValidString(first.Text) || !first.Truncated || remaining != 1 || second.Text != "" || !second.Truncated {
+		t.Fatalf("budget or truncation lost: %+v %+v %d", first, second, remaining)
+	}
+}
 
 func TestAdaptiveHostEvidencePreservesCallsWithoutBiasingBlindComparison(t *testing.T) {
 	input := &executor.HostEvidence{Source: "codex_rollout.v1", Complete: true, DriverSessionID: "PRIVATE_PARENT", TraceID: "PRIVATE_CHILD", RevisionID: "PRIVATE_REVISION", Calls: []executor.HostToolReceipt{{ID: "PRIVATE_CALL", Tool: "image_gen.generation", Status: "completed"}}}

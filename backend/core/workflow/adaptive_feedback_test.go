@@ -166,6 +166,38 @@ func TestAdaptiveReferencesArePinnedBoundedAndExplicitAboutMissingEvidence(t *te
 	}
 }
 
+func TestAdaptiveReferenceContentTypeUsesPinnedBytesForGenericUploads(t *testing.T) {
+	for _, tc := range []struct {
+		name, mime, content, want string
+	}{
+		{"markdown", "application/octet-stream", "# 原始观测\n值：12.00", "text/plain"},
+		{"json parameters", "application/json; charset=utf-8", `{"value":12}`, "application/json"},
+		{"text parameters", "text/plain; charset=utf-8", "source", "text/plain"},
+		{"binary", "application/octet-stream", "header\x00binary", "application/octet-stream"},
+		{"pdf bytes", "application/octet-stream", "%PDF-1.7\ncontent", "application/octet-stream"},
+		{"declared pdf", "application/pdf", "text-like bytes", "application/pdf"},
+		{"invalid UTF8", "application/octet-stream", "source\xff", "application/octet-stream"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := adaptiveReferenceMIME(tc.mime, []byte(tc.content)); got != tc.want {
+				t.Fatalf("got %q, want %q", got, tc.want)
+			}
+		})
+	}
+	db, s, _, _ := adaptiveFixture(t)
+	resource := orm.WorkflowInputResource{ID: "generic-text", OwnerUserID: s.CreateUserID, Name: "source.md", MimeType: "application/octet-stream", Revision: 1, ContentHash: "frozen", Content: []byte("# 原始观测\n值：12.00")}
+	if err := db.Create(&resource).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Create(&orm.WorkflowInputBinding{ID: "generic-binding", WorkflowSessionID: s.ID, MaterialID: "source", ResourceType: "input_resource", ResourceID: resource.ID, ResourceRevision: 1, ContentHash: resource.ContentHash, Validity: "effective"}).Error; err != nil {
+		t.Fatal(err)
+	}
+	refs, err := adaptiveReferences(db, s)
+	if err != nil || len(refs) != 1 || !refs[0].Available || refs[0].Content != string(resource.Content) {
+		t.Fatalf("generic upload lost source text: %+v %v", refs, err)
+	}
+}
+
 func TestAdaptiveFrozenQuotesSurviveIntentDocumentUpgrade(t *testing.T) {
 	feedback := groundedFeedback()
 	feedback.Gaps = nil
@@ -193,6 +225,8 @@ func TestAdaptiveFeedbackAllowsOnlyDeclaredUpstreamRepairs(t *testing.T) {
 		{"upstream_prompt", "b", "a", "update_step", true},
 		{"upstream_rerun", "b", "a", "rerun_step", true},
 		{"upstream_replace", "b", "a", "replace_step", true},
+		{"upstream_artifact_repair", "b", "a", "repair_artifacts", true},
+		{"unrelated_artifact_repair", "a", "b", "repair_artifacts", false},
 		{"downstream", "a", "b", "update_step", false},
 		{"unknown", "b", "missing", "update_step", false},
 		{"unrelated_skip", "b", "a", "skip_step", false},

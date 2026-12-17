@@ -7,11 +7,18 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"time"
 
 	"lazymind/core/common"
 )
 
+// Independent acceptance includes evidence rendering and a model call (whose
+// normal transport limit is three minutes). Do not reuse the shorter two-minute
+// routing timeout. Claims and recovery leases use this same total budget.
+const adaptiveEvaluationTimeout = 5 * time.Minute
+
 type adaptiveEvaluation struct {
+	TimeoutSeconds          float64                    `json:"timeout_seconds"`
 	AssessmentOnly          bool                       `json:"assessment_only,omitempty"`
 	EvaluationWaitSupported bool                       `json:"evaluation_wait_supported,omitempty"`
 	Reuse                   []adaptiveReuseRequest     `json:"reuse,omitempty"`
@@ -36,6 +43,15 @@ type adaptiveEvaluation struct {
 }
 
 func evaluateAdaptive(ctx context.Context, request adaptiveEvaluation) (adaptiveProposal, error) {
+	ctx, cancel := context.WithTimeout(ctx, adaptiveEvaluationTimeout)
+	defer cancel()
+	deadline, _ := ctx.Deadline()
+	// Leave time for the HTTP response and durable assessment settlement. Chat
+	// propagates the remaining budget through rendering and the model transport.
+	request.TimeoutSeconds = time.Until(deadline).Seconds() - 5
+	if request.TimeoutSeconds <= 0 {
+		return adaptiveProposal{}, fmt.Errorf("动态评估剩余时间不足，未启动模型调用")
+	}
 	// Execution and independent acceptance must read the same active intent.
 	// Retired requirements are audit history, not additional acceptance criteria.
 	request.Intent = string(mustJSON(map[string]string{"text": sessionIntentText(request.Intent)}))
@@ -54,7 +70,7 @@ func evaluateAdaptive(ctx context.Context, request adaptiveEvaluation) (adaptive
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		if resp.StatusCode == http.StatusUnprocessableEntity || resp.StatusCode == http.StatusServiceUnavailable {
+		if resp.StatusCode == http.StatusUnprocessableEntity || resp.StatusCode == http.StatusServiceUnavailable || resp.StatusCode == http.StatusGatewayTimeout {
 			var failure struct {
 				Detail struct {
 					Code    string `json:"code"`
@@ -65,6 +81,8 @@ func evaluateAdaptive(ctx context.Context, request adaptiveEvaluation) (adaptive
 			}
 			if err := json.NewDecoder(io.LimitReader(resp.Body, 4096)).Decode(&failure); err == nil {
 				switch failure.Detail.Code {
+				case "WORKFLOW_OPTIMIZER_TIMEOUT":
+					return adaptiveProposal{}, fmt.Errorf("动态评估证据准备或模型调用超时，评估未完成")
 				case "WORKFLOW_OPTIMIZER_MODEL_FAILED":
 					switch failure.Detail.Failure.Code {
 					case "balance_exhausted", "quota_exhausted", "usage_limit_exceeded", "organization_spend_limit_exceeded", "project_spend_limit_exceeded":

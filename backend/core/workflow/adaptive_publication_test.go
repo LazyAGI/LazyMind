@@ -31,6 +31,13 @@ func TestAdaptiveManualPublicationThenOptimizationSharesSequence(t *testing.T) {
 	if err := db.First(&source, "id=?", source.ID).Error; err != nil {
 		t.Fatal(err)
 	}
+	// Continue optimizing in the final delivery pool after the first process repair.
+	if _, err := ensureAdaptiveRun(db, s); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Model(&orm.WorkflowAdaptiveRun{}).Where("session_id=?", s.ID).Update("final_evaluations", 1).Error; err != nil {
+		t.Fatal(err)
+	}
 	proposal := updateProposal()
 	proposal.Operations[0].Instruction = "Check every claim twice."
 	updated, affected, err := applyAdaptivePatch(files, proposal)

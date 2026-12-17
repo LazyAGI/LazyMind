@@ -47,3 +47,31 @@ def test_non_ppt_step_keeps_generic_artifact_write_contract() -> None:
     assert not _publisher_owns_outputs(ctx)
     tools = _build_subagent_tools([], include_artifact_writes=True)
     assert 'save_artifacts' in _tool_names(tools)
+
+
+def test_publisher_owned_edit_uses_editor_contract_without_separate_publish_tool(tmp_path):
+    from lazymind.chat.engine.subagent import runner as runner_mod
+
+    def edit_document(text: str):
+        """Edit existing content and automatically publish the complete document.
+
+        Args:
+            text (str): Corrected text.
+        """
+        return {'published': True}
+
+    ctx = SubAgentContext(
+        task_id='local-edit', conversation_id='conversation', agent_type='workflow_step',
+        objective='Correct the number and preserve unaffected content.',
+        params={'tools_only': True, 'workflow_runtime': {'publisher_owned_slots': ['document']}},
+        workspace_path=str(tmp_path), input_slots=[], output_slots=['document'], db=None,
+        emit=lambda _event: None,
+    )
+    tools = runner_mod._build_subagent_tools([edit_document], tools_only=True, include_artifact_writes=False)
+    plan = runner_mod._build_subagent_plan(ctx, None, tools=tools, tool_prompt_appendices={})
+    assert plan.tools == [edit_document]
+    assert plan.execution_options.preload_all_tools
+    contract = next(s.content for s in plan.prompt.sections if s.section_id == 'subagent_output_contract')
+    assert 'such an editor is also a publisher' in contract
+    assert 'Complete every required output' in contract
+    assert 'Exact save_artifacts call shape' not in contract

@@ -20,7 +20,7 @@ func adaptiveHostSupported(s orm.WorkflowSession) bool {
 // Both completion replay and recovery enter the same native evaluator; the host
 // cannot submit its own acceptance verdict or bypass the assessment barrier.
 func SettleControlledAdaptiveBoundary(ctx context.Context, db *gorm.DB, sessionID string) error {
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), workflowEvaluationTimeout)
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), adaptiveEvaluationTimeout)
 	defer cancel()
 	return settleControlledAdaptiveBoundary(ctx, db.WithContext(ctx), sessionID)
 }
@@ -158,7 +158,7 @@ func recoverControlledAdaptiveBoundaries(ctx context.Context, db *gorm.DB, after
 		// Advance even for paused/failed candidates; one bounded serial page per
 		// sweep prevents the first waiting sessions from starving later work.
 		*after = id
-		boundaryCtx, cancel := context.WithTimeout(ctx, workflowEvaluationTimeout)
+		boundaryCtx, cancel := context.WithTimeout(ctx, adaptiveEvaluationTimeout)
 		err := settleControlledAdaptiveBoundary(boundaryCtx, db.WithContext(boundaryCtx), id)
 		cancel()
 		if err != nil {

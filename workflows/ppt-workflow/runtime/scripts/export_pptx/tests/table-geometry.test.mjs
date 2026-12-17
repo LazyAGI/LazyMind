@@ -12,7 +12,7 @@ test('editable export preserves unequal table cells, spans and rendered fallback
  const browser = await chromium.launch({headless:true});
  try {
   const html = path.join(dir,'page.html');
-  await writeFile(html, `<style>.wrapper{width:1600px;height:900px}table{border-collapse:collapse;table-layout:fixed;width:1000px}td{border:1px solid black;padding:5px 13px;font:20px 'Definitely Missing Font',Arial;vertical-align:top}tr:first-child{height:100px}tr:last-child{height:180px}</style><div class="wrapper"><div id="ct"><table><colgroup><col style="width:200px"><col style="width:800px"></colgroup><tr><td id="short">One</td><td>Two</td></tr><tr><td colspan="2">Spanning cell</td></tr></table></div></div>`);
+  await writeFile(html, `<style>.wrapper{width:1600px;height:900px}table{border-collapse:collapse;table-layout:fixed;width:1000px}td{border:1px solid black;padding:5px 13px;font:32px 'Definitely Missing Font',Arial;vertical-align:top}tr:first-child{height:100px}tr:last-child{height:180px}</style><div class="wrapper"><div id="ct"><table><colgroup><col style="width:200px"><col style="width:800px"></colgroup><tr><td id="short">One</td><td>Two</td></tr><tr><td colspan="2">Spanning cell</td></tr></table></div></div>`);
   const page = await browser.newPage();
   const ir = await extractPage(page, html);
   const table = ir.ct.children.find(n=>n.tag==='TABLE');

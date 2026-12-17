@@ -168,7 +168,7 @@ func exportHTMLPresentation(w http.ResponseWriter, r *http.Request) {
 		common.ReplyErr(w, message, resp.StatusCode)
 		return
 	}
-	for _, key := range []string{"Content-Type", "Content-Disposition", "X-LazyMind-Pptx-Quality", "X-LazyMind-Pptx-Sha256", "X-LazyMind-Pptx-Review-Cost"} {
+	for _, key := range []string{"Content-Type", "Content-Disposition", "X-LazyMind-Pptx-Quality", "X-LazyMind-Pptx-Sha256", "X-LazyMind-Pptx-Review-Cost", "X-Pptx-Readability-Choice", "X-Pptx-Continuation-Pages"} {
 		if value := resp.Header.Get(key); value != "" {
 			w.Header().Set(key, value)
 		}
@@ -179,7 +179,7 @@ func exportHTMLPresentation(w http.ResponseWriter, r *http.Request) {
 	if w.Header().Get("Content-Type") == "" {
 		w.Header().Set("Content-Type", "application/vnd.openxmlformats-officedocument.presentationml.presentation")
 	}
-	w.Header().Set("Access-Control-Expose-Headers", "Content-Disposition, X-LazyMind-Pptx-Quality, X-LazyMind-Pptx-Sha256, X-LazyMind-Pptx-Review-Cost")
+	w.Header().Set("Access-Control-Expose-Headers", "Content-Disposition, X-LazyMind-Pptx-Quality, X-LazyMind-Pptx-Sha256, X-LazyMind-Pptx-Review-Cost, X-Pptx-Readability-Choice, X-Pptx-Continuation-Pages")
 	w.WriteHeader(status)
 	_, _ = io.Copy(w, resp.Body)
 }

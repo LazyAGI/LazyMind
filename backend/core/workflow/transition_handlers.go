@@ -1103,6 +1103,29 @@ func applyWorkflowTransition(ctx context.Context, tx *gorm.DB, sessionID string,
 					return err
 				}
 			}
+			// Launch creates the outbox before graph witnesses are persisted.
+			// Apply revisions only now, before the authoritative input snapshot
+			// is frozen or any executor can claim this transaction's attempt.
+			if session.AdaptiveVersionID != "" {
+				var outbox orm.WorkflowOutbox
+				if err := tx.Where("attempt_id=?", attempt.ID).First(&outbox).Error; err != nil {
+					return err
+				}
+				var payload executor.AttemptContext
+				if err := json.Unmarshal(outbox.PayloadJSON, &payload); err != nil {
+					return err
+				}
+				if err := bindAdaptiveInputRepairs(ctx, tx, attempt, &payload); err != nil {
+					return err
+				}
+				encoded, err := json.Marshal(payload)
+				if err != nil {
+					return err
+				}
+				if err := tx.Model(&outbox).Update("payload_json", encoded).Error; err != nil {
+					return err
+				}
+			}
 			if controlstore.Controlled(session) {
 				if err := executor.FreezeControlledInputs(ctx, tx, attempt.ID); err != nil {
 					return err

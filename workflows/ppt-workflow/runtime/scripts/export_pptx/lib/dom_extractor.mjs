@@ -6,6 +6,9 @@
 
 import path from 'node:path';
 import { externalOfflineMode, hiddenChromiumLaunchOptions, installHiddenProcessHooks, loadOfflineSlide } from './browser_setup.mjs';
+import { prepareStaticContent } from './static_content.mjs';
+import { prepareTableContinuations } from './table_continuations.mjs';
+import { identifyExportViews } from './export_views.mjs';
 
 // ---------------------------------------------------------------------------
 // 浏览器端执行的 DOM 提取脚本
@@ -17,6 +20,16 @@ import { externalOfflineMode, hiddenChromiumLaunchOptions, installHiddenProcessH
  * 不可引用外部模块或闭包变量。
  */
 const BROWSER_EXTRACT_FN = () => {
+  function zoomScale(element) {
+    let scale = 1;
+    for (let node = element; node; node = node.parentElement) scale *= parseFloat(getComputedStyle(node).zoom) || 1;
+    return scale;
+  }
+
+  function scaledLength(value, element) {
+    const scale = zoomScale(element);
+    return scale === 1 ? value : value.replace(/(-?[\d.]+)px\b/g, (_, length) => `${Number(length) * scale}px`);
+  }
   // CSS 属性列表（kebab-case），用于 getPropertyValue
   const CSS_PROPS = [
     'color', 'font-size', 'font-weight', 'font-family', 'font-style',
@@ -56,7 +69,8 @@ const BROWSER_EXTRACT_FN = () => {
     for (const prop of CSS_PROPS) {
       const val = cs.getPropertyValue(prop);
       if (val) {
-        styles[kebabToCamel(prop)] = val;
+        styles[kebabToCamel(prop)] = /^(font-size|line-height|letter-spacing|padding|border|box-shadow|text-shadow|text-stroke|-webkit-text-stroke)/.test(prop)
+          ? scaledLength(val, el) : val;
       }
     }
     if (el.__pptExportFontFamily) styles.fontFamily = el.__pptExportFontFamily;
@@ -241,7 +255,7 @@ const BROWSER_EXTRACT_FN = () => {
             text,
             bold: cs.getPropertyValue('font-weight') >= 600 || cs.getPropertyValue('font-weight') === 'bold',
             italic: cs.getPropertyValue('font-style') === 'italic',
-            fontSize: cs.getPropertyValue('font-size'),
+            fontSize: scaledLength(cs.getPropertyValue('font-size'), parent),
             color: cs.getPropertyValue('color'),
             fontFamily: node.parentElement?.__pptExportFontFamily || cs.getPropertyValue('font-family'),
             // I-vi: 用 text-decoration-line（非继承）代替 text-decoration（继承），
@@ -292,7 +306,7 @@ underline: cs.getPropertyValue('text-decoration-line').includes('underline'),
           text,
           bold: cs.getPropertyValue('font-weight') >= 600 || cs.getPropertyValue('font-weight') === 'bold',
           italic: cs.getPropertyValue('font-style') === 'italic',
-          fontSize: cs.getPropertyValue('font-size'),
+          fontSize: scaledLength(cs.getPropertyValue('font-size'), node),
           // R5: 装饰子元素的文字在父 textbox 中用透明色占位（不实际渲染），
           // 真正的文字由它独立的 IR child shape+textbox 显示。
           color: isDecorated ? 'rgba(0, 0, 0, 0)' : cs.getPropertyValue('color'),
@@ -757,7 +771,7 @@ underline: cs.getPropertyValue('text-decoration-line').includes('underline'),
  * @param {string} htmlPath - HTML 文件的绝对路径
  * @returns {Promise<{bg:Object|null, ct:Object|null, footer:Object|null}>}
  */
-export async function extractPage(page, htmlPath) {
+export async function extractPage(page, htmlPath, { tableOverflow = 'strict' } = {}) {
   const fileUrl = htmlPath.startsWith('file://')
     ? htmlPath
     : `file://${path.resolve(htmlPath)}`;
@@ -864,8 +878,20 @@ export async function extractPage(page, htmlPath) {
     return result;
   });
 
+  const minimumTableFontPt = Number(process.env.LAZYMIND_PPT_MIN_TABLE_FONT_PT || 14);
+  await identifyExportViews(page);
+  const continuations = tableOverflow === 'paginate'
+    ? await prepareTableContinuations(page, minimumTableFontPt) : [];
+  let staticContent;
+  try { staticContent = await prepareStaticContent(page, {
+    minimumTableFontPt: tableOverflow === 'preserve' ? 0.01 : minimumTableFontPt,
+  }); }
+  catch (error) { error.exportCompleteness = true; throw error; }
   await resolveRenderedFonts(page);
   const ir = await page.evaluate(BROWSER_EXTRACT_FN);
+  if (staticContent.changed) {
+    ir.staticContent = staticContent;
+  }
 
   // Reuse the computed-style SVG clone, whose attributes are safely escaped by
   // DOM serialization. This also preserves fonts and colors outside page CSS.
@@ -885,6 +911,18 @@ export async function extractPage(page, htmlPath) {
   // Attach chart options to the IR so pptx_builder can emit native charts.
   if (Object.keys(chartOptionsMap).length > 0 && ir) {
     ir._chartOptions = chartOptionsMap;
+  }
+
+  if (continuations.length) {
+    ir.continuations = [];
+    for (const html of continuations) {
+      await page.setContent(html, { waitUntil: 'load' });
+      if (managedFontCss) await page.addStyleTag({ content: managedFontCss });
+      await installMissingFontFallbacks(page, fontOptions);
+      await page.evaluate(() => document.fonts.ready);
+      await resolveRenderedFonts(page);
+      ir.continuations.push(await page.evaluate(BROWSER_EXTRACT_FN));
+    }
   }
 
   return ir;
@@ -930,7 +968,8 @@ function _attachSvgPngsToIR(_ir, _svgPngs) {
  * @param {string[]} htmlPaths - HTML 文件路径数组
  * @returns {Promise<Array<{path:string, ir:Object|null, error?:string}>>}
  */
-export async function extractPages(htmlPaths) {
+export async function extractPages(htmlPaths, { tableOverflow = 'paginate' } = {}) {
+  if (!['paginate', 'preserve', 'strict'].includes(tableOverflow)) throw new Error('Invalid table overflow policy');
   let browser;
   try {
     installHiddenProcessHooks();
@@ -954,24 +993,42 @@ export async function extractPages(htmlPaths) {
 
     for (const htmlPath of htmlPaths) {
       try {
-        const ir = await extractPage(page, htmlPath);
+        let ir;
+        let needsPagination = false;
+        try {
+          ir = await extractPage(page, htmlPath);
+        } catch (error) {
+          if (!error.exportCompleteness || !error.message.includes('PPTX_READABILITY:') || tableOverflow === 'strict') throw error;
+          needsPagination = true;
+          // Reload the immutable source: a failed layout attempt has mutated its
+          // disposable DOM. Only the explicit policy controls added pages/small text.
+          ir = await extractPage(page, htmlPath, { tableOverflow });
+        }
         // Keep a visual transaction fallback for the builder. Most pages use
         // editable DOM IR; this image is only consumed when a page cannot be
         // safely rebuilt. Capturing while the browser is alive lets the PPTX
         // writer avoid producing a blank slide after a late mapping failure.
         let fallbackImageDataUri = null;
-        try {
+        if (!ir.continuations?.length) try {
           fallbackImageDataUri = `data:image/png;base64,${(
             await page.screenshot({ type: 'png', animations: 'disabled', caret: 'hide' })
           ).toString('base64')}`;
         } catch (captureErr) {
           process.stderr.write(`[dom_extractor] Fallback capture unavailable for ${htmlPath}: ${captureErr.message}\n`);
         }
-        results.push({ path: htmlPath, ir, fallbackImageDataUri });
+        const continuations = ir.continuations || [];
+        delete ir.continuations;
+        results.push({ path: htmlPath, ir, fallbackImageDataUri, needsPagination });
+        for (const continuation of continuations) {
+          results.push({ path: htmlPath, ir: continuation, fallbackImageDataUri: null, continuation: true });
+        }
       } catch (err) {
         // A fallback screenshot would preserve the wrong font metrics while
         // PPTX embeds another face. Required font failures must stop export.
-        if (err.fontPortability) throw err;
+        if (err.fontPortability || err.exportCompleteness) {
+          err.message = `Page ${results.length + 1}: ${err.message}`;
+          throw err;
+        }
         process.stderr.write(`[dom_extractor] Failed to extract ${htmlPath}: ${err.message}\n`);
         let fallbackImageDataUri = null;
         try {

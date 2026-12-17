@@ -95,6 +95,8 @@ def _import_stubs() -> dict[str, types.ModuleType]:
         'lazymind.vision_model': vision_model,
         'requests': requests,
     }
+    modules['lazymind.chat.engine.tools.file_resources'].__path__ = [str(
+        Path(__file__).resolve().parents[4] / 'algorithm/lazymind/chat/engine/tools/file_resources')]
     return modules
 
 

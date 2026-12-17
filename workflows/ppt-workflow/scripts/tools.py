@@ -53,11 +53,12 @@ from functools import partial
 from html import escape as _html_escape
 from html import unescape as _html_unescape
 from pathlib import Path
-from typing import Any, List, Literal, NoReturn, Optional, Union
+from typing import Annotated, Any, List, Literal, NoReturn, Optional, Union
 from urllib.parse import quote, urlparse
 from xml.etree import ElementTree as ET
 
 import requests
+from pydantic import WithJsonSchema
 from lazyllm import ThreadPoolExecutor
 from lazyllm.tools.agent import ToolExecutionError
 
@@ -3870,6 +3871,75 @@ _HTML_EDIT_OPS_HELP = (
     'table_insert_row/table_insert_column(el,index,values), table_delete_row/table_delete_column(el,index), '
     'adjust_style(el,deltas). Indices are 1-based; deletion is from highest index first.'
 )
+
+def _html_edit_ops_schema() -> dict:
+    """Describe the existing editor's operations, without changing its parser."""
+    string = {'type': 'string'}
+    strings = {'type': 'array', 'items': string}
+    index = {'type': 'integer', 'minimum': 1}
+    target = {
+        'el': {'type': 'string', 'minLength': 1,
+               'description': 'Exact el returned by ppt_read_page_html; not a CSS selector.'},
+        'els': {'type': 'array', 'items': {'type': 'string', 'minLength': 1},
+                'minItems': 1, 'uniqueItems': True},
+    }
+    variants = []
+
+    def operation(names, required=(), optional=None, addresses=('el', 'els')):
+        variants.append({
+            'type': 'object',
+            'properties': {'op': {'type': 'string', 'enum': names}, **target, **(optional or {})},
+            'additionalProperties': False, 'required': ['op', *required],
+            'anyOf': [{'required': [address]} for address in addresses],
+        })
+
+    operation(['delete_node'], optional={
+        'group': string, 'class': string, 'match': string, 'index': index,
+        'scope': {'type': 'string', 'enum': ['item', 'element']},
+    }, addresses=('el', 'els', 'group', 'class', 'match'))
+    operation(['replace_text'], ('value',), {
+        'value': string, 'match': string, 'all': {'type': 'boolean'}, 'index': index,
+        'scope': {'type': 'string', 'enum': ['item', 'element']},
+    }, addresses=('el', 'els', 'match'))
+    operation(['replace_text_segments'], ('values',), {'values': strings})
+    operation(['set_style'], ('styles',), {'styles': {
+        'type': 'object', 'minProperties': 1,
+        'additionalProperties': {'type': ['string', 'number']},
+        'description': 'CSS properties and explicit values; use el/els, never class or match.',
+    }})
+    operation(['adjust_style'], ('deltas',), {'deltas': {
+        'type': 'object', 'minProperties': 1, 'additionalProperties': {'type': 'number'},
+    }})
+    operation(['insert_sibling'], ('values',), {
+        'values': strings, 'position': {'type': 'string', 'enum': ['before', 'after']},
+        'scope': {'type': 'string', 'enum': ['item', 'element']},
+    })
+    operation(['add_text'], ('text',), {'text': string, 'new_el': string})
+    operation(['add_list'], ('values',), {'values': strings, 'ordered': {'type': 'boolean'}, 'new_el': string})
+    operation(['add_table'], ('rows',), {'rows': {'type': 'array', 'items': strings}, 'new_el': string})
+    operation(['set_list'], ('values',), {'values': strings, 'ordered': {'type': 'boolean'}})
+    operation(['list_insert_item', 'list_set_item'], ('index', 'text'), {'index': index, 'text': string})
+    operation(['list_delete_item', 'table_delete_row', 'table_delete_column'], ('index',), {'index': index})
+    operation(['table_set_cell'], ('row', 'column', 'text'), {'row': index, 'column': index, 'text': string})
+    operation(['table_insert_row', 'table_insert_column'], ('index', 'values'), {'index': index, 'values': strings})
+    operation(['replace_academic_element', 'set_image_source'], ('value',), {'value': string})
+    return {'type': 'array', 'minItems': 1, 'maxItems': 200, 'items': {'anyOf': variants}}
+
+
+# Models receive structured operations instead of an opaque JSON string. Keep
+# the already-supported string/single-op forms callable for existing clients.
+_HtmlEditOpsInput = Annotated[Union[str, list, dict, None], WithJsonSchema(_html_edit_ops_schema())]
+_HtmlPageEditsInput = Annotated[Union[str, list], WithJsonSchema({
+    'type': 'array', 'minItems': 1, 'maxItems': 100, 'items': {
+        'type': 'object', 'additionalProperties': False,
+        'required': ['page', 'expected_sha256', 'ops'], 'properties': {
+            'page': {'type': 'integer', 'minimum': 1},
+            'expected_sha256': {'type': 'string', 'pattern': '^[0-9a-f]{64}$'},
+            'ops': _html_edit_ops_schema(),
+        },
+    },
+})]
+
 
 
 def _normalize_html_newlines(html: str) -> str:
@@ -9532,18 +9602,22 @@ def ppt_patch_page_outline(
     })
 
 
-def ppt_edit_pages_html(deck_dir: str, edits_json: Union[str, list]) -> dict:
+def ppt_edit_pages_html(deck_dir: str, edits_json: _HtmlPageEditsInput) -> dict:
     """Apply a batch of local page edits without generating any page.
 
     edits_json is [{page,expected_sha256,ops}]. Inspect each page first using
     ppt_read_page_html. Each page occurs once. ops accepts everything supported
     by ppt_edit_page_html; an operation may use els:[id1,id2] for several targets.
+    set_style requires el (or els) and styles, for example
+    {"op":"set_style","el":"table","styles":{"width":"100%"}}.
+    Use only inspected element IDs. class/match are not style-edit selectors.
     Set explicit width/height/left/top with set_style; relative numeric inline
     changes use adjust_style(deltas). Add/edit/delete lists, tables and row/columns
     with the structured ops. Indices are 1-based in the edited state.
     Validate the entire batch before any write. Publication failure restores
     local pages and attempts to republish originals; rollback errors are explicit.
-    Untargeted pages retain exact bytes. No LLM redraw or pipeline restart.
+    Successful edits automatically publish the changed pages and their saved
+    notes. Untargeted pages retain exact bytes. No LLM redraw or pipeline restart.
     """
     tool = 'ppt_edit_pages_html'
     originals, prepared = {}, {}
@@ -9611,7 +9685,7 @@ def ppt_edit_pages_html(deck_dir: str, edits_json: Union[str, list]) -> dict:
 def ppt_edit_page_html(
     deck_dir: str,
     page: int,
-    ops_json: Union[str, list, dict, None] = None,
+    ops_json: _HtmlEditOpsInput = None,
     expected_sha256: Optional[str] = None,
 ) -> dict:
     """Edit one slide's existing HTML in place, without re-running the page LLM.
