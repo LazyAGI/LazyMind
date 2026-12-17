@@ -64,7 +64,7 @@ func loadLibraryView(r *http.Request, db *gorm.DB, dataset string, ids []string,
 				attachment.Parse = "not_requested"
 			}
 			if current.ProcessingError != nil && attachment.Parse == "failed" {
-				attachment.ProcessingError = current.ProcessingError.Message
+				attachment.ProcessingError = paperBodyProcessingError(current.ProcessingError)
 			}
 		}
 		// Preserve original import/submission failures stored in attachment extras.
@@ -103,4 +103,11 @@ func loadLibraryView(r *http.Request, db *gorm.DB, dataset string, ids []string,
 		}
 	}
 	return view, nil
+}
+
+func paperBodyProcessingError(diagnostic *doc.ProcessingDiagnostic) string {
+	if diagnostic != nil && (diagnostic.Stage == "parse" || diagnostic.Stage == "processing") {
+		return diagnostic.Message
+	}
+	return ""
 }
