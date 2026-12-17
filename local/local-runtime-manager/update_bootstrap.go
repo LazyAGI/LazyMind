@@ -147,6 +147,9 @@ func guardNativeMutation(ctx context.Context, cfg RuntimeConfig, paths RuntimePa
 	return ctx.Err()
 }
 func bindNativeStartup(ctx context.Context, cfg *RuntimeConfig, paths *RuntimePaths, tx, owner string) error {
+	if p := actionProof(ctx); p != nil && p.owner == "" {
+		p.owner = owner
+	}
 	return bindStartup(ctx, cfg, paths, tx, owner, false)
 }
 
@@ -1958,6 +1961,9 @@ func (c *CLI) installComponentCommand(ctx context.Context, args []string) error 
 // Resolve from the single fixed intent when native relaunch dropped the old
 // custom-runtime argument. Only a matching packaged trust/installation may use it.
 func nativeRuntimeOptions(ctx context.Context, options RuntimeConfigOptions) (RuntimeConfigOptions, error) {
+	if p := actionProof(ctx); p != nil && runtime.GOOS == "windows" {
+		p.owner = strings.TrimSpace(firstNonEmpty(options.OwnerToken, os.Getenv(runtimeOwnerTokenEnvVar)))
+	}
 	if options.Profile != "desktop" || options.RuntimeRoot != "" || os.Getenv(runtimeRootEnvVar) != "" {
 		return options, nil
 	}

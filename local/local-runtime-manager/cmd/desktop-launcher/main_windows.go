@@ -54,7 +54,7 @@ func main() {
 
 	command := exec.Command(electronPath, os.Args[1:]...)
 	command.Env = environment
-	if err := command.Run(); err != nil {
+	if err := runWindowsDesktop(command, launcherPath); err != nil {
 		var exitError *exec.ExitError
 		if errors.As(err, &exitError) {
 			os.Exit(exitError.ExitCode())

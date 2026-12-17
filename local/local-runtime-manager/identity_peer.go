@@ -2,30 +2,16 @@ package main
 
 import (
 	"context"
-	"errors"
 	"net"
 	"os"
 	"path/filepath"
 
 	"github.com/mesotron7x/LazyMind/local/local-runtime-manager/internal/desktopupdate"
+	"github.com/mesotron7x/LazyMind/local/local-runtime-manager/internal/identitypeer"
 )
 
 func identityPeerProcess(conn net.Conn) (desktopupdate.ProcessIdentity, error) {
-	socket, ok := conn.(*net.UnixConn)
-	if !ok {
-		return desktopupdate.ProcessIdentity{}, os.ErrInvalid
-	}
-	raw, err := socket.SyscallConn()
-	if err != nil {
-		return desktopupdate.ProcessIdentity{}, err
-	}
-	var pid int
-	var queryErr error
-	err = raw.Control(func(fd uintptr) { pid, queryErr = identityPeerPID(fd) })
-	if err != nil || queryErr != nil {
-		return desktopupdate.ProcessIdentity{}, errors.Join(err, queryErr)
-	}
-	return desktopupdate.IdentifyProcess(pid)
+	return identitypeer.Process(conn, identityPeerPID)
 }
 
 func identityPeerDescends(ctx context.Context, child, ancestor desktopupdate.ProcessIdentity) bool {
