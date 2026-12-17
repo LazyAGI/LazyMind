@@ -19,9 +19,44 @@ type PreparedMacPackage struct {
 }
 
 type deliveryFeed struct {
-	MacInstall   *PreparedMacPackage `json:"macInstall"`
-	RetiredDelta json.RawMessage     `json:"fileDelta"`
-	CDC          json.RawMessage     `json:"cdc"`
+	MacInstall    *PreparedMacPackage `json:"macInstall"`
+	RetiredDelta  json.RawMessage     `json:"fileDelta"`
+	CDC           json.RawMessage     `json:"cdc"`
+	WindowsCDC    json.RawMessage     `json:"windowsCDC"`
+	WindowsPython json.RawMessage     `json:"windowsPythonSHA256"`
+}
+
+// Normalize only after authenticating the original feed. Older Windows
+// helpers ignore the extension and follow their guarded full-install path.
+func (f *deliveryFeed) normalize(platform string) (string, error) {
+	if len(f.RetiredDelta) != 0 {
+		return "", failure("delta_index_invalid", nil)
+	}
+	if len(f.WindowsCDC) != 0 {
+		if platform != "windows" || len(f.CDC) != 0 || len(f.WindowsPython) != 0 || f.MacInstall != nil {
+			return "", failure("delta_index_invalid", nil)
+		}
+		var ext struct {
+			Index  json.RawMessage `json:"index"`
+			Python json.RawMessage `json:"pythonSHA256"`
+		}
+		if err := decodeStrict(f.WindowsCDC, &ext); err != nil || len(ext.Index) == 0 {
+			return "", failure("delta_index_invalid", err)
+		}
+		f.CDC, f.WindowsPython = ext.Index, ext.Python
+	}
+	if len(f.CDC) != 0 {
+		if _, err := cdcPin(f.CDC); err != nil {
+			return "", err
+		}
+	}
+	var python string
+	if len(f.WindowsPython) != 0 {
+		if err := json.Unmarshal(f.WindowsPython, &python); err != nil || platform != "windows" || len(f.CDC) == 0 || !digestPattern.MatchString(python) {
+			return "", failure("delta_index_invalid", err)
+		}
+	}
+	return python, nil
 }
 
 func selectDeliveryFeed(ctx context.Context, c Config, d Decision, dir string, client *http.Client, stats *DownloadStats) (deliveryFeed, string, error) {
@@ -72,8 +107,11 @@ func readDeliveryFeed(c Config, d Decision, name string) (deliveryFeed, error) {
 	}
 	var feed deliveryFeed
 	if bytes.HasPrefix(bytes.TrimSpace(raw), []byte("{")) {
-		if err := json.Unmarshal(raw, &feed); err != nil || len(feed.RetiredDelta) != 0 {
+		if err := json.Unmarshal(raw, &feed); err != nil {
 			return deliveryFeed{}, failure("delta_index_invalid", err)
+		}
+		if _, err := feed.normalize(c.Platform); err != nil {
+			return deliveryFeed{}, err
 		}
 	}
 	return feed, nil

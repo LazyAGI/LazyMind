@@ -23,9 +23,11 @@ export function checkCDCRelease(t, directory, original) {
   assert.equal(read("feed.json").length, release.feed.size);
   assert.equal(feed.fileDelta, undefined);
   assert.ok(!fs.existsSync(path.join(directory, "deltas")));
-  assert.equal(feed.cdc?.version, 1, "the staged full package must publish its own CDC index");
+  const pin = mac ? feed.cdc : feed.windowsCDC?.index;
+  assert.equal(mac ? feed.windowsCDC : feed.cdc, undefined);
+  assert.equal(pin?.version, 1, "the staged full package must publish its own CDC index");
   const raw = read("cdc-manifest.json.gz");
-  assert.deepEqual(feed.cdc, { version: 1, size: raw.length, sha256: sha(raw) });
+  assert.deepEqual(pin, { version: 1, size: raw.length, sha256: sha(raw) });
   const index = JSON.parse(gunzipSync(raw));
   assert.deepEqual([index.version, index.targetReleaseId, index.targetPackageSHA256, index.platform, index.arch],
     [1, release.releaseId, sha(bytes), release.platform, release.arch]);

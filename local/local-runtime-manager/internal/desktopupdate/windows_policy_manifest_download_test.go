@@ -230,13 +230,23 @@ func TestWindowsDesktopDownloadSelectsSignedCDC(t *testing.T) {
 	if runtime.GOOS != "windows" {
 		t.Skip("requires Windows volume path semantics")
 	}
-	for _, scenario := range []string{"selected", "corrupt bytes"} {
+	for _, scenario := range []string{"selected", "corrupt bytes", "guarded CDC", "guarded corrupt bytes"} {
 		t.Run(scenario, func(t *testing.T) {
 			f := newWindowsManifestDownloadFixture(t)
 			index := cdcFixtureIndex(t, f, map[string][]byte{"app.exe": []byte("new payload")})
 			cdcFixtureFeed(t, f, 0, []byte("absent previous index"), cdcWindowsFeed(f, 0))
-			cdcFixtureFeed(t, f, 1, index, cdcWindowsFeed(f, 1))
-			if scenario == "corrupt bytes" {
+			if strings.HasPrefix(scenario, "guarded") {
+				fields := cdcWindowsFeed(f, 1)
+				fields["windowsCDC"] = map[string]any{"index": map[string]any{"version": 1, "size": len(index), "sha256": cdcID(index)}}
+				raw, err := json.Marshal(fields)
+				cdcOK(t, err)
+				const path = "/releases/r2/feed.json"
+				f.files[path] = raw
+				f.policy["releases"].([]any)[1].(map[string]any)["feed"] = map[string]any{"url": f.server.URL + path, "size": len(raw), "sha256": cdcID(raw)}
+			} else {
+				cdcFixtureFeed(t, f, 1, index, cdcWindowsFeed(f, 1))
+			}
+			if strings.HasSuffix(scenario, "corrupt bytes") {
 				f.files["/releases/r2/cdc-manifest.json.gz"] = bytes.Repeat([]byte("!"), len(index))
 			}
 			base := t.TempDir()
@@ -257,7 +267,7 @@ func TestWindowsDesktopDownloadSelectsSignedCDC(t *testing.T) {
 				return receipt.cdcManifestPath, nil
 			}
 			receipt, err := downloadWithStage(t.Context(), f.config, f.state, f.root, "r2", f.server.Client(), policyTime, nil, true, resources, prepare)
-			if scenario == "corrupt bytes" {
+			if strings.HasSuffix(scenario, "corrupt bytes") {
 				if ErrorCode(err) != "artifact_hash" || staged || f.packageRequests.Load() != 0 {
 					t.Fatalf("corrupt index reached installation or triggered a full download: %v", err)
 				}

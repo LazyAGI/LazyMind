@@ -466,12 +466,16 @@ function Pack-SealedWindowsInstaller([string]$Prepackaged) {
         throw 'Expected a sealed Windows release identity'
     }
     # An older prepackaged helper can still produce an ordinary full installer.
+    $publishingUpdates = $env:LAZYMIND_WINDOWS_UPDATE_ENABLED -eq 'true'
     $capabilityRaw = & (Join-Path $Prepackaged 'resources\runtime\bin\lazymind-update-helper.exe') cdc-capability
     if ($LASTEXITCODE -eq 0) {
         $capability = $capabilityRaw | ConvertFrom-Json
-        if ($capability.releaseId -cne $identity.config.releaseId -or $capability.windowsCDC -ne 1 -or $capability.windowsGuardedFull -ne 1) {
+        if ($capability.releaseId -cne $identity.config.releaseId -or $capability.windowsCDC -ne 1 -or $capability.windowsGuardedFull -ne 1 -or
+            ($publishingUpdates -and $capability.windowsCDCGuard -ne 1)) {
             throw 'CDC capability differs from the sealed Windows release'
         }
+    } elseif ($publishingUpdates) {
+        throw 'The Windows update helper could not confirm its CDC handoff capability'
     }
     $emptyDirectories = @(
         foreach ($dir in [IO.Directory]::EnumerateDirectories($expected, '*', [IO.SearchOption]::AllDirectories)) {

@@ -23,6 +23,7 @@ import zlib
 
 
 readback = runpy.run_path(str(Path(__file__).with_name('artifact_readback.py')))
+delta_feed = runpy.run_path(str(Path(__file__).with_name('desktop_delta_feed.py')))
 PACK_READ_WORKERS = 8
 MAX_POLICY_BYTES = 1024 * 1024
 MAX_INSTALLED_MANIFEST_BYTES = 4 * 1024 * 1024
@@ -238,11 +239,10 @@ def verify_windows_source_feed(document, release):
             if parent in directories:
                 raise VerificationError('Windows empty source directory has children')
             parent = parent.rpartition('/')[0]
-    if 'cdc' in document:
-        pin = document['cdc']
-        if (not descriptor(pin, 32 << 20) or set(pin) != {'version', 'size', 'sha256'}
-                or type(pin['version']) is not int or pin['version'] != 1):
-            raise VerificationError('Invalid Windows source CDC index')
+    try:
+        delta_feed['cdc_index'](document, 'windows')
+    except ValueError as error:
+        raise VerificationError('Invalid Windows source CDC index') from error
     python_pin = document.get('windowsPythonSHA256', '')
     if python_pin != '' and ('cdc' not in document or not isinstance(python_pin, str)
                              or not re.fullmatch('[0-9a-f]{64}', python_pin)):
@@ -260,9 +260,8 @@ def decode_cdc_metadata(stream):
 
 
 def cdc_manifest(document, release, metadata):
-    pin = document['cdc']
-    if (not isinstance(pin, dict) or set(pin) != {'version', 'size', 'sha256'}
-            or type(pin['version']) is not int or pin['version'] != 1):
+    pin = delta_feed['cdc_index'](document, release['platform'])
+    if pin is None:
         raise ValueError('Invalid CDC feed')
     manifest = metadata('cdc-manifest.json.gz', pin)
     identity = {'version': 1, 'targetReleaseId': release['releaseId'], 'targetPackageSHA256': release['package']['sha256']}
@@ -365,10 +364,10 @@ def delivery_items(feed_path, release, base, pack_checks):
         raise ValueError('Invalid update feed bytes')
     if not raw.lstrip().startswith(b'{'):
         return []  # Older feeds can be YAML.
-    document = json.loads(raw)
+    document = delta_feed['read_feed'](raw)
     if 'fileDelta' in document:
         raise ValueError('Unsupported pair delta release')
-    if 'cdc' in document:
+    if 'cdc' in document or 'windowsCDC' in document:
         items, _ = cdc_items(feed_path, document, release, base, pack_checks)
         return items
     return []
@@ -446,10 +445,10 @@ def publish(directory, policy_path, config_path, repo, *, api=None, fetch=None, 
                 if spans:
                     verify_pack(raw, spans)
                 elif raw:
-                    document = json.loads(raw) if raw.lstrip().startswith(b'{') else {}
+                    document = delta_feed['read_feed'](raw) if raw.lstrip().startswith(b'{') else {}
                     if 'fileDelta' in document:
                         raise VerificationError('Unsupported pair delta feed')
-                    if url in unstaged_feeds and 'cdc' in document:
+                    if url in unstaged_feeds and ('cdc' in document or 'windowsCDC' in document):
                         raise VerificationError('New CDC publication requires a staged feed and index')
                     if url in required_feeds:
                         verify_windows_source_feed(document, required_feeds[url])
