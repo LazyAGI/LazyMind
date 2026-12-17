@@ -2,8 +2,6 @@ package workflow
 
 import (
 	"context"
-	"crypto/sha256"
-	"fmt"
 
 	"gorm.io/gorm"
 	"lazymind/core/common/orm"
@@ -63,8 +61,7 @@ func snapshotRecoveryInputs(ctx context.Context, tx *gorm.DB, session *orm.Workf
 				extension, mime = ".bin", "application/octet-stream"
 			}
 			resource, _, err := repo.ImportInputResource(ctx, session.CreateUserID,
-				"feedback-"+revision.ID+extension, mime,
-				fmt.Sprintf("%x", sha256.Sum256(content)), content)
+				"feedback-"+revision.ID+extension, mime, workflowstore.InputContentHash(content), content)
 			if err != nil {
 				return err
 			}

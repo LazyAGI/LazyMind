@@ -1,0 +1,61 @@
+.image-action-toolbar {
+  position: absolute;
+  top: 0;
+  right: 0;
+  z-index: 2;
+  display: flex;
+  align-items: center;
+  padding: 4px;
+  gap: 4px;
+  background: var(--baseBase, #fcfcfd);
+  border-bottom-left-radius: 6px;
+
+  > div {
+    position: static;
+    align-items: center;
+    padding: 0;
+    gap: 4px;
+  }
+
+  button,
+  a {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    box-sizing: border-box;
+    width: 28px;
+    height: 28px;
+    padding: 0;
+    border: 0;
+    border-radius: 4px;
+    background: transparent;
+    color: var(--baseText, #60646c);
+    cursor: pointer;
+    text-decoration: none;
+
+    svg {
+      width: 20px;
+      height: 20px;
+    }
+
+    &:not(:disabled):hover {
+      background: var(--baseBgHover, #e8e8ec);
+      color: #3467ff;
+    }
+
+    &:focus-visible {
+      outline: 2px solid #3467ff;
+      outline-offset: -2px;
+    }
+
+    &:disabled {
+      cursor: not-allowed;
+      color: var(--baseLine, #d9dce3);
+    }
+  }
+
+  button[aria-busy="true"]:disabled {
+    cursor: wait;
+    opacity: .6;
+  }
+}

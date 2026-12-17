@@ -177,7 +177,11 @@ def split_references(text):
 
 
 def protect_reference_region(original, revised):
-    if split_references(original)[1].replace('\r\n', '\n') != split_references(revised)[1].replace('\r\n', '\n'):
+    def reference_region(text):
+        region = split_references(text)[1].replace('\r\n', '\n')
+        return re.sub(r'\n+(<a id="block-paper-references"></a>)\n+(?=## )', r'\n\1\n', region, count=1)
+
+    if reference_region(original) != reference_region(revised):
         raise ValueError('不能直接修改程序生成的参考文献区域；请更新 Paper.citation')
 
 

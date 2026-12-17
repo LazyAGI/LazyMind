@@ -704,6 +704,8 @@
 }
 
 .agent-integration-installation-guide {
+  .agent-integration-repair { display: inline-block; max-width: 100%; }
+  .agent-integration-installation-content > .agent-integration-repair { display: block; margin: 12px 0; }
   .ant-steps { margin: 20px 0; }
   .agent-integration-installation-content { min-height: 90px; margin: 20px 0; }
   .agent-integration-installation-progress { width: 100%; padding: 20px 0; }

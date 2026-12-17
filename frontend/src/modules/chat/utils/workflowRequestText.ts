@@ -18,23 +18,27 @@ export function stripConfirmedParameters(text: string, answers?: Record<string, 
   return text;
 }
 
-export function workflowRequestText(context?: string, fallback = '', stripLegacyParameters = false): string {
+export function workflowRequestText(context?: string, fallback = '', stripLegacyParameters = false, normalizeLineEndings = false): string {
   if (!context?.trim()) return fallback;
+  const normalize = (text: string) => normalizeLineEndings ? text.replace(/\r\n/g, '\n') : text;
+  const legacyText = (text: string) => normalizeLineEndings && stripLegacyParameters
+    ? stripConfirmedParameters(normalize(text)) : normalize(text);
   try {
     const value = JSON.parse(context);
-    if (typeof value === 'string') return value;
+    if (typeof value === 'string') return legacyText(value);
     if (typeof value?.text !== 'string') return fallback;
+    const text = normalize(value.text);
     return value.clarification_values || stripLegacyParameters
-      ? stripConfirmedParameters(value.text, value.clarification_values)
-      : value.text;
+      ? stripConfirmedParameters(text, value.clarification_values)
+      : text;
   } catch {
-    return context;
+    return legacyText(context);
   }
 }
 
 /** The intent dialog shows the original brief. The conversation retains the clarifying exchange. */
-export function workflowIntentText(context?: string) {
-  const text = workflowRequestText(context, '', true);
+export function workflowIntentText(context?: string, normalizeLineEndings = false) {
+  const text = workflowRequestText(context, '', true, normalizeLineEndings);
   const header = 'Original workflow request:\n';
   const end = text.indexOf('\n\nClarification answers:\n');
   return text.startsWith(header) && end > header.length ? text.slice(header.length, end) : text;

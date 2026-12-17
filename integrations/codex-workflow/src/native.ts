@@ -26,6 +26,17 @@ export async function codexOperation(input: any, readEvidence = workflowTurnEvid
       if (descriptor) return 'value' in descriptor ? descriptor.value : undefined
     }
   }
+  const signalValue = (cell: any) => {
+    // Only writable host signals are eligible. Recent desktops keep their
+    // snapshot in an own data property. Calling get() can subscribe the renderer.
+    if (typeof data(cell, 'set') !== 'function') return
+    const last = Object.getOwnPropertyDescriptor(cell, 'last')
+    if (last && 'value' in last) return last.value
+    const atom = data(cell, 'atom'), store = data(cell, 'store')
+    if (!atom || !Object.hasOwn(atom, 'init')) return
+    const get = data(store, 'get')
+    if (typeof get === 'function') return get.call(store, atom)
+  }
   const capable = (value: any) => { try { return value && typeof value === 'object'
     && ['getHostId', 'getConversation', 'startTurn', 'interruptConversation'].every(key => typeof data(value, key) === 'function')
     && data(value, 'getHostId').call(value) === 'local' } catch { return false } }
@@ -50,11 +61,12 @@ export async function codexOperation(input: any, readEvidence = workflowTurnEvid
     manager = null
     const now = performance.now()
     const previous = host.__lazymindCodexDiscovery
-    if (previous?.version === 3 && now < previous.retryAt) {
+    const discoveryVersion = 4
+    if (previous?.version === discoveryVersion && now < previous.retryAt) {
       if (input.kind === 'probe') return { ready: false }
       throw new Error('Codex native conversation interface is unavailable')
     }
-    host.__lazymindCodexDiscovery = { version: 3, retryAt: now + 5000 }
+    host.__lazymindCodexDiscovery = { version: discoveryVersion, retryAt: now + 5000 }
     // A short renderer budget is independent of the CDP/Node timeout: closing
     // a timed-out socket cannot interrupt JavaScript already running here.
     const deadline = now + 12
@@ -85,11 +97,8 @@ export async function codexOperation(input: any, readEvidence = workflowTurnEvid
             if (!(family instanceof Map)) continue
             // The native manager registry is a primitive signal keyed by host.
             // Read only its existing local slot, never every computed cell.
-            const cell = data(family.get('local'), 'value')
-            const atom = data(cell, 'atom'), store = data(cell, 'store')
-            if (!atom || !Object.hasOwn(atom, 'init') || typeof data(cell, 'set') !== 'function'
-              || typeof data(store, 'get') !== 'function') continue
-            const current = data(store, 'get').call(store, atom)
+            const current = signalValue(data(family.get('local'), 'value'))
+            if (!current) continue
             if (capable(current)) return current
             const remote = rpcManager(current)
             if (remote) return remote

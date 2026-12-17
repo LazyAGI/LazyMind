@@ -510,7 +510,7 @@ export function DocumentArtifactEditor({ slot: incomingSlot, sessionId, readOnly
     }}>
     {representation === 'markdown' && typeof value === 'string'
       ? <MarkdownArtifactEditor renderContext={descriptor.render_context} markdown={value} sourceRevision={version} editingKey={editingKey} readOnly={!writable} writerCheckpoints={writerCheckpoints} initialWorkingDraft={slot.change_source === 'human' && writerCheckpoints} allowMultipleParagraphs
-        disableImageSettingsButton={Boolean(writerSlot) && !paperDocument}
+        disableImageSettingsButton={paperDocument || Boolean(writerSlot)}
         numberingDocument={typeof currentNumbering?.document === 'string' ? currentNumbering.document : undefined}
         resolveImageUrl={resolveImageUrl} onDownloadImage={imageDownloads.downloadImage} onContentChange={edit} numbering={numbering} toolbarActions={versionHistory}
         onRewriteSelection={canRewrite ? (picked) => { if (picked.supported) setSelection({ type: 'markdown', selected_text: picked.text, selectedText: picked.text, paragraph: picked.paragraph, paragraphs: picked.paragraphSelections?.map(item => item.paragraph), startOffset: picked.startOffset, sourceRange: picked.sourceRange, sourceRanges: picked.sourceRanges, anchor: picked.anchor }); } : undefined}
