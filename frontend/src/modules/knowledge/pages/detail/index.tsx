@@ -1,3 +1,4 @@
+import { RecentEntry } from "../../components/SelectedQa/Entry";
 import KnowledgeLibraryLogo from "@/modules/knowledge/components/KnowledgeLibraryLogo";
 import type { PaperUploadContext } from "../../api/academicReferences";
 import {
@@ -123,7 +124,7 @@ async function writeTextToClipboard(text: string) {
 }
 
 const Detail = () => {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   const { availability: ragAvailability } = useRAGComponent();
   const ragReady = ragAvailability === "ready";
   const knowledgeListRef = useRef<IKnowledgeListRef>(null);
@@ -473,6 +474,8 @@ const Detail = () => {
             <h1 aria-current="page" title={detail?.display_name}>{detail?.display_name}</h1>
           </nav>
         </div>
+        {!paperLibrary && id && detail?.dataset_id === id && <RecentEntry key={id} dataset={id}
+          zh={!i18n?.language?.startsWith("en")} onAccessFailure={getDetail}/>}
         {developerActive && detail?.dataset_id && <div className="document-library-id">
           <span>ID: {detail.dataset_id}</span>
           <Button type="text" size="small" icon={<CopyOutlined aria-hidden />} aria-label={`${t("common.copy")} ID`} onClick={async () => {

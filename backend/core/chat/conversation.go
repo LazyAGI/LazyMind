@@ -127,6 +127,11 @@ func ChatConversations(w http.ResponseWriter, r *http.Request) {
 		common.ReplyErr(w, "invalid json", http.StatusBadRequest)
 		return
 	}
+	scope, scopeErr := parseDocumentSet(raw)
+	if scopeErr != nil {
+		common.ReplyAppErr(w, scopeErr)
+		return
+	}
 	if appErr := validateWorkspaceRequestMode(raw); appErr != nil {
 		common.ReplyAppErr(w, appErr)
 		return
@@ -314,6 +319,16 @@ func ChatConversations(w http.ResponseWriter, r *http.Request) {
 		}
 		initialConversationSettings["display_name"] = explicitTitle
 	}
+	if len(scope) > 0 {
+		scope, scopeErr = resolveDocumentSet(r, db, userID, scope)
+		if scopeErr != nil {
+			common.ReplyAppErr(w, scopeErr)
+			return
+		}
+		raw["document_context"] = scope.context()
+		initialConversationSettings = map[string]any{"document_set": scope}
+		searchConfigJSON = nil
+	}
 	initialModelSelection, err := parseInitialChatModelSelection(raw)
 	if err != nil {
 		common.ReplyErr(w, err.Error(), http.StatusBadRequest)
@@ -471,7 +486,13 @@ func ChatConversations(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	target := resolvePersistTarget(histories, raw, seq)
-	if isPaperAssistantTurn(raw) {
+	if len(scope) > 0 {
+		if !scope.compatible(*conversationRecord) || !scope.validHistory(histories, query, parseChatAction(raw)) || !isPaperAssistantTurn(raw) {
+			common.ReplyAppErr(w, setConflict())
+			return
+		}
+		target.documentTurn = newDocumentTurn(userID, scope, histories)
+	} else if isPaperAssistantTurn(raw) {
 		document := raw["document_context"].(map[string]any)
 		if conversationRecord.SourceType != "pdf_preview" || isSidechat ||
 			conversationRecord.SourceDatasetID != document["dataset_id"] ||
@@ -484,7 +505,7 @@ func ChatConversations(w http.ResponseWriter, r *http.Request) {
 	upstreamHistories := historiesForUpstream(histories, target)
 	sessionID := upstreamSessionID(convID)
 	skillSelectionHandled := false
-	if !specialized && !target.IsRegeneration {
+	if len(scope) == 0 && !specialized && !target.IsRegeneration {
 		resolution, err := submitSkillAmbiguitySelection(r.Context(), db, histories, raw["ask_answers_structured"])
 		if err != nil {
 			common.ReplyErr(w, err.Error(), http.StatusConflict)
@@ -575,7 +596,7 @@ func ChatConversations(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	reqBody := buildChatRequestBody(r.Context(), db, convID, sessionID, query, upstreamHistories, raw, resourceContext, userID, target.Seq)
-	if !specialized && !target.IsRegeneration {
+	if len(scope) == 0 && !specialized && !target.IsRegeneration {
 		if continuation := workflowAskContinuation(histories, askAnswersStructuredFromRaw(raw)); continuation != nil {
 			reqBody["workflow_clarification"] = continuation
 		}
@@ -675,7 +696,12 @@ func ChatConversations(w http.ResponseWriter, r *http.Request) {
 				historyID = newID("h_")
 			}
 			runID := newID("run_")
-			if target.IsRegeneration && target.Existing != nil {
+			if target.documentTurn != nil {
+				if err := registerForkableHistoryRun(r.Context(), db, convID, historyID, runID, displayQuery, target, historyExt); err != nil {
+					common.ReplyAppErr(w, setConflict())
+					return
+				}
+			} else if target.IsRegeneration && target.Existing != nil {
 				if err := claimChatHistoryRun(r.Context(), db, historyID, runID); err != nil {
 					common.ReplyErr(w, "failed to claim regenerated history for run", http.StatusInternalServerError)
 					return
@@ -1196,6 +1222,10 @@ func resumeChatStream(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	_, allowed := authorizeDocumentSetRead(w, r, store.DB(), conv)
+	if !allowed {
+		return
+	}
 	flusher, ok := w.(http.Flusher)
 	if !ok {
 		common.ReplyErr(w, "streaming not supported", http.StatusInternalServerError)
@@ -1828,6 +1858,10 @@ func GetConversation(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// text search_config
+	scope, allowed := authorizeDocumentSetRead(w, r, store.DB(), c)
+	if !allowed {
+		return
+	}
 	var searchCfg any
 	if len(c.SearchConfig) > 0 {
 		_ = json.Unmarshal(c.SearchConfig, &searchCfg)
@@ -1859,6 +1893,9 @@ func GetConversation(w http.ResponseWriter, r *http.Request) {
 		"create_time":           c.CreatedAt.UTC().Format(time.RFC3339),
 		"update_time":           c.UpdatedAt.UTC().Format(time.RFC3339),
 		"models":                models,
+	}
+	if len(scope) > 0 {
+		item["document_context"] = scope.context()
 	}
 	mergeConversationRelationMetadata(item, c, loadParentDisplayName(r.Context(), db, c, userID), true)
 	mergeExternalWorkflowConversationMetadata(item, c)
@@ -2302,6 +2339,10 @@ func GetConversationDetail(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// textConversationtext
+	scope, allowed := authorizeDocumentSetRead(w, r, db, c)
+	if !allowed {
+		return
+	}
 	var searchCfg any
 	if len(c.SearchConfig) > 0 {
 		_ = json.Unmarshal(c.SearchConfig, &searchCfg)
@@ -2365,6 +2406,9 @@ func GetConversationDetail(w http.ResponseWriter, r *http.Request) {
 		forkReplyError(w, err)
 		return
 	}
+	if len(scope) > 0 {
+		conversationItem["document_context"] = scope.context()
+	}
 	mergeConversationRelationMetadata(conversationItem, c, loadParentDisplayName(r.Context(), db, c, userID), true)
 	mergeExternalWorkflowConversationMetadata(conversationItem, c)
 	writeConversationJSON(w, http.StatusOK, map[string]any{
@@ -2389,7 +2433,8 @@ func GetConversationHistory(w http.ResponseWriter, r *http.Request) {
 	if anchored {
 		query = query.Where("deleted_at IS NULL")
 	}
-	if err := query.First(&orm.Conversation{}).Error; err != nil {
+	var conversation orm.Conversation
+	if err := query.First(&conversation).Error; err != nil {
 		if anchored {
 			if errors.Is(err, gorm.ErrRecordNotFound) {
 				err = forkFail("SOURCE_UNAVAILABLE")
@@ -2401,6 +2446,9 @@ func GetConversationHistory(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if _, ok := authorizeDocumentSetRead(w, r, store.DB(), conversation); !ok {
+		return
+	}
 	if serveForkHistoryWindow(w, r, convID) {
 		return
 	}
@@ -2500,6 +2548,10 @@ func PromoteConversation(w http.ResponseWriter, r *http.Request) {
 		return
 	} else if err != nil {
 		common.ReplyErr(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+	if conversation.SourceType == documentSetSource {
+		common.ReplyAppErr(w, setConflict())
 		return
 	}
 	if isSidechatConversation(conversation) {
@@ -2678,7 +2730,11 @@ func ListConversations(w http.ResponseWriter, r *http.Request) {
 	}
 
 	db := store.DB()
-	if r.URL.Query().Get("view") == "document_preview_history" {
+	if r.URL.Query().Get("view") == "document_set_recent" {
+		listRecentDocumentSets(w, r, db, userID)
+		return
+	}
+	if r.URL.Query().Get("view") == "document_preview_history" || r.URL.Query().Get("view") == "document_set_history" {
 		listDocumentPreviewHistory(w, r, db, userID, offset, pageSize)
 		return
 	}
@@ -2687,6 +2743,7 @@ func ListConversations(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	q := db.Model(&orm.Conversation{}).Where("create_user_id = ? AND deleted_at IS NULL AND archived_at IS NULL", userID)
+	q = q.Where("source_type <> ?", documentSetSource)
 	if !strings.EqualFold(strings.TrimSpace(r.URL.Query().Get("include_ephemeral")), "true") {
 		q = q.Where("is_ephemeral = ?", false)
 	}
@@ -3022,6 +3079,11 @@ func parseFeedbackType(raw json.RawMessage) (int32, error) {
 
 // FeedBackChatHistory text POST /api/v1/conversations:feedBackChatHistory
 func FeedBackChatHistory(w http.ResponseWriter, r *http.Request) {
+	userID := store.UserID(r)
+	if userID == "" {
+		common.ReplyErr(w, "unauthorized", http.StatusUnauthorized)
+		return
+	}
 	var body struct {
 		HistoryID      string          `json:"history_id"`
 		Type           json.RawMessage `json:"type"`
@@ -3046,37 +3108,54 @@ func FeedBackChatHistory(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	db := store.DB()
-	now := time.Now()
-	var target orm.ChatHistory
-	if err := db.Where("id = ?", body.HistoryID).First(&target).Error; err != nil {
+	db := store.DB().WithContext(r.Context())
+	// A history ID is not an authorization grant. Source-bound reader
+	// conversations never participate in the general feedback flow.
+	owned := func(tx *gorm.DB) *gorm.DB {
+		return ExcludeDocumentSets(tx.Model(&orm.Conversation{})).Select("id").
+			Where("create_user_id = ? AND deleted_at IS NULL", userID)
+	}
+	var ref orm.ChatHistory
+	err = db.Select("conversation_id").Where("id = ? AND conversation_id IN (?)", body.HistoryID, owned(db)).Take(&ref).Error
+	if err == nil {
+		err = conversationCheckpoint(r.Context(), db, ref.ConversationID, func(tx *gorm.DB) error {
+			// Recheck both ownership and row membership after locking. Build
+			// updates afresh on each retry to preserve a newer run's metadata.
+			var target orm.ChatHistory
+			if err := tx.Where("id = ? AND conversation_id = ? AND conversation_id IN (?)",
+				body.HistoryID, ref.ConversationID, owned(tx)).Take(&target).Error; err != nil {
+				return err
+			}
+			updates := map[string]any{
+				"feed_back":       feedbackType,
+				"reason":          "",
+				"expected_answer": "",
+				"update_time":     time.Now(),
+			}
+			if feedbackType == 2 {
+				updates["reason"] = body.Reason
+				updates["expected_answer"] = body.ExpectedAnswer
+			}
+			if target.RunStatus != "generating" {
+				updates["ext"] = taskcenter.WithNotificationCompletionTimeForRun(target.Ext,
+					taskcenter.NotificationHistoryCompletedAt(target.CreateTime, target.UpdateTime, target.Ext), target.RunID)
+			}
+			result := tx.Model(&orm.ChatHistory{}).Where("id = ? AND conversation_id = ?", target.ID, ref.ConversationID).Updates(updates)
+			if result.Error != nil {
+				return result.Error
+			}
+			if result.RowsAffected != 1 {
+				return gorm.ErrRecordNotFound
+			}
+			return nil
+		})
+	}
+	if errors.Is(err, gorm.ErrRecordNotFound) {
 		common.ReplyErr(w, "history not found", http.StatusNotFound)
 		return
 	}
-
-	updates := map[string]any{
-		"feed_back":       feedbackType,
-		"reason":          "",
-		"expected_answer": "",
-		"update_time":     now,
-	}
-	if feedbackType == 2 {
-		updates["reason"] = body.Reason
-		updates["expected_answer"] = body.ExpectedAnswer
-	}
-	if err := conversationCheckpoint(r.Context(), db, target.ConversationID, func(tx *gorm.DB) error {
-		// Read after taking the same checkpoint as regeneration. Never merge an
-		// old terminal's Ext into a newer generating run.
-		if err := tx.Where("id = ?", body.HistoryID).Take(&target).Error; err != nil {
-			return err
-		}
-		if target.RunStatus != "generating" {
-			updates["ext"] = taskcenter.WithNotificationCompletionTimeForRun(target.Ext,
-				taskcenter.NotificationHistoryCompletedAt(target.CreateTime, target.UpdateTime, target.Ext), target.RunID)
-		}
-		return tx.Model(&orm.ChatHistory{}).Where("id = ?", body.HistoryID).Updates(updates).Error
-	}); err != nil {
-		common.ReplyErr(w, fmt.Sprintf("%s: %v", "update feedback failed", err), http.StatusInternalServerError)
+	if err != nil {
+		common.ReplyErr(w, "update feedback failed", http.StatusInternalServerError)
 		return
 	}
 
@@ -3164,6 +3243,10 @@ func StreamConvEvents(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	_, allowed := authorizeDocumentSetRead(w, r, store.DB(), conv)
+	if !allowed {
+		return
+	}
 	flusher, ok := w.(http.Flusher)
 	if !ok {
 		common.ReplyErr(w, "streaming not supported", http.StatusInternalServerError)

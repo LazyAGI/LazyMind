@@ -210,6 +210,10 @@ func estimateContext(w http.ResponseWriter, r *http.Request, exportPrompt bool) 
 		common.ReplyErr(w, "invalid json", http.StatusBadRequest)
 		return
 	}
+	if ctx, _ := raw["document_context"].(map[string]any); ctx["document_set"] != nil {
+		common.ReplyAppErr(w, setConflict())
+		return
+	}
 	query := previewQuery(raw)
 	userID := strings.TrimSpace(store.UserID(r))
 	if userID == "" {
@@ -228,10 +232,14 @@ func estimateContext(w http.ResponseWriter, r *http.Request, exportPrompt bool) 
 	currentSeq := 1
 	if convID != "" && !strings.HasPrefix(convID, "temp_") {
 		var conversation orm.Conversation
-		if err := db.WithContext(r.Context()).Select("id", "ext").
+		if err := db.WithContext(r.Context()).Select("id", "ext", "source_type").
 			Where("id = ? AND create_user_id = ? AND deleted_at IS NULL", convID, userID).
 			Take(&conversation).Error; err != nil {
 			common.ReplyErr(w, "conversation not found", http.StatusNotFound)
+			return
+		}
+		if conversation.SourceType == documentSetSource {
+			common.ReplyAppErr(w, setConflict())
 			return
 		}
 		existing = &conversation

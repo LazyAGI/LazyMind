@@ -1,3 +1,4 @@
+import { DocumentAnswer, remarkDocumentEmphasis, rehypeDocumentTables } from "./documentAnswer";
 import ExternalLink from '@/components/ExternalLink';
 import { PaperCitationNavigation, parsePaperCitation } from "./paperCitation";
 import Markdown, { defaultUrlTransform } from "react-markdown";
@@ -895,13 +896,15 @@ const MarkdownViewer = memo((props: any) => {
     if (citationSources.length) setMarkSources(citationSources);
   }, [sources]);
 
+  const documentAnswer = useContext(DocumentAnswer);
   const markdownRemarkWorkflows = useMemo(() => [
     [remarkGfm, { singleTilde: false }],
+    ...(documentAnswer ? [remarkDocumentEmphasis] : []),
     [remarkSourceCitations, new Set(markSources.map(getSourceCitationId))],
     remarkMath,
     remarkTexDelimiters,
     remarkLocalFiles,
-  ], [markSources]);
+  ], [markSources, documentAnswer]);
 
   const renderContextValue = useMemo(
     () => ({
@@ -945,7 +948,7 @@ const MarkdownViewer = memo((props: any) => {
           {...markdownProps}
           urlTransform={markdownProps.urlTransform ?? markdownUrlTransform}
           remarkPlugins={markdownRemarkWorkflows}
-          rehypePlugins={markdownRehypeWorkflows}
+          rehypePlugins={documentAnswer ? [...markdownRehypeWorkflows, rehypeDocumentTables] : markdownRehypeWorkflows}
           components={markdownComponents}
         >
           {normalizedChildren || ""}

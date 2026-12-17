@@ -632,7 +632,7 @@ func buildMentionResourceContext(ctx context.Context, db *gorm.DB, userID string
 			return toolIDs[mention.ResourceID]
 		case "conversation":
 			var count int64
-			return db.WithContext(ctx).Model(&orm.Conversation{}).Where("id = ? AND create_user_id = ? AND deleted_at IS NULL", mention.ResourceID, userID).Count(&count).Error == nil && count > 0
+			return ExcludeDocumentSets(db.WithContext(ctx).Model(&orm.Conversation{})).Where("id = ? AND create_user_id = ? AND deleted_at IS NULL", mention.ResourceID, userID).Count(&count).Error == nil && count > 0
 		default:
 			return false
 		}
@@ -709,7 +709,7 @@ func mentionedConversationContext(ctx context.Context, db *gorm.DB, userID, curr
 	var chunks []string
 	for _, id := range ids {
 		var conversation orm.Conversation
-		if err := db.WithContext(ctx).Where("id = ? AND create_user_id = ? AND deleted_at IS NULL", id, userID).Take(&conversation).Error; err != nil {
+		if err := ExcludeDocumentSets(db.WithContext(ctx)).Where("id = ? AND create_user_id = ? AND deleted_at IS NULL", id, userID).Take(&conversation).Error; err != nil {
 			return "", fmt.Errorf("conversation mention is not readable: %s", id)
 		}
 		if id == currentID {

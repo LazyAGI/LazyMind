@@ -1,3 +1,5 @@
+import SelectedQaEntry from "../../../../components/SelectedQa/Entry";
+import { sourceForDoc } from "../../../../components/SelectedQa/sources";
 import {
   type MouseEvent,
   useEffect,
@@ -175,7 +177,8 @@ const KnowledgeTable = forwardRef<IKnowledgeListRef, Props>((props, ref) => {
     getDetail,
     getImportingTotal,
   } = props;
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
+  const zh = !i18n?.language?.startsWith("en");
   const { availability: ragAvailability } = useRAGComponent();
   const navigate = useNavigate();
   const [tableData, setTableData] = useState<TreeNode[]>([]);
@@ -1483,8 +1486,14 @@ const KnowledgeTable = forwardRef<IKnowledgeListRef, Props>((props, ref) => {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [keyword]);
 
+  const session = AgentAppsAuth.getSessionIdentity();
+  const rows = selectedRowKeys.map(key => TreeUtils.findNode(tableData, (row: TreeNode) => row.document_id === key));
   return (
     <div style={{ width: "100%", minWidth: 0 }}>
+      {rows.length > 0 && detail.dataset_id && rows.every(row => row && (!row.dataset_id || row.dataset_id === detail.dataset_id)) &&
+        <SelectedQaEntry key={JSON.stringify([detail.dataset_id, selectedRowKeys, session])} zh={zh}
+          current={() => session === AgentAppsAuth.getSessionIdentity()} onAccessFailure={getDetail}
+          sources={rows.map(row => sourceForDoc(row!, detail.dataset_id!, detail.display_name || "", zh))}/>}
       <Table<TreeNode>
         columns={columns as ColumnType<TreeNode>[]}
         dataSource={tableData}

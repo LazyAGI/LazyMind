@@ -13,6 +13,7 @@ import { previewPaperImport, startReferenceImport, getPaperImportStatus, type Im
 import './index.scss';
 import ExpansionDetails from './ExpansionDetails';
 import GeneratedContents from './GeneratedContents';
+import { RecentList } from '../SelectedQa/Entry';
 import ResearchRecords from './ResearchRecords';
 import ReviewRecordDrawer from './ReviewRecordDrawer';
 import { ReviewEntryFlow } from './ReviewFlow';
@@ -33,6 +34,7 @@ interface Props {
     canImport: boolean;
     selectionError?: string;
     onImportSubmitted: () => void;
+    onAccessFailure?: () => void;
     historyContainer?: HTMLElement | null;
     onNotification?: (notice: PaperNotification) => void;
     onNotificationResolved?: (id: string) => void;
@@ -80,8 +82,8 @@ function reviewInstruction(topic: string, additional: string) {
     return [topic.trim() && `综述主题：${topic.trim()}`, additional.trim() && `补充要求：${additional.trim()}`].filter(Boolean).join('\n\n');
 }
 
-export default function PaperTasks({ dataset, selected, selectedTitles = [], selectionError, canImport, onImportSubmitted, historyContainer, onNotification, onNotificationResolved }: Props) {
-    const { t } = useTranslation();
+export default function PaperTasks({ dataset, onAccessFailure, selected, selectedTitles = [], selectionError, canImport, onImportSubmitted, historyContainer, onNotification, onNotificationResolved }: Props) {
+    const { t, i18n } = useTranslation();
     const paperDetailsId = useId();
     const navigate = useNavigate();
     const [params, setParams] = useSearchParams();
@@ -129,6 +131,7 @@ export default function PaperTasks({ dataset, selected, selectedTitles = [], sel
     useEffect(() => { if (launch) void getExpansionCapabilities().then(setCapabilities).catch(() => setCapabilities(undefined)); }, [launch]);
     const [busy, setBusy] = useState(false);
     const [retryingContents, setRetryingContents] = useState(false);
+    const [qaVisible, setQaVisible] = useState(false);
     const [history, setHistory] = useState(false);
     const [historyError, setHistoryError] = useState(false);
     const [historyLoading, setHistoryLoading] = useState(false);
@@ -197,12 +200,12 @@ export default function PaperTasks({ dataset, selected, selectedTitles = [], sel
     }, [dataset, onNotification, onNotificationResolved, t]);
     const historyActive = records.some(expansionRecordIsActive);
     useEffect(() => {
-        if (!history) return;
+        if (!history || qaVisible) return;
         const refresh = () => { void refreshHistory(true); };
         window.addEventListener('focus', refresh);
         const timer = historyActive ? window.setInterval(refresh, 12000) : undefined;
         return () => { window.removeEventListener('focus', refresh); window.clearInterval(timer); };
-    }, [history, historyActive, refreshHistory]);
+    }, [history, qaVisible, historyActive, refreshHistory]);
     useEffect(() => () => { pendingHistory.current = undefined; }, [dataset]);
     const openHistory = () => {
         setHistory(true);
@@ -675,9 +678,12 @@ export default function PaperTasks({ dataset, selected, selectedTitles = [], sel
         </Modal>
         {/* Keep nested portals mounted for result links that open without history. */}
         <Drawer forceRender className="paper-expansion-history-drawer" open={history} width={780} onClose={() => setHistory(false)}
-            title={<div className="paper-expansion-history-heading"><span>{t('paperTasks.personalRecords')}</span><span className="paper-expansion-history-count">{t('paperTasks.recordCount', { count: records.length + reviewRecords.length })}</span></div>}
-            extra={<Button type="text" className="paper-expansion-history-refresh" icon={<ReloadOutlined />} loading={historyLoading} onClick={() => void refreshHistory()}>{t('paperTasks.refresh')}</Button>}>
-            <ResearchRecords expansions={records} reviews={reviewRecords} open={history} loading={historyLoading} error={historyError}
+            title={<div className="paper-expansion-history-heading"><span>{t('paperTasks.personalRecords')}</span>{!qaVisible && <span className="paper-expansion-history-count">{t('paperTasks.recordCount', { count: records.length + reviewRecords.length })}</span>}</div>}
+            extra={!qaVisible && <Button type="text" className="paper-expansion-history-refresh" icon={<ReloadOutlined />} loading={historyLoading} onClick={() => void refreshHistory()}>{t('paperTasks.refresh')}</Button>}>
+            <ResearchRecords onRecentChange={setQaVisible}
+                recent={history && <RecentList dataset={dataset} zh={!i18n?.language?.startsWith("en")}
+                    onAccessFailure={() => { setHistory(false); onAccessFailure?.(); }} />}
+                expansions={records} reviews={reviewRecords} open={history} loading={historyLoading} error={historyError}
                 statusLabel={statusLabel} onExpansion={id => void openDetail(id).catch(() => {})} onReview={openReviewRecord} />
             <ReviewRecordDrawer record={reviewRecord} onClose={() => setReviewRecord(undefined)} onChat={goChat}
                 onSource={id => { void openDetail(id).then(() => setReviewRecord(undefined)).catch(() => {}); }} />

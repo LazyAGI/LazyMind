@@ -1,0 +1,46 @@
+.recent-selected-qa {
+  color: var(--color-text);
+  font-size: 14px;
+  > header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    margin-bottom: 8px;
+  }
+  > header, summary, small, time { color: var(--color-text-secondary); font-size: 13px; }
+  article {
+    padding: 12px 4px;
+    border-bottom: 1px solid var(--color-border-secondary);
+    overflow-wrap: anywhere;
+  }
+  article > button {
+    width: 100%;
+    display: grid;
+    grid-template-columns: 1fr auto;
+    align-items: center;
+    gap: 4px 16px;
+    padding: 0;
+    font: inherit;
+    font-weight: 550;
+    color: inherit;
+    text-align: left;
+    border: 0;
+    background: none;
+    cursor: pointer;
+    &:focus-visible { outline: 2px solid var(--color-primary-border); }
+    &:disabled { cursor: wait; }
+  }
+  time { font-weight: normal; }
+  summary {
+    margin-top: 5px;
+    cursor: pointer;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  article > button:hover, summary:hover { color: var(--color-primary); }
+  ol { margin: 6px 0; padding-left: 24px; line-height: 1.8; }
+  small { margin-left: 6px; }
+  > .ant-spin, > .ant-btn { display: block; margin: 16px auto; }
+}

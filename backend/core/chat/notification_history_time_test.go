@@ -217,7 +217,7 @@ func TestNotificationHistoryFeedbackDoesNotReplaceGeneratingMetadata(t *testing.
 	db := newChatNotificationTestDB(t).DB
 	store.Init(db, nil, nil)
 	t.Cleanup(func() { store.Init(nil, nil, nil) })
-	if err := db.Create(&orm.Conversation{ID: "time-conv"}).Error; err != nil {
+	if err := db.Create(&orm.Conversation{ID: "time-conv", BaseModel: orm.BaseModel{CreateUserID: "owner"}}).Error; err != nil {
 		t.Fatal(err)
 	}
 	history := orm.ChatHistory{ID: "time-history", ConversationID: "time-conv", RunID: "new-run", RunStatus: "generating", Ext: json.RawMessage(`{"new_run_field":"preserve"}`)}
@@ -237,7 +237,7 @@ func TestNotificationHistoryFeedbackRechecksRunAfterRegenerationClaimsRow(t *tes
 	db := newChatNotificationTestDB(t).DB
 	store.Init(db, nil, nil)
 	t.Cleanup(func() { store.Init(nil, nil, nil) })
-	if err := db.Create(&orm.Conversation{ID: "time-conv"}).Error; err != nil {
+	if err := db.Create(&orm.Conversation{ID: "time-conv", BaseModel: orm.BaseModel{CreateUserID: "owner"}}).Error; err != nil {
 		t.Fatal(err)
 	}
 	old := time.Now().UTC().Add(-time.Hour)
@@ -262,6 +262,7 @@ func TestNotificationHistoryFeedbackRechecksRunAfterRegenerationClaimsRow(t *tes
 	response := make(chan *httptest.ResponseRecorder, 1)
 	go func() {
 		req := httptest.NewRequest(http.MethodPost, "/feedback", strings.NewReader(`{"history_id":"time-history","type":"LIKE"}`))
+		req.Header.Set("X-User-Id", "owner")
 		rec := httptest.NewRecorder()
 		FeedBackChatHistory(rec, req)
 		response <- rec

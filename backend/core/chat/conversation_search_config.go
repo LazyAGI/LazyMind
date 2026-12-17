@@ -110,6 +110,9 @@ func PatchConversationSearchConfig(w http.ResponseWriter, r *http.Request) {
 			Take(&conversation).Error; err != nil {
 			return err
 		}
+		if conversation.SourceType == documentSetSource {
+			return errDocumentScope
+		}
 		if isSidechatConversation(conversation) {
 			return errSidechatKnowledgeInherited
 		}
@@ -146,7 +149,7 @@ func PatchConversationSearchConfig(w http.ResponseWriter, r *http.Request) {
 		common.ReplyErr(w, "conversation not found", http.StatusNotFound)
 		return
 	}
-	if errors.Is(err, errSidechatKnowledgeInherited) {
+	if errors.Is(err, errDocumentScope) || errors.Is(err, errSidechatKnowledgeInherited) {
 		common.ReplyErr(w, err.Error(), http.StatusConflict)
 		return
 	}

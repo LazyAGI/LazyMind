@@ -1,3 +1,4 @@
+import Original from "../../components/SelectedQa/Original";
 import { ReadOutlined } from '@ant-design/icons';
 import PaperReadingWorkspace from "@/modules/knowledge/components/PaperReadingWorkspace";
 import ExternalLink from '@/components/ExternalLink';
@@ -1365,6 +1366,20 @@ const KnowledgeDocumentContent = () => {
 
 const Detail = () => {
   const {knowledgeBaseId, knowledgeId} = useParams();
+  const [search] = useSearchParams();
+  const conversations = search.getAll("qaConversation");
+  if (conversations.length && knowledgeBaseId && knowledgeId) {
+    const page = Number(search.get("evidencePage"));
+    const file = "/api/core/datasets/" + encodeURIComponent(knowledgeBaseId) + "/documents/" + encodeURIComponent(knowledgeId) + ":download";
+    return <Original key={JSON.stringify([knowledgeBaseId, knowledgeId, conversations])}
+      dataset={knowledgeBaseId} documentId={knowledgeId} conversation={conversations.length === 1 ? conversations[0] : ""}>
+      {binding => <div style={{height:"100vh"}}>
+        <FileViewer file={file} fileName={binding.name} originalExtension={binding.extension}
+          expectedSha256={binding.sha256} onPreviewError={binding.reject}
+          pdfNavigateToPage={Number.isSafeInteger(page) && page > 0 ? { page, requestId: page } : undefined}/>
+      </div>}
+    </Original>;
+  }
   return <KnowledgeDocumentContent key={`${knowledgeBaseId}:${knowledgeId}`} />;
 };
 

@@ -97,7 +97,8 @@ def _sqlite_engine():
             """
             CREATE TABLE conversations (
                 id TEXT PRIMARY KEY,
-                create_user_id TEXT NOT NULL
+                create_user_id TEXT NOT NULL,
+                source_type TEXT
             )
             """
         ))
@@ -161,7 +162,16 @@ def test_skill_review_db_reads_sessions_with_sqlite(monkeypatch):
             },
         )
 
-    sessions = review_db.read_session(['c1', 'c2'], ['u1'])
+        conn.execute(text("INSERT INTO conversations VALUES ('reader', 'u1', 'document_set')"))
+        conn.execute(text("INSERT INTO chat_histories SELECT 'h2', 'reader', seq, create_time, role, "
+                          "'sensitive', result, messages FROM chat_histories WHERE id = 'h1'"))
+
+    monkeypatch.setitem(sys.modules, 'lazymind.review.skill_review.schemas',
+                        sys.modules['lazymind.review.traj_to_skill.schemas'])
+    legacy = _load_module('lazymind.review.skill_review.db', _ROOT / 'algorithm/lazymind/review/skill_review/db.py')
+    monkeypatch.setattr(legacy, '_get_app_conn', lambda: engine)
+    sessions = review_db.read_session(['c1', 'c2', 'reader'], ['u1'])
+    assert legacy.read_session(['c1', 'c2', 'reader'], ['u1']) == sessions
 
     assert [item['conversation_id'] for item in sessions] == ['c1']
     assert sessions[0]['create_user_id'] == 'u1'

@@ -1232,6 +1232,8 @@ async def _handle_chat_impl(
     is_document_preview_chat = conversation.surface == 'knowledge_document_preview'
     has_document_selection = bool(cited_message_context and document_context)
     paper_answer = is_paper_answer(request)
+    if 'document_set' in document_context and not paper_answer:
+        raise ValueError('Selected documents require a scoped reader session.')
     if has_document_selection and not paper_answer:
         selected_text = str(document_context.get('selected_text') or cited_message_context).strip()
         resolved_context = resolve_document_selection_context(
@@ -1350,6 +1352,9 @@ async def _handle_chat_impl(
     if paper_answer:
         from lazymind.chat.service.paper_citations import PaperAnswerTranslator
         translator_type = PaperAnswerTranslator
+        if 'document_set' in document_context:
+            from lazymind.chat.service.document_set_answer import SetAnswerTranslator
+            translator_type = SetAnswerTranslator
     translator = translator_type(
         query=user_input,
         run_id=run_id,
@@ -1453,11 +1458,15 @@ async def _handle_chat_impl(
         agentic_config['enable_tool_retrieval'] = False
         lazyllm.globals['agentic_config'] = agentic_config
         try:
+            prepare, reader_prompt = prepare_paper_answer, PAPER_ANSWER_PROMPT
+            if 'document_set' in document_context:
+                from lazymind.chat.service.document_set_answer import SET_PROMPT, prepare_set_answer
+                prepare, reader_prompt = prepare_set_answer, SET_PROMPT
             evidence, paper_tools = await asyncio.to_thread(
-                prepare_paper_answer, document_context, language_query, user_id, agent_history, translator.passages,
+                prepare, document_context, language_query, user_id, agent_history, translator.passages,
             )
             prompt = (PromptBuilder.for_role(AgentRole.CHAT)
-                      .system('paper_answer', 'Paper reader', PAPER_ANSWER_PROMPT, 'paper.reader')
+                      .system('paper_answer', 'Paper reader', reader_prompt, 'paper.reader')
                       .runtime('paper_passages', 'Paper excerpts', evidence, 'paper.document',
                                content_kind='reference')
                       .input(content=language_query, source='user').build())

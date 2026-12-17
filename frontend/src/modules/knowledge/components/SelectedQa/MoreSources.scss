@@ -1,0 +1,33 @@
+.qa-source-picker {
+  display: grid;
+  gap: 12px;
+  min-width: 0;
+  > .ant-btn { justify-self: start; max-width: 100%; }
+  .qa-picker-files {
+    max-height: min(38vh, max(144px, calc(100vh - 465px)));
+    overflow: auto;
+    display: grid;
+    gap: 2px;
+    > label, > button {
+      padding: 8px;
+      margin: 0;
+      height: auto;
+      justify-content: flex-start;
+      overflow-wrap: anywhere;
+      white-space: normal;
+      text-align: left;
+      border-radius: 6px;
+      &:hover { background: var(--color-bg-spotlight-light, #f5f7fb); }
+    }
+    small { display: block; color: var(--color-text-secondary, #667085); }
+  }
+  .qa-picker-chips {
+    max-height: 72px;
+    overflow: auto;
+    display: flex;
+    gap: 4px;
+    flex-wrap: wrap;
+    .ant-tag { display: inline-flex; align-items: center; gap: 5px; }
+    span { max-width: 220px; overflow: hidden; text-overflow: ellipsis; }
+  }
+}

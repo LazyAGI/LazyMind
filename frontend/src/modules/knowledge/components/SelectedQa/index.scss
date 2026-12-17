@@ -1,0 +1,40 @@
+.selected-qa {
+  display: grid;
+  grid-template-columns: minmax(248px, 31%) minmax(0, 1fr);
+  height: min(660px, calc(100vh - 164px));
+  border: 1px solid #dfe6ef;
+  border-radius: 10px;
+  overflow: hidden;
+  color: var(--color-text, #23334d);
+
+  main, aside { display: flex; flex-direction: column; gap: 12px; padding: 16px; min-height: 0; min-width: 0; }
+  aside { background: #f7f9fc; border-right: 1px solid #dfe6ef; }
+  header, footer { display: flex; align-items: center; gap: 8px; }
+  header > :first-child { margin-right: auto; }
+  header > div, small, .qa-hint { font-size: 12px; color: #58677e; }
+  small { display: block; }
+  small.qa-reason { color: #97511b; }
+  .qa-files, .qa-scroll { flex: 1; overflow: auto; overscroll-behavior: contain; overflow-wrap: anywhere; }
+  .qa-file { display: flex; align-items: flex-start; gap: 8px; padding: 10px 0; border-top: 1px solid #e4eaf3; }
+  .qa-file > div { min-width: 0; }
+  .qa-file strong, .qa-file a { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+  .qa-file a { font-size: 13px; }
+  .qa-file small { margin-top: 3px; }
+  .qa-scroll { padding: 0 6px; scrollbar-gutter: stable; line-height: 1.75; }
+  .qa-scroll article { margin: 12px 0 24px; }
+  .qa-scroll article table { border-collapse: collapse; display: block; overflow-x: auto; }
+  .qa-scroll article td, .qa-scroll article th { border: 1px solid #dce3ed; padding: 6px 10px; min-width: 84px; }
+  .qa-scroll article pre { overflow-x: auto; padding: 8px; background: #f6f8fb; }
+  .qa-scroll article a { display: inline-block; margin-inline: 3px; padding: 0 5px; font-size: .9em; font-variant-numeric: tabular-nums; border-radius: 4px; background: var(--color-primary-bg, #eef5ff); white-space: nowrap; }
+  .qa-scroll article a:hover { text-decoration: underline; }
+  .qa-question { margin: 0 0 14px auto; width: fit-content; max-width: 88%; background: #eaf2ff; border-radius: 12px 12px 2px; padding: 8px 12px; white-space: pre-wrap; }
+  .qa-empty { display: grid; height: 100%; align-content: center; justify-items: start; padding: 16px; }
+  .qa-empty strong { font-size: 17px; }
+  .qa-empty p { margin: 6px 0 16px; color: #58677e; }
+  .qa-empty button { border: 1px solid #dae3f2; border-radius: 18px; color: #2658a8; }
+  .qa-history-row { display: block; padding: 12px 8px; text-align: left; color: inherit; width: 100%; cursor: pointer; background: transparent; border: 0; border-bottom: 1px solid #e4eaf3; }
+  .qa-history-row:hover { background: #f6f8fc; }
+  .qa-model { display: flex; align-items: center; gap: 6px; margin-bottom: -8px; }
+  footer { align-items: flex-end; }
+  footer textarea { flex: 1; }
+}

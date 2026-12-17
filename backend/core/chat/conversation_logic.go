@@ -246,8 +246,15 @@ func conversationIDFromName(name string) string {
 func ensureConversation(ctx context.Context, db *gorm.DB, convID, displayName string, searchConfig json.RawMessage, models json.RawMessage, userID, userName string, runInBackground bool, requestedThinkingDepth string, conversationSettings map[string]any, initialModelSelection *initialChatModelSelection) (*orm.Conversation, int, error) {
 	now := time.Now()
 	var c orm.Conversation
+	scope, _ := conversationSettings["document_set"].(documentSet)
+	if conversationSettings["source_type"] == documentSetSource {
+		return nil, 0, setConflict()
+	}
 	err := db.Where("id = ? AND create_user_id = ?", convID, userID).First(&c).Error
 	if err == nil {
+		if (len(scope) > 0 || c.SourceType == documentSetSource) && !scope.compatible(c) {
+			return nil, 0, setConflict()
+		}
 		if _, appErr := resolveAgentProfile(conversationSettings, &c); appErr != nil {
 			return nil, 0, appErr
 		}
@@ -283,7 +290,7 @@ func ensureConversation(ctx context.Context, db *gorm.DB, convID, displayName st
 			c.ArchivedAt = nil
 			c.ArchiveFolderID = nil
 		}
-		if len(searchConfig) > 0 && !isSidechatConversation(c) &&
+		if len(scope) == 0 && len(searchConfig) > 0 && !isSidechatConversation(c) &&
 			(len(c.SearchConfig) == 0 || string(c.SearchConfig) == "{}") {
 			updates["search_config"] = searchConfig
 		}
@@ -352,7 +359,12 @@ func ensureConversation(ctx context.Context, db *gorm.DB, convID, displayName st
 	// All fields are written once so the conversation owns a stable execution
 	// policy without per-request fallback queries.
 	settings := resolveInitialConversationSettings(ctx, db, userID, runInBackground, requestedThinkingDepth, conversationSettings)
-	if profile == topicExplainerProfile {
+	if len(scope) > 0 {
+		scope.bind(&c)
+		settings.chatExecutor = ChatExecutorLazyMind
+		settings.enableWorkflow = false
+		settings.enableSubagent = false
+	} else if profile == topicExplainerProfile {
 		c.Ext, _ = json.Marshal(map[string]string{"agent_profile": profile})
 		settings.chatExecutor = ChatExecutorLazyMind
 		settings.enableWorkflow = false
@@ -915,6 +927,7 @@ const (
 )
 
 type chatPersistTarget struct {
+	documentTurn     *documentTurn
 	BackgroundTaskID string // Internal admission only; never populated from request JSON.
 	HistoryID        string
 	Seq              int
@@ -1597,7 +1610,8 @@ func isPaperAssistantTurn(body map[string]any) bool {
 	paper, _ := context["paper_assistant"].(bool)
 	dataset, _ := context["dataset_id"].(string)
 	document, _ := context["document_id"].(string)
-	return body["surface"] == "knowledge_document_preview" && paper && strings.TrimSpace(dataset) != "" && strings.TrimSpace(document) != ""
+	scope, _ := context["document_set"].(documentSet)
+	return body["surface"] == readerSurface && paper && (len(scope) > 0 || strings.TrimSpace(dataset) != "" && strings.TrimSpace(document) != "")
 }
 
 func buildChatRequestBody(ctx context.Context, db *gorm.DB, convID, sessionID, query string, histories []orm.ChatHistory, raw map[string]any, resourceContext *evolution.ChatResourceContext, userID string, currentSeq int) map[string]any {
@@ -1605,7 +1619,7 @@ func buildChatRequestBody(ctx context.Context, db *gorm.DB, convID, sessionID, q
 		sessionID = upstreamSessionID(convID)
 	}
 	if isPaperAssistantTurn(raw) {
-		// The reader has one source. Rehydrate visible turns (including steering)
+		// The reader has a fixed scope. Rehydrate visible turns (including steering)
 		// without replaying tools, workspace summaries or unrelated skill receipts.
 		history := make([]map[string]any, 0, 2*len(histories))
 		for _, h := range histories {
@@ -2030,8 +2044,23 @@ func handleNonStreamChat(
 		common.ReplyErr(w, "store not initialized", http.StatusServiceUnavailable)
 		return
 	}
+	// Regeneration reuses the same cache key. A losing reader request must
+	// not overwrite another run's live status before the database claim.
+	claim := func() bool {
+		if err := registerForkableHistoryRun(runCtx, db, convID, historyID, runID, query, target, historyExt); err != nil {
+			common.ReplyErr(w, "failed to start history run", http.StatusConflict)
+			return false
+		}
+		return true
+	}
+	if target.documentTurn != nil && !claim() {
+		return
+	}
 	if stateStore != nil {
 		if err := setChatRuntimeStatus(runCtx, stateStore, convID, historyID, "generating", "", runID, nil); err != nil {
+			if target.documentTurn != nil {
+				persistImmediateRunTerminal(runCtx, db, convID, historyID, query, runID, target, historyExt, &RunTerminal{Status: "failed", Reason: "runtime_failure", Code: "state_store_unavailable"})
+			}
 			common.ReplyErr(w, "store not initialized", http.StatusServiceUnavailable)
 			return
 		}
@@ -2039,8 +2068,7 @@ func handleNonStreamChat(
 		_ = setChatInput(runCtx, stateStore, convID, historyID, query, target.Seq, historyExt)
 		go cancelChatOnStop(runCtx, stateStore, convID, historyID, cancel)
 	}
-	if err := registerForkableHistoryRun(runCtx, db, convID, historyID, runID, query, target, historyExt); err != nil {
-		common.ReplyErr(w, "failed to start history run", http.StatusConflict)
+	if target.documentTurn == nil && !claim() {
 		return
 	}
 	finalized := false
@@ -4363,9 +4391,9 @@ func recordConversationIdleActivity(ctx context.Context, db *gorm.DB, stateStore
 		return
 	}
 	var conversation orm.Conversation
-	if err := db.WithContext(ctx).Select("relation_type").Where(
+	if err := db.WithContext(ctx).Select("relation_type", "source_type").Where(
 		"id = ? AND create_user_id = ?", conversationID, userID,
-	).Take(&conversation).Error; err != nil || strings.TrimSpace(conversation.RelationType) == conversationRelationSidechat {
+	).Take(&conversation).Error; err != nil || conversation.SourceType == documentSetSource || strings.TrimSpace(conversation.RelationType) == conversationRelationSidechat {
 		// Side chats are intentionally isolated from long-term Memory. Fail closed
 		// when the authoritative conversation relationship cannot be loaded.
 		return

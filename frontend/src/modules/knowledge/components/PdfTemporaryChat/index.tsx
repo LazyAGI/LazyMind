@@ -4,6 +4,7 @@ import { CloseOutlined, MessageOutlined, PlusOutlined, SaveOutlined } from "@ant
 import { useTranslation } from "react-i18next";
 import { ChatConversationsRequestActionEnum, type Query } from "@/api/generated/chatbot-client";
 import { AgentAppsAuth } from "@/components/auth";
+import { DocumentAnswer } from "@/modules/chat/components/MarkdownViewer/documentAnswer";
 import ChatContainerComponent, {
   type ChatImperativeProps,
 } from "@/modules/chat/components/newChatContainer";
@@ -614,6 +615,7 @@ const PdfTemporaryChat = forwardRef<PdfTemporaryChatHandle, PdfTemporaryChatProp
           description={parseErrorDescription}
           action={parseState !== "loading" ? <Space><Button size="small" onClick={() => setParseAttempt(value => value + 1)}>{t("knowledge.pdfChatRefreshStatus")}</Button><Button size="small" loading={retrying} onClick={() => void requestParse(false)}>{i18n.language.startsWith("zh") ? '准备文档' : 'Prepare document'}</Button></Space> : undefined}
         />}
+        <DocumentAnswer.Provider value>
         <ChatContainerComponent
           ref={chatRef}
           onComposerSend={activeSelection?.figure ? sendFigureQuestion : undefined}
@@ -652,6 +654,7 @@ const PdfTemporaryChat = forwardRef<PdfTemporaryChatHandle, PdfTemporaryChatProp
           allowLocalWorkspace={false}
           fixedThinkingDepth="low"
         />
+        </DocumentAnswer.Provider>
       </div>
     </aside>
   );

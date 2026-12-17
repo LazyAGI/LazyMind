@@ -110,7 +110,7 @@ func authorizeFollowUpConversation(ctx context.Context, db *gorm.DB, conversatio
 	if conversationID == "" {
 		return gorm.ErrRecordNotFound
 	}
-	return db.WithContext(ctx).Where(
+	return ExcludeDocumentSets(db.WithContext(ctx)).Where(
 		"id = ? AND create_user_id = ? AND deleted_at IS NULL", conversationID, userID,
 	).Take(&orm.Conversation{}).Error
 }
@@ -699,6 +699,12 @@ func SteerConversationFollowUp(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	db := store.DB()
+	// Source-bound sessions admit questions only through ChatConversations,
+	// which reauthorizes the exact originals before building the reader request.
+	if err := authorizeFollowUpConversation(r.Context(), db, conversationID, userID); err != nil {
+		common.ReplyErr(w, "conversation not found", http.StatusNotFound)
+		return
+	}
 	row, err := loadOwnedFollowUp(r.Context(), db, conversationID, followUpID, userID, false)
 	if err != nil {
 		common.ReplyErr(w, "follow-up not found", http.StatusNotFound)

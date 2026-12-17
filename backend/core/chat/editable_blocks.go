@@ -64,7 +64,7 @@ func PatchEditableBlock(w http.ResponseWriter, r *http.Request) {
 	status := http.StatusInternalServerError
 	err := conversationCheckpoint(r.Context(), db, body.ConversationID, func(tx *gorm.DB) error {
 		var conversation orm.Conversation
-		if err := tx.Where("id = ? AND create_user_id = ? AND deleted_at IS NULL", body.ConversationID, userID).Take(&conversation).Error; err != nil {
+		if err := ExcludeDocumentSets(tx).Where("id = ? AND create_user_id = ? AND deleted_at IS NULL", body.ConversationID, userID).Take(&conversation).Error; err != nil {
 			status = http.StatusNotFound
 			return err
 		}

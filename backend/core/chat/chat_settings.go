@@ -345,6 +345,10 @@ func PatchConversationSettings(w http.ResponseWriter, r *http.Request) {
 		common.ReplyErr(w, "conversation not found", http.StatusNotFound)
 		return
 	}
+	if conversation.SourceType == documentSetSource {
+		common.ReplyAppErr(w, setConflict())
+		return
+	}
 	if conversationAgentProfile(conversation) == topicExplainerProfile {
 		if _, present := body["workflow_mode"]; present ||
 			(body["enable_workflow"] != nil && body["enable_workflow"] != false) ||

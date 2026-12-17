@@ -326,6 +326,7 @@ def list_chat_users(
         SELECT DISTINCT c.create_user_id AS user_id
         FROM conversations c
         JOIN chat_histories h ON h.conversation_id = c.id
+          AND COALESCE(c.source_type, '') <> 'document_set'
         WHERE {' AND '.join(where)}
         ORDER BY user_id
     """
@@ -369,6 +370,7 @@ def fetch_chat_histories_for_user_id(
                h.create_time
         FROM conversations c
         JOIN chat_histories h ON h.conversation_id = c.id
+          AND COALESCE(c.source_type, '') <> 'document_set'
         WHERE {' AND '.join(where)}
         ORDER BY h.create_time ASC, h.seq ASC, h.id ASC
     """
@@ -423,6 +425,7 @@ def fetch_chat_histories_for_session(
                h.create_time
         FROM conversations c
         JOIN chat_histories h ON h.conversation_id = c.id
+          AND COALESCE(c.source_type, '') <> 'document_set'
         WHERE c.id = :conversation_id
           AND c.deleted_at IS NULL
         ORDER BY h.create_time ASC, h.seq ASC, h.id ASC

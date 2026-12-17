@@ -52,6 +52,7 @@ def read_session(
             SELECT c.id AS conversation_id, c.create_user_id
             FROM conversations c
             WHERE c.id IN :session_ids
+              AND COALESCE(c.source_type, '') <> 'document_set'
               {user_filter}
         )
         SELECT ch.*, ss.create_user_id
