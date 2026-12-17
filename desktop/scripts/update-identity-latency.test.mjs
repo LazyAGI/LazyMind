@@ -34,10 +34,12 @@ test("prepared component verification allows identity latency and still rejects 
     return JSON.stringify(reject ? { status: "blocked", reason: "native_install_unavailable" }
       : { status: "compatible", dataProfile: "format-v2-fixture" });
   } });
-  await client.prepareComponents({ releaseId: "target" }, { packagePath: "/fixture/app.zip", componentsPath: "/fixture/components.json" });
-  assert.equal((await client.verifyComponents()).dataProfile, "format-v2-fixture");
+  const release = { releaseId: "target" };
+  const receipt = { packagePath: "/fixture/app.zip", componentsPath: "/fixture/components.json" };
+  await client.prepareComponents(release, receipt);
+  assert.equal((await client.verifyComponents(release, receipt)).dataProfile, "format-v2-fixture");
   reject = true;
-  await assert.rejects(client.verifyComponents(), { code: "native_install_unavailable" });
+  await assert.rejects(client.verifyComponents(release, receipt), { code: "native_install_unavailable" });
 });
 
 test("actual main wiring allows slow install-store reads and clears while rejecting blocked identity", t => {

@@ -1,4 +1,4 @@
-"""Host-level regression cases for the offline delta builder."""
+"""Host-level regression cases for the native package builder."""
 import base64
 import hashlib
 import io
@@ -11,6 +11,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 import zipfile
+import zlib
 
 SCRIPT = Path(__file__).with_name('desktop-update-delta.py')
 
@@ -22,21 +23,16 @@ def run_builder(request):
 
 class DesktopDeltaBuild(unittest.TestCase):
     def test_windows_trial_uses_signed_metadata_without_downloading_old_installer(self):
-        for window in [
-            (1, None, {'r1'}),
-            (6, None, {'r2', 'r3', 'r4', 'r5', 'r6'}),
-            (6, 'r4', {'r2', 'r3', 'r5', 'r6'}),
-        ]:
-            with self.subTest(source_count=window[0], revoked=window[1]):
-                self.check_windows_trial_metadata(*window)
+        for count, revoked in [(1, None), (6, None), (6, 'r4')]:
+            with self.subTest(source_count=count, revoked=revoked):
+                self.check_windows_trial_metadata(count, revoked)
 
-    def test_windows_core_change_keeps_direct_sources_and_the_delta_window_without_old_installs(self):
+    def test_windows_core_change_keeps_direct_sources_without_old_installs(self):
         for case in ('core', 'crlf', 'python_runtime', 'rag_catalog', 'unknown', 'removed_component'):
             with self.subTest(case=case):
-                sources = {'r5', 'r6', 'r7'} if case == 'python_runtime' else {'r3', 'r4', 'r5', 'r6', 'r7'}
-                self.check_windows_trial_metadata(7, None, sources, case=case)
+                self.check_windows_trial_metadata(7, None, case=case)
 
-    def check_windows_trial_metadata(self, source_count, revoked, expected_deltas, *, case=None):
+    def check_windows_trial_metadata(self, source_count, revoked, *, case=None):
         probes = runpy.run_path(str(SCRIPT.with_name('verify-update-format.py')))
         verify_pairs = runpy.run_path(str(SCRIPT.with_name('verify-update-ci-pairs.py')))
         overlay = probes['load_script']('desktop_delta_feed.py').overlay
@@ -90,9 +86,9 @@ class DesktopDeltaBuild(unittest.TestCase):
                 payload = json.dumps(dict(**identity, schemaVersion=1, kind='windows-installed-manifest', files=inventory)).encode()
                 manifest = json.dumps({'payload': base64.b64encode(payload).decode()}).encode()
                 package_hash = digest(rid.encode() * 32768)
-                proof = dict(version=1, targetReleaseId=rid, targetPackageSHA256=package_hash, emptyDirectories=[], sources={})
+                proof = dict(version=1, targetReleaseId=rid, targetPackageSHA256=package_hash, emptyDirectories=[])
                 artifacts = {'installedManifest': ('installed-manifest.json', manifest),
-                             'feed': ('feed.json', json.dumps({'fileDelta': proof}).encode()),
+                             'feed': ('feed.json', json.dumps({'windowsInventory': proof}).encode()),
                              'components': ('components.json', json.dumps(dict(schemaVersion=1, platform='windows',
                                                                                 arch='amd64', components=catalog)).encode())}
                 descriptors = {'package': dict(url=f'{base_url}/releases/{rid}/package.exe', size=65536,
@@ -136,7 +132,7 @@ class DesktopDeltaBuild(unittest.TestCase):
                 self.fail('Windows metadata must not install a historical package or run a migration')
 
             # The plan was signature-verified upstream. Keep the fetch, digest,
-            # delta and overlay code real, and supply the native target from disk.
+            # inventory and overlay code real, and supply the native target from disk.
             probe_io = probes['download_source'].__globals__
             with patch.dict(probe_io, build_opener=lambda _: MetadataOnlyOpener()), \
                     patch.object(runpy, 'run_path', return_value={
@@ -157,8 +153,11 @@ class DesktopDeltaBuild(unittest.TestCase):
             self.assertFalse((output / 'evidence').exists())
             self.assertEqual((output / 'windows-policy-sha256').read_text(), 'a' * 64 + '\n')
             overlay(current, output, 'windows')
-            delta_sources = json.loads((target_dir / 'feed.json').read_bytes())['fileDelta']['sources']
-            self.assertEqual(set(delta_sources), expected_deltas)
+            feed = json.loads((target_dir / 'feed.json').read_bytes())
+            self.assertNotIn('fileDelta', feed)
+            self.assertEqual(feed['windowsInventory']['targetReleaseId'], target_id)
+            for directory in (target_dir, output):
+                self.assertFalse(list(directory.rglob('deltas')))
             for old in historical:
                 sid = old['releaseId']
                 record = output / 'records' / 'windows' / sid / 'release.json'
@@ -168,10 +167,6 @@ class DesktopDeltaBuild(unittest.TestCase):
                     self.assertEqual(stored['formatProfile'], source_profile)
                     self.assertNotEqual(source_profile, target['formatProfile'])
                     self.assertEqual(stored['componentDescriptor']['tag'], 'older-rag' if case == 'rag_catalog' else sid)
-                if sid in expected_deltas:
-                    self.assertEqual(delta_sources[sid]['sourcePackageSHA256'], old['package']['sha256'])
-                    with zipfile.ZipFile(target_dir / 'deltas' / f'{sid}.zip') as archive:
-                        self.assertEqual(archive.read('files/LazyMind.exe'), target_id.encode())
 
     def test_generated_formats_allow_new_core_but_keep_other_data_protected(self):
         generate = runpy.run_path(str(SCRIPT.with_name('generate-update-format.py')))
@@ -191,6 +186,29 @@ class DesktopDeltaBuild(unittest.TestCase):
                 return known[profile]['nonCoreSHA256']
             self.assertEqual(other('1', 'a'), other('2', 'a'))
             self.assertNotEqual(other('2', 'a'), other('3', 'b'))
+
+    def test_builder_refuses_an_otherwise_valid_retired_source(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            app = root / 'app'
+            (app / 'resources').mkdir(parents=True)
+            (app / 'resources/installed-manifest.json').write_bytes(b'target')
+            def release(number, raw):
+                folder = root / f'r{number}'
+                folder.mkdir()
+                (folder / 'package.exe').write_bytes(raw)
+                digest = hashlib.sha256(raw).hexdigest()
+                record = dict(releaseId=folder.name, platform='windows', arch='amd64', version=f'1.0.{number}',
+                              package=dict(size=len(raw), sha256=digest), installedManifest=dict(sha256=digest))
+                proof = dict(releaseId=folder.name, packageSHA256=digest, installedManifestSHA256=digest, emptyDirectories=[])
+                (folder / 'delta-build.json').write_text(json.dumps(proof))
+                return dict(directory=str(folder), release=record, files=[])
+            source, target = release(1, b'source'), release(2, b'target')
+            result = run_builder(dict(**target, app=str(app), packagingProof=str(root / 'r2/delta-build.json'),
+                                      sources=[source]))
+            self.assertNotEqual(result.returncode, 0, result.stderr)
+            self.assertRegex(result.stderr, 'unsupported|retired|pair|[Dd]elta source')
+            self.assertFalse((root / 'r2/deltas').exists())
 
     def test_windows_sealed_empty_directories(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -227,35 +245,38 @@ class DesktopDeltaBuild(unittest.TestCase):
                     self.assertIn('Package tree differs', failed.stderr)
 
     @unittest.skipUnless(sys.platform == 'darwin', 'requires the native release ZIP writer')
-    def test_ditto_protocol_one_unicode_metadata_and_bundle_mode(self):
+    def test_cdc_ditto_unicode_metadata_and_bundle_mode(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            for index in (1, 2):
-                rid, version = f'r{index}', f'1.0.{index}'
-                directory = root/rid
-                app = directory/'LazyMind.app'
-                resources = app/'Contents/Resources'
-                resources.mkdir(parents=True)
-                app.chmod(0o700 if index == 1 else 0o755)
-                native = dict(releaseId=rid, version=version, arch='arm64', platform='darwin',
-                              signingIdentity='fixture', mode='official', protocol=1)
-                (resources/'app-update.yml').write_text(json.dumps({'lazymind':native}))
-                changed = resources/'中文.txt'
-                changed.write_text(version)
-                subprocess.run(['/usr/bin/xattr', '-w', 'com.lazymind.delta.test', version, changed], check=True)
-                package = directory/'package.zip'
-                subprocess.run(['/usr/bin/ditto', '-c', '-k', '--keepParent', app, package], check=True)
-                release = dict(releaseId=rid, version=version, platform='darwin', arch='arm64',
-                               signingIdentity='fixture', updaterProtocol=1,
-                               package={'size':package.stat().st_size, 'sha256':hashlib.sha256(package.read_bytes()).hexdigest()})
-                if index == 1:
-                    source = dict(directory=str(directory), release=release, mode='official')
-            result = run_builder(dict(app=str(app), directory=str(directory), release=release, sources=[source]))
-            self.assertEqual(result.returncode, 0, result.stderr)
-            with zipfile.ZipFile(directory/'deltas/r1.zip') as delta:
-                metadata = json.loads(delta.read('delta.json'))
-                self.assertEqual(metadata['rootMode'], 0o755)
-                self.assertEqual(delta.read('files/Contents/Resources/中文.txt').decode(), version)
-                sidecars = metadata['appleDouble']['files']
-                sidecar, = [name for name in sidecars if name.endswith('/._中文.txt')]
-                self.assertEqual(hashlib.sha256(delta.read('metadata/'+sidecar)).hexdigest(), sidecars[sidecar])
+            app = root / 'LazyMind.app'
+            resources = app / 'Contents/Resources'
+            resources.mkdir(parents=True)
+            app.chmod(0o755)
+            native = dict(releaseId='r2', version='1.0.2', arch='arm64', platform='darwin',
+                          signingIdentity='fixture', mode='official', protocol=2)
+            (resources/'app-update.yml').write_text(json.dumps({'lazymind': native}))
+            changed = resources/'中文.txt'
+            changed.write_text('1.0.2')
+            subprocess.run(['/usr/bin/xattr', '-w', 'com.lazymind.cdc.test', '1.0.2', changed], check=True)
+            package = root/'package.zip'
+            subprocess.run(['/usr/bin/ditto', '-c', '-k', '--keepParent', app, package], check=True)
+            release = dict(native, updaterProtocol=2, package={'size': package.stat().st_size,
+                           'sha256': hashlib.sha256(package.read_bytes()).hexdigest()})
+            builder = runpy.run_path(str(SCRIPT))
+            with zipfile.ZipFile(package) as archive:
+                tree, metadata, mode, members = builder['mac_tree'](archive, release)
+                recipe = builder['mac_install_recipe'](tree, lambda p: archive.open(members['LazyMind.app/' + p]),
+                                                       metadata, lambda p: archive.open(members[p]), mode)
+            layout = zlib.decompress(base64.b64decode(recipe['layout']))
+            out, offset = io.BytesIO(), 0
+            for file in recipe['files']:
+                out.write(layout[offset:file['at']])
+                out.write((app / file['path']).read_bytes())
+                offset = file['at']
+            out.write(layout[offset:])
+            self.assertEqual(hashlib.sha256(out.getvalue()).hexdigest(), recipe['sha256'])
+            with zipfile.ZipFile(out) as result:
+                self.assertEqual((result.getinfo('LazyMind.app/').external_attr >> 16) & 0o777, 0o755)
+                self.assertEqual(result.read('LazyMind.app/Contents/Resources/中文.txt'), b'1.0.2')
+                sidecar, = [name for name in metadata if name.endswith('/._中文.txt')]
+                self.assertEqual(hashlib.sha256(result.read(sidecar)).hexdigest(), metadata[sidecar])

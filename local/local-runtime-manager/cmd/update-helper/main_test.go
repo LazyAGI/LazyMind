@@ -51,7 +51,7 @@ func TestCLIRejectsLegacyWindowsUpdateConfiguration(t *testing.T) {
 	}
 }
 
-func TestWindowsGuardedFullCapabilityIsSeparateFromDeltaProtocol(t *testing.T) {
+func TestWindowsGuardedFullCapabilityAndCDCOnly(t *testing.T) {
 	f := newHelperProcessFixture(t)
 	f.config.Platform, f.config.Arch, f.config.Mode, f.config.UpdaterProtocol = "windows", "amd64", "windows-policy", 2
 	raw, err := json.Marshal(f.config)
@@ -59,14 +59,17 @@ func TestWindowsGuardedFullCapabilityIsSeparateFromDeltaProtocol(t *testing.T) {
 		t.Fatal(err)
 	}
 	var out bytes.Buffer
-	if err := run(t.Context(), []string{"file-delta-capability"}, strings.NewReader(""), &out, base64.StdEncoding.EncodeToString(raw), f.root, f.now); err != nil {
+	if err := run(t.Context(), []string{"file-delta-capability"}, strings.NewReader(""), &out, base64.StdEncoding.EncodeToString(raw), f.root, f.now); err == nil || out.Len() != 0 {
+		t.Fatal("advertises retired protocol")
+	}
+	if err := run(t.Context(), []string{"cdc-capability"}, strings.NewReader(""), &out, base64.StdEncoding.EncodeToString(raw), f.root, f.now); err != nil {
 		t.Fatal(err)
 	}
-	var response struct {
-		ReleaseID                            string
-		WindowsFileDelta, WindowsGuardedFull int
-	}
-	if err := json.Unmarshal(out.Bytes(), &response); err != nil || response.ReleaseID != f.config.ReleaseID || response.WindowsFileDelta != 1 || response.WindowsGuardedFull != 1 {
+	var response map[string]any
+	if err := json.Unmarshal(out.Bytes(), &response); err != nil || response["releaseId"] != f.config.ReleaseID || response["windowsCDC"] != float64(1) || response["windowsGuardedFull"] != float64(1) {
 		t.Fatalf("incorrect feature declarations: %s %v", out.String(), err)
+	}
+	if _, ok := response["windowsFileDelta"]; ok {
+		t.Fatal("advertised retired file delta")
 	}
 }

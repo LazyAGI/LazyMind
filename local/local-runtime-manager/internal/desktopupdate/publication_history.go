@@ -165,7 +165,7 @@ func CompactPublicationHistory(p Policy, historicalEdges int) (Policy, error) {
 		for _, state := range states {
 			for version := range thresholds {
 				state.SystemVersion = version
-				result := decide(p, cfg, state)
+				result := decideRoute(p, cfg, state, p.Audience == "official")
 				observations = append(observations, observation{cfg, state, result.Status, result.Reason, result.Route})
 				from := r.ID
 				for _, to := range result.Route {
@@ -178,7 +178,8 @@ func CompactPublicationHistory(p Policy, historicalEdges int) (Policy, error) {
 	reduced := p
 	reduced.Edges = make([]Edge, 0, len(used)+len(p.Edges)-historicalEdges)
 	for i, e := range p.Edges {
-		if i >= historicalEdges || used[pair{e.SourceID, e.TargetID}] {
+		// Keep direct preview choices even when a newer stable version wins.
+		if i >= historicalEdges || used[pair{e.SourceID, e.TargetID}] || (p.Audience == "official" && isPrerelease(releases[e.TargetID].Version)) {
 			reduced.Edges = append(reduced.Edges, e)
 		}
 	}
@@ -189,7 +190,7 @@ func CompactPublicationHistory(p Policy, historicalEdges int) (Policy, error) {
 	// threshold have edge-independent outcomes. An unlisted nonempty profile
 	// cannot traverse a v2 edge. For all remaining cases, use the real client.
 	for _, before := range observations {
-		after := decide(reduced, before.config, before.state)
+		after := decideRoute(reduced, before.config, before.state, p.Audience == "official")
 		if after.Status != before.status || after.Reason != before.reason || !slices.Equal(after.Route, before.route) {
 			return p, nil
 		}

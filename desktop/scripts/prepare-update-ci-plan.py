@@ -3,8 +3,10 @@
 
 import argparse
 from datetime import datetime, timedelta, timezone
+import gzip
 import hashlib
 import importlib.util
+import io
 import json
 import os
 from pathlib import Path
@@ -168,6 +170,116 @@ def validate_publication_identity(records, expected_config):
             raise PlanError('Build artifacts are outside the selected update channel')
 
 
+def historical_chunks(source, target, base, fetch):
+    # Trust only the signed feed and its pinned index in the same pack namespace.
+    feed = source['feed']
+    root = target['feed']['url'].rsplit('/releases/', 1)[0]
+    prefix = root + '/releases/' + source['releaseId'] + '/'
+    publisher.destination(feed['url'], base)
+    if feed['url'] != prefix + 'feed.json':
+        raise PlanError('Historical CDC feed belongs to a different publication directory')
+
+    def read(name, pin, limit=32 << 20):
+        if not publisher.descriptor(pin, limit):
+            raise PlanError('Invalid historical CDC metadata')
+
+        def download():
+            data = bytearray()
+            with fetch(prefix + name) as stream:
+                publisher.digest(stream, pin, write=data.extend)
+            return data
+        return publisher.verified_read(download, name)
+
+    raw = read('feed.json', feed, publisher.MAX_POLICY_BYTES)
+    document = json.loads(raw) if raw.lstrip().startswith(b'{') else {}
+    if 'fileDelta' in document:
+        raise PlanError('Unsupported pair delta feed')
+    if 'cdc' not in document:
+        return {}  # A full-only predecessor supplies no blocks.
+
+    def metadata(name, pin):
+        return publisher.decode_cdc_metadata(io.BytesIO(read(name, pin)))
+    manifest, _ = publisher.cdc_manifest(document, source, metadata)
+    return manifest['chunks']
+
+
+def repack_new_blocks(local, artifact, spans, chunks):
+    # Each span is an independent zlib stream. Keep only the new spans
+    # without re-reading or recompressing the application.
+    if local is None:
+        raise PlanError('Missing local CDC pack')
+    data = bytearray()
+    with local.open('rb') as stream:
+        publisher.digest(stream, artifact, write=data.extend)
+    packed = bytearray()
+    for offset, length, _, key in sorted(spans):
+        chunks[key]['offset'] = len(packed)
+        packed.extend(data[offset:offset + length])
+    name = hashlib.sha256(packed).hexdigest()
+    output = local.with_name(name + '.pack')
+    if output.is_symlink():
+        raise PlanError('Unsafe CDC pack path')
+    if output.exists():
+        if not output.is_file() or output.stat().st_size != len(packed) or output.read_bytes() != packed:
+            raise PlanError('Conflicting CDC pack')
+    else:
+        write_bytes(output, packed)
+    for *_, key in spans:
+        chunks[key].update(pack=name, packSize=len(packed))
+
+
+def reuse_cdc(record, path, source, base, fetch):
+    folder = path.parent
+    index_path = folder / 'cdc-manifest.json.gz'
+    if not index_path.exists():
+        return
+    release = record['release']
+    feed_path = folder / 'feed.json'
+    document, raw = read_json(feed_path)
+    publisher.digest(io.BytesIO(raw), release['feed'])
+    checks = {}
+    items, index = publisher.cdc_items(feed_path, document, release, base, checks)
+    prior = historical_chunks(source, release, base, fetch)
+    chunks = index['chunks']
+    changed = False
+    for artifact, _, local in items:
+        spans = checks.get(artifact['url'])
+        if not spans:
+            continue
+        reused = [key for *_, key in spans if key in prior]
+        if not reused or all(chunks[key] == prior[key] for key in reused):
+            continue
+        changed = True
+        for key in reused:
+            if prior[key]['size'] != chunks[key]['size']:
+                raise PlanError('Inconsistent historical CDC block size')
+            chunks[key] = prior[key]
+        if len(reused) < len(spans):
+            added = [span for span in spans if span[-1] not in prior]
+            repack_new_blocks(local, artifact, added, chunks)
+    if not changed:
+        return
+    raw = json.dumps(index, separators=(',', ':'), ensure_ascii=False).encode()
+    compressed = gzip.compress(raw, mtime=0)
+    if len(raw) > 128 << 20 or len(compressed) > 32 << 20:
+        raise PlanError('CDC index exceeds its budget')
+    document['cdc'].update(size=len(compressed), sha256=hashlib.sha256(compressed).hexdigest())
+    feed = (json.dumps(document, separators=(',', ':'), sort_keys=True) + '\n').encode()
+    if len(feed) > publisher.MAX_POLICY_BYTES:
+        raise PlanError('CDC feed exceeds its budget')
+    release['feed'].update(size=len(feed), sha256=hashlib.sha256(feed).hexdigest())
+    updated = (json.dumps(record, indent=2) + '\n').encode()
+    # Change only the signing job's copy, never the discovery/build artifact.
+    with tempfile.TemporaryDirectory(dir=folder) as scratch:
+        stage = Path(scratch)
+        write_bytes(stage / index_path.name, compressed)
+        write_bytes(stage / feed_path.name, feed)
+        write_bytes(stage / path.name, updated)
+        for dest in (index_path, feed_path, path):
+            (stage / dest.name).replace(dest)
+    return updated
+
+
 def prepare(current, history, evidence, validator, output, *, repo=None, verify_source_only=False,
             unsigned_test=False, validity_days=90, fetch=None, release_metadata=False, core_forward=False):
     records = read_records(current)
@@ -309,6 +421,13 @@ def prepare(current, history, evidence, validator, output, *, repo=None, verify_
     output.mkdir(parents=True, exist_ok=True)
     if output.is_symlink() or any(output.iterdir()):
         raise PlanError('Publication plan directory must be empty')
+    if not verify_source_only:
+        for pair in pairs:
+            if pair['baseline']:
+                rid = pair['targetReleaseId']
+                target, _, path = selected[rid]
+                if updated := reuse_cdc(target, path, pair['sourceRelease'], base, fetch):
+                    selected[rid] = (target, updated, path)
     write_json(output / 'pairs.json', pairs)
     if previous is not None:
         write_bytes(output / 'previous-envelope.json', previous)

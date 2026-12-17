@@ -1,14 +1,11 @@
 package desktopupdate
 
 import (
-	"archive/zip"
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"golang.org/x/sys/windows"
-	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -76,50 +73,80 @@ func windowsFullSourcePlan(ctx context.Context, c Config, d Decision, cache, sou
 	if err != nil {
 		return nil, err
 	}
-	return &windowsDeltaPlan{before: before, requiresFull: true, sourceVersion: d.Source.Version, uninstaller: inventory.uninstaller,
+	return &windowsDeltaPlan{before: before, sourcePythonPin: inventory.pythonPin, requiresFull: true, sourceVersion: d.Source.Version, uninstaller: inventory.uninstaller,
 		registeredUninstaller: pinRegisteredWindowsUninstaller, historicalUninstaller: func(ctx context.Context, actual installedManifestEntry) (bool, error) {
 			return authorizedHistoricalWindowsUninstaller(ctx, cache, c, d, actual, time.Now())
 		}}, nil
 }
 
-func loadWindowsDelta(ctx context.Context, c Config, d Decision, cache, archive, sourceDir, sourceName string) (*windowsDeltaPlan, *zip.ReadCloser, error) {
-	if d.Source == nil || d.Next == nil || d.Next.InstalledManifest == nil {
-		return nil, nil, failure("offer_changed", nil)
-	}
-	if err := verifyDeltaHeader(ctx, &FileDeltaReceipt{Path: archive, SourceReleaseID: d.Source.ID, SourcePackageSHA256: d.Source.Package.SHA256}, d.Next); err != nil {
+type windowsDeliveryPin func()
+
+func (release windowsDeliveryPin) Close() error {
+	release()
+	return nil
+}
+
+// Keep the authenticated index pinned until the caller finishes using the plan.
+func loadWindowsDelta(ctx context.Context, c Config, d Decision, cache, manifestPath, sourceDir, sourceName string) (*windowsDeltaPlan, windowsDeliveryPin, error) {
+	hold, err := PinWindowsUpdatePath(manifestPath, false)
+	if err != nil {
 		return nil, nil, err
+	}
+	if err := VerifyDelivery(ctx, filepath.Dir(filepath.Dir(cache)), c, d, manifestPath); err != nil {
+		hold()
+		return nil, nil, err
+	}
+	plan, err := loadWindowsCDC(ctx, c, d, cache, manifestPath, sourceDir, sourceName)
+	if err != nil {
+		hold()
+		return nil, nil, err
+	}
+	return plan, hold, nil
+}
+
+func loadWindowsCDC(ctx context.Context, c Config, d Decision, cache, manifestPath, sourceDir, sourceName string) (*windowsDeltaPlan, error) {
+	if d.Source == nil || d.Next == nil || d.Next.InstalledManifest == nil {
+		return nil, failure("offer_changed", nil)
+	}
+	cdcid, isCDC := strings.CutSuffix(filepath.Base(manifestPath), cdcManifestSuffix)
+	if !isCDC || !digestPattern.MatchString(cdcid) || filepath.Dir(manifestPath) != cache {
+		return nil, failure("path_invalid", nil)
 	}
 	source, err := windowsFullSourcePlan(ctx, c, d, cache, sourceDir, sourceName)
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
 	newFiles, err := windowsDeltaManifest(ctx, cache, d.Next.InstalledManifest.SHA256+".json", c, d.Next)
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
 	target, err := signedWindowsDeltaInventory(ctx, cache, d.Next)
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
 	after, err := windowsDeltaTreeFor(newFiles, *d.Next.InstalledManifest, target.directories)
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
-	z, err := zip.OpenReader(archive)
+	info, err := os.Lstat(manifestPath)
 	if err != nil {
-		return nil, nil, failure("delta_archive_invalid", err)
+		return nil, err
 	}
-	plan, err := readWindowsDeltaPlan(ctx, z, source.before, after)
+	manifest, _, err := readCDCTarget(manifestPath, Artifact{Size: info.Size(), SHA256: cdcid}, d.Next)
 	if err != nil {
-		z.Close()
-		return nil, nil, err
+		return nil, err
 	}
+	plan, err := planWindowsCDC(source.before, after, manifest)
+	if err != nil {
+		return nil, err
+	}
+	plan.sourcePythonPin, plan.targetPythonPin = source.sourcePythonPin, target.pythonPin
 	plan.sourceVersion, plan.uninstaller = source.sourceVersion, source.uninstaller
 	plan.registeredUninstaller, plan.historicalUninstaller = source.registeredUninstaller, source.historicalUninstaller
-	return plan, z, nil
+	return plan, nil
 }
 
-func stagePlatformFileDelta(ctx context.Context, c Config, d Decision, cache, runtimeRoot string, receipt DownloadReceipt) (string, error) {
+func stagePlatformDelivery(ctx context.Context, c Config, d Decision, cache, runtimeRoot string, receipt DownloadReceipt) (string, error) {
 	root := filepath.Dir(filepath.Dir(cache))
 	app, installedStorage, err := WindowsUpdateApp(root, runtimeRoot)
 	if err != nil {
@@ -129,7 +156,7 @@ func stagePlatformFileDelta(ctx context.Context, c Config, d Decision, cache, ru
 		return "", failure("windows_source_inventory_unknown", nil)
 	}
 	// A genuine signed source from another build can share the release label.
-	// A delta for that other build cannot authorize an NSIS fallback.
+	// CDC data for that other build cannot authorize an NSIS fallback.
 	sourceName := filepath.FromSlash(windowsManifestName)
 	holdSource, err := PinWindowsUpdatePath(filepath.Join(app, sourceName), false)
 	if err != nil {
@@ -151,28 +178,33 @@ func stagePlatformFileDelta(ctx context.Context, c Config, d Decision, cache, ru
 		return "", err
 	}
 	var p *windowsDeltaPlan
-	var archive string
-	if receipt.FileDelta == nil {
+	delivery := receipt.cdcManifestPath
+	if receipt.CDC == nil {
+		delivery = filepath.Join(cache, d.Next.Package.SHA256+".guarded.exe")
 		p, err = windowsFullSourcePlan(ctx, c, d, cache, app, sourceName)
 		if err != nil {
 			return "", err
 		}
 	} else {
-		archive = receipt.FileDelta.Path
-		hold, err := PinWindowsUpdatePath(archive, false)
+		var hold windowsDeliveryPin
+		p, hold, err = loadWindowsDelta(ctx, c, d, cache, delivery, app, sourceName)
 		if err != nil {
 			return "", err
 		}
-		defer hold()
-		if err := VerifyDelivery(ctx, root, c, d, archive); err != nil {
+		defer hold.Close()
+	}
+	var pythonCache pythonCacheInventory
+	if p.pythonChanged() {
+		if p.sourcePythonPin != "" {
+			old, err := readSourcePython(ctx, app, p.before.files[windowsPythonArchive])
+			if err != nil {
+				return "", err
+			}
+			p.sourcePython = old
+		}
+		if err := p.checkSourcePython(ctx, app, cdcPythonRoots, &pythonCache); err != nil {
 			return "", err
 		}
-		var z *zip.ReadCloser
-		p, z, err = loadWindowsDelta(ctx, c, d, cache, archive, app, sourceName)
-		if err != nil {
-			return "", err
-		}
-		defer z.Close()
 	}
 	if err := p.checkWindowsDestinations(ctx, app, false); err != nil {
 		return "", err
@@ -192,16 +224,6 @@ func stagePlatformFileDelta(ctx context.Context, c Config, d Decision, cache, ru
 		if err := verifyWindowsInstalledFiles(ctx, app, old); err != nil {
 			return "", failure("installed_manifest_file", err)
 		}
-	}
-	// An incompatible Python archive can use NSIS only after checking that
-	// this update did not encounter an unowned path.
-	delivery := archive
-	bodies := p.write
-
-	if p.requiresFull {
-		delivery = filepath.Join(cache, d.Next.Package.SHA256+".guarded.exe")
-		bodies = nil
-
 	}
 	// The cache lock is held from selection through this publication. Do not
 	// touch a staging namespace once it belongs to a live native transaction.
@@ -229,9 +251,9 @@ func stagePlatformFileDelta(ctx context.Context, c Config, d Decision, cache, ru
 	}
 	defer stageDirectoryPin()
 	// Reuse a fully published but unclaimed receipt for the same digest.
-	// The digest-qualified zip remains the independent source of authority.
+	// Use the signed source and target inventories to check the stage.
 	if pin, err := PinWindowsUpdatePath(canonical, true); err == nil {
-		matches := verifyWindowsReadyStage(ctx, canonical, p, bodies)
+		matches := verifyWindowsReadyStage(ctx, canonical, p, p.write)
 		if matches == nil {
 			err = os.Remove(filepath.Join(canonical, "transaction"))
 			if errors.Is(err, os.ErrNotExist) {
@@ -249,7 +271,7 @@ func stagePlatformFileDelta(ctx context.Context, c Config, d Decision, cache, ru
 			return "", err
 		}
 		// No transaction owns this incomplete/corrupt disposable copy. Free
-		// its space before reconstructing it from the verified archive.
+		// its space before reconstructing it from verified content.
 		if err := removeWindowsDeltaStage(stageDirectory, canonical); err != nil {
 			return "", err
 		}
@@ -272,7 +294,7 @@ func stagePlatformFileDelta(ctx context.Context, c Config, d Decision, cache, ru
 	}
 	defer func() { pin() }()
 	required := uint64(len(raw)) + uint64(p.before.files[windowsHelperName].Size)
-	for _, name := range bodies {
+	for _, name := range p.write {
 		required += uint64(p.after.files[name].Size)
 	}
 	if err := windowsDeltaSpace(stage, required); err != nil {
@@ -287,14 +309,20 @@ func stagePlatformFileDelta(ctx context.Context, c Config, d Decision, cache, ru
 	if err := copyWindowsDeltaFile(ctx, filepath.Join(app, filepath.FromSlash(windowsHelperName)), filepath.Join(stage, "worker.exe"), p.before.files[windowsHelperName]); err != nil {
 		return "", err
 	}
-	for _, name := range bodies {
-		src, err := p.members[name].Open()
-		if err != nil {
-			return "", failure("delta_archive_invalid", err)
+	if p.pythonChanged() {
+		if err := savePythonProof(stage, p.sourcePythonPin, p.sourcePython); err != nil {
+			return "", err
 		}
-		err = writeWindowsDeltaFile(ctx, src, stagedWindowsFile(stage, "new-", name), p.after.files[name])
-		src.Close()
+		body, err := json.Marshal(pythonCache)
 		if err != nil {
+			return "", err
+		}
+		if err := atomicWrite(filepath.Join(stage, "python-cache.json"), body); err != nil {
+			return "", err
+		}
+	}
+	if p.cdc {
+		if err := p.stageWindowsCDC(ctx, filepath.Join(cache, receipt.CDC.Manifest.SHA256+".cdc"), stage); err != nil {
 			return "", err
 		}
 	}
@@ -347,29 +375,6 @@ func copyWindowsDeltaFile(ctx context.Context, from, to string, e installedManif
 	return writeWindowsDeltaFile(ctx, file, to, e)
 }
 
-func writeWindowsDeltaFile(ctx context.Context, from io.Reader, to string, e installedManifestEntry) error {
-	temp, err := os.CreateTemp(filepath.Dir(to), ".delta-*.part")
-	if err != nil {
-		return err
-	}
-	defer os.Remove(temp.Name())
-	h := sha256.New()
-	n, err := io.Copy(io.MultiWriter(temp, h), io.LimitReader(contextReader{ctx, from}, e.Size+1))
-	if err == nil && (n != e.Size || hex.EncodeToString(h.Sum(nil)) != e.SHA256) {
-		err = failure("artifact_hash", nil)
-	}
-	if err == nil {
-		err = temp.Sync()
-	}
-	if closeErr := temp.Close(); err == nil {
-		err = closeErr
-	}
-	if err != nil {
-		return err
-	}
-	return replaceFile(temp.Name(), to)
-}
-
 func verifyWindowsReadyStage(ctx context.Context, stage string, p *windowsDeltaPlan, bodies []string) error {
 	check := func(name string, e installedManifestEntry) error {
 		pin, err := PinWindowsUpdatePath(name, false)
@@ -389,6 +394,12 @@ func verifyWindowsReadyStage(ctx context.Context, stage string, p *windowsDeltaP
 		if err := check(stagedWindowsFile(stage, "new-", name), p.after.files[name]); err != nil {
 			return err
 		}
+	}
+	if p.pythonChanged() {
+		if err := p.ensureTargetPython(ctx, stage, ""); err != nil {
+			return err
+		}
+		return p.verifyCDCPython(ctx, filepath.Join(stage, "python"))
 	}
 	return nil
 }

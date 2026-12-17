@@ -7,7 +7,7 @@ import DesktopUpdateSettings, { DesktopUpdateNotice } from "./DesktopUpdateSetti
 let listener: (state: DesktopUpdateState) => void;
 const install=vi.fn(), later=vi.fn(), download=vi.fn(), reveal=vi.fn(), dismissNotice=vi.fn();
 const base: DesktopUpdateState={revision:1,phase:"available",currentVersion:"1.0.0",nextVersion:"1.1.0",releaseId:"fixture-r2",canInstall:true};
-let current: DesktopUpdateState;
+let current: DesktopUpdateState & { choices?: { releaseId: string; version: string }[] };
 beforeEach(()=>{
   vi.clearAllMocks();current={...base};
   Object.assign(window,{lazymindDesktop:{updateStatus:async()=>current,updateInstall:install,updateLater:later,updateDownload:download,updateReveal:reveal,updateDismissNotice:dismissNotice,onUpdateState:(fn:typeof listener)=>{listener=fn;return()=>{};}}});
@@ -15,6 +15,42 @@ beforeEach(()=>{
   later.mockResolvedValue({...base,revision:9,phase:"downloaded",updating:false,packageAvailable:true});
 });
 afterEach(()=>{cleanup();Reflect.deleteProperty(window,"lazymindDesktop");});
+it.each(["settings", "notice"])("requires a choice even for one preview and cancels safely in %s", async surface => {
+  const preview = { releaseId: "preview-id", version: "1.2.0-beta.7" };
+  current = { ...base, releaseId: preview.releaseId, nextVersion: preview.version, choices: [preview] };
+  render(<MemoryRouter>{surface === "settings" ? <DesktopUpdateSettings /> : <DesktopUpdateNotice />}</MemoryRouter>);
+  const open = await screen.findByRole("button", { name: "desktopUpdates.install" });
+  fireEvent.click(open);
+  expect(install).not.toHaveBeenCalled();
+  expect(download).not.toHaveBeenCalled();
+  const dialog = await screen.findByRole("dialog");
+  expect(dialog).toHaveTextContent(preview.version);
+  expect(dialog).not.toHaveTextContent("desktopUpdates.recommended");
+  expect(dialog).not.toHaveTextContent(preview.releaseId);
+  fireEvent.click(screen.getByRole("button", { name: "common.cancel" }));
+  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  expect(install).not.toHaveBeenCalled();
+  fireEvent.click(open);
+  fireEvent.click(await screen.findByRole("button", { name: /1\.2\.0-beta\.7/ }));
+  await waitFor(() => expect(install).toHaveBeenCalledWith(preview.releaseId));
+  expect(install).toHaveBeenCalledOnce();
+});
+
+it.each([true, false])("offers the recommended stable version and the chosen preview, install=%s", async canInstall => {
+  const choices = [{ releaseId: "fixture-r2", version: "1.1.0" }, { releaseId: "private-id", version: "1.2.0-rc.2" }];
+  current = { ...base, canInstall, choices };
+  download.mockResolvedValue({ ...current, revision: 2, phase: "downloading" });
+  render(<DesktopUpdateSettings />);
+  fireEvent.click(await screen.findByRole("button", { name: canInstall ? "desktopUpdates.install" : "desktopUpdates.download" }));
+  expect(download).not.toHaveBeenCalled();
+  expect(install).not.toHaveBeenCalled();
+  const stable = await screen.findByRole("button", { name: /1\.1\.0/ });
+  expect(stable).toHaveTextContent("desktopUpdates.recommended");
+  fireEvent.click(canInstall ? stable : screen.getByRole("button", { name: /1\.2\.0-rc\.2/ }));
+  await waitFor(() => expect(canInstall ? install : download).toHaveBeenCalledWith(canInstall ? "fixture-r2" : "private-id"));
+  expect(canInstall ? download : install).not.toHaveBeenCalled();
+});
+
 it("offers one update and restart action and shows that downloading is not installation",async()=>{
   render(<DesktopUpdateSettings/>);fireEvent.click(await screen.findByRole("button",{name:"desktopUpdates.install"}));
   await waitFor(()=>expect(install).toHaveBeenCalledWith("fixture-r2"));expect(download).not.toHaveBeenCalled();

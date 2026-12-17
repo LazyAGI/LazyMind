@@ -13,7 +13,7 @@ import (
 func windowsDeltaCache(c Config, root string, r *NativeRecord) (string, bool) {
 	archive := r.PackagePath
 	cache := DownloadCacheDirectory(root, c)
-	for _, extension := range []string{".delta.zip", ".guarded.exe"} {
+	for _, extension := range []string{".guarded.exe", cdcManifestSuffix} {
 		digest, ok := strings.CutSuffix(filepath.Base(archive), extension)
 		if extension == ".guarded.exe" && digest != r.PackageSHA256 {
 			continue
@@ -40,7 +40,7 @@ func windowsDeltaStageDirectory(cache, installation string) string {
 }
 
 func windowsDeliveryStage(delivery, installation string) string {
-	if !strings.HasSuffix(delivery, ".delta.zip") {
+	if !IsWindowsFileSwitch(delivery) {
 		return windowsDeltaStage(delivery)
 	}
 	dir := windowsDeltaStageDirectory(filepath.Dir(delivery), installation)
@@ -70,7 +70,7 @@ func prepareWindowsDeltaStageDirectory(data, directory string) error {
 }
 
 func windowsDeltaStageName(name string) bool {
-	for _, suffix := range []string{".delta.zip.stage", ".delta.zip.preparing", ".guarded.exe.stage", ".guarded.exe.preparing"} {
+	for _, suffix := range []string{".guarded.exe.stage", ".guarded.exe.preparing", cdcManifestSuffix + ".stage", cdcManifestSuffix + ".preparing"} {
 		if digest, ok := strings.CutSuffix(name, suffix); ok && digestPattern.MatchString(digest) {
 			return true
 		}
@@ -93,7 +93,7 @@ func windowsStageFileName(name string) bool {
 }
 
 // The caller holds the channel download lock. Pin both directory chains, and
-// unlink only ordinary files in the updater's flat, digest-named namespace.
+// limit traversal to the authenticated Python payload and flat stage files.
 func removeWindowsDeltaStage(cache, stage string) error {
 	if filepath.Dir(stage) != cache || !windowsDeltaStageName(filepath.Base(stage)) {
 		return failure("path_invalid", nil)
@@ -115,12 +115,27 @@ func removeWindowsDeltaStage(cache, stage string) error {
 	if err != nil {
 		return err
 	}
+	var trees []string
+	cdc := strings.Contains(filepath.Base(stage), cdcManifestSuffix+".")
 	for _, file := range files {
-		if !windowsStageFileName(file.Name()) || !file.Type().IsRegular() {
+		name := file.Name()
+		if cdc && file.IsDir() && (name == "python" || name == "previous-runtimes" || name == "previous-deps") {
+			trees = append(trees, name)
+			continue
+		}
+		if (!windowsStageFileName(name) && !(cdc && name == "python-cache.json")) || !file.Type().IsRegular() {
 			return failure("cache_stage_unknown", nil)
 		}
 	}
+	if len(trees) != 0 {
+		if err := removePythonStage(stage, trees); err != nil {
+			return failure("cache_stage_unknown", err)
+		}
+	}
 	for _, file := range files {
+		if file.IsDir() {
+			continue
+		}
 		if err := os.Remove(filepath.Join(stage, file.Name())); err != nil {
 			return err
 		}

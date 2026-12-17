@@ -924,6 +924,7 @@ func newRuntimeConfigWithOptions(opts RuntimeConfigOptions, skipPortChecks bool)
 			LogsRoot: filepath.Join(installedRoot, "Logs"), LocalImportRoot: filepath.Join(installedRoot, "Inbox"),
 		}
 	}
+	var unsignedProfileDir string
 	if desktopupdate.UnsignedTestBuild {
 		testPaths, systemApps, err := unsignedRuntimeLocations()
 		if err != nil {
@@ -935,6 +936,7 @@ func newRuntimeConfigWithOptions(opts RuntimeConfigOptions, skipPortChecks bool)
 			desktopupdate.NoUnsignedPathAliases(root) != nil {
 			return RuntimeConfig{}, RuntimePaths{}, updateStateFailure("unsigned_test_runtime_scope")
 		}
+		unsignedProfileDir = testPaths.Profile
 		pathLayout = RuntimePathLayout{DataRoot: testPaths.Runtime, CacheRoot: testPaths.Cache, LogsRoot: testPaths.Logs, LocalImportRoot: testPaths.Documents}
 	}
 	runtimeRoot := cleanOptionalPath(firstNonEmpty(opts.RuntimeRoot, os.Getenv(runtimeRootEnvVar), pathLayout.DataRoot))
@@ -1252,14 +1254,14 @@ func newRuntimeConfigWithOptions(opts RuntimeConfigOptions, skipPortChecks bool)
 		return RuntimeConfig{}, RuntimePaths{}, err
 	}
 	if desktopupdate.UnsignedTestBuild {
-		if err := validateUnsignedTestStorage(cfg, p, pathLayout); err != nil {
+		if err := validateUnsignedTestStorage(cfg, p, pathLayout, unsignedProfileDir); err != nil {
 			return RuntimeConfig{}, RuntimePaths{}, err
 		}
 	}
 	return cfg, p, nil
 }
 
-func validateUnsignedTestStorage(cfg RuntimeConfig, paths RuntimePaths, layout RuntimePathLayout) error {
+func validateUnsignedTestStorage(cfg RuntimeConfig, paths RuntimePaths, layout RuntimePathLayout, profileDir string) error {
 	invalid := updateStateFailure("unsigned_test_storage_scope")
 	valid := func(path string) bool {
 		return filepath.IsAbs(path) && filepath.Dir(path) != path && desktopupdate.NoUnsignedPathAliases(path) == nil
@@ -1281,9 +1283,7 @@ func validateUnsignedTestStorage(cfg RuntimeConfig, paths RuntimePaths, layout R
 	}
 	var databases map[string]string
 	var vector string
-	var watcherRoots []string
 	if bound {
-		watcherRoots = append([]string{saved.Config.FileWatcher.WatchHostDir}, saved.Config.FileWatcher.AllowedRoots...)
 		if snapshot := saved.Config.UpdateStorage; snapshot != nil {
 			databases = snapshot.Databases
 			vector = snapshot.VectorPath
@@ -1318,6 +1318,7 @@ func validateUnsignedTestStorage(cfg RuntimeConfig, paths RuntimePaths, layout R
 	if !valid(path) || (!pathIsUnderRoot(path, paths.RuntimeRoot) && !sameRuntimePath(path, vector)) {
 		return invalid
 	}
+	var grants map[string]bool
 	for _, watch := range cfg.FileWatcher.AllowedRoots {
 		if !valid(watch) {
 			return invalid
@@ -1325,14 +1326,18 @@ func validateUnsignedTestStorage(cfg RuntimeConfig, paths RuntimePaths, layout R
 		if pathIsUnderRoot(watch, paths.RuntimeRoot) || pathIsUnderRoot(watch, layout.LocalImportRoot) {
 			continue
 		}
-		matched := false
-		for _, stored := range watcherRoots {
-			if stored != "" && sameRuntimePath(watch, stored) {
-				matched = true
-				break
+		if sameRuntimePath(watch, cfg.FileWatcher.WatchHostDir) {
+			if !bound || !sameRuntimePath(watch, saved.Config.FileWatcher.WatchHostDir) {
+				return invalid
 			}
+			continue
 		}
-		if !matched {
+		// Electron updates extra roots while running. The shared runtime snapshot
+		// can predate that grant or belong to Local, even after a clean shutdown.
+		if grants == nil {
+			grants = unsignedDesktopFolderGrants(profileDir)
+		}
+		if !grants[watch] {
 			return invalid
 		}
 	}

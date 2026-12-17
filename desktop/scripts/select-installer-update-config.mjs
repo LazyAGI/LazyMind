@@ -14,7 +14,7 @@ function configFromTemplate(templateJSON, platform, repo, track, release) {
   }
   const tag = track === "tag";
   if (tag && !release?.releaseTag) throw new Error("Missing matching protected release tag");
-  const version = tag ? normalizeReleaseTag(release.releaseTag).packageVersion : "";
+  if (tag) normalizeReleaseTag(release.releaseTag);
   const policyURL = new URL(`in-place/${track}/policy.json`, policy).href;
   const identity = { policyURL, publicKeys: template.publicKeys, allowedOrigins: template.allowedOrigins,
     signingIdentity: template.signingIdentity, updaterProtocol: 2, audience: template.audience };
@@ -23,9 +23,9 @@ function configFromTemplate(templateJSON, platform, repo, track, release) {
     const trustDomain = `inplace-${track}-${template.trustDomain}`;
     if (!tag || !release.officialMac) return { ...identity, mode: "unsigned-test", channel: "personal-test", trustDomain };
     if (!/^[A-Z0-9]{10}$/.test(release.teamId || "")) throw new Error("Missing or invalid Apple Team ID");
-    const channel = version.includes("-alpha.") ? "canary" : version.includes("-") ? "beta" : "stable";
-    if (channel !== "stable") identity.policyURL = new URL(`${channel}/policy.json`, policyURL).href;
-    return { ...identity, mode: "official", audience: "official", signingIdentity: release.teamId, trustDomain, channel };
+    // The old stable policy already occupies the parent directory.
+    identity.policyURL = new URL("unified/policy.json", policyURL).href;
+    return { ...identity, mode: "official", audience: "official", signingIdentity: release.teamId, trustDomain, channel: "tag" };
   }
   if (platform === "windows" && ["official", "windows-policy"].includes(template.mode) && template.audience === "official") {
     return { ...identity, mode: "windows-policy", channel: tag ? "tag" : "stable", trustDomain: `${track}-${template.trustDomain}` };
@@ -46,6 +46,9 @@ export function selectInstallerUpdateConfig(isTag, tagJSON, branchJSON, template
   const selected = isTag === "true" ? tag : branch;
   if (!selected?.trustDomain || !selected?.policyURL) throw new Error("Missing public update configuration for this checkout");
   const track = isTag === "true" ? "tag" : "branch";
+  if (track === "tag" && selected.audience === "official" && selected.updaterProtocol === 2 && selected.channel !== "tag") {
+    throw new Error("Official protocol 2 tags require the tag channel");
+  }
   if (selected.mode === "unsigned-test" && !new URL(selected.policyURL).pathname.endsWith(`/in-place/${track}/policy.json`)) {
     throw new Error("Ad-hoc installer must use the policy for its selected build track");
   }

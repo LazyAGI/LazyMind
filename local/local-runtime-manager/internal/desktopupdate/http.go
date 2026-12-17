@@ -100,6 +100,10 @@ func (b *idleResponseBody) Read(buffer []byte) (int, error) {
 // withHTTP bounds retries for both policies and artifacts. Each body callback
 // owns its temporary output, so a retry never appends to an unverified prefix.
 func withHTTP(ctx context.Context, c Config, provided *http.Client, address string, consume func(context.Context, *http.Response) error) error {
+	return withHTTPRange(ctx, c, provided, address, "", consume)
+}
+
+func withHTTPRange(ctx context.Context, c Config, provided *http.Client, address, byteRange string, consume func(context.Context, *http.Response) error) error {
 	resolved, err := ResolveURL(c, address)
 	if err != nil {
 		return err
@@ -116,6 +120,9 @@ func withHTTP(ctx context.Context, c Config, provided *http.Client, address stri
 			return failure("source_not_allowed", err)
 		}
 		request.Header.Set("Accept-Encoding", "identity")
+		if byteRange != "" {
+			request.Header.Set("Range", byteRange)
+		}
 		request.Header.Set("Cache-Control", "no-cache")
 		response, requestErr := client.Do(request)
 		delay := time.Duration(1<<attempt) * 250 * time.Millisecond
@@ -131,7 +138,11 @@ func withHTTP(ctx context.Context, c Config, provided *http.Client, address stri
 			}
 		} else {
 			switch response.StatusCode {
-			case http.StatusOK:
+			case http.StatusOK, http.StatusPartialContent:
+				if response.StatusCode == http.StatusPartialContent && byteRange == "" {
+					err = failure("source_http_error", nil)
+					break
+				}
 				var idleExpired atomic.Bool
 				timer := time.AfterFunc(time.Minute, func() { idleExpired.Store(true); cancel() })
 				response.Body = &idleResponseBody{ReadCloser: response.Body, timer: timer}

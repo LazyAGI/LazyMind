@@ -5,6 +5,7 @@ export interface DesktopUpdateState {
   reason?: string;
   channel?: string;
   releaseId?: string;
+  choices?: { releaseId: string; version: string }[];
   nextVersion?: string;
   targetVersion?: string;
   route?: string[];
@@ -43,6 +44,8 @@ function state(value: unknown): DesktopUpdateState {
   if (!candidate || !Number.isSafeInteger(candidate.revision) || (candidate.revision as number) < 0
     || !phases.has(candidate.phase || "") || typeof candidate.currentVersion !== "string" || typeof candidate.canInstall !== "boolean"
     || (candidate.pendingDownload !== undefined && typeof candidate.pendingDownload !== "boolean")
+    || (candidate.choices !== undefined && (!Array.isArray(candidate.choices) || !candidate.choices.length
+      || candidate.choices.some(choice => typeof choice?.releaseId !== "string" || typeof choice.version !== "string")))
     || (candidate.pendingCancellation !== undefined && typeof candidate.pendingCancellation !== "boolean")
     || (candidate.notice !== undefined && (!candidate.notice || typeof candidate.notice.id !== "string" || typeof candidate.notice.dismissed !== "boolean"))) throw new Error("desktop_update_invalid_state");
   return candidate as DesktopUpdateState;

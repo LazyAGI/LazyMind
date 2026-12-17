@@ -11,7 +11,7 @@ import (
 
 func TestWindowsCrossVolumeDeltaStageStaysWithInstalledApp(t *testing.T) {
 	cache := `C:\Users\test\AppData\Local\LazyMindUpdater\downloads\` + strings.Repeat("a", 64)
-	archive := filepath.Join(cache, strings.Repeat("b", 64)+".delta.zip")
+	archive := filepath.Join(cache, strings.Repeat("b", 64)+".cdc-manifest.json.gz")
 	full := filepath.Join(cache, strings.Repeat("c", 64)+".guarded.exe")
 	resources := `D:\LazyMind\App\resources\runtime`
 	want := filepath.Join(WindowsDeltaStagingRoot(`D:\LazyMind\Data`), filepath.Base(cache), filepath.Base(archive)+".stage")
@@ -36,8 +36,8 @@ func TestWindowsStageCleanupKeepsCaseVariantOfActivePath(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	active := filepath.Join(dir, strings.Repeat("a", 64)+".delta.zip.stage")
-	for _, path := range []string{active, filepath.Join(dir, strings.Repeat("b", 64)+".delta.zip.stage")} {
+	active := filepath.Join(dir, strings.Repeat("a", 64)+".cdc-manifest.json.gz.stage")
+	for _, path := range []string{active, filepath.Join(dir, strings.Repeat("b", 64)+".cdc-manifest.json.gz.stage")} {
 		if err := os.Mkdir(path, 0700); err != nil {
 			t.Fatal(err)
 		}
@@ -87,7 +87,7 @@ func TestWindowsDeltaCleanupKeepsClaimAndRemovesUnclaimedPreparation(t *testing.
 		t.Fatal(err)
 	}
 	makeStage := func(digit, suffix string) string {
-		archive := filepath.Join(cache, strings.Repeat(digit, 64)+".delta.zip")
+		archive := filepath.Join(cache, strings.Repeat(digit, 64)+".cdc-manifest.json.gz")
 		d := archive + suffix
 		if err := os.Mkdir(d, 0700); err != nil {
 			t.Fatal(err)

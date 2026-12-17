@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"syscall"
 	"time"
@@ -126,9 +127,21 @@ func runWindowsHandoff(ctx context.Context, args []string, output io.Writer, c d
 		}
 		return launchWindowsHandoffTarget(target)
 	}
-	if record == nil || record.TransactionID != args[1] || record.Mode != c.Mode || record.Phase != "installing" || record.SourceActor == nil ||
+	preflight := args[0] == "windows-preflight"
+	phase := "installing"
+	if preflight {
+		phase = "pending"
+	}
+	if record == nil || record.Mode != c.Mode || record.Phase != phase || record.SourceActor == nil ||
 		record.SourceReleaseID != c.ReleaseID || record.SourceVersion != c.Version || record.HandoffActor != nil || record.WindowsInstallVerified {
 		return windowsHandoffError("update_transaction_conflict", nil)
+	}
+	binding := record.TransactionID
+	if args[0] == "windows-handoff-worker" {
+		binding, err = record.WindowsHandoffDigest()
+	}
+	if err != nil || args[1] != binding {
+		return windowsHandoffError("update_transaction_conflict", err)
 	}
 	helper := filepath.Join(record.InstallationRoot, "bin", "lazymind-update-helper.exe")
 	worker := filepath.Join(root, "windows-update-worker.exe")
@@ -146,12 +159,12 @@ func runWindowsHandoff(ctx context.Context, args []string, output io.Writer, c d
 		return err
 	}
 	defer windows.CloseHandle(sourceHandle)
-	if args[0] == "windows-handoff" {
+	if preflight || args[0] == "windows-handoff" {
 		if parent != *record.SourceActor || !strings.EqualFold(self, helper) {
 			return windowsHandoffError("update_transaction_conflict", nil)
 		}
 		defer func() {
-			if result != nil {
+			if result != nil && record.Phase == "installing" {
 				err := desktopupdate.MarkWindowsPolicyHandoffSourceRejected(context.WithoutCancel(ctx), root,
 					record.TransactionID, parent, desktopupdate.ErrorCode(result))
 				result = errors.Join(result, err)
@@ -160,7 +173,17 @@ func runWindowsHandoff(ctx context.Context, args []string, output io.Writer, c d
 		if err := checkWindowsInstallDestination(root, record.InstallationRoot); err != nil {
 			return err
 		}
-		return startWindowsHandoffWorker(ctx, output, c, root, helper, worker, record.TransactionID)
+		if preflight {
+			if !desktopupdate.IsWindowsFileSwitch(record.PackagePath) {
+				return windowsHandoffError("update_transaction_conflict", nil)
+			}
+			unpin, err := desktopupdate.PinWindowsCDCSource(ctx, root, c, record)
+			if err != nil {
+				return err
+			}
+			defer unpin()
+		}
+		return startWindowsHandoffWorker(ctx, output, c, root, helper, worker, record)
 	}
 	if !strings.EqualFold(self, worker) || parent == *record.SourceActor {
 		return windowsHandoffError("update_transaction_conflict", nil)
@@ -183,7 +206,7 @@ func runWindowsHandoff(ctx context.Context, args []string, output io.Writer, c d
 			releaseTarget()
 		}
 	}()
-	return desktopupdate.RunWindowsPolicyHandoff(ctx, root, c, record.TransactionID, *record.SourceActor, actor,
+	return desktopupdate.RunWindowsPolicyHandoff(ctx, root, c, record, *record.SourceActor, actor,
 		func() error {
 			return json.NewEncoder(output).Encode(windowsHandoffReply{Status: "handoff_accepted", TransactionID: record.TransactionID})
 		},
@@ -249,7 +272,8 @@ func waitWindowsHandoffProcess(ctx context.Context, handle windows.Handle) error
 	}
 }
 
-func startWindowsHandoffWorker(ctx context.Context, output io.Writer, c desktopupdate.Config, root, helper, worker, tx string) (result error) {
+func startWindowsHandoffWorker(ctx context.Context, output io.Writer, c desktopupdate.Config, root, helper, worker string, record *desktopupdate.NativeRecord) (result error) {
+	tx := record.TransactionID
 	stageRoot, err := desktopupdate.PinWindowsUpdatePath(root, true)
 	if err != nil {
 		return err
@@ -267,7 +291,21 @@ func startWindowsHandoffWorker(ctx context.Context, output io.Writer, c desktopu
 	if err := desktopupdate.VerifyArtifact(ctx, worker, artifact); err != nil {
 		return err
 	}
-	command := exec.Command(worker, "windows-handoff-worker", tx)
+	if record.Phase == "pending" {
+		confirmed, err := desktopupdate.AwaitCDCInstall(ctx, root, record, os.Stdin, output)
+		if err != nil {
+			return err
+		}
+		*record = *confirmed
+		if err := checkWindowsInstallDestination(root, record.InstallationRoot); err != nil {
+			return err
+		}
+	}
+	binding, err := record.WindowsHandoffDigest()
+	if err != nil {
+		return err
+	}
+	command := exec.Command(worker, "windows-handoff-worker", binding)
 	command.Dir = root
 	command.SysProcAttr = &syscall.SysProcAttr{HideWindow: true, CreationFlags: windows.DETACHED_PROCESS | windows.CREATE_NEW_PROCESS_GROUP}
 	pipe, err := command.StdoutPipe()
@@ -311,9 +349,10 @@ func startWindowsHandoffWorker(ctx context.Context, output io.Writer, c desktopu
 			return windowsHandoffError("native_handoff_unknown", nil)
 		}
 		liveActor, liveErr := desktopupdate.IdentifyProcess(command.Process.Pid)
-		record, recordErr := desktopupdate.ReadNativeRecord(root)
-		if actorErr != nil || liveErr != nil || liveActor != actor || recordErr != nil || record == nil || record.TransactionID != tx || record.Phase != "installing" ||
-			record.HandoffActor == nil || *record.HandoffActor != actor || ctx.Err() != nil {
+		current, recordErr := desktopupdate.ReadNativeRecord(root)
+		expected := *record
+		expected.HandoffActor = &actor
+		if actorErr != nil || liveErr != nil || liveActor != actor || recordErr != nil || !reflect.DeepEqual(&expected, current) || ctx.Err() != nil {
 			return windowsHandoffError("native_handoff_unknown", errors.Join(actorErr, liveErr, recordErr, ctx.Err()))
 		}
 		if err := json.NewEncoder(output).Encode(reply); err != nil {
@@ -360,7 +399,7 @@ func runWindowsHandoffInstaller(ctx context.Context, root string, c desktopupdat
 	if filename != record.PackagePath {
 		return windowsHandoffError("update_transaction_conflict", nil)
 	}
-	if strings.HasSuffix(filename, ".delta.zip") || strings.HasSuffix(filename, ".guarded.exe") {
+	if desktopupdate.IsWindowsFileSwitch(filename) || strings.HasSuffix(filename, ".guarded.exe") {
 		return installWindowsDelta(ctx, root, c, record, worker, false)
 	}
 	keepPackage, err := desktopupdate.PinWindowsUpdatePath(filename, false)

@@ -1,13 +1,13 @@
 package desktopupdate
 
 import (
-	"archive/zip"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
-	"io"
 	"io/fs"
+	"maps"
 	"os"
 	"path"
 	"path/filepath"
@@ -20,7 +20,6 @@ import (
 // this inventory. The caller then checks every actual file against its entry.
 // No file is owned merely by lying inside a Python directory.
 func windowsPythonOwnership(ctx context.Context, app string, expected installedManifestEntry) (windowsDeltaTree, error) {
-	tree := windowsDeltaTree{files: map[string]installedManifestEntry{}, dirs: map[string]bool{}, names: map[string]string{}}
 	bad := func(err error) (windowsDeltaTree, error) {
 		return windowsDeltaTree{}, failure("windows_source_inventory_unknown", err)
 	}
@@ -37,27 +36,24 @@ func windowsPythonOwnership(ctx context.Context, app string, expected installedM
 		return bad(err)
 	}
 	defer file.Close()
-	info, err := file.Stat()
-	if err != nil || !info.Mode().IsRegular() || info.Size() != expected.Size {
-		return bad(err)
-	}
-	if _, err = readInstalledFileIdentity(file, info); err != nil {
-		return bad(err)
-	}
-	hash := sha256.New()
-	if n, err := io.Copy(hash, contextReader{ctx, file}); err != nil || n != expected.Size || hex.EncodeToString(hash.Sum(nil)) != expected.SHA256 {
-		return bad(err)
-	}
-	z, err := zip.NewReader(file, info.Size())
+	raw, err := readPythonZip(ctx, file, expected, "")
 	if err != nil {
 		return bad(err)
 	}
-	const prefix = "resources/runtime/"
-	configs := map[string][]byte{}
-	validConfig := map[string]bool{}
-	for _, svc := range []string{"algorithm", "auth-service", "channel-gateway"} {
-		validConfig[prefix+"deps/python/"+svc+"/pyvenv.cfg"] = true
+	info, err := file.Stat()
+	if err != nil {
+		return bad(err)
 	}
+	return pythonOwnershipFromTree(ctx, app, root, info, raw)
+}
+
+func pythonOwnershipFromTree(ctx context.Context, app string, root *os.Root, info os.FileInfo, raw *cdcPythonTree) (windowsDeltaTree, error) {
+	tree := windowsDeltaTree{files: map[string]installedManifestEntry{}, dirs: map[string]bool{}, names: map[string]string{}}
+	bad := func(err error) (windowsDeltaTree, error) {
+		return windowsDeltaTree{}, failure("windows_source_inventory_unknown", err)
+	}
+	const prefix = pythonRuntimePrefix
+	configs := raw.Configs
 	// add records canonical Windows spelling for implicit and explicit parents.
 	add := func(name string, dir bool) error {
 		for name != "." {
@@ -77,52 +73,22 @@ func windowsPythonOwnership(ctx context.Context, app string, expected installedM
 		}
 		return nil
 	}
-	for _, member := range z.File {
-		if err := ctx.Err(); err != nil {
-			return tree, err
-		}
-		rel := strings.TrimSuffix(member.Name, "/")
-		if !fs.ValidPath(rel) || strings.ContainsAny(rel, "\\:\x00") ||
-			!(rel == "runtimes/python" || strings.HasPrefix(rel, "runtimes/python/") || rel == "deps/python" || strings.HasPrefix(rel, "deps/python/")) {
-			return bad(nil)
-		}
-		if _, e := filepath.Localize(rel); e != nil {
-			return bad(e)
-		}
-		name := prefix + rel
-		if err := add(name, member.FileInfo().IsDir()); err != nil {
+
+	for dir := range raw.Dirs {
+		if err := add(prefix+dir, true); err != nil {
 			return bad(err)
 		}
-		if member.FileInfo().IsDir() {
-			continue
-		}
-		if !member.Mode().IsRegular() {
-			return bad(nil)
-		}
-		body, e := member.Open()
-		if e != nil {
-			return bad(e)
-		}
-		hash.Reset()
-		var size int64
-		if validConfig[name] {
-			var raw []byte
-			raw, e = io.ReadAll(io.LimitReader(contextReader{ctx, body}, (64<<10)+1))
-			if len(raw) > 64<<10 {
-				e = fs.ErrInvalid
-			}
-			configs[name] = raw
-			size = int64(len(raw))
-			hash.Write(raw)
-		} else {
-			size, e = io.Copy(hash, contextReader{ctx, body})
-		}
-		body.Close()
-		if e != nil || uint64(size) != member.UncompressedSize64 {
-			return bad(e)
-		}
-		tree.files[name] = installedManifestEntry{name, size, hex.EncodeToString(hash.Sum(nil))}
 	}
+	for _, entry := range raw.Files {
+		entry.Path = prefix + entry.Path
+		if err := add(entry.Path, false); err != nil {
+			return bad(err)
+		}
+		tree.files[entry.Path] = entry
+	}
+	// Relocation may add optional Scripts binaries. Every original ZIP member
+	// must still exist when a recovery validates already expanded directories.
+	tree.requiredPython = maps.Clone(tree.files)
 	// A venv may still contain the extracted bytes, or the exact replacement
 	// produced for this installation. Select between those two proofs only.
 	addRelocated := func(entry installedManifestEntry) error {
@@ -167,4 +133,105 @@ func windowsPythonOwnership(ctx context.Context, app string, expected installedM
 	}
 	tree.files[markerName] = installedManifestEntry{markerName, int64(len(marker)), hex.EncodeToString(sum[:])}
 	return tree, ctx.Err()
+}
+
+func verifyPythonSubtree(ctx context.Context, base, rel string, files map[string]installedManifestEntry, dirs map[string]bool, required map[string]installedManifestEntry) error {
+	dir := filepath.Join(base, filepath.FromSlash(rel))
+	release, err := pinPythonDirectory(dir)
+	if required == nil && errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	defer release()
+	root, err := os.OpenRoot(base)
+	if err != nil {
+		return err
+	}
+	defer root.Close()
+	identities := map[installedFileIdentity]bool{}
+	count := 0
+	err = fs.WalkDir(root.FS(), rel, func(name string, d fs.DirEntry, walkErr error) error {
+		if walkErr != nil {
+			return walkErr
+		}
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		info, err := root.Lstat(filepath.FromSlash(name))
+		if err != nil || policyCacheDirectoryIsReparsePoint(info) {
+			return failure(windowsUnownedContent, err)
+		}
+		if d.IsDir() && dirs[name] {
+			return nil
+		}
+		e, ok := files[name]
+		if !ok || !info.Mode().IsRegular() {
+			return failure(windowsUnownedContent, nil)
+		}
+		// WalkDir checked every ancestor while descending. Reuse this leaf's
+		// non-following stat and still verify its open file ID and content.
+		hash, err := hashInstalledLeaf(ctx, root, filepath.FromSlash(name), info, e.Size, identities)
+		if err != nil || hash != e.SHA256 {
+			return failure("installed_manifest_file", err)
+		}
+		if _, ok := required[name]; ok {
+			count++
+		}
+		return nil
+	})
+	if err != nil {
+		return err
+	}
+	if required != nil {
+		for name := range required {
+			if strings.HasPrefix(name, rel+"/") {
+				count--
+			}
+		}
+		if count != 0 {
+			return failure("installed_manifest_file", nil)
+		}
+	}
+	return nil
+}
+
+// Recovery may be running from a complete manual repair with no cache.
+// Trust only the currently accepted installed manifest and its actual archive.
+func verifyRecoveredPython(ctx context.Context, app string, files []installedManifestEntry) error {
+	var archive installedManifestEntry
+	for _, e := range files {
+		if e.Path == windowsPythonArchive {
+			archive = e
+			break
+		}
+	}
+	absent := 0
+	for _, rel := range []string{cdcPythonRoots[0], cdcPythonRoots[1], pythonMarker} {
+		_, err := os.Lstat(filepath.Join(app, pythonRuntimePrefix, rel))
+		if errors.Is(err, os.ErrNotExist) {
+			absent++
+		} else if err != nil {
+			return err
+		}
+	}
+	// A fresh full repair expands the signed ZIP at startup.
+	if absent == 3 {
+		return nil
+	}
+	tree, err := pinnedWindowsPythonOwnership(ctx, app, archive)
+	if err != nil {
+		return err
+	}
+	for _, rel := range cdcPythonRoots {
+		if err := verifyPythonSubtree(ctx, app, pythonRuntimePrefix+rel, tree.files, tree.dirs, tree.requiredPython); err != nil {
+			return err
+		}
+	}
+	marker := tree.files[pythonRuntimePrefix+pythonMarker]
+	if _, err := os.Lstat(filepath.Join(app, marker.Path)); !errors.Is(err, os.ErrNotExist) {
+		return verifyWindowsInstalledFiles(ctx, app, []installedManifestEntry{marker})
+	}
+	return nil
 }

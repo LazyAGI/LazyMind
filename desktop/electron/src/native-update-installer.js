@@ -1,3 +1,4 @@
+const { startCDCPreflight } = require("./cdc-preflight");
 const fs = require("node:fs");
 const path = require("node:path");
 const http = require("node:http");
@@ -8,7 +9,7 @@ const { spawn: spawnProcess } = require("node:child_process");
 const failure = (code, handoffStarted = false) => Object.assign(new Error(code), { code, handoffStarted });
 const id = value => typeof value === "string" && /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/.test(value);
 const windowsPolicyVersion = require("./windows-policy-version.js");
-const { validWindowsFullDelivery } = require("./update-runtime-client");
+const { validWindowsFullDelivery, validCDCDelivery } = require("./update-runtime-client");
 
 async function verifiedFile(filename, expected, snapshot = false, cancelled = () => false) {
   let file, copy;
@@ -114,7 +115,7 @@ function createNativeUpdateInstaller({ platform = process.platform, arch = proce
       if (configuration.mode === "windows-policy") {
         if (platform !== "win32" || arch !== "x64" || configuration.updaterProtocol !== 2
           || configuration.audience !== "official" || !windowsPolicyVersion(configuration.channel, currentVersion)) throw new Error();
-        return configuration.updaterProtocol === 2 ? { supported: true, fileDelta: true } : { supported: true };
+        return configuration.updaterProtocol === 2 ? { supported: true, cdc: true } : { supported: true };
       }
       if (platform !== "darwin" || configuration.mode !== "official") throw new Error();
       const filename = path.join(resourcesPath, "app-update.yml");
@@ -125,7 +126,7 @@ function createNativeUpdateInstaller({ platform = process.platform, arch = proce
         platform: nativePlatform, arch: nativeArch, signingIdentity: configuration.signingIdentity };
       if (!meta.lazymind || Object.entries(expected).some(([key, value]) => meta.lazymind[key] !== value)
         || meta.updaterCacheDirName !== `LazyMind-${configuration.trustDomain}-${configuration.audience}-${configuration.channel}`) throw new Error();
-      return configuration.updaterProtocol === 2 ? { supported: true, fileDelta: true } : { supported: true };
+      return configuration.updaterProtocol === 2 ? { supported: true, cdc: true } : { supported: true };
     } catch { return { supported: false, reason: "native_install_unavailable" }; }
   };
 
@@ -255,26 +256,18 @@ function createNativeUpdateInstaller({ platform = process.platform, arch = proce
       if (windowsPolicy && (typeof transactionId !== "string" || !/^[a-f0-9]{32}$/.test(transactionId)
         || !windowsPolicyVersion(configuration.channel, release.version) || typeof receipt.packagePath !== "string" || !path.isAbsolute(receipt.packagePath)
         || receipt.packagePath.includes("\0"))) throw failure("native_identity_mismatch");
-      const delta = receipt.fileDelta;
-      if (windowsPolicy && !delta && !validWindowsFullDelivery(receipt.packagePath, release.package)) throw failure("native_identity_mismatch");
-      if (delta && (configuration.updaterProtocol !== 2 || delta.sourceReleaseId !== configuration.releaseId
-        || delta.targetPackageSHA256 !== release.package.sha256 || !/^[a-f0-9]{64}$/.test(delta.artifact?.sha256 || "")
-        || typeof delta.path !== "string" || !path.isAbsolute(delta.path)
-        || path.basename(delta.path) !== delta.artifact.sha256 + ".delta.zip"
-        || (windowsPolicy ? receipt.packagePath !== delta.path :
-          (typeof receipt.packagePath !== "string" || !path.isAbsolute(receipt.packagePath) ||
-           path.dirname(receipt.packagePath) !== path.dirname(delta.path) ||
-           path.basename(receipt.packagePath) !== delta.macPackage?.sha256 + ".mac.zip")))) throw failure("native_identity_mismatch");
+      if (Object.hasOwn(receipt, "fileDelta") || (receipt.cdc && !validCDCDelivery(configuration, release, receipt))) throw failure("native_identity_mismatch");
+      if (windowsPolicy && !receipt.cdc && !validWindowsFullDelivery(receipt.packagePath, release.package)) throw failure("native_identity_mismatch");
       const selected = { releaseId: release.releaseId, version: release.version, arch: release.arch };
       const directSquirrel = !windowsPolicy && configuration.updaterProtocol === 2;
-      const descriptor = !windowsPolicy && delta ? delta.macPackage : release.package;
+      const descriptor = !windowsPolicy && receipt.cdc ? receipt.cdc.macPackage : release.package;
       const expected = { size: descriptor?.size, sha256: descriptor?.sha256 };
       if (!Number.isSafeInteger(expected.size) || !/^[a-f0-9]{64}$/.test(expected.sha256 || "")) throw failure("native_identity_mismatch");
       preparing = true;
       let source, feed;
       try {
         await currentStage?.dispose();
-        if (!windowsPolicy || !delta) await spaceFor(configuration, release, receipt.packagePath, expected);
+        if (!windowsPolicy || !receipt.cdc) await spaceFor(configuration, release, receipt.packagePath, expected);
         if (!windowsPolicy) source = await verifiedFile(receipt.packagePath, expected, directSquirrel, () => disposed);
         if (disposed) throw failure("native_install_unavailable");
         let filename = receipt.packagePath;
@@ -319,14 +312,19 @@ function createNativeUpdateInstaller({ platform = process.platform, arch = proce
           await releaseSnapshot();
         } };
         currentStage = stage;
-        return { dispose: stage.dispose, install() {
+        const preflight = windowsPolicy && receipt.cdc ? () => {
+          if (disposed || currentStage !== stage || installing || terminal) throw failure("native_install_unavailable");
+          return startCDCPreflight({ spawn, helper: path.join(resourcesPath, "runtime", "bin", "lazymind-update-helper.exe"),
+            windows: true, transactionId, timeout: handoffTimeoutMs, setQuitting, quit });
+        } : undefined;
+        return { dispose: stage.dispose, preflight, install() {
           if (stage.attempt) return stage.attempt;
           stage.attempt = (async () => {
             if (disposed || currentStage !== stage || preparing || installing || terminal) throw failure("native_install_unavailable");
             installing = true;
             let squirrelFeed;
             try {
-              if (!windowsPolicy || !delta) await spaceFor(configuration, release, filename, expected, snapshotDevice);
+              if (!windowsPolicy || !receipt.cdc) await spaceFor(configuration, release, filename, expected, snapshotDevice);
               if (disposed || currentStage !== stage) throw failure("native_install_unavailable");
               if (windowsPolicy) return await windowsPolicyInstall(transactionId);
               if (snapshot) squirrelFeed = await privateFeed(snapshot, selected, true);

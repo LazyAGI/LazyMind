@@ -20,6 +20,8 @@ type Config struct {
 // LocalState is measured locally; unknown/dirty data must never be inferred
 // compatible merely from the current application version.
 type LocalState struct {
+	DeveloperMode     bool                           `json:"developerMode,omitempty"`
+	SelectedReleaseID string                         `json:"selectedReleaseId,omitempty"`
 	SystemVersion     string                         `json:"systemVersion"`
 	DataProfile       string                         `json:"dataProfile"`
 	Dirty             bool                           `json:"dirty"`
@@ -27,16 +29,22 @@ type LocalState struct {
 	ComponentMetadata map[string]ComponentDescriptor `json:"componentMetadata,omitempty"`
 }
 
+type ReleaseChoice struct {
+	ID      string `json:"releaseId"`
+	Version string `json:"version"`
+}
+
 type Decision struct {
-	Status         string   `json:"status"`
-	Reason         string   `json:"reason"`
-	Route          []string `json:"route,omitempty"`
-	PolicySequence uint64   `json:"policySequence,omitempty"`
-	PolicyDigest   string   `json:"policyDigest,omitempty"`
-	Next           *Release `json:"next,omitempty"`
-	Source         *Release `json:"source,omitempty"`
-	Edge           *Edge    `json:"edge,omitempty"`
-	TargetVersion  string   `json:"targetVersion,omitempty"`
+	Choices        []ReleaseChoice `json:"choices,omitempty"`
+	Status         string          `json:"status"`
+	Reason         string          `json:"reason"`
+	Route          []string        `json:"route,omitempty"`
+	PolicySequence uint64          `json:"policySequence,omitempty"`
+	PolicyDigest   string          `json:"policyDigest,omitempty"`
+	Next           *Release        `json:"next,omitempty"`
+	Source         *Release        `json:"source,omitempty"`
+	Edge           *Edge           `json:"edge,omitempty"`
+	TargetVersion  string          `json:"targetVersion,omitempty"`
 }
 
 type Artifact struct {

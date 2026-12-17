@@ -1,4 +1,5 @@
 """Exercise the native smoke's delivery evidence without starting an installer."""
+import gzip
 import hashlib
 import json
 from pathlib import Path
@@ -22,60 +23,77 @@ class PublishedDelivery(unittest.TestCase):
         self.full = artifact(b'complete B installer')
         self.source = {'releaseId': 'A', 'package': artifact(b'complete A installer')}
         self.target = {'releaseId': 'B', 'platform': 'windows', 'package': dict(self.full, unpackedBytes=4096)}
-        self.patch = artifact(b'patch')
         self.mac = artifact(b'reconstructed B')
-        self.delta = dict(self.patch, sourcePackageSHA256=self.source['package']['sha256'], macPackage=self.mac)
-        self.index = dict(version=1, targetReleaseId='B', targetPackageSHA256=self.full['sha256'], windowsFileDelta=1, sources={'A': self.delta})
+        self.target['arch'] = 'amd64'
+        self.feed = {}
+
+    def stage_index(self, **changes):
+        index = dict(version=1, targetReleaseId='B', targetPackageSHA256=self.full['sha256'],
+                     platform=self.target['platform'], arch=self.target['arch'])
+        index.update(changes)
+        raw = gzip.compress(json.dumps(index).encode())
+        self.feed['cdc'] = dict(version=1, **artifact(raw))
+        return self.write(raw, '.cdc-manifest.json.gz')
 
     def write(self, raw, suffix):
         path = self.cache / (artifact(raw)['sha256'] + suffix)
         path.write_bytes(raw)
         return path
 
-    def verify(self, path, *, index=True, capability=None):
+    def verify(self, path, *, capability=None):
         if capability is None:
-            capability = {'windowsFileDelta': 1, 'windowsGuardedFull': 1}
-        candidates = smoke['verified_downloads'](self.cache, {'fileDelta': self.index} if index else None,
+            capability = {'windowsCDC': 1, 'windowsGuardedFull': 1}
+        candidates = smoke['verified_downloads'](self.cache, self.feed,
                                                  self.source, self.target, capability)
         tx = dict(sourceReleaseId='A', targetReleaseId='B', packageSHA256=self.full['sha256'],
                   packageSize=self.full['size'], packagePath=str(path))
         return smoke['committed_delivery'](candidates, self.source, self.target, tx)
 
-    def test_windows_committing_path_distinguishes_fallback_from_leftover_patch(self):
+    def test_windows_committing_path_must_be_cdc_or_an_authorized_complete_package(self):
         patch = self.write(b'patch', '.delta.zip')
         guarded = self.write(b'complete B installer', '.guarded.exe')
         legacy = self.write(b'complete B installer', '.exe')
         self.assertEqual(self.verify(guarded)['deliveryKind'], 'guarded-full')
-        self.assertEqual(self.verify(guarded, index=False)['downloadSha256'], self.full['sha256'])
-        self.assertEqual(self.verify(patch)['deliveryKind'], 'windows-delta')
-        self.assertEqual(self.verify(legacy, index=False, capability={})['deliveryKind'], 'full')
-        historical = {'windowsFileDelta': 1}
-        self.assertEqual(self.verify(legacy, index=False, capability=historical)['deliveryKind'], 'full')
-        self.assertEqual(self.verify(patch, capability=historical)['deliveryKind'], 'windows-delta')
-        for path, index in [(legacy, True), (patch, False), (self.cache.parent / guarded.name, False)]:
-            with self.subTest(path=path, index=index), self.assertRaises(RuntimeError):
-                self.verify(path, index=index)
-        self.delta['sourcePackageSHA256'] = '0' * 64
-        with self.assertRaisesRegex(RuntimeError, 'published source'):
-            self.verify(patch)
+        self.assertEqual(self.verify(legacy, capability={})['deliveryKind'], 'full')
+        manifest = self.stage_index()
+        self.assertEqual(self.verify(manifest)['deliveryKind'], 'windows-cdc')
+        self.assertEqual(self.verify(guarded)['downloadSha256'], self.full['sha256'])
+        for path in (legacy, patch, self.cache.parent / guarded.name):
+            with self.subTest(path=path), self.assertRaises(RuntimeError):
+                self.verify(path)
+        with self.assertRaises(RuntimeError):
+            self.verify(manifest, capability={'windowsGuardedFull': 1})
+        with self.assertRaises(RuntimeError):
+            self.verify(self.stage_index(targetReleaseId='other'))
+        with self.assertRaises(RuntimeError):
+            self.verify(self.stage_index(targetPackageSHA256='0' * 64))
+        self.feed = {'fileDelta': {'version': 1, 'sources': {}}}
+        with self.assertRaises(RuntimeError):
+            self.verify(guarded)
 
-    def test_mac_requires_both_authenticated_patch_and_prepared_zip(self):
-        self.target['platform'] = 'darwin'
+    def test_mac_cdc_requires_authenticated_manifest_recipe_and_prepared_zip(self):
+        self.target.update(platform='darwin', arch='arm64')
         prepared = self.write(b'reconstructed B', '.mac.zip')
+        manifest = self.stage_index()
+        recipe = gzip.compress(json.dumps(self.mac).encode())
+        self.feed['macInstall'] = artifact(recipe)
         with self.assertRaises(RuntimeError):
             self.verify(prepared)
-        self.write(b'patch', '.delta.zip')
+        layout = self.write(recipe, '.cdc-mac-install.json.gz')
         report = self.verify(prepared)
-        self.assertEqual((report['deliveryKind'], report['downloadSha256'], report['deliverySha256']),
-                         ('mac-prepared', self.patch['sha256'], self.mac['sha256']))
-        prepared.write_bytes(b'corrupted bytes')
-        with self.assertRaisesRegex(RuntimeError, 'SHA-256'):
-            self.verify(prepared)
+        self.assertEqual((report['deliveryKind'], report['deliverySha256']), ('mac-cdc', self.mac['sha256']))
+        for path in (manifest, layout, prepared):
+            with self.subTest(path=path):
+                original = path.read_bytes()
+                path.write_bytes(b'!' * len(original))
+                with self.assertRaisesRegex(RuntimeError, 'SHA-256'):
+                    self.verify(prepared)
+                path.write_bytes(original)
 
     def test_legacy_feed_and_pinned_feed_substitution(self):
         file = self.cache / 'feed.json'
         self.assertIsNone(smoke['pinned_feed'](file, self.target))
-        for raw in (b'legacy YAML', json.dumps({'fileDelta': self.index}).encode()):
+        for raw in (b'legacy YAML', json.dumps({'version': 'B'}).encode()):
             file.write_bytes(raw)
             self.target['feed'] = artifact(raw)
             smoke['pinned_feed'](file, self.target)

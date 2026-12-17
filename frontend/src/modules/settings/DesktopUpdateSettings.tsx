@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { RefObject } from "react";
-import { Alert, Button, Progress, Skeleton, Space } from "antd";
+import { Alert, Button, Modal, Progress, Skeleton, Space } from "antd";
 import { CloseOutlined, DownloadOutlined, FolderOpenOutlined, ReloadOutlined } from "@ant-design/icons";
 import { Link } from "react-router-dom";
 import { useTranslation } from "react-i18next";
@@ -29,6 +29,39 @@ function useDesktopUpdate() {
     finally { if (mounted.current) setBusy(false); }
   };
   return { state, busy, actionError, perform };
+}
+
+function UpdateAction({ state, busy, perform, compact }: {
+  state: DesktopUpdateState;
+  busy: boolean;
+  perform: ReturnType<typeof useDesktopUpdate>["perform"];
+  compact?: boolean;
+}) {
+  const { t } = useTranslation();
+  const [choosing, setChoosing] = useState<number>();
+  const label = t(state.canInstall ? "desktopUpdates.install" : "desktopUpdates.download");
+  const start = (id: string) => {
+    setChoosing(undefined);
+    void perform(() => state.canInstall ? desktopUpdateInstall(id) : desktopUpdateDownload(id));
+  };
+  return <>
+    <Button type={compact ? "default" : "primary"} size={compact ? "small" : "middle"} loading={busy}
+      icon={compact ? undefined : <DownloadOutlined />} aria-label={label}
+      onClick={() => state.choices ? setChoosing(state.revision) : start(state.releaseId!)}>{label}</Button>
+    {state.choices && choosing === state.revision && <Modal open title={t("desktopUpdates.chooseVersion")}
+      onCancel={() => setChoosing(undefined)} footer={<Button onClick={() => setChoosing(undefined)}>{t("common.cancel")}</Button>}>
+      <div className="desktop-update-choices">
+        {state.choices.map(({ releaseId, version }) => {
+          const preview = version.split("+")[0].includes("-");
+          const recommended = !preview && releaseId === state.releaseId;
+          return <Button key={releaseId} type={recommended ? "primary" : "default"} onClick={() => start(releaseId)}>
+            <strong>{version}</strong>
+            <span>{t(preview ? "desktopUpdates.preview" : recommended ? "desktopUpdates.recommended" : "desktopUpdates.stable")}</span>
+          </Button>;
+        })}
+      </div>
+    </Modal>}
+  </>;
 }
 
 function byteSize(value = 0) {
@@ -81,8 +114,7 @@ export default function DesktopUpdateSettings({ headingRef }: { headingRef?: Ref
           <Button type="primary" loading={busy || state.phase === "checking"} onClick={() => void perform(desktopUpdateResume)}>{t("desktopUpdates.resumeDownload")}</Button>
           <Button onClick={() => void perform(desktopUpdateCancel)}>{t("desktopUpdates.cancelUpdate")}</Button>
         </>}
-        {canDownload && <Button type="primary" icon={<DownloadOutlined />} loading={busy} aria-label={t(state.canInstall ? "desktopUpdates.install" : "desktopUpdates.download")}
-          onClick={() => void perform(() => state.canInstall ? desktopUpdateInstall(state.releaseId!) : desktopUpdateDownload(state.releaseId!))}>{t(state.canInstall ? "desktopUpdates.install" : "desktopUpdates.download")}</Button>}
+        {canDownload && <UpdateAction state={state} busy={busy} perform={perform} />}
         {transferring && !state.updating && <Button disabled={state.phase === "cancelling"} aria-label={t("desktopUpdates.cancel")}
           onClick={() => void perform(desktopUpdateCancel)}>{t("desktopUpdates.cancel")}</Button>}
         {state.updating && state.phase !== "installing" && <Button loading={busy} onClick={() => void perform(desktopUpdateLater)}>{t("desktopUpdates.later")}</Button>}
@@ -122,8 +154,8 @@ export function DesktopUpdateNotice() {
         <Button size="small" loading={busy || state.phase === "checking"} onClick={() => void perform(desktopUpdateResume)}>{t("desktopUpdates.resumeDownload")}</Button>
         <Button size="small" onClick={() => void perform(desktopUpdateCancel)}>{t("desktopUpdates.cancelUpdate")}</Button>
       </>}
-      {!state.pendingDownload && !state.pendingUpdate && !state.updating && ["available", "error"].includes(state.phase) && state.releaseId && <Button size="small" loading={busy} aria-label={t(state.canInstall ? "desktopUpdates.install" : "desktopUpdates.download")}
-        onClick={() => void perform(() => state.canInstall ? desktopUpdateInstall(state.releaseId!) : desktopUpdateDownload(state.releaseId!))}>{t(state.canInstall ? "desktopUpdates.install" : "desktopUpdates.download")}</Button>}
+      {!state.pendingDownload && !state.pendingUpdate && !state.updating && ["available", "error"].includes(state.phase) && state.releaseId &&
+        <UpdateAction compact state={state} busy={busy} perform={perform} />}
       {!state.pendingDownload && !state.pendingUpdate && failed && state.phase !== "repair" && (!state.releaseId || state.phase === "blocked") && <Button size="small" loading={busy} onClick={() => void perform(desktopUpdateCheck)}>{t("desktopUpdates.check")}</Button>}
       <Link to="/settings?section=updates">{t("desktopUpdates.details")}</Link>
       {notice && <Button size="small" type="text" icon={<CloseOutlined />} aria-label={t("common.close")} loading={busy}
