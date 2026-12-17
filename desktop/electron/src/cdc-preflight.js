@@ -1,9 +1,15 @@
+function deferred() {
+  let resolve, reject;
+  const promise = new Promise((res, rej) => { resolve = res; reject = rej; });
+  return { promise, resolve, reject };
+}
+
 // Keep the native verifier and its file guards alive until the same attempt
 // stops the runtime. Closing the pipe before commit cannot authorize a switch.
 function startCDCPreflight({ spawn, helper, windows, transactionId, timeout, setQuitting, quit }) {
   const child = spawn(helper, [windows ? "windows-preflight" : "preflight", transactionId],
     { detached: true, shell: false, windowsHide: true, stdio: ["pipe", "pipe", "ignore"] });
-  const ready = Promise.withResolvers();
+  const ready = deferred();
   let reply, prepared = false, finished = false, frame = Buffer.alloc(0);
   const timer = setTimeout(() => fail(), timeout);
   const close = () => {
@@ -50,7 +56,7 @@ function startCDCPreflight({ spawn, helper, windows, transactionId, timeout, set
   });
   return { ready: ready.promise, check, dispose: () => fail(), install() {
     check();
-    reply = Promise.withResolvers();
+    reply = deferred();
     try { child.stdin.end("1"); } catch { fail(); }
     return reply.promise;
   } };
