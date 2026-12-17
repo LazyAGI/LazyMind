@@ -13,10 +13,10 @@ import (
 
 type bootstrapProofKey struct{}
 
-// Only the synchronous startup action owns these handles. A second process,
-// including the Up worker, starts with no proof. The service peer has its own
-// separately authenticated lifetime.
+// Each command, including the Up worker, must acquire its own handles before
+// it can use a live launcher's verification of the same installation.
 type bootstrapActionProof struct {
+	owner       string
 	root        string
 	record      *desktopupdate.NativeRecord
 	retired     bool
@@ -133,7 +133,12 @@ func readBootstrapRecordIdentity(ctx context.Context, root string, paths Runtime
 			release()
 		}
 	}()
-	cfg, err := readInstalledUpdateConfiguration(ctx, paths, "verify-identity", arguments...)
+	var cfg desktopupdate.Config
+	if win && release != nil {
+		cfg, err = readPinnedWindowsIdentity(ctx, paths, r, p.owner)
+	} else {
+		cfg, err = readInstalledUpdateConfiguration(ctx, paths, "verify-identity", arguments...)
+	}
 	if err != nil {
 		return empty, err
 	}

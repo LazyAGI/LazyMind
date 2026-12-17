@@ -277,12 +277,17 @@ def build_cdc(request, app, tree, recipe, feed):
         for name in ('cdc-manifest.json.gz', 'packs'):
             (output / name).rename(directory / name)
     index = directory / 'cdc-manifest.json.gz'
-    feed['cdc'] = dict(version=1, size=index.stat().st_size, sha256=file_hash(index))
+    pin = dict(version=1, size=index.stat().st_size, sha256=file_hash(index))
     if release['platform'] == 'windows':
+        # Pre-handoff helpers only understand top-level CDC. They must take
+        # the signed full installer, whose process checks run before replacing files.
+        require(not {'cdc', 'windowsPythonSHA256', 'macInstall', 'windowsCDC'} & feed.keys(), 'Ambiguous Windows delivery')
+        feed['windowsCDC'] = {'index': pin}
         if python_pin is not None:
             require(re.fullmatch('[0-9a-f]{64}', python_pin), 'Invalid Python inventory digest')
-            feed['windowsPythonSHA256'] = python_pin
+            feed['windowsCDC']['pythonSHA256'] = python_pin
     else:
+        feed['cdc'] = pin
         require(recipe is not None, 'Mac install layout exceeds its budget')
         raw = json.dumps(recipe, separators=(',', ':'), sort_keys=True).encode()
         compressed = gzip.compress(raw, mtime=0)
@@ -292,7 +297,7 @@ def build_cdc(request, app, tree, recipe, feed):
 
 
 def build(request, target_zip):
-    from desktop_delta_feed import feed_bytes, windows_inventory, windows_uninstaller
+    from desktop_delta_feed import feed_bytes, read_feed, windows_inventory, windows_uninstaller
     directory, app = Path(request['directory']), Path(request['app']).resolve(strict=True)
     require(not request.get('sources'), 'Unsupported pair delta sources')
     target = request['release']
@@ -334,7 +339,7 @@ def build(request, target_zip):
     if target.get('updaterProtocol') != 2:
         return
     feed_path = directory / 'feed.json'
-    feed = json.loads(feed_path.read_bytes())
+    feed = read_feed(feed_path.read_bytes())
     if windows:
         feed['windowsInventory'] = windows_inventory(target, {**proof, 'emptyDirectories': empty_dirs})
         feed.update(windows_uninstaller(proof))

@@ -11,12 +11,17 @@ sha, pin = fixture['sha'], fixture['pin']
 
 
 class WindowsPublicationDependencies(unittest.TestCase):
+    def test_guarded_windows_index_still_gates_publication(self):
+        for fault in ('valid', 'swapped spans', 'two indexes', 'bad python pin'):
+            with self.subTest(fault=fault):
+                self.check_edge(fault, guarded=True)
+
     def test_cold_start_dependencies(self):
         for fault in ('missing feed', 'damaged feed', 'swapped spans', 'trailing bytes', 'oversize block', 'valid'):
             with self.subTest(fault=fault):
                 self.check_edge(fault)
 
-    def check_edge(self, fault):
+    def check_edge(self, fault, *, guarded=False):
         f = fixture['existing']['PublicationTests']()
         self.addCleanup(f.doCleanups)
         f.setUp()
@@ -47,6 +52,12 @@ class WindowsPublicationDependencies(unittest.TestCase):
         (folder / 'cdc-manifest.json.gz').write_bytes(index)
         feed = dict(cdc=dict(version=1, **pin(index)), windowsInventory=dict(**identity, emptyDirectories=[]),
                     windowsUninstaller=pin(b'uninstaller'))
+        if guarded:
+            feed['windowsCDC'] = {'index': feed.pop('cdc')}
+            if fault == 'two indexes':
+                feed['cdc'] = feed['windowsCDC']['index']
+            if fault == 'bad python pin':
+                feed['windowsCDC']['pythonSHA256'] = 'invalid'
         (folder / 'feed.json').write_bytes(json.dumps(feed).encode())
         releases = []
         for rid in ('r1', 'r2'):
@@ -87,7 +98,9 @@ class WindowsPublicationDependencies(unittest.TestCase):
             with self.assertRaises(ValueError):
                 publish()
             self.assertFalse(any(kind == 'upload' for kind, _ in f.events))
-        self.assertIn(('fetch', source), f.events)
         self.assertNotIn(('fetch', releases[0]['package']['url']), f.events)
+        if fault in ('two indexes', 'bad python pin'):
+            return  # Local rejection may precede either remote read.
+        self.assertIn(('fetch', source), f.events)
         if 'feed' not in fault:
             self.assertEqual(f.events.count(('fetch', url)), 1)

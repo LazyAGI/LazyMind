@@ -15,6 +15,12 @@ on:
         required: false
         type: boolean
         default: false
+      macos_build_attempt:
+        type: string
+        required: false
+      macos_evidence_attempt:
+        type: string
+        required: false
       tag_config_sha256:
         description: "Digest of the public tag configuration from the macOS build"
         required: false
@@ -56,9 +62,22 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+      # A rerun can reuse an earlier build and a separately rerun native verification.
+      - name: Validate macOS artifact producers
+        if: inputs.platform == 'macos'
+        env:
+          BUILD_ATTEMPT: ${{ inputs.macos_build_attempt }}
+          EVIDENCE_ATTEMPT: ${{ inputs.macos_evidence_attempt }}
+        run: |
+          set -euo pipefail
+          if ! [[ "$BUILD_ATTEMPT" =~ ^[1-9][0-9]{0,17}$ && "$EVIDENCE_ATTEMPT" =~ ^[1-9][0-9]{0,17}$ ]] ||
+             ! (( BUILD_ATTEMPT <= EVIDENCE_ATTEMPT && EVIDENCE_ATTEMPT <= GITHUB_RUN_ATTEMPT )); then
+            echo "::error::Missing or inconsistent macOS build and verification attempts."
+            exit 1
+          fi
       - uses: actions/download-artifact@v8
         with:
-          name: desktop-update-${{ inputs.platform }}-${{ github.run_id }}${{ inputs.platform == 'macos' && format('-{0}', github.run_attempt) || '' }}
+          name: desktop-update-${{ inputs.platform }}-${{ github.run_id }}${{ inputs.platform == 'macos' && format('-{0}', inputs.macos_build_attempt) || '' }}
           path: publication/current-${{ inputs.platform }}
           digest-mismatch: error
       - name: Resolve publishing identity from the existing platform template
@@ -99,17 +118,17 @@ jobs:
           go-version: "1.26.5"
           cache-dependency-path: local/local-runtime-manager/go.sum
       - uses: astral-sh/setup-uv@v6
-      - name: Download paired Windows components from the same build
+      - name: Download the verified Windows component catalog
         if: (inputs.platform == 'windows' && inputs.update_track == 'branch' && !vars.LAZYMIND_WINDOWS_BRANCH_UPDATE_CONFIG_JSON && vars.LAZYMIND_WINDOWS_TEST_UPDATE_CONFIG_JSON)
         uses: actions/download-artifact@v8
         with:
-          name: windows-rag-publication
+          name: verified-windows-rag-${{ github.run_id }}-${{ github.sha }}
           path: publication/components
           digest-mismatch: error
       - name: Download verified publication metadata
         uses: actions/download-artifact@v8
         with:
-          name: desktop-format-evidence-${{ inputs.platform }}-${{ github.run_id }}${{ inputs.platform == 'macos' && format('-{0}', github.run_attempt) || '' }}
+          name: desktop-format-evidence-${{ inputs.platform }}-${{ github.run_id }}${{ inputs.platform == 'macos' && format('-{0}', inputs.macos_evidence_attempt) || '' }}
           path: verification
           digest-mismatch: error
       - name: Verify native update metadata before signing the release
@@ -182,23 +201,22 @@ jobs:
             --records "${records}" --plan "${plan}" "${signing_history[@]+"${signing_history[@]}"}" \
             --key-id "${UPDATE_KEY_ID}" --key-file "${key_path}" \
             --output "${RUNNER_TEMP}/update-policy.json" --config-output "${RUNNER_TEMP}/update-config.json"
-      - name: Publish and verify paired Windows components
+      - name: Recheck paired Windows components on ModelScope
         if: (inputs.platform == 'windows' && inputs.update_track == 'branch' && !vars.LAZYMIND_WINDOWS_BRANCH_UPDATE_CONFIG_JSON && vars.LAZYMIND_WINDOWS_TEST_UPDATE_CONFIG_JSON)
         env:
-          MODELSCOPE_API_TOKEN: ${{ secrets.MODELSCOPE_UPDATE_TOKEN }}
           UPDATE_REPO: ${{ vars.LAZYMIND_UPDATE_MODELSCOPE_REPO }}
           EXISTING_BRANCH_PUBLIC_CONFIG: ${{ steps.existing_branch.outputs.config || '' }}
           COMPONENT_REPO: ${{ vars.LAZYMIND_MS_COMPONENT_REPO }}
         run: |
           set -euo pipefail
-          test -n "${MODELSCOPE_API_TOKEN}"
+          test -n "${UPDATE_REPO}"
           test -n "${EXISTING_BRANCH_PUBLIC_CONFIG:-}"
           test "${UPDATE_REPO}" = "${COMPONENT_REPO}"
           catalogs=(publication/current-windows/*/components.json)
           test "${#catalogs[@]}" -eq 1
-          cmp "${catalogs[0]}" publication/components/python-components.json
-          uv run --no-project --python 3.11 --with modelscope-hub==0.4.6 \
-            python desktop/scripts/publish-python-components.py \
+          cmp "${catalogs[0]}" publication/components/python-components.json >&2
+          uv run --no-project --python 3.11 \
+            python desktop/scripts/publish-python-components.py --check-windows-catalog \
             --directory publication/components --repo "${UPDATE_REPO}"
       - name: Publish and verify files before policy
         env:
