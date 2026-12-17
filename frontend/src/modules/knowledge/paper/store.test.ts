@@ -37,3 +37,16 @@ it('updates note content through the scoped PATCH endpoint without sending its a
  expect(await updateLibraryNote('library','paper/1','note/1','Revised')).toEqual({data});
  expect(request).toHaveBeenLastCalledWith(expect.objectContaining({method:'patch',url:'/api/core/academic/library/papers/paper%2F1/notes/note%2F1',params:{target_dataset_id:'library'},data:{content:'Revised'}}));
 });
+
+it('sends publication fields separately from editable metadata for a save-only import', async () => {
+ const { importLibraryPapers } = await import('./store');
+ const bibtex = {type: 'inproceedings', pages: '1--8', publisher: 'ACM'};
+ const paper = paperFixture({metadata: {citationKeys: ['Example:2026'], bibtex}});
+ request.mockResolvedValue({ data: { data: libraryFixture({ papers: [paper] }) } });
+ await importLibraryPapers('library', [paper], [], 'key', 'bib', 'papers.bib', true);
+ const payload = request.mock.lastCall![0].data;
+ expect(payload.bibliography_mode).toBe('save_only');
+ expect(payload.items[0]).toMatchObject({citation_key: 'Example:2026', bibtex});
+ expect(payload.items[0].paper.metadata).not.toHaveProperty('bibtex');
+ expect(payload.items[0].paper.metadata).not.toHaveProperty('citationKeys');
+});

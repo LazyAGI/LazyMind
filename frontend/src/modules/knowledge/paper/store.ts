@@ -1,3 +1,5 @@
+import { publication } from './publication';
+import { validBibKey } from './paperVersion';
 import { getPaperTags } from './model';
 import { parseLibraryBackup } from './libraryBackup';
 import { computeTextSha256 } from '../utils/fileHash';
@@ -96,7 +98,22 @@ function writableMetadata(metadata: PaperMetadata): PaperMetadata {
     return { title, authors, titleSource, authorsSource, venue, year, abstract, citationCount, identifiers: { doi, arxiv } };
 }
 function importPaper(paper: PaperRecord) { const { id, metadata, folderId, source, sourceUrl, arxivVersion, tags } = paper; return { id, metadata: writableMetadata(metadata), folderId, source, sourceUrl, arxivVersion, tags }; }
-export function importLibraryPapers(dataset: string, papers: PaperRecord[], folders: PaperFolder[], key: string, format: 'bib' | 'ris' | 'csv', fileName?: string) { return mutation(dataset, 'post', 'imports', { entry_type: 'bibliography', target_dataset_id: dataset, idempotency_key: key, format, file_name: fileName, folders: folders.map(f => ({ id: f.id, name: f.name, parentId: f.parentId || null, revision: f.revision || 0 })), items: papers.map(paper => ({ paper: importPaper(paper) })) }); }
+export function importLibraryPapers(dataset: string, papers: PaperRecord[], folders: PaperFolder[], key: string, format: 'bib' | 'ris' | 'csv', fileName?: string, saveOnly = false) {
+    const items = papers.map(paper => {
+        const keys = paper.metadata.citationKeys;
+        const citationKey = format === 'bib' && Array.isArray(keys)
+            ? keys.find(value => validBibKey(value) && value.length <= 255)
+            : undefined;
+        const bibtex = format === 'bib' ? publication(paper.metadata.bibtex) : undefined;
+        return { paper: importPaper(paper), ...(bibtex ? { bibtex } : {}), ...(citationKey ? { citation_key: citationKey } : {}) };
+    });
+    return mutation(dataset, 'post', 'imports', {
+        entry_type: 'bibliography', target_dataset_id: dataset, idempotency_key: key, format, file_name: fileName,
+        ...(saveOnly ? { bibliography_mode: 'save_only' } : {}),
+        folders: folders.map(f => ({ id: f.id, name: f.name, parentId: f.parentId || null, revision: f.revision || 0 })),
+        items,
+    });
+}
 export function confirmLibraryPdf(dataset: string, paper: PaperRecord, documentId: string, key: string, version?: string, replaceAttachmentId?: string) { return mutation(dataset, 'post', 'imports', { entry_type: 'pdf_upload', target_dataset_id: dataset, idempotency_key: key, items: [{ paper: importPaper(paper), document_id: documentId, revision: paper.revision, confirmed: true, replace_attachment_id: replaceAttachmentId, candidate: { version } }] }); }
 export function mergeLibraryChanges(current: PaperLibraryData, change: LibraryChanges): PaperLibraryData {
     const removed = new Set(change.removedPaperIds || []), changed = new Set(change.data.papers.map(p => p.id));

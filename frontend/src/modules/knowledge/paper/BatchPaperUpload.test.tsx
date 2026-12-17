@@ -65,8 +65,8 @@ describe('batch literature import', () => {
         await screen.findByText('可导入 2 篇文献');
         expect(screen.queryByRole('button', { name: '全部替换' })).not.toBeInTheDocument();
         expect(screen.queryByRole('button', { name: '全部跳过' })).not.toBeInTheDocument();
-        expect(within(screen.getByRole('button', { name: 'old-a' }).closest('li')!).getByText('已存在 · 将跳过')).toBeVisible();
-        expect(within(screen.getByRole('button', { name: 'old-b' }).closest('li')!).getByText('已存在 · 将跳过')).toBeVisible();
+        expect(within(screen.getByRole('button', { name: 'old-a' }).closest('li')!).getByText('库中已有 · 将跳过')).toBeVisible();
+        expect(within(screen.getByRole('button', { name: 'old-b' }).closest('li')!).getByText('库中已有 · 将跳过')).toBeVisible();
         expect(screen.getByRole('button', { name: '加入论文库' })).toBeEnabled();
         fireEvent.click(screen.getByRole('button', { name: 'old-a' }));
         fireEvent.click(screen.getByRole('button', { name: '替换' }));
@@ -75,7 +75,7 @@ describe('batch literature import', () => {
         fireEvent.click(screen.getByRole('button', { name: '加入论文库' }));
         await screen.findByText('成功 2 篇 · 失败 1 项 · 跳过 2 项');
         const skipped = within(screen.getByRole('button', { name: 'old-b' }).closest('li')!);
-        expect(skipped.getByText('已存在 · 已跳过')).toBeVisible();
+        expect(skipped.getByText('库中已有 · 已跳过')).toBeVisible();
         expect(skipped.queryByText('请核对论文归属')).not.toBeInTheDocument();
         expect(within(screen.getByRole('button', { name: 'bad' }).closest('li')!).getByRole('alert')).toHaveTextContent('此 PDF 上传失败');
         expect(save.mock.calls.map(([row]) => [row.path, row.decision])).toEqual([['old-a.pdf', 'replace'], ['new.pdf', undefined], ['bad.pdf', undefined]]);
@@ -166,7 +166,7 @@ describe('batch literature import', () => {
         vi.spyOn(message, 'success').mockImplementation(() => undefined as never);
         render(<BatchPaperUpload data={data} disabled={false} fileDisabled={false} targetId={null} recognize={recognize} save={save} onSubmitting={vi.fn()} onSuccess={done}/>);
         fireEvent.change(screen.getByLabelText('选择文献文件'), { target: { files: [new File(['a'], 'first.pdf'), new File(['b'], 'second.pdf')] } });
-        await screen.findAllByText('已存在 · 将跳过');
+        await screen.findAllByText('库中已有 · 将跳过');
         const entries = document.querySelectorAll<HTMLButtonElement>('.paper-batch-entry');
         fireEvent.click(entries[0]);
         fireEvent.click(screen.getByRole('button', { name: '替换' }));
@@ -304,4 +304,64 @@ it('keeps a typed title and an explicitly cleared author list when recognition f
     expect(save.mock.calls[0][0].paper?.metadata).toMatchObject({
         title: '人工校订', authors: [], titleSource: 'manual', authorsSource: 'manual',
     });
+});
+
+it('distinguishes three repeated PDFs in one batch and dismisses the receipt without another upload', async () => {
+    const { pick, save, done } = renderUploader();
+    const files = ['first.pdf', 'second.pdf', 'third.pdf'];
+    pick(files);
+    await screen.findByText('可导入 3 篇文献');
+    pick(files);
+    await waitFor(() => expect(screen.getAllByText('本批重复 · 将跳过')).toHaveLength(3));
+    expect(screen.queryByText(/库中已有/)).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: '完成' })).not.toBeInTheDocument();
+    expect(save).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', { name: '加入论文库' }));
+    await screen.findByText('成功 3 篇 · 失败 0 项 · 跳过 3 项');
+    expect(screen.getAllByText('本批重复 · 已跳过')).toHaveLength(3);
+    expect(screen.getAllByText('已导入')).toHaveLength(3);
+    expect(screen.queryByText(/库中已有/)).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: '加入论文库' })).not.toBeInTheDocument();
+    expect(screen.queryByLabelText('当前 PDF 详情')).not.toBeInTheDocument();
+    expect(done).not.toHaveBeenCalled();
+    const finish = screen.getByRole('button', { name: '完成' });
+    expect(finish).toHaveAttribute('type', 'button');
+    fireEvent.click(finish);
+    expect(done).toHaveBeenCalledOnce();
+    expect(save.mock.calls.map(([row]) => row.path)).toEqual(files);
+});
+
+it('keeps library and batch skips distinct across a failed PDF retry', async () => {
+    const { pick, save, done } = renderUploader();
+    pick(['old-a.pdf', 'first.pdf', 'first.pdf', 'bad.pdf']);
+    await screen.findByText('本批重复 · 将跳过');
+    expect(screen.getByText('库中已有 · 将跳过')).toBeVisible();
+    fireEvent.click(screen.getByRole('button', { name: '加入论文库' }));
+    await screen.findByText('成功 1 篇 · 失败 1 项 · 跳过 2 项');
+    expect(screen.queryByRole('button', { name: '完成' })).not.toBeInTheDocument();
+    expect(screen.getByText('本批重复 · 已跳过')).toBeVisible();
+    expect(screen.getByText('库中已有 · 已跳过')).toBeVisible();
+    expect(done).not.toHaveBeenCalled();
+    save.mockResolvedValueOnce({});
+    fireEvent.click(screen.getByRole('button', { name: '加入论文库' }));
+    await screen.findByText('成功 2 篇 · 失败 0 项 · 跳过 2 项');
+    expect(screen.getByText('本批重复 · 已跳过')).toBeVisible();
+    expect(screen.getByText('库中已有此题录 · 已跳过')).toBeVisible();
+    fireEvent.click(screen.getByRole('button', { name: '完成' }));
+    expect(done).toHaveBeenCalledOnce();
+    expect(save.mock.calls.map(([row]) => row.path)).toEqual(['first.pdf', 'bad.pdf', 'bad.pdf']);
+});
+
+it('can finish after removing the last failure without resubmitting successful files', async () => {
+    const { pick, save, done } = renderUploader();
+    pick(['good.pdf', 'bad.pdf']);
+    await screen.findByText('可导入 2 篇文献');
+    fireEvent.click(screen.getByRole('button', { name: '加入论文库' }));
+    await screen.findByText('成功 1 篇 · 失败 1 项 · 跳过 0 项');
+    fireEvent.click(screen.getByRole('button', { name: '移除 bad' }));
+    expect(screen.queryByRole('button', { name: '加入论文库' })).not.toBeInTheDocument();
+    expect(done).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', { name: '完成' }));
+    expect(done).toHaveBeenCalledOnce();
+    expect(save.mock.calls.map(([row]) => row.path)).toEqual(['good.pdf', 'bad.pdf']);
 });

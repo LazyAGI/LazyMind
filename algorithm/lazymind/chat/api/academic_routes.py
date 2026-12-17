@@ -134,7 +134,9 @@ async def extract_saved_bibliography(
         if len(data) > 32 << 20 or not data.startswith(b'%PDF-'):
             raise ValueError('invalid PDF')
         with fitz.open(stream=data, filetype='pdf') as document:
-            pages = [document[index].get_text('text', sort=True)[:7999] for index in range(min(len(document), 4))]
+            flags = fitz.TEXTFLAGS_TEXT & ~fitz.TEXT_PRESERVE_LIGATURES
+            pages = [document[index].get_text('text', sort=True, flags=flags)[:7999]
+                     for index in range(min(len(document), 4))]
             text = '\f'.join(pages)[:32000]
             printed = printed_pdf_bibliography(document)
 
@@ -150,7 +152,8 @@ async def extract_saved_bibliography(
 
             images = page_images() if sum(len(page.strip()) for page in pages) < 200 else []
             if printed['abstract']:
-                text += '\n\nPRINTED ABSTRACT IN COLUMN ORDER:\n' + printed['abstract']
+                appendix = '\n\nPRINTED ABSTRACT IN COLUMN ORDER:\n' + printed['abstract']
+                text = text[:32000 - len(appendix)] + appendix
     except (ValueError, RuntimeError, fitz.FileDataError):
         raise HTTPException(422, 'PDF could not be read') from None
 
@@ -186,6 +189,9 @@ async def extract_saved_bibliography(
     template_year = result.get('year') == 2018 and 'Conference acronym' in text and '©' in text
     if printed['year'] and (not result.get('year') or template_year):
         result['year'] = printed['year']
+    # Never forward model-supplied evidence, even on an image fallback.
+    result['printed_arxiv_stamp'] = printed['printed_arxiv_stamp']
+    result['source_sha256'] = hashlib.sha256(data).hexdigest()
     return result
 
 

@@ -36,7 +36,7 @@ export default function PaperLinkProgress({ phase, failurePhase, hasPDF, warning
   </section>;
 }
 
-export function PaperBibliographyProgress({ phase, count }: { phase: 'metadata' | 'ready' | 'submitting' | 'failed'; count: number }) {
+export function PaperBibliographyProgress({ phase, count, saveOnly }: { saveOnly?: boolean; phase: 'metadata' | 'ready' | 'submitting' | 'failed'; count: number }) {
   const ready = phase === 'ready' || phase === 'submitting';
   return <section className="paper-link-progress" aria-label="文献导入进度">
     <ol>
@@ -44,9 +44,9 @@ export function PaperBibliographyProgress({ phase, count }: { phase: 'metadata' 
         <span className="paper-link-progress-icon">{phase === 'failed' ? <CloseCircleFilled /> : ready ? <CheckCircleFilled /> : <LoadingOutlined spin />}</span><span>识别文献信息</span>
       </li>
       <li className={ready ? 'is-active' : ''}><span className="paper-link-progress-icon">{phase === 'submitting' ? <LoadingOutlined spin /> : '2'}</span><span>确认入库</span></li>
-      <li><span className="paper-link-progress-icon">3</span><span>补全信息与 PDF</span></li>
+      {!saveOnly && <li><span className="paper-link-progress-icon">3</span><span>补全信息与 PDF</span></li>}
     </ol>
-    <p role="status" aria-live="polite">{phase === 'metadata' ? '正在识别文献并检查重复…' : phase === 'failed' ? '识别未完成，请检查内容或重试。' : phase === 'submitting' ? '正在保存文献信息，无需等待 PDF 下载…' : `已识别 ${count} 篇文献，可立即入库。`}</p>
-    <span className="paper-bibliography-followup">入库后后台处理</span><span className="paper-bibliography-followup-detail">自动补全元信息、查找与下载 PDF，进度及错误可在右上角通知中查看。</span>
+    <p role="status" aria-live="polite">{phase === 'metadata' ? '正在识别文献并检查重复…' : phase === 'failed' ? '识别未完成，请检查内容或重试。' : phase === 'submitting' ? (saveOnly ? '正在保存题录…' : '正在保存文献信息，无需等待 PDF 下载…') : `已识别 ${count} 篇文献，可立即入库。`}</p>
+    {!saveOnly && <><span className="paper-bibliography-followup">入库后后台处理</span><span className="paper-bibliography-followup-detail">自动补全元信息、查找与下载 PDF，进度及错误可在右上角通知中查看。</span></>}
   </section>;
 }

@@ -420,7 +420,8 @@
 .paper-library-modal-actions { display: flex; justify-content: flex-end; }
 .paper-library-import-confirm { border-top: 1px solid #e6e9ef; padding-top: 16px; }
 .paper-library-import-confirm h3 { margin: 0 0 12px; font-size: 14px; }
-.paper-library-import-preview { max-height: 220px; overflow-y: auto; margin-bottom: 16px; }
+.paper-library-import-preview small.paper-preview-details { color: #58677e; font-size: 12px; }
+.paper-library-import-preview { max-height: clamp(100px, 100vh - 545px, 220px); overflow-wrap: anywhere; overflow-y: auto; margin-bottom: 16px; }
 .paper-library-import-preview p { font-size: 13px; line-height: 1.6; margin: 0 0 8px; }
 .paper-library-import-preview small { display: block; color: #a26810; }
 .paper-library-import-skipped { color: #8d9aae; }

@@ -59,6 +59,15 @@ function printedNames(line: string): string[] {
         && !platform.test(name)) ? names : [];
 }
 
+// Mathematical italic affiliation letters can be the only separators
+// between authors. Require a marker after every name, never before it.
+function italicBylineRow(line: string): string[] {
+    const parts = line.split(/[\u{1D44E}-\u{1D467}ℎ]/u);
+    if (parts.length < 3 || parts.pop()?.trim()) return [];
+    const names = parts.map(part => printedNames(part));
+    return names.every(group => group.length === 1) ? names.flat() : [];
+}
+
 function printedTitleNearByline(lines: string[]): string {
     for (let i = 1; i < lines.length - 1; i++) {
         const next = lines[i + 1];
@@ -79,6 +88,47 @@ function printedTitleNearByline(lines: string[]): string {
     return '';
 }
 
+// PDF.js may emit each column as name / email / affiliation, or concatenate
+// adjacent names separated only by small affiliation markers. Continue below
+// the title-derived anchor only when the same byline pattern repeats.
+function authorGrid(runs: TextItem[], anchor: TextItem, authors: string[]): string[] | undefined {
+    const size = anchor.height;
+    if (!(size > 0)) return;
+    const y = (item: TextItem) => item.transform[5];
+    const x = (item: TextItem) => item.transform[4];
+    const center = (item: TextItem) => x(item) + item.width / 2;
+    const near = runs.filter(item => y(item) <= y(anchor) + size && y(item) >= y(anchor) - 16 * size
+        && Math.abs(Math.atan2(item.transform[1], item.transform[0])) < 0.15);
+    const stop = Math.max(-Infinity, ...near.filter(item => y(item) < y(anchor)
+        && (abstractLabel.test(item.str) || endAbstract.test(item.str) || referencesHeading.test(item.str))).map(y));
+    const emails = near.filter(item => y(item) > stop && /^[^\s@]+@[^\s@]+\.[^\s@]+$/u.test(item.str.trim()));
+    const markers = near.filter(item => item.height < size * 0.85 && /^[*∗†‡\d,]+$/u.test(item.str.trim()) && /\d/.test(item.str));
+    const hasEmail = (name: TextItem) => emails.some(email => y(name) - y(email) >= size * 0.65
+        && y(name) - y(email) <= size * 1.5 && Math.abs(center(name) - center(email)) <= size * 0.7);
+    // Affiliations typically have the number on the left, authors on the right.
+    const hasSuffix = (name: TextItem) => markers.some(mark => y(mark) > y(name) && y(mark) - y(name) < size
+        && Math.abs(x(mark) - x(name) - name.width) <= size * 0.2);
+    const contacts = hasEmail(anchor);
+    if (!contacts && !hasSuffix(anchor)) return;
+    const candidates = near.filter(item => y(item) <= y(anchor) + 2 && y(item) > stop
+        && item.fontName === anchor.fontName && Math.abs(item.height - size) < size * 0.05)
+        .filter(item => printedNames(item.str).length === 1 && (contacts ? hasEmail(item) : hasSuffix(item)))
+        .sort((a, b) => y(b) - y(a));
+    const names: string[] = [];
+    let last = y(anchor);
+    while (candidates.length) {
+        const top = y(candidates[0]);
+        if (last - top > size * (contacts ? 6 : 1.65)) break;
+        const next = candidates.findIndex(item => top - y(item) > size * 0.25);
+        const row = candidates.splice(0, next < 0 ? candidates.length : next);
+        if (!names.length && row.length < 2) return;
+        names.push(...row.sort((a, b) => x(a) - x(b)).flatMap(item => printedNames(item.str)));
+        last = top;
+    }
+    // Preserve every printed name, including a pair the text stream fused.
+    if (names.length > authors.length && compact(names.join('')).startsWith(compact(authors.join('')))) return names;
+}
+
 // Some bilingual PDFs store the Latin byline, the translated author and the two
 // columns in separate content streams. Use positions only when the page itself
 // supplies a byline anchor or a standalone abstract heading.
@@ -90,6 +140,7 @@ export function readFirstPageLayout(items: TextItem[], view: readonly number[], 
         const names = runs.filter(item => Math.abs(item.transform[5] - anchor.transform[5]) <= 3)
             .sort((a, b) => a.transform[4] - b.transform[4]).flatMap(item => printedNames(item.str));
         if (names.length > authors.length && authors.every(name => names.includes(name))) byline = [...new Set(names)];
+        byline = authorGrid(runs, anchor, byline) || byline;
     }
     const heading = runs.find(item => /^(?:abstract|摘要|内容提要|本文提要|抽象的)[:：]?$/i.test(item.str.trim()));
     if (!heading) return { authors: byline, abstract: '' };
@@ -103,14 +154,28 @@ export function readFirstPageLayout(items: TextItem[], view: readonly number[], 
     return { authors: byline, abstract: readAbstract(text) };
 }
 
+const publicationField = /^[ \t]*(?:date|correspondence|corresponding author|project page)[ \t]*[:：]/im;
+const figureCaption = /^[ \t]*(?:fig(?:ure)?\.?|table|图|表)[ \t]*\d+[ \t]*(?:[:：|｜]|\.(?=\s|$))/im;
+
 function readAbstract(text: string) {
     const start = abstractLabel.exec(text);
     if (!start) return '';
     const rest = text.slice(start.index + start[0].length);
-    const stop = endAbstract.exec(rest);
-    if (!stop) return '';
-    return rest.slice(0, stop.index).trim().replace(/(\p{Script=Han})\s*\n\s*(?=\p{Script=Han}|[。，、])/gu, '$1')
-        .replace(/(\p{L})[-‐]\n(?=\p{Ll})/gu, '$1').replace(/\s+/g, ' ').trim();
+    let end = Math.min(endAbstract.exec(rest)?.index ?? Infinity, publicationField.exec(rest)?.index ?? Infinity);
+    // PDF.js may append the first panel label directly to the last sentence.
+    // A caption by itself gives no safe boundary for the preceding figure text.
+    const caption = figureCaption.exec(rest);
+    if (caption && caption.index < end) {
+        const panels = /[。！？.!?](?=\s*\(a\)[^\n]*\(b\))/i.exec(rest.slice(0, caption.index));
+        if (!panels) return '';
+        end = panels.index + 1;
+    }
+    if (!Number.isFinite(end)) return '';
+    return rest.slice(0, end).trim().replace(/(\p{Script=Han})\s*\n\s*(?=\p{Script=Han}|[。，、])/gu, '$1')
+        // A literal URL hyphen belongs to the path even when it ends a line.
+        .replace(/(?:https?:\/\/|www\.)\S+(?:(?<=-)\n\S+)*|(\p{L})[-‐]\n(?=\p{Ll})/gu,
+            (part, letter) => letter || part.replace(/\n/g, ''))
+        .replace(/\s+/g, ' ').trim();
 }
 
 // Conservative fallback for an unavailable model. Read only labelled abstracts,
@@ -131,7 +196,14 @@ export function readPrintedFields(pages: string[], title = ''): RecognizedPdfMet
                     if (!printedNames(lines[i]).length) break;
                     byline += ' ' + lines[i];
                 }
-                authors = printedNames(byline);
+                authors = italicBylineRow(byline);
+                if (authors.length) {
+                    for (let i = end + 2; i < lines.length; i++) {
+                        const next = italicBylineRow(lines[i]);
+                        if (!next.length) break;
+                        authors.push(...next);
+                    }
+                } else authors = printedNames(byline);
                 if (authors.length) break;
             }
         }

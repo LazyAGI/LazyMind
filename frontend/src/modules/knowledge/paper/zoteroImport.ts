@@ -2,7 +2,7 @@ import { axiosInstance, BASE_URL } from '@/components/request';
 import { computeTextSha256 } from '../utils/fileHash';
 import { emptyLibrary, withLibraryGraph, type Annotation, type CompletePaperLibrary, type PaperRecord } from './libraryModel';
 import type { PaperLibraryData } from './model';
-import { normalizeDoi } from './model';
+import { zoteroMetadata } from './zoteroMetadata';
 
 export interface ZoteroImportConfig {
   source: 'database' | 'local' | 'remote' | 'webdav';
@@ -172,10 +172,6 @@ function noteText(value: unknown): string {
 }
 const authors = (data: ObjectValue) => list(data.creators).map(object).filter((creator): creator is ObjectValue => !!creator && (!creator.creatorType || creator.creatorType === 'author' || creator.creatorType === 'bookAuthor')).map(creator => text(creator.name) || [text(creator.firstName), text(creator.lastName)].filter(Boolean).join(' ')).filter(Boolean);
 const tagsOf = (data: ObjectValue) => unique(list(data.tags).map(value => text(object(value)?.tag) || text(value)).filter(Boolean));
-const arxivOf = (data: ObjectValue) => {
-  const match = [text(data.archiveID), text(data.extra), text(data.url)].join('\n').match(/(?:arxiv(?:\.org\/(?:abs|pdf)\/|:\s*)|^)(\d{4}\.\d{4,5})(?:v\d+)?/i);
-  return match?.[1];
-};
 const timestamp = (value: unknown, fallback: string) => { const valueText = text(value); return valueText && !Number.isNaN(Date.parse(valueText)) ? new Date(valueText).toISOString() : fallback; };
 const pdfAttachment = (data: ObjectValue) => data.contentType === 'application/pdf' || data.mimeType === 'application/pdf' || /\.pdf$/i.test(text(data.filename) || text(data.path));
 
@@ -195,9 +191,9 @@ export function buildZoteroImport(preview: ZoteroPreview, current: PaperLibraryD
   const indexPaper = (paper: ZoteroPaperRecord) => {
     if (!paperOrder.has(paper)) paperOrder.set(paper, paperOrder.size);
     papersByID.set(paper.id, paper);
+    const { doi, arxiv } = zoteroMetadata({ doi: paper.metadata.identifiers.doi, archiveID: paper.metadata.identifiers.arxiv });
     const keys = [...(paper.zoteroSources || []).map(key => `source:${key}`),
-      ...(paper.metadata.identifiers.doi ? [`doi:${normalizeDoi(paper.metadata.identifiers.doi)}`] : []),
-      ...(paper.metadata.identifiers.arxiv ? [`arxiv:${paper.metadata.identifiers.arxiv.replace(/v\d+$/, '')}`] : [])];
+      ...(doi ? [`doi:${doi}`] : []), ...(arxiv ? [`arxiv:${arxiv}`] : [])];
     for (const key of keys) {
       const previous = papersByIdentity.get(key);
       if (!previous || paperOrder.get(paper)! < paperOrder.get(previous)!) papersByIdentity.set(key, paper);
@@ -206,8 +202,8 @@ export function buildZoteroImport(preview: ZoteroPreview, current: PaperLibraryD
   library.papers.forEach(indexPaper);
   const firstPaper = (...papers: Array<ZoteroPaperRecord | undefined>) => papers.filter((paper): paper is ZoteroPaperRecord => !!paper).sort((a,b) => paperOrder.get(a)! - paperOrder.get(b)!)[0];
   const attachmentsByID = new Map(library.attachments.map(item => [item.id, item]));
-  const noteIDs = new Set(library.notes.map(item => item.id));
-  const annotationIDs = new Set(library.annotations.map(item => item.id));
+  const notesByID = new Map(library.notes.map(item => [item.id, item]));
+  const annotationsByID = new Map(library.annotations.map(item => [item.id, item]));
   const relationIDs = new Set(library.relations.map(item => item.id));
   const now = new Date().toISOString();
   const collectionMap = new Map<string, ObjectValue>();
@@ -254,16 +250,28 @@ export function buildZoteroImport(preview: ZoteroPreview, current: PaperLibraryD
   });
   const addPaper = (key: string, data: ObjectValue, standalone = false) => {
     const external = sourceKey(preview.source_id, key);
-    const doi = normalizeDoi(text(data.DOI) || text(data.doi)); const arxiv = arxivOf(data);
+    const { citationKey, doi, arxiv, isbn, pmid, venue } = zoteroMetadata(data);
     const collections = membership(data);
     const stableID = recordID(preview.source_id, 'paper', key);
-    const existing = firstPaper(papersByID.get(stableID), papersByIdentity.get(`source:${external}`))
-      || firstPaper(doi ? papersByIdentity.get(`doi:${doi}`) : undefined, arxiv ? papersByIdentity.get(`arxiv:${arxiv}`) : undefined);
+    const bound = firstPaper(papersByID.get(stableID), papersByIdentity.get(`source:${external}`));
+    const byDOI = doi ? papersByIdentity.get(`doi:${doi}`) : undefined;
+    const byArxiv = arxiv ? papersByIdentity.get(`arxiv:${arxiv}`) : undefined;
+    const existing = bound || byDOI || byArxiv;
     if (existing) {
+      const previous = zoteroMetadata({ doi: existing.metadata.identifiers.doi, archiveID: existing.metadata.identifiers.arxiv });
+      if ((byDOI && byDOI !== existing) || (byArxiv && byArxiv !== existing)
+        || (arxiv && previous.arxiv && previous.arxiv !== arxiv)) {
+        throw new Error('Zotero 文献标识冲突，请核对 DOI 和 arXiv 编号后重试。未导入任何文献。');
+      }
+      if (citationKey) existing.metadata.citationKeys = unique([...(existing.metadata.citationKeys || []), citationKey]);
+      if (isbn) existing.metadata.identifiers.isbn ||= isbn;
+      if (pmid) existing.metadata.identifiers.pmid ||= pmid;
+      existing.sourceUrl ||= safeURL(data.url);
       existing.zoteroSources = unique([...(existing.zoteroSources || []), external]);
       existing.tags = unique([...existing.tags, ...tagsOf(data)]);
       existing.collectionIds = unique([...(existing.collectionIds || []), ...collections]);
-      if (!existing.metadata.authors.length) existing.metadata.authors = authors(data); existing.metadata.venue ||= text(data.publicationTitle) || text(data.proceedingsTitle) || text(data.publisher);
+      if (!existing.metadata.authors.length) existing.metadata.authors = authors(data);
+      existing.metadata.venue ||= venue;
       existing.metadata.abstract ||= text(data.abstractNote);
       existing.metadata.identifiers.doi ||= doi || undefined; existing.metadata.identifiers.arxiv ||= arxiv;
       existing.metadata.year ||= Number(text(data.date).match(/\b(\d{4})\b/)?.[1]) || 0;
@@ -273,8 +281,8 @@ export function buildZoteroImport(preview: ZoteroPreview, current: PaperLibraryD
       id: stableID, revision: 0,
       metadata: {
         title: text(data.title) || text(data.filename) || '未命名文献', authors: authors(data),
-        venue: text(data.publicationTitle) || text(data.proceedingsTitle) || text(data.publisher), year: Number(text(data.date).match(/\b(\d{4})\b/)?.[1]) || 0,
-        abstract: text(data.abstractNote), identifiers: { doi: doi || undefined, arxiv }, confidence: {},
+        venue, ...(citationKey ? { citationKeys: [citationKey] } : {}), year: Number(text(data.date).match(/\b(\d{4})\b/)?.[1]) || 0,
+        abstract: text(data.abstractNote), identifiers: { doi: doi || undefined, arxiv, ...(isbn ? { isbn } : {}), ...(pmid ? { pmid } : {}) }, confidence: {},
       }, sourceUrl: safeURL(data.url),
       folderId: collections[0] || targetFolderId || null, status: 'unread', important: false, tags: tagsOf(data), source: 'zotero', parse: 'unknown',
       incomplete: standalone || !text(data.title),
@@ -294,6 +302,7 @@ export function buildZoteroImport(preview: ZoteroPreview, current: PaperLibraryD
     const paper = papersByID.get(paperId)!;
     const id = recordID(preview.source_id, 'attachment', key); attachmentIDs.set(key, id);
     let attachment = attachmentsByID.get(id);
+    if (attachment && attachment.paperId !== paperId) throw new Error('Zotero 附件已属于另一篇文献，请核对归属后重试。未导入任何文献。');
     if (!attachment) {
       attachment = { id, paperId, name: filename, kind: 'pdf', mimeType: 'application/pdf', source: 'zotero', addedAt: timestamp(data.dateAdded, now), sourceUrl: safeURL(data.url), isPrimary: !paper.attachmentIds.length };
       library.attachments.push(attachment); attachmentsByID.set(id, attachment);
@@ -311,10 +320,12 @@ export function buildZoteroImport(preview: ZoteroPreview, current: PaperLibraryD
       return; // Standalone notes have no paper parent; the preview lists this limitation.
     }
     const id = recordID(preview.source_id, attachmentNote ? 'attachment-note' : 'note', key); const paper = papersByID.get(paperId)!;
-    if (!noteIDs.has(id)) {
+    const previousNote = notesByID.get(id);
+    if (previousNote && previousNote.paperId !== paperId) throw new Error('Zotero 笔记已属于另一篇文献，请核对归属后重试。未导入任何文献。');
+    if (!previousNote) {
       const content = noteText(data.note);
       library.notes.push({ id, paperId, title: content.split('\n')[0].slice(0, 80) || 'Zotero 笔记', content, kind: 'note', createdAt: timestamp(data.dateAdded, now), updatedAt: timestamp(data.dateModified, now) });
-      noteIDs.add(id); counts.notes++;
+      counts.notes++;
     }
     paper.noteIds = unique([...paper.noteIds, id]);
   });
@@ -329,21 +340,21 @@ export function buildZoteroImport(preview: ZoteroPreview, current: PaperLibraryD
     if (text(data.annotationPosition)) { try { position = object(JSON.parse(text(data.annotationPosition))); } catch { throw new Error('Zotero 批注位置信息无效，未导入'); } }
     const pdfRects = Array.isArray(position?.rects) ? position.rects.filter((rect):rect is [number,number,number,number] => Array.isArray(rect) && rect.length===4 && rect.every(value=>typeof value==='number'&&Number.isFinite(value)) && rect[0]<rect[2] && rect[1]<rect[3]).slice(0,1000) : [];
     const page = typeof position?.pageIndex === 'number' && Number.isInteger(position.pageIndex) && position.pageIndex >= 0 ? position.pageIndex + 1 : undefined;
-    if (!annotationIDs.has(id)) {
+    const existing = annotationsByID.get(id);
+    if (!existing) {
       const color: Annotation['color'] = ({ '#ffd400': 'yellow', '#2ea8e5': 'blue', '#ff6666': 'red', '#5fb236': 'green' } as Record<string, Annotation['color']>)[text(data.annotationColor)] || 'yellow';
       library.annotations.push({ id, paperId: paper.id, attachmentId, quote: text(data.annotationText), comment: text(data.annotationComment), color, page, ...(pdfRects.length ? {pdfRects} : {}), createdAt: timestamp(data.dateAdded, now) });
-      annotationIDs.add(id); counts.annotations++;
+      counts.annotations++;
     } else {
       // Re-import repairs the geometry dropped by older clients without
       // overwriting the user's annotation text or creating another annotation.
-      const existing = library.annotations.find(annotation=>annotation.id===id)!;
       if (existing.paperId===paper.id && existing.attachmentId===attachmentId) {
         if (!existing.pdfRects?.length && pdfRects.length && page!==undefined && (existing.page===undefined || existing.page===page)) existing.pdfRects=pdfRects;
         if (existing.page===undefined && page!==undefined) existing.page=page;
         if (!existing.quote && text(data.annotationText)) existing.quote=text(data.annotationText);
       }
     }
-    paper.annotationIds = unique([...(paper.annotationIds || []), id]);
+    if (!existing || existing.paperId === paper.id) paper.annotationIds = unique([...(paper.annotationIds || []), id]);
   });
   rawItems.forEach((data, key) => {
     const from = paperIDs.get(key); if (!from) return;

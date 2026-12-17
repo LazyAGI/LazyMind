@@ -136,7 +136,7 @@ func TestPdfConfirmationRestoresLocalFolderPaths(t *testing.T) {
 }
 
 func TestBibliographyCompletesFromSavedPdfAndRespectsConcurrentAuthorEdit(t *testing.T) {
-	for _, mode := range []string{"filename", "concurrent author edit", "stored platform author"} {
+	for _, mode := range []string{"filename", "concurrent author edit", "stored platform author", "concurrent primary switch"} {
 		t.Run(mode, func(t *testing.T) {
 			editAuthors := mode == "concurrent author edit"
 			db := paperLibraryTestDB(t)
@@ -169,6 +169,11 @@ func TestBibliographyCompletesFromSavedPdfAndRespectsConcurrentAuthorEdit(t *tes
 				t.Fatal(err)
 			}
 			confirmed := confirmUpload(t, *draft, "pdf", "upload", true).Data.Papers[0]
+			if mode == "concurrent primary switch" {
+				uploadReceipt(t, db, "papers", "new-primary", "new-upload", draft.ID, "new-hash")
+				confirmed = confirmUpload(t, confirmed, "new-primary", "new-upload", true).Data.Papers[0]
+			}
+			switched := false
 			previous := http.DefaultTransport
 			http.DefaultTransport = importErrorTransport(func(r *http.Request) (*http.Response, error) {
 				if r.URL.Host != "bibliography.test" || r.URL.Path != "/internal/academic/bibliography:extract" {
@@ -186,6 +191,13 @@ func TestBibliographyCompletesFromSavedPdfAndRespectsConcurrentAuthorEdit(t *tes
 						t.Errorf("concurrent edit failed: %d %s", w.Code, w.Body)
 					}
 				}
+				if mode == "concurrent primary switch" {
+					w := libraryRequest(t, "PATCH", "/library/papers/paper", "papers", "owner", map[string]any{"revision": confirmed.Revision, "primary_attachment_id": "document-new-primary"})
+					if w.Code != http.StatusOK {
+						t.Errorf("concurrent switch failed: %d %s", w.Code, w.Body)
+					}
+					switched = w.Code == http.StatusOK
+				}
 				payload := `{"kind":"paper","title":"可回溯的缓存调度方法","authors":["张三","李四"]}`
 				return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(payload)), Header: make(http.Header), Request: r}, nil
 			})
@@ -195,6 +207,15 @@ func TestBibliographyCompletesFromSavedPdfAndRespectsConcurrentAuthorEdit(t *tes
 				t.Fatal(err)
 			}
 			got := readLibrary(t, "papers").Data.Papers[0].Metadata
+			if mode == "concurrent primary switch" {
+				if !switched {
+					t.Fatal("expected to switch primary while extracting the previous PDF")
+				}
+				if got.Title != draft.Metadata.Title || len(got.Authors) != 0 {
+					t.Fatalf("old PDF overwrote new primary: %+v", got)
+				}
+				return
+			}
 			wantAuthors, wantSource := "张三,李四", "pdf"
 			if editAuthors {
 				wantAuthors, wantSource = "用户校订", "manual"
@@ -208,5 +229,43 @@ func TestBibliographyCompletesFromSavedPdfAndRespectsConcurrentAuthorEdit(t *tes
 				t.Fatalf("incorrect metadata sources: %v", fields)
 			}
 		})
+	}
+}
+
+func TestBibliographyFollowsPrimaryPDFOnly(t *testing.T) {
+	db := paperLibraryTestDB(t)
+	paper := *libraryDraft("paper", "Attention Is All You Need", "")
+	for _, id := range []string{"original", "supplement", "copy"} {
+		hash := id
+		if id == "copy" {
+			hash = "original"
+		}
+		uploadReceipt(t, db, "papers", id, "upload-"+id, paper.ID, hash)
+		paper = confirmUpload(t, paper, id, "upload-"+id, true).Data.Papers[0]
+	}
+	var jobs []orm.AsyncJob
+	if err := db.Where("job_type=?", bibliographyCompletionJob).Find(&jobs).Error; err != nil {
+		t.Fatal(err)
+	}
+	if len(jobs) != 1 || jobs[0].IdempotencyKey != bibliographyJobKey("papers", paper.ID, "original") {
+		t.Errorf("only the primary should be queued, got %d jobs", len(jobs))
+	}
+	// Simulate a job from before an attachment switch or a server upgrade.
+	if err := enqueueBibliographyCompletion(t.Context(), db, "papers", paper.ID, "supplement", "owner", "owner"); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Model(&orm.AsyncJob{}).Where("idempotency_key=?", bibliographyJobKey("papers", paper.ID, "supplement")).Updates(map[string]any{"status": "failed", "error_message": "obsolete error"}).Error; err != nil {
+		t.Fatal(err)
+	}
+	w := libraryRequest(t, http.MethodGet, "/library/"+paper.ID+"/bibliography", "papers", "owner", nil)
+	var response struct {
+		Data map[string]string `json:"data"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &response); err != nil || w.Code != http.StatusOK || response.Data["status"] != "pending" {
+		t.Fatalf("wrong job displayed: %d %s", w.Code, w.Body)
+	}
+	job := asyncjob.Job{CreateUserID: "owner", PayloadJSON: marshal(bibliographyCompletionInput{DatasetID: "papers", PaperID: paper.ID, DocumentID: "supplement"})}
+	if _, err := runBibliographyCompletion(t.Context(), job, nil); err != nil {
+		t.Fatalf("stale job should be skipped before extraction: %v", err)
 	}
 }

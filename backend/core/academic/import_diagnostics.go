@@ -89,6 +89,9 @@ func metadataEnrichmentFailure(details importFailureDetails) importFailureDetail
 }
 
 func importItemFailure(err error, item orm.PaperImportItem) importFailureDetails {
+	if errors.Is(err, errDetachedAcquisition) {
+		return importFailureDetails{Code: reassociationRequired, Message: "原件已解除关联", Recovery: errDetachedAcquisition.Message}
+	}
 	details := importFailure(err, item.Stage, item.DocumentID != "")
 	if item.DocumentID == "" && item.LibraryPaperID != "" && item.ResultKind == "enrichment" {
 		return metadataEnrichmentFailure(details)

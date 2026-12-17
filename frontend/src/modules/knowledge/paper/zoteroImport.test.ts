@@ -1,6 +1,8 @@
 import { describe, expect, it, vi } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { emptyLibrary } from './libraryModel';
+import { parseLibraryBackup, prepareLibraryRestore, serializeLibraryBackup } from './libraryBackup';
+import { indexPaperQuery } from './model';
 import { buildZoteroImport, parseZoteroJSON, matchLocalZoteroFile, previewZotero, type ZoteroPreview } from './zoteroImport';
 import { axiosInstance } from '@/components/request';
 import { filterZoteroPreview, listZoteroPapers } from './zoteroSelection';
@@ -21,14 +23,30 @@ describe('Zotero import graph', () => {
   it.skipIf(!process.env.ZOTERO_REAL_PREVIEW_PATH)('builds the opt-in local database preview with valid paper and material ownership', () => {
     const input = JSON.parse(readFileSync(process.env.ZOTERO_REAL_PREVIEW_PATH!, 'utf8')) as ZoteroPreview;
     const papers = listZoteroPapers(input);
-    const plan = buildZoteroImport(filterZoteroPreview(input, papers.map(paper => paper.key)), emptyLibrary());
+    const selected = filterZoteroPreview(input, papers.map(paper => paper.key));
+    const plan = buildZoteroImport(selected, emptyLibrary());
     expect(plan.counts.papers + plan.counts.existing).toBe(papers.length);
     const paperIds = new Set(plan.library.papers.map(paper => paper.id));
     const attachmentIds = new Set(plan.library.attachments.map(attachment => attachment.id));
     expect(plan.library.notes.every(note => paperIds.has(note.paperId))).toBe(true);
     expect(plan.library.attachments.every(attachment => paperIds.has(attachment.paperId))).toBe(true);
     expect(plan.library.annotations.every(annotation => paperIds.has(annotation.paperId) && attachmentIds.has(annotation.attachmentId!))).toBe(true);
-  }, 15000);
+    const replay = buildZoteroImport(selected, plan.library);
+    expect(replay.counts).toMatchObject({ papers: 0, annotations: 0, notes: 0, folders: 0 });
+    const backup = serializeLibraryBackup(replay.library, 'source');
+    const restored = prepareLibraryRestore(parseLibraryBackup(backup), 'destination', false, 'test');
+    expect(restored.attachments.every(item => !item.contentRef)).toBe(true);
+    const search = indexPaperQuery(restored.papers);
+    // Report counts only, even on failure, because a real preview is private.
+    let missing = 0;
+    for (const paper of restored.papers) {
+      const ids = paper.metadata.identifiers;
+      for (const key of [...(paper.metadata.citationKeys || []), ids.pmid, ids.isbn]) {
+        if (key && !search(key).papers.some(result => result.id === paper.id)) missing++;
+      }
+    }
+    expect(missing).toBe(0);
+  }, 30000);
   it('preserves detected database libraries for selection and subsequent attachment requests', async () => {
     const database = { path: '/data/Zotero/zotero.sqlite', libraries: [{ type: 'users', id: '0', name: '我的文献库' }], library_type: 'users', library_id: '0' };
     vi.mocked(axiosInstance.post).mockResolvedValueOnce({ data: { ...sample(), database } });
@@ -253,4 +271,49 @@ it('does not backfill imported coordinates onto a different existing attachment'
  const repaired=buildZoteroImport(sample(),first.library);
  expect(repaired.library.annotations[0].attachmentId).toBe('different-pdf');
  expect(repaired.library.annotations[0].pdfRects).toBeUndefined();
+});
+
+it('preserves citation aliases, ISBN, PMID and fallback publication details on import and replay', () => {
+  const input: ZoteroPreview = { source_id: 'users:7', collections: [], warnings: [], items: [
+    { key: 'A', itemType: 'bookSection', title: 'Title', bookTitle: 'Book', publisher: 'Press', citationKey: 'Author2020', DOI: '10.1234/example', ISBN: '978-1-234' },
+    { key: 'B', itemType: 'bookSection', title: 'Title', extra: 'Citation Key: Alternate2020\nPMID: 98765', DOI: 'https://doi.org/10.1234/Example', url: 'https://example.org/source' },
+  ] };
+  const first = buildZoteroImport(input, emptyLibrary());
+  const replay = buildZoteroImport(input, first.library);
+  expect(replay.library.papers).toHaveLength(1);
+  expect(replay.library.papers[0]).toMatchObject({
+    sourceUrl: 'https://example.org/source',
+    metadata: { venue: 'Book', citationKeys: ['Author2020', 'Alternate2020'], identifiers: { doi: '10.1234/example', isbn: '978-1-234', pmid: '98765' } },
+  });
+  expect(listZoteroPapers(input)[1].searchText).toContain('alternate2020 10.1234/example 98765');
+});
+
+it('keeps unrelated records separate despite identical placeholders, titles and citation keys', () => {
+  const input: ZoteroPreview = { source_id: 'users:7', collections: [], warnings: [], items:
+    ['A', 'B'].map(key => ({ key, itemType: 'book', title: 'Same', citationKey: 'Same', DOI: 'N/A', ISBN: '123' })) };
+  expect(buildZoteroImport(input, emptyLibrary()).library.papers).toHaveLength(2);
+});
+
+it('rejects conflicting identifiers instead of choosing the first paper and moving its material', () => {
+  const input: ZoteroPreview = { source_id: 'users:7', collections: [], warnings: [], items: [
+    { key: 'A', itemType: 'journalArticle', DOI: '10.1234/a', archiveID: '2501.00001' },
+    { key: 'B', itemType: 'journalArticle', DOI: '10.1234/a', archiveID: '2501.00002' },
+  ] };
+  expect(() => buildZoteroImport(input, emptyLibrary())).toThrow('标识冲突');
+  input.items = [
+    { key: 'A', itemType: 'journalArticle', DOI: '10.1234/a' },
+    { key: 'B', itemType: 'preprint', DOI: '10.48550/arXiv.2501.00002v3' },
+    { key: 'C', itemType: 'journalArticle', DOI: '10.1234/a', archiveID: '2501.00002' },
+  ];
+  expect(() => buildZoteroImport(input, emptyLibrary())).toThrow('标识冲突');
+});
+
+it.each(['PDF00001', 'NOTE0001'])('rejects silent reassignment of %s during an update', key => {
+  const input = sample();
+  const first = buildZoteroImport(input, emptyLibrary());
+  const attachment = (input.items as { key: string; data: { parentItem?: string } }[]).find(item => item.key === key)!;
+  attachment.data.parentItem = 'OTHER';
+  input.items.push({ key: 'OTHER', itemType: 'journalArticle', title: 'Other' });
+  expect(() => buildZoteroImport(input, first.library)).toThrow('另一篇文献');
+  expect(first.library.papers).toHaveLength(1);
 });

@@ -1,7 +1,7 @@
 import { computeFileSha256 } from '../utils/fileHash';
 import PaperAuthors from './PaperAuthors';
 import { useEffect, useRef, useState, type MutableRefObject, type Dispatch, type SetStateAction, type ChangeEvent } from 'react';
-import { Alert, Button, Input, Modal, Radio, Tooltip, message, type RadioChangeEvent } from 'antd';
+import { Alert, Button, Checkbox, Input, Modal, Radio, Tooltip, message, type RadioChangeEvent } from 'antd';
 import { InfoCircleOutlined, UploadOutlined } from '@ant-design/icons';
 import { v4 as uuidv4 } from 'uuid';
 import { assignFolders, classifyIdentifier, duplicateOf, parseAuthorInput, parseBibTeX, parseCSV, parseRIS, planImport, paperSourceVersionLabels, type LibraryView, type PaperLibraryData, type PaperRecord } from './model';
@@ -57,6 +57,8 @@ export function usePaperImports(options: ImportOptions) {
     const [importTargetPaperId, setImportTargetPaperId] = useState<string | null>(null);
     const [identifier, setIdentifier] = useState("");
     const [bibliography, setBibliography] = useState("");
+    const [saveOnly, setSaveOnly] = useState(false);
+    const [modeLocked, setModeLocked] = useState(false);
     const bibliographyKind = "local";
     const [format, setFormat] = useState<"bib" | "ris" | "csv">("bib");
     const [searching, setSearching] = useState(false);
@@ -75,6 +77,7 @@ export function usePaperImports(options: ImportOptions) {
         setLinkPhase(null);
         setPdfWarnings([]);
         pendingImportKey.current = uuidv4();
+        setModeLocked(false);
         bibliographyFile.current = undefined;
         batchBibliographyRequests.current.clear();
         setImportError(null);
@@ -103,11 +106,11 @@ export function usePaperImports(options: ImportOptions) {
             return;
         const current = dataRef.current;
         const targetFolder = current.folders.some((folder) => folder.id === folderId) ? folderId : null;
-        const placed = assignFolders(current, items, folderNames || items.map(() => null), targetFolder);
-        const planned = planImport(current.papers, placed.papers);
-        setPending({ ...planned, folders: placed.folders });
-        if (!planned.fresh.length)
-            message.info(`库中已有，跳过 ${planned.skipped.length} 篇`);
+        const planned = planImport(current.papers, items);
+        const fresh = new Set(planned.fresh);
+        const names = items.flatMap((item, i) => fresh.has(item) ? [folderNames?.[i] ?? null] : []);
+        const placed = assignFolders(current, planned.fresh, names, targetFolder);
+        setPending({ fresh: placed.papers, skipped: planned.skipped, folders: placed.folders });
     };
     const reportImportError = (error: unknown, title: string, id = "import-submit") => {
         if (!isCurrentScope()) return;
@@ -116,7 +119,7 @@ export function usePaperImports(options: ImportOptions) {
         setImportError(reason);
     };
     const commit = async () => {
-        if (disabled || busyRef.current || searching || !pending)
+        if (disabled || busyRef.current || searching || !pending?.fresh.length)
             return;
         busyRef.current = true;
         syncGeneration.current += 1;
@@ -126,11 +129,12 @@ export function usePaperImports(options: ImportOptions) {
         try {
             const current = dataRef.current;
             const folders = pending.folders.filter(f => !current.folders.some(saved => saved.id === f.id));
-            const papers = [...pending.fresh, ...pending.skipped];
+            const papers = pending.fresh;
             busyRef.current = false;
             submitting = true;
-            await mutate(() => importLibraryPapers(datasetId, papers, folders, pendingImportKey.current, format, bibliographyFile.current), { id: "import-submit", title: "题录导入保存失败" });
-            message.success(`已入库 ${papers.length} 条题录，正在后台补全元信息和查找 PDF；可在通知中查看进度`);
+            setModeLocked(true);
+            await mutate(() => importLibraryPapers(datasetId, papers, folders, pendingImportKey.current, format, bibliographyFile.current, saveOnly), { id: "import-submit", title: "题录导入保存失败" });
+            message.success(saveOnly ? `已保存 ${papers.length} 条题录，未启动自动补全或下载` : `已提交 ${papers.length} 条题录${pending.skipped.length ? `，跳过 ${pending.skipped.length} 条重复记录` : ""}。可在通知中查看处理结果`);
             if (!isCurrentScope())
                 return;
             resolve("import-submit");
@@ -155,6 +159,7 @@ export function usePaperImports(options: ImportOptions) {
         if (disabled || busyRef.current)
             return;
         clearImportResult();
+        setSaveOnly(false);
         setImportMethod(method);
         setImportTargetPaperId(targetPaperId);
     };
@@ -312,6 +317,7 @@ export function usePaperImports(options: ImportOptions) {
             const text = await file.text();
             if (!isCurrentScope()) return;
             bibliographyFile.current = file.name;
+            setBibliography(text);
             if (name.endsWith(".ris")) {
                 setFormat("ris");
                 await stage(parseRIS(text, "local"));
@@ -341,6 +347,7 @@ export function usePaperImports(options: ImportOptions) {
     };
     const uploadFolder = libraryView === 'directory' ? folderId : null;
     const batchUpload = {
+        saveOnly, onSaveOnlyChange: setSaveOnly,
         folderId: uploadFolder,
         recognize: async (file: FileSelection) => {
             let finishPdfCheck: (valid: boolean) => void = () => {};
@@ -373,7 +380,7 @@ export function usePaperImports(options: ImportOptions) {
                     const folderName = [...row.path.split('/').slice(0, -1), row.folderName].filter(Boolean).join(' / ');
                     const placed = assignFolders(current, [row.paper], [folderName], uploadFolder);
                     const folders = placed.folders.filter(folder => !current.folders.some(saved => saved.id === folder.id));
-                    request = [datasetId, placed.papers, folders, row.key, row.format, row.file?.name];
+                    request = [datasetId, placed.papers, folders, row.key, row.format, row.file?.name, saveOnly];
                     // The server compares the complete request, including generated folder IDs, on replay.
                     batchBibliographyRequests.current.set(row.key, request);
                 }
@@ -406,7 +413,7 @@ export function usePaperImports(options: ImportOptions) {
             setSyncRevision(value => value + 1);
         },
     };
-    return { batchUpload, linkPhase, linkFailurePhase, pdfWarnings, openImport, resumeAssociation, importMethod, setImportMethod, clearImportResult, importError, selectedFile, pending, importFile, importTargetPaperId, searching, identifier, setIdentifier, importIdentifier, format, setFormat, fileRef, bibliography, setBibliography, importBibliography, pendingArxiv, linkPreview, commitArxiv, recoveredPdf, commit };
+    return { batchUpload, saveOnly, setSaveOnly, modeLocked, linkPhase, linkFailurePhase, pdfWarnings, openImport, resumeAssociation, importMethod, setImportMethod, clearImportResult, importError, selectedFile, pending, importFile, importTargetPaperId, searching, identifier, setIdentifier, importIdentifier, format, setFormat, fileRef, bibliography, setBibliography, importBibliography, pendingArxiv, linkPreview, commitArxiv, recoveredPdf, commit };
 }
 interface DialogProps {
     imports: ReturnType<typeof usePaperImports>;
@@ -429,7 +436,7 @@ export function PaperImportDialog({ imports, data, disabled, loading, saving, co
         }} footer={null} width={importMethod === "upload" ? uploadDetailOpen ? 960 : 600 : 560} centered destroyOnHidden className={`paper-library-import-modal${importMethod === 'upload' ? ' paper-library-import-modal--upload' : ''}`} closable={!searching && !saving && !confirmingImport} maskClosable={!searching && !saving && !confirmingImport} keyboard={!searching && !saving && !confirmingImport}>
         <div className="paper-library-import-content">
           {importError && <Alert type="error" showIcon message="导入未完成" description={importError} action={selectedFile && !pending ? <Button size="small" disabled={loading || saving || confirmingImport || searching} onClick={() => void importFile(selectedFile)}>重试识别</Button> : undefined}/>}
-          {(importMethod === 'bibliography') && (searching || pending || importError || confirmingImport) && <PaperBibliographyProgress phase={confirmingImport ? 'submitting' : searching ? 'metadata' : importError ? 'failed' : 'ready'} count={(pending?.fresh.length || 0) + (pending?.skipped.length || 0)} />}
+          {(importMethod === 'bibliography') && (searching || !!pending?.fresh.length || importError || confirmingImport) && <PaperBibliographyProgress saveOnly={imports.saveOnly} phase={confirmingImport ? 'submitting' : searching ? 'metadata' : importError ? 'failed' : 'ready'} count={(pending?.fresh.length || 0) + (pending?.skipped.length || 0)} />}
           {importMethod === 'upload' && <BatchPaperUpload initialRow={recoveredPdf} {...imports.batchUpload} data={data} disabled={disabled} fileDisabled={fileImportDisabled} targetId={importTargetPaperId} onDetailOpenChange={setUploadDetailOpen}/>}
           {importMethod === "identifier" && <>
             <p>粘贴 arXiv 链接、编号或 DOI，先确认文献信息再导入。</p>
@@ -446,7 +453,7 @@ export function PaperImportDialog({ imports, data, disabled, loading, saving, co
             <div className="paper-library-modal-actions"><Button type="primary" loading={searching} disabled={disabled || !identifier.trim()} onClick={importIdentifier}>查找文献</Button></div>
           </>}
           {importMethod === "bibliography" && <>
-            <p>上传 BibTeX、RIS 或 CSV 文件，也可以直接粘贴题录内容。</p>
+            {!pending && <p>上传 BibTeX、RIS 或 CSV 文件，也可以直接粘贴题录内容。</p>}
             <div className="paper-library-bibliography-toolbar">
               <Radio.Group value={format} disabled={disabled || searching} onChange={(event: RadioChangeEvent) => {
                 const nextFormat = event.target.value;
@@ -463,8 +470,8 @@ export function PaperImportDialog({ imports, data, disabled, loading, saving, co
                     void importFile(file);
             }}/>
             </div>
-            <Input.TextArea aria-label="文献题录内容" rows={7} value={bibliography} disabled={disabled || searching} placeholder={format === "csv" ? "题名,作者,出处,年份,DOI,arXiv,标签,文件夹" : format === "bib" ? "@article{...}\n\n在这里粘贴 BibTeX 题录" : "TY  - JOUR\nTI  - ...\nER  -"} onChange={(event: ChangeEvent<HTMLTextAreaElement>) => { setBibliography(event.target.value); clearImportResult(); }}/>
-            <div className="paper-library-modal-actions"><Button type="primary" loading={searching} disabled={disabled || searching || !bibliography.trim()} onClick={importBibliography}>识别题录</Button></div>
+            <Input.TextArea aria-label="文献题录内容" rows={pending ? 2 : 7} value={bibliography} disabled={disabled || searching} placeholder={format === "csv" ? "题名,作者,出处,年份,DOI,arXiv,标签,文件夹" : format === "bib" ? "@article{...}\n\n在这里粘贴 BibTeX 题录" : "TY  - JOUR\nTI  - ...\nER  -"} onChange={(event: ChangeEvent<HTMLTextAreaElement>) => { setBibliography(event.target.value); clearImportResult(); }}/>
+            {!pending && <div className="paper-library-modal-actions"><Button type="primary" loading={searching} disabled={disabled || searching || !bibliography.trim()} onClick={importBibliography}>识别题录</Button></div>}
           </>}
           {pendingArxiv && <section className="paper-library-import-confirm" aria-label="链接导入确认">
             <div className="paper-library-arxiv-source"><span>{pendingArxiv.metadata.identifiers.arxiv ? "ARXIV" : "DOI"}</span><code>{pendingArxiv.metadata.identifiers.arxiv || pendingArxiv.metadata.identifiers.doi}{pendingArxiv.metadata.identifiers.arxiv && /^v[1-9][0-9]*$/.test(pendingArxiv.arxivVersion || '') ? pendingArxiv.arxivVersion : ''}</code>{pendingArxiv.arxivVersion && !pendingArxiv.metadata.identifiers.arxiv && <span>{paperSourceVersionLabels[pendingArxiv.arxivVersion] || pendingArxiv.arxivVersion}</span>}</div>
@@ -477,12 +484,19 @@ export function PaperImportDialog({ imports, data, disabled, loading, saving, co
             <div className="paper-library-modal-actions"><Button className={linkPhase === 'pdf' || linkPhase === 'ready' ? 'paper-import-unlocked' : undefined} type="primary" loading={linkPhase === 'submitting' || saving} disabled={disabled} onClick={commitArxiv}>{linkPhase === 'submitting' ? "正在提交…" : linkPreview?.fulltext_candidates.length ? "导入文献与 PDF" : linkPhase === 'pdf' ? "立即加入文献库" : "加入文献库"}</Button></div>
           </section>}
           {pending && <section className="paper-library-import-confirm" aria-label="导入确认">
-            <h3>{pending.fresh.length ? `可导入 ${pending.fresh.length} 篇文献` : "文献已在库中"}</h3>
+            <h3>{pending.fresh.length ? `可导入 ${pending.fresh.length} 篇文献` : `全部 ${pending.skipped.length} 条题录均已在库中，无需导入`}</h3>
             <div className="paper-library-import-preview">
-              {pending.fresh.map((item) => <p key={item.id}>{item.metadata.title}</p>)}
-              {pending.skipped.map((item, index) => <p key={`${item.id}-${index}`} className="paper-library-import-skipped">已跳过重复：{item.metadata.title}</p>)}
+              {pending.fresh.map((item) => <p key={item.id}>{item.metadata.title}
+                <small className="paper-preview-details">{[item.metadata.authors.slice(0,3).join(" · ") + (item.metadata.authors.length > 3 ? " 等" : ""), item.metadata.year || "", item.metadata.citationKeys?.[0] || item.metadata.identifiers.doi].filter(Boolean).join(" · ")}</small>
+              </p>)}
+              {[...pending.skipped.reduce((counts, item) => counts.set(item, (counts.get(item) || 0) + 1), new Map<PaperRecord, number>())]
+                .map(([item, count]) => <p key={`skip-${item.id}`} className="paper-library-import-skipped">跳过重复{count > 1 ? `（${count} 条）` : ''}：{item.metadata.title}</p>)}
             </div>
-            <div className="paper-library-modal-actions"><Button type="primary" loading={saving || confirmingImport} disabled={disabled || searching} onClick={commit}>{pending.fresh.length ? "加入论文库" : "确认导入"}</Button></div>
+            {!!pending.fresh.length && <Checkbox checked={imports.saveOnly} disabled={imports.modeLocked || saving || confirmingImport}
+              onChange={(event: { target: { checked: boolean } }) => imports.setSaveOnly(event.target.checked)}>仅保存题录，不自动补全或下载 PDF</Checkbox>}
+            <div className="paper-library-modal-actions">{pending.fresh.length ?
+              <Button type="primary" loading={saving || confirmingImport} disabled={disabled || searching} onClick={commit}>加入论文库</Button> :
+              <Button type="primary" onClick={() => { setImportMethod(null); clearImportResult(); }}>完成</Button>}</div>
           </section>}
         </div>
       </Modal>;

@@ -1,3 +1,5 @@
+import AcquirePaperPdf, { type AcquisitionScope } from './AcquirePaperPdf';
+import { citationArxiv } from './paperVersion';
 import { externalLinkProps } from '@/runtime/externalNavigation';
 import ExternalLink from '@/components/ExternalLink';
 import DocumentPdfParseStatus from './DocumentPdfParseStatus';
@@ -23,6 +25,8 @@ import type { PaperNotification } from './usePaperNotifications';
 import './PaperDetailDrawer.scss';
 export type PaperDetailTab = 'overview' | 'attachments' | 'notes' | 'annotations' | 'relations';
 interface Props {
+    acquisitionScope?: AcquisitionScope;
+    acquisitionOperations?: import("../api/academicReferences").ImportOperation[];
     datasetId: string;
     paper: PaperRecord;
     data: PaperLibraryData;
@@ -63,7 +67,7 @@ function sourceName(attachment?: Attachment) {
         return new URL(url).hostname;
     return '未记录';
 }
-export default function PaperDetailDrawer({ datasetId, paper, data, initialTab = 'overview', initialEditing = false, mode = 'drawer', importanceControl, onStatusChange, onSetPrimaryAttachment, academic, onClose, onAddNote, onOpenAttachment, onOpenPaper, onEdit, onSave, editError, onRetryIdentification, onBibliographyUpdated, onReparse, reparseDisabledReason, onAddPdf, onDetachAttachment, onNotification, onNotificationResolved, disabled = false, personalDisabled = disabled }: Props) {
+export default function PaperDetailDrawer({ acquisitionScope, acquisitionOperations, datasetId, paper, data, initialTab = 'overview', initialEditing = false, mode = 'drawer', importanceControl, onStatusChange, onSetPrimaryAttachment, academic, onClose, onAddNote, onOpenAttachment, onOpenPaper, onEdit, onSave, editError, onRetryIdentification, onBibliographyUpdated, onReparse, reparseDisabledReason, onAddPdf, onDetachAttachment, onNotification, onNotificationResolved, disabled = false, personalDisabled = disabled }: Props) {
     const [tab, setTab] = useState<PaperDetailTab>(initialEditing ? 'overview' : initialTab);
     const [editing, setEditing] = useState(initialEditing);
     const [recognized, setRecognized] = useState<PaperMetadata>();
@@ -240,10 +244,13 @@ export default function PaperDetailDrawer({ datasetId, paper, data, initialTab =
                         }, '论文信息保存失败，请重试')}/>
             <Button disabled={disabled || saving} onClick={() => setEditing(false)}>取消编辑</Button>
           </> : <>
-            <dl><dt>标题</dt><dd>{current.metadata.title}</dd>{titleSource && <><dt>标题来源</dt><dd>{sourceNames[titleSource]}</dd></>}{authorsSource && <><dt>作者来源</dt><dd>{sourceNames[authorsSource]}</dd></>}<dt>年份</dt><dd>{current.metadata.year || '待补全'}</dd><dt>会议／期刊</dt><dd>{current.metadata.venue || '待补全'}</dd><dt>DOI</dt><dd>{current.metadata.identifiers.doi || '未填写'}</dd><dt>arXiv</dt><dd>{current.metadata.identifiers.arxiv ? `${current.metadata.identifiers.arxiv}${current.arxivVersion || ''}` : '未填写'}</dd><dt>摘要</dt><dd>{current.metadata.abstract || '待补全'}</dd></dl>
+            <dl><dt>标题</dt><dd>{current.metadata.title}</dd>{titleSource && <><dt>标题来源</dt><dd>{sourceNames[titleSource]}</dd></>}{authorsSource && <><dt>作者来源</dt><dd>{sourceNames[authorsSource]}</dd></>}<dt>年份</dt><dd>{current.metadata.year || '待补全'}</dd><dt>会议／期刊</dt><dd>{current.metadata.venue || '待补全'}</dd>{current.metadata.citationKeys?.length ? <><dt>引用键</dt><dd>{current.metadata.citationKeys.join("、")}</dd></> : null}{current.metadata.bibtex?.pages && <><dt>页码</dt><dd>{current.metadata.bibtex.pages}</dd></>}<dt>DOI</dt><dd>{current.metadata.identifiers.doi || '未填写'}</dd><dt>arXiv</dt><dd>{citationArxiv(current) || '未填写'}</dd><dt>摘要</dt><dd>{current.metadata.abstract || '待补全'}</dd></dl>
             <div className="paper-detail-tags">{getPaperTags(current.tags).map(tag => <Tag key={tag}>{tag}</Tag>)}</div>
           </>}
           <div className="paper-detail-section-head"><h3>全文附件</h3></div>
+          {!!acquisitionScope && acquisitionOperations && onBibliographyUpdated && !editing && !pdfs.length && !data.attachments.some(a => a.paperId === current.id && (a.isPrimary || a.kind === "pdf")) && !current.associationConflict && current.revision > 0 &&
+            <AcquirePaperPdf key={JSON.stringify([datasetId,current.id,current.revision])} scope={acquisitionScope} paperId={current.id}
+                revision={current.revision} disabled={!!disabled || saving} operations={acquisitionOperations} refresh={onBibliographyUpdated}/>}
           <p className="paper-detail-muted">{pdfs.length ? <button type="button" className="paper-detail-tab-link" onClick={() => changeTab('attachments')}>PDF · {pdfs.length} 份，查看附件与版本</button> : attachments.length ? '尚未添加入库 PDF，可在附件页查看其他材料。' : '仅题录，尚未添加 PDF。'}</p>
           <div className="paper-detail-section-head"><h3>导入信息</h3></div>
           <dl aria-label="论文导入信息"><dt>导入方式</dt><dd>{paperImportMethodName(current.importMethod)}</dd><dt>导入来源</dt><dd>{sourceLabel[current.source] || '未记录'}</dd><dt>原始链接</dt><dd>{sourceUrl ? <ExternalLink href={sourceUrl} target="_blank" rel="noopener noreferrer">{sourceUrl}</ExternalLink> : '未记录'}</dd></dl>

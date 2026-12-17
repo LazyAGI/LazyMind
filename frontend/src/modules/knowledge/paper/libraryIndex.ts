@@ -17,7 +17,7 @@ export function indexLibrary(data: PaperLibraryData) {
   }
   const materials = new Map(data.papers.map(paper => {
     const children = attachments.get(paper.id) || [];
-    return [paper.id, { pdfs: children.filter(isStoredPdfAttachment), links: children.filter(item => isReadablePdfAttachment(item) && !item.contentRef), supplements: children.filter(item => item.kind !== 'pdf'), attachments: children.length, notes: paper.noteIds.length }];
+    return [paper.id, { primary: children.find(item => item.isPrimary && isStoredPdfAttachment(item)), pdfs: children.filter(isStoredPdfAttachment), links: children.filter(item => isReadablePdfAttachment(item) && !item.contentRef), supplements: children.filter(item => item.kind !== 'pdf'), attachments: children.length, notes: paper.noteIds.length }];
   }));
   const identities = new Map(data.papers.map(paper => {
     const identified = (materials.get(paper.id)?.pdfs || []).filter(item => item.academicState?.document_id === item.contentRef);

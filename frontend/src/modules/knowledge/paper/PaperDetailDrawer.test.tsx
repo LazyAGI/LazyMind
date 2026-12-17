@@ -14,7 +14,7 @@ describe('durable paper notes', () => {
     it('offers PDF association from the paper details', () => {
         const data = fixture(), onAddPdf = vi.fn();
         render(<PaperDetailDrawer datasetId="library" paper={data.papers[0]} data={data} onAddPdf={onAddPdf} onClose={vi.fn()} onAddNote={vi.fn()}/>);
-        const actions = screen.getByRole('dialog', {name:'文献详情'}).querySelector('.paper-detail-actions')!;
+        const actions = screen.getByRole('dialog', {name:'文献详情'}).querySelector<HTMLElement>('.paper-detail-actions')!;
         fireEvent.click(within(actions).getByRole('button', {name:'添加 PDF'}));
         expect(onAddPdf).toHaveBeenCalledOnce();
     });
@@ -210,4 +210,20 @@ it.each(['unknown', 'not_requested', 'ready'] as const)('shows %s beside the PDF
  const label = { unknown: '状态未知', not_requested: '尚未解析', ready: '已解析' }[state];
  expect(screen.getByRole('button', { name: `PDF 解析：${label}` })).toBeInTheDocument();
  expect(screen.getByRole('link', { name: '阅读 PDF' })).toHaveAttribute('href', '/lib/knowledge/knowledge/library/pdf');
+});
+
+it('offers acquisition only for writable saved records without an original', () => {
+    const data = fixture();
+    const paper = {...data.papers[0], revision: 4};
+    const props = { datasetId: 'library', data: {...data, attachments: []}, paper,
+        acquisitionScope: {dataset:'library', isCurrentScope: () => true, onAccessFailure: vi.fn()},
+        onBibliographyUpdated: vi.fn(), onClose: vi.fn(), onAddNote: vi.fn() };
+    const button = () => screen.queryByRole('button', {name: '查找并下载 PDF'});
+    const view = render(<PaperDetailDrawer {...props}/>);
+    expect(button()).toBeNull();
+    view.rerender(<PaperDetailDrawer {...props} acquisitionOperations={[]}/>);
+    expect(button()).toBeEnabled();
+    data.attachments[0].contentRef = 'stored';
+    view.rerender(<PaperDetailDrawer {...props} data={data} acquisitionOperations={[]}/>);
+    expect(button()).toBeNull();
 });

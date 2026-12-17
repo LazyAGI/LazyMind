@@ -37,12 +37,20 @@ export async function paperFromPdf(file: File, datasetId?: string, onOpened?: ()
             const content = await page.getTextContent().catch(() => ({ items: [] }));
             // PDF.js follows the content stream reading order across columns. Sorting all rows by
             // height would interleave an abstract in the left column with body text on the right.
-            const runs = content.items.flatMap(item => 'str' in item ? [item] : []);
+            const items = content.items.flatMap(item => 'str' in item ? [item] : []);
+            // Some PDFs paint the same title twice for emphasis. The title and
+            // the text used to locate the byline must see the same single copy.
+            const runs = i !== 1 ? items : items.filter((item, index) => {
+                const next = items[index + 1];
+                return !next || !item.str.trim() || item.hasEOL || item.str !== next.str || item.fontName !== next.fontName
+                    || item.width !== next.width || item.height !== next.height || !item.transform
+                    || !item.transform.every((value: number, j: number) => value === next.transform?.[j]);
+            });
             const text = runs.some(item => item.hasEOL)
                 ? runs.map(item => item.str + (item.hasEOL ? '\n' : '')).join('')
-                : textLines(content.items, page.view).map(line => line.text).join('\n');
+                : textLines(runs, page.view).map(line => line.text).join('\n');
             if (i === 1) {
-                printedTitle = extractPdfTitle(content.items, page.view, [
+                printedTitle = extractPdfTitle(runs, page.view, [
                     (embedded.info as {Title?: string}).Title, embedded.metadata?.get('dc:title'),
                 ]);
                 const printed = readPrintedFields([beforeReferences(text).slice(0, 7999)], printedTitle);

@@ -18,10 +18,26 @@ import (
 	"time"
 )
 
+var bibTeXKeyPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9.:+_/-]{0,254}$`)
 var arxivVersionOnlyPattern = regexp.MustCompile(`^v[1-9][0-9]*$`)
 
 // All import kinds share these membership operations and the existing batch receipt.
 func importedLibraryEntry(ctx context.Context, tx *gorm.DB, dataset string, work orm.AcademicWork, draft *paperlibrary.Paper, folder, method string, explicit bool) (orm.PaperLibraryEntry, error) {
+	row, _, err := ensureImportedLibraryEntry(ctx, tx, dataset, work, draft, folder, method, explicit)
+	return row, err
+}
+
+type importMembership int
+
+const (
+	membershipExisting importMembership = iota
+	membershipRestored
+	membershipNew
+)
+
+// Read the disposition under the same lock as the insert/restore decision.
+// A restored paper keeps its own local metadata, including citation keys.
+func ensureImportedLibraryEntry(ctx context.Context, tx *gorm.DB, dataset string, work orm.AcademicWork, draft *paperlibrary.Paper, folder, method string, explicit bool) (orm.PaperLibraryEntry, importMembership, error) {
 	var row orm.PaperLibraryEntry
 	err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("dataset_id=? AND academic_work_id=?", dataset, work.ID).Take(&row).Error
 	if err == nil {
@@ -29,25 +45,26 @@ func importedLibraryEntry(ctx context.Context, tx *gorm.DB, dataset string, work
 			row.RemovedAt = nil
 			if e := paperlibrary.CheckFolder(tx, dataset, row.FolderID); e != nil {
 				if !errors.Is(e, gorm.ErrRecordNotFound) {
-					return row, e
+					return row, membershipExisting, e
 				}
 				row.FolderID = ""
 			}
 			err = paperlibrary.SaveEntry(tx, &row)
+			return row, membershipRestored, err
 		}
-		return row, err
+		return row, membershipExisting, err
 	}
 	if !errors.Is(err, gorm.ErrRecordNotFound) {
-		return row, err
+		return row, membershipExisting, err
 	}
 	if err = paperlibrary.CheckFolder(tx, dataset, folder); err != nil {
-		return row, err
+		return row, membershipExisting, err
 	}
 	now := time.Now().UTC()
 	row = orm.PaperLibraryEntry{DatasetID: dataset, ID: "work-" + work.ID, AcademicWorkID: work.ID, FolderID: folder, TagsJSON: marshal([]string{}), MetadataJSON: marshal(map[string]any{}), Source: "unknown", ImportMethod: method, Revision: 1, CreatedAt: now, UpdatedAt: now}
 	if draft != nil {
 		if !paperlibrary.ValidID(draft.ID) {
-			return row, invalidLibraryMutation("INVALID_PAPER_LIBRARY", "论文条目 ID 无效")
+			return row, membershipExisting, invalidLibraryMutation("INVALID_PAPER_LIBRARY", "论文条目 ID 无效")
 		}
 		row.ID = draft.ID
 		row.MetadataJSON = confirmedMetadata(draft.Metadata)
@@ -65,9 +82,9 @@ func importedLibraryEntry(ctx context.Context, tx *gorm.DB, dataset string, work
 		row.Source = "doi"
 	}
 	if err = tx.Create(&row).Error; err != nil {
-		return row, err
+		return row, membershipExisting, err
 	}
-	return row, nil
+	return row, membershipNew, nil
 }
 
 // Recognition may add a newly discovered PDF once, but cannot restore removed membership.
@@ -288,7 +305,9 @@ func submitLibraryImport(ctx context.Context, user, userName string, input creat
 		Items                      []selectedImportItem
 		Folders                    []paperlibrary.Folder
 		FolderID, Format, FileName string
-	}{input.Items, input.Folders, input.FolderID, input.Format, input.FileName}))})
+		// Omit the default to preserve the byte-for-byte legacy request hash.
+		Mode bibliographyMode `json:"bibliography_mode,omitempty"`
+	}{input.Items, input.Folders, input.FolderID, input.Format, input.FileName, input.BibliographyMode}))})
 	if options.RequestHash != "" {
 		requestHash = options.RequestHash
 	}
@@ -320,7 +339,7 @@ func submitLibraryImport(ctx context.Context, user, userName string, input creat
 			if e = json.Unmarshal(batch.PolicySnapshotJSON, &policy); e != nil {
 				return e
 			}
-			if policy.RequestHash != requestHash {
+			if policy.RequestHash != requestHash || isSaveOnlyBibliography(batch) != (input.BibliographyMode == bibliographySaveOnly) {
 				return invalidLibraryMutation("INVALID_REQUEST", "导入请求与首次提交不同")
 			}
 			var items []orm.PaperImportItem
@@ -356,12 +375,18 @@ func submitLibraryImport(ctx context.Context, user, userName string, input creat
 			}
 		}
 		now := time.Now().UTC()
-		batch = orm.PaperImportBatch{ID: uuid.NewString(), TargetDatasetID: input.TargetDatasetID, CreatedBy: user, IdempotencyKey: input.IdempotencyKey, EntryType: input.EntryType, Status: "succeeded", SourceContextJSON: marshal(map[string]string{"format": input.Format, "file_name": input.FileName}), SourceDocumentIDsJSON: marshal([]string{}), PolicySnapshotJSON: marshal(map[string]any{"request_hash": requestHash, "background_enrichment": input.EntryType == "paper_link", "folder_id": input.FolderID}), CreatedAt: now, UpdatedAt: now}
+		importPolicy := map[string]any{"request_hash": requestHash, "background_enrichment": input.EntryType == "paper_link", "folder_id": input.FolderID}
+		if input.BibliographyMode == bibliographySaveOnly {
+			importPolicy["bibliography_mode"] = input.BibliographyMode
+		}
+		batch = orm.PaperImportBatch{ID: uuid.NewString(), TargetDatasetID: input.TargetDatasetID, CreatedBy: user, IdempotencyKey: input.IdempotencyKey, EntryType: input.EntryType, Status: "succeeded", SourceContextJSON: marshal(map[string]string{"format": input.Format, "file_name": input.FileName}), SourceDocumentIDsJSON: marshal([]string{}), PolicySnapshotJSON: marshal(importPolicy), CreatedAt: now, UpdatedAt: now}
 		if options.Source != nil {
 			batch.SourceContextJSON = marshal(options.Source)
 			batch.PolicySnapshotJSON = marshal(map[string]any{"request_hash": requestHash, "background_enrichment": true, "source_context": options.Source, "origin_key": options.Source.key(), "tenant_id": options.TenantID, "paper_decisions": options.Decisions})
 		}
 		items := []orm.PaperImportItem{}
+		bibRecords := make(map[string]paperlibrary.BibTeXRecord)
+		backgroundEnrichment := isMetadataEnrichmentBatch(batch)
 		for index, selected := range input.Items {
 			draft := selected.Paper
 			referenceIDs := []string{}
@@ -433,16 +458,15 @@ func submitLibraryImport(ctx context.Context, user, userName string, input creat
 			if draft != nil && draft.FolderID != nil {
 				folder = *draft.FolderID
 			}
-			var existing int64
-			if e = tx.Model(&orm.PaperLibraryEntry{}).Where("dataset_id=? AND academic_work_id=? AND removed_at IS NULL", input.TargetDatasetID, work.ID).Count(&existing).Error; e != nil {
-				return e
-			}
-			row, e := importedLibraryEntry(ctx, tx, input.TargetDatasetID, work, draft, folder, paperlibrary.ImportMethod(input.EntryType), true)
+			row, membership, e := ensureImportedLibraryEntry(ctx, tx, input.TargetDatasetID, work, draft, folder, paperlibrary.ImportMethod(input.EntryType), true)
 			if e != nil {
 				return e
 			}
+			if membership == membershipNew && options.Source == nil && input.EntryType == "bibliography" && input.Format == "bib" && (selected.CitationKey != "" || selected.BibTeX != nil) {
+				bibRecords[row.ID] = paperlibrary.BibTeXRecord{CitationKey: selected.CitationKey, Fields: selected.BibTeX}
+			}
 			kind, status := "metadata_only", "succeeded"
-			if existing > 0 {
+			if membership == membershipExisting {
 				kind, status = "already_present", "skipped"
 				batch.SkippedItems++
 			} else {
@@ -487,8 +511,8 @@ func submitLibraryImport(ctx context.Context, user, userName string, input creat
 			var desired savedImportCandidate
 			_ = json.Unmarshal(snapshot, &desired)
 			stage := "done"
-			enrich := isMetadataEnrichmentBatch(batch)
-			if enrich && existing > 0 {
+			enrich := backgroundEnrichment
+			if enrich && membership == membershipExisting {
 				enrich, e = needsLibraryPDFAcquisition(tx, input.TargetDatasetID, row.ID, desired.FulltextCandidate)
 				if e != nil {
 					return e
@@ -505,7 +529,7 @@ func submitLibraryImport(ctx context.Context, user, userName string, input creat
 			if enrich {
 				status, stage = "pending", "metadata"
 				kind = "enrichment"
-				if existing > 0 {
+				if membership == membershipExisting {
 					batch.SkippedItems--
 				} else {
 					batch.CompletedItems--
@@ -514,6 +538,9 @@ func submitLibraryImport(ctx context.Context, user, userName string, input creat
 			}
 			items = append(items, orm.PaperImportItem{ID: uuid.NewString(), BatchID: batch.ID, LibraryPaperID: row.ID, AcademicWorkID: work.ID, TitleSnapshot: work.CanonicalTitle, ResultKind: kind, Status: status, Stage: stage, ReferenceIDsJSON: marshal(referenceIDs), PresenceSnapshotJSON: presence, SelectedCandidateJSON: snapshot, ErrorDetailsJSON: marshal(map[string]any{}), CreatedAt: now, UpdatedAt: now})
 			ids = append(ids, row.ID)
+		}
+		if err := paperlibrary.SaveBibTeXRecords(tx, input.TargetDatasetID, bibRecords, now); err != nil {
+			return err
 		}
 		var policy map[string]any
 		if e := json.Unmarshal(batch.PolicySnapshotJSON, &policy); e != nil {
@@ -685,21 +712,11 @@ func confirmLibraryUpload(ctx context.Context, tx *gorm.DB, batch *orm.PaperImpo
 		if replaced.DocumentID != document.ID {
 			replacementPrimary = replaced.IsPrimary
 			if !replacementPrimary {
-				// Without an explicit readable primary, Load presents the first
-				// available PDF in creation order. Preserve that reader selection.
-				var originals []orm.Document
-				if err = tx.Table("paper_library_attachments a").Select("d.id,d.ext").
-					Joins("JOIN documents d ON d.dataset_id=a.dataset_id AND d.id=a.document_id AND d.deleted_at IS NULL").
-					Where("a.dataset_id=? AND a.paper_id=? AND a.kind='pdf' AND a.detached_at IS NULL", entry.DatasetID, entry.ID).
-					Order("a.is_primary DESC,a.created_at,a.id").Scan(&originals).Error; err != nil {
+				primary, err := paperlibrary.ReadablePrimaryDocument(tx, entry)
+				if err != nil {
 					return "", err
 				}
-				for _, original := range originals {
-					if paperlibrary.OriginalAvailable(original) {
-						replacementPrimary = original.ID == replaced.DocumentID
-						break
-					}
-				}
+				replacementPrimary = primary != "" && primary == replaced.DocumentID
 			}
 			replacementBibliography, err = paperlibrary.AttachmentBibliography(tx, entry, replaced.ID)
 			if err != nil {
@@ -753,7 +770,6 @@ func confirmLibraryUpload(ctx context.Context, tx *gorm.DB, batch *orm.PaperImpo
 		if replaced.ID != "" {
 			q := tx.Model(&orm.PaperLibraryAttachment{}).Where("dataset_id=? AND paper_id=? AND detached_at IS NULL", document.DatasetID, entry.ID)
 			if replacementPrimary {
-				// A formerly preferred original may still be flagged while unavailable.
 				err = q.Where("is_primary OR document_id=?", document.ID).Update("is_primary", gorm.Expr("document_id = ?", document.ID)).Error
 			} else {
 				err = q.Where("document_id=?", document.ID).Update("is_primary", false).Error
@@ -774,6 +790,10 @@ func confirmLibraryUpload(ctx context.Context, tx *gorm.DB, batch *orm.PaperImpo
 	// queue is unavailable. The nested transaction rolls a failed enqueue back
 	// to its savepoint without discarding the paper or attachment.
 	_ = tx.Transaction(func(jobTx *gorm.DB) error {
+		primary, err := paperlibrary.BibliographyDocument(jobTx, entry)
+		if err != nil || primary != document.ID {
+			return err
+		}
 		return enqueueBibliographyCompletion(ctx, jobTx, batch.TargetDatasetID, entry.ID, document.ID, batch.CreatedBy, batch.CreatedBy)
 	})
 	err = tx.Model(batch).Updates(map[string]any{"status": "succeeded", "completed_items": 1, "needs_action_items": 0, "policy_snapshot_json": marshal(map[string]any{"confirmation_paper_id": selected.Paper.ID, "replace_attachment_id": selected.ReplaceAttachmentID}), "updated_at": time.Now().UTC()}).Error

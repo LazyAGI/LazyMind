@@ -1,3 +1,4 @@
+import { citationRecord, citationArxiv, primaryReference } from "./paperVersion";
 import { externalWebURL, openExternalUrl } from '@/runtime/externalNavigation';
 import DocumentPdfParseStatus from './DocumentPdfParseStatus';
 import { requestPdfIR, pdfIRQuotaWaiting, pdfIRSubmissionMessage } from '../api/pdfIR';
@@ -9,7 +10,7 @@ import { Alert, Button, Dropdown, Input, Modal, Popover, Pagination, Select, Spi
 import { DndContext, DragOverlay, PointerSensor, pointerWithin, useDraggable, useSensor, useSensors, type DragEndEvent, type DragStartEvent, type DragOverEvent } from "@dnd-kit/core";
 import { ArrowLeftOutlined, DownOutlined, FileTextOutlined, FolderOutlined, LinkOutlined, PlusOutlined, DeleteOutlined, StarOutlined, CloseOutlined, UploadOutlined, FilterOutlined, ExportOutlined, SettingOutlined, HolderOutlined, EllipsisOutlined } from "@ant-design/icons";
 import { v4 as uuidv4 } from "uuid";
-import { applyPaperEdits, citationLabel, descendantFolderIds, papersInView, paperBelongsToFolders, paperFolderPath, filterPapers, filterLibraryView, formatCitation, getPaperTags, paperLink, paperTagOrder, venueName, safePaperUrl, statusLabel, type PaperEdits, type CitationStyle, type LibraryView, type PaperRecord, type PaperLibraryData, type ReadingStatus } from "./model";
+import { applyPaperEdits, citationLabel, descendantFolderIds, papersInView, paperBelongsToFolders, paperFolderPath, indexPaperQuery, filterLibraryView, formatCitation, getPaperTags, paperLink, paperTagOrder, venueName, safePaperUrl, statusLabel, type PaperEdits, type CitationStyle, type LibraryView, type PaperRecord, type PaperLibraryData, type ReadingStatus } from "./model";
 import { loadPersistedPaperLibrary, mergeLibraryChanges, deleteLibraryTag, patchLibraryPaper, moveLibraryPapers, deleteLibraryPapers, detachLibraryAttachment, addLibraryNote, createLibraryFolder, deleteLibraryFolder, type LibraryChanges, type PersistedPaperLibrary } from "./store";
 import { emptyLibrary } from "./libraryModel";
 import PaperDetailDrawer, { type PaperDetailTab } from "./PaperDetailDrawer";
@@ -429,7 +430,9 @@ function PaperLibraryContent({ userId, datasetId, onUploadPdf, title = "论文�
     const scoped = useMemo(() => libraryView === 'directory' ? papersInView(data, folderId) : data.papers, [data, folderId, libraryView]);
     const collectionTags = useMemo(() => getPaperTags([...(data.collectionTags || []), ...data.papers.flatMap(paper => paper.tags)]).sort(paperTagOrder.compare), [data.collectionTags, data.papers]);
     const viewed = useMemo(() => filterLibraryView(scoped, libraryView), [scoped, libraryView]);
-    const visible = useMemo(() => filterPaperRecords(filterPapers(viewed, keyword), libraryIndex.attachments, filters), [viewed, keyword, libraryIndex, filters]);
+    const search = useMemo(() => indexPaperQuery(viewed, materialByPaper), [viewed, materialByPaper]);
+    const query = useMemo(() => search(keyword), [search, keyword]);
+    const visible = useMemo(() => filterPaperRecords(query.papers, libraryIndex.attachments, filters), [query, libraryIndex, filters]);
     const [listPage, setListPage] = useState(1);
     const listScrollRef = useRef<HTMLDivElement>(null);
     const pageSize = 50;
@@ -444,11 +447,15 @@ function PaperLibraryContent({ userId, datasetId, onUploadPdf, title = "论文�
     const getSavedPapers = async (selection: PaperRecord[]) => {
         const library = await loadPaperLibraryForExport(datasetId);
         if (!isCurrentScope()) throw new Error('论文集已切换');
+        const materials = indexLibrary(library).materials;
         const byId = new Map(library.papers.map(paper => [paper.id, paper]));
         const papers = selection.map(paper => {
             const saved = byId.get(paper.id);
             if (!saved) throw new Error(`《${paper.metadata.title}》已移出论文集，请刷新后重试`);
-            return saved;
+            const current = citationRecord(saved, materials.get(saved.id)?.primary);
+            const viewed = citationRecord(paper, materialByPaper.get(paper.id)?.primary);
+            if (citationArxiv(current) !== citationArxiv(viewed)) throw new Error('论文版本已变化，请刷新后重新核对');
+            return current;
         });
         return { papers, library };
     };
@@ -650,7 +657,7 @@ function PaperLibraryContent({ userId, datasetId, onUploadPdf, title = "论文�
         }, { id: `paper-star:${item.id}`, title: `《${item.metadata.title}》重点标记保存失败` }, true);
     }}/>);
     const detailPaper = dataState.papers.find(item => item.id === detailPaperId);
-    const detailContent = detailPaper && (<PaperDetailDrawer datasetId={datasetId} mode={detailPresentation} importanceControl={renderImportance(detailPaper)} key={`${detailPaperId}:${detailTab}:${detailEditing}`} initialTab={detailTab} initialEditing={detailEditing} academic={paperDocument(dataState, detailPaper.id)} editError={editError} onBibliographyUpdated={() => { void reload(); }} onEdit={() => { editingRevisionRef.current = detailPaper.revision; setEditing(data.papers.find(item => item.id === detailPaperId)!); setEditError(null); }} onSave={saveEdits} onRetryIdentification={async () => {
+    const detailContent = detailPaper && (<PaperDetailDrawer acquisitionOperations={canWrite ? importPage.items : undefined} acquisitionScope={{dataset: datasetId, isCurrentScope, onAccessFailure: () => { void reload(); }}} datasetId={datasetId} mode={detailPresentation} importanceControl={renderImportance(detailPaper)} key={`${detailPaperId}:${detailTab}:${detailEditing}`} initialTab={detailTab} initialEditing={detailEditing} academic={paperDocument(dataState, detailPaper.id)} editError={editError} onBibliographyUpdated={() => { void reload(); }} onEdit={() => { editingRevisionRef.current = detailPaper.revision; setEditing(data.papers.find(item => item.id === detailPaperId)!); setEditError(null); }} onSave={saveEdits} onRetryIdentification={async () => {
                 const document = paperDocument(dataRef.current, detailPaper.id)?.state.document_id;
                 if (!document)
                     throw new Error("请先关联 PDF 附件");
@@ -782,6 +789,7 @@ function PaperLibraryContent({ userId, datasetId, onUploadPdf, title = "论文�
           <Button type="text" size="small" disabled={disabled || selectedHasActiveParse} aria-label="彻底删除" danger icon={<DeleteOutlined />} onClick={() => confirmDeletePapers(selected)}>彻底删除</Button>
           {selectedHasActiveParse && <span>{activeParseDeleteReason}</span>}
           </div>)}
+          {query.allVersions && <Button size="small" onClick={() => setKeyword(query.allVersions!)}>查看所有版本</Button>}
           <div className="paper-library-table-scroll" aria-busy={initialLoading || loading}>
           <table className="paper-library-table" aria-label="论文列表">
             <colgroup><col className="paper-library-controls-col"/><col /><col className="paper-library-actions-col"/></colgroup>
@@ -824,6 +832,9 @@ function PaperLibraryContent({ userId, datasetId, onUploadPdf, title = "论文�
                   {item.associationConflict && <button type="button" className="paper-library-warn" onClick={() => openDetail(item.id, 'attachments')}>附件归属待核对</button>}
                 </div>}
                 <div className="paper-library-materials">
+                  {query.showEdition && citationArxiv(item) && <span>{materialByPaper.get(item.id)?.primary
+                    ? '主 PDF · ' + (primaryReference(item, materialByPaper.get(item.id)?.primary) || '版本未确认')
+                    : '题录 · ' + citationArxiv(item)}</span>}
                   <button type="button" className="paper-library-material" onClick={() => openDetail(item.id, "attachments")}>{materialByPaper.get(item.id)?.pdfs.length ? `PDF · ${materialByPaper.get(item.id)!.pdfs.length} 份` : materialByPaper.get(item.id)?.links.length ? '原文链接' : materialByPaper.get(item.id)?.supplements.length ? '无 PDF' : '暂无 PDF'}</button>
                   {primaryDocument(item.id) && <DocumentPdfParseStatus dataset={datasetId} document={primaryDocument(item.id)!} observeOnMount={false}
                     initial={primaryAttachment(item.id)?.pdf_structure} fallback={item.parse} fallbackError={item.processingError}

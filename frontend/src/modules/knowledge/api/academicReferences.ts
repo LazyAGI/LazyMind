@@ -325,3 +325,13 @@ export async function retryBibliographyCompletion(datasetId: string, paperId: st
   });
   return (response.data as Envelope<BibliographyCompletionState>).data;
 }
+
+export async function acquireLibraryPDF(dataset: string, paper: string, revision: number, key: string) {
+  const response = await axiosInstance.post(
+    core + "/library/papers/" + encodeURIComponent(paper) + "/acquire-pdf",
+    { revision, idempotency_key: key },
+    { params: { target_dataset_id: dataset }, silentError: true } as never);
+  const receipt = unwrap<{batch_id: string; status: string}>(response.data);
+  if (!receipt?.batch_id || !receipt.status) throw new Error("missing acquisition receipt");
+  return receipt;
+}

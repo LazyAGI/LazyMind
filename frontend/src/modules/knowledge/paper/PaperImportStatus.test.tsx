@@ -61,6 +61,19 @@ describe('paper import operations', () => {
     expect(screen.queryByText(/论文尚未入库/)).not.toBeInTheDocument();
     expect(screen.getByText('可重试补全或手动添加 PDF，无需重新导入题录。')).toBeInTheDocument();
   });
+  it('directs a detached PDF to manual association without a retry action', async () => {
+    const batch = operation('detached', { entry_type: 'bibliography', status: 'failed' });
+    batch.summary = { ...batch.summary, total: 1, ready: 0, skipped: 0, failed: 1, needs_action: 1, retryable: 0 };
+    vi.mocked(getAcademicImportBatch).mockResolvedValue({ operation: batch, items: [paper('saved', {
+      status: 'failed', current_state: 'failed', result_kind: 'enrichment', current_document: undefined,
+      library_paper_id: 'saved', error_code: 'PDF_REASSOCIATION_REQUIRED', error_message: '原件已解除关联',
+      error_recovery: '请手动重新关联 PDF。', can_retry: false,
+    })], next_cursor: '' });
+    render(<Notice canWrite onRetry={vi.fn()} page={{ ...emptyImportBatchPage(), items: [batch], notification: { active: 0, needs_action: 1 } }} />);
+    openNotice(); fireEvent.click(screen.getByRole('button', { name: /^展开导入记录/ }));
+    expect(await screen.findByText('请手动重新关联 PDF。')).toBeInTheDocument();
+    expect(screen.queryByText(/重试失败项|可重试补全/)).not.toBeInTheDocument();
+  });
   it('keeps persisted research notifications out of import history', async () => {
     vi.spyOn(AgentAppsAuth, 'getUserInfo').mockReturnValue({ userId: 'user' } as ReturnType<typeof AgentAppsAuth.getUserInfo>);
     vi.spyOn(axiosInstance, 'get').mockResolvedValue({ data: { items: [{ notification_id: 'ready', event: 'paper_ready', title: '初步调研已完成', body: '请确认研究方向', navigation: { dataset_id: 'papers', expansion_id: 'expansion' } }] } });

@@ -201,3 +201,31 @@ func TestPDFReplacementPreservesImplicitPrimaryAfterDetachment(t *testing.T) {
 		t.Fatalf("replacement did not inherit the implicit primary: %s, %v", primary.DocumentID, err)
 	}
 }
+
+func TestReplacementDoesNotPromoteAppendixWhenPrimaryMissing(t *testing.T) {
+	db := paperLibraryTestDB(t)
+	paper := importDraft(t, "papers", "metadata", libraryDraft("paper", "Paper", "10.1234/appendix")).Data.Papers[0]
+	for _, id := range []string{"main", "appendix"} {
+		uploadReceipt(t, db, "papers", id, "add-"+id, paper.ID, id)
+		paper = confirmUpload(t, paper, id, "add-"+id, true).Data.Papers[0]
+	}
+	path := filepath.Join(t.TempDir(), "appendix.pdf")
+	if err := os.WriteFile(path, []byte("PDF"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Model(&orm.Document{}).Where("id=?", "appendix").Update("ext", marshal(map[string]string{"stored_path": path})).Error; err != nil {
+		t.Fatal(err)
+	}
+	uploadReceipt(t, db, "papers", "revised", "replace", paper.ID, "new-bytes")
+	w := libraryRequest(t, "POST", "/imports", "papers", "owner", createImportRequest{
+		EntryType: "pdf_upload", TargetDatasetID: "papers", IdempotencyKey: "replace",
+		Items: []selectedImportItem{{DocumentID: "revised", Paper: &paper, Revision: paper.Revision, Confirmed: true, ReplaceAttachmentID: "document-appendix"}},
+	})
+	if w.Code != http.StatusOK {
+		t.Fatal(w.Code, w.Body)
+	}
+	var primary []orm.PaperLibraryAttachment
+	if err := db.Where("dataset_id=? AND paper_id=? AND is_primary AND detached_at IS NULL", "papers", paper.ID).Find(&primary).Error; err != nil || len(primary) != 1 || primary[0].DocumentID != "main" {
+		t.Fatalf("unexpected primary: %+v, %v", primary, err)
+	}
+}
