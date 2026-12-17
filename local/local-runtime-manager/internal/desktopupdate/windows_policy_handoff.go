@@ -3,6 +3,7 @@ package desktopupdate
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"path/filepath"
 	"reflect"
@@ -11,23 +12,37 @@ import (
 )
 
 type windowsPolicyHandoffProcesses struct {
+	expected          *NativeRecord
 	ready             func() error
 	waitForSourceExit func(context.Context, ProcessIdentity) error
 	install           func(context.Context, string, []string) error
 	launch            func(string) error
 }
 
+// WindowsHandoffDigest binds the staged worker to the entire record that
+// its dispatcher confirmed. Both processes also authenticate each other.
+func (r *NativeRecord) WindowsHandoffDigest() (string, error) {
+	raw, err := json.Marshal(r)
+	if err != nil {
+		return "", err
+	}
+	return CDCDigest(raw), nil
+}
+
 // RunWindowsPolicyHandoff replaces a verified installation using the OS
 // process actions supplied by its staged source updater. The caller identifies
 // both processes through the OS and waits for the installer to exit.
-func RunWindowsPolicyHandoff(ctx context.Context, root string, c Config, tx string, source, worker ProcessIdentity,
+func RunWindowsPolicyHandoff(ctx context.Context, root string, c Config, expected *NativeRecord, source, worker ProcessIdentity,
 	ready func() error,
 	waitForSourceExit func(context.Context, ProcessIdentity) error,
 	install func(context.Context, string, []string) error,
 	launch func(string) error,
 ) error {
-	return runWindowsPolicyHandoff(ctx, root, c, tx, source, worker,
-		windowsPolicyHandoffProcesses{ready, waitForSourceExit, install, launch}, time.Now)
+	if expected == nil {
+		return failure("update_transaction_conflict", nil)
+	}
+	return runWindowsPolicyHandoff(ctx, root, c, expected.TransactionID, source, worker,
+		windowsPolicyHandoffProcesses{expected, ready, waitForSourceExit, install, launch}, time.Now)
 }
 
 func runWindowsPolicyHandoff(ctx context.Context, root string, c Config, tx string, source, worker ProcessIdentity,
@@ -46,7 +61,7 @@ func runWindowsPolicyHandoff(ctx context.Context, root string, c Config, tx stri
 	if err := ValidateWindowsPolicyDownloadCache(root, c); err != nil {
 		return err
 	}
-	record, err := claimWindowsPolicyHandoff(ctx, root, c, tx, source, worker, now())
+	record, err := claimWindowsPolicyHandoff(ctx, root, c, tx, source, worker, now(), processes.expected)
 	if err != nil {
 		return err
 	}
@@ -89,7 +104,7 @@ func runWindowsPolicyHandoff(ctx context.Context, root string, c Config, tx stri
 	return nil
 }
 
-func claimWindowsPolicyHandoff(ctx context.Context, root string, c Config, tx string, source, worker ProcessIdentity, now time.Time) (*NativeRecord, error) {
+func claimWindowsPolicyHandoff(ctx context.Context, root string, c Config, tx string, source, worker ProcessIdentity, now time.Time, expected ...*NativeRecord) (*NativeRecord, error) {
 	lock, err := nativeStateLock(ctx, root)
 	if err != nil {
 		return nil, err
@@ -104,6 +119,9 @@ func claimWindowsPolicyHandoff(ctx context.Context, root string, c Config, tx st
 		record.SourceActor == nil || *record.SourceActor != source || record.SourceReleaseID != c.ReleaseID || record.SourceVersion != c.Version ||
 		record.TrustDomain != c.TrustDomain || record.Audience != c.Audience || record.Channel != c.Channel ||
 		record.SigningIdentity != c.SigningIdentity || record.Platform != c.Platform || record.Arch != c.Arch {
+		return nil, failure("update_transaction_conflict", nil)
+	}
+	if len(expected) > 0 && expected[0] != nil && !reflect.DeepEqual(expected[0], record) {
 		return nil, failure("update_transaction_conflict", nil)
 	}
 	if err := checkWindowsPolicyHandoffArtifacts(ctx, root, c, record, now); err != nil {

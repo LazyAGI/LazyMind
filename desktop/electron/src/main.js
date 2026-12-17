@@ -2981,6 +2981,7 @@ const updateRuntime = createUpdateRuntimeClient({
   },
 });
 const desktopUpdater = createDesktopUpdater({
+  deferInstallIntent: isPackaged,
   currentVersion: app.getVersion(),
   downloadIntent: createDownloadIntentStore(path.join(app.getPath("userData"), "update-download-intent.json")),
   installIntent: isPackaged ? createCLIInstallIntentStore(path.join(app.getPath("userData"), "update-install-intent.json"), {
@@ -3752,6 +3753,7 @@ if (!hasSingleInstanceLock) {
   app.whenReady().then(async () => {
     let updatePreparationWindow;
     const startupParameters = { isPackaged, currentVersion, currentReleaseId, ownerToken, invoke: runSidecar,
+      onInspection: record => desktopUpdater.restoreInstallIntent(record),
       onRecovery: event => recordUpdateStartup(() => app.getPath("logs"), event),
       onBootstrapStep(action) {
         if (isInstallerWarmup) return;

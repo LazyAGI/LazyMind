@@ -14,7 +14,7 @@ function noticeIdFor({ phase, currentVersion, nextVersion, targetVersion, pendin
 }
 
 function createDesktopUpdater({ currentVersion, invokeHelper, readLocalState, readDeveloperScope, revealPackage = () => {},
-  downloadIntent, installIntent, nativeInstaller, runtime, clock = { setTimeout, clearTimeout }, random = Math.random, report = () => {} }) {
+  downloadIntent, installIntent, deferInstallIntent = false, nativeInstaller, runtime, clock = { setTimeout, clearTimeout }, random = Math.random, report = () => {} }) {
   let state = { revision: 0, phase: "idle", currentVersion, canInstall: false, route: [] };
   let config, checking, checkAbort, active, queued, offer, receipt, timer, started, disposed = false;
   let interrupted, resuming, recordFailure;
@@ -267,15 +267,20 @@ function createDesktopUpdater({ currentVersion, invokeHelper, readLocalState, re
       publish({ phase: "interrupted", pendingDownload: true, releaseId: saved.releaseId, nextVersion: saved.nextVersion });
     } else if (saved) downloadIntent.clear();
   } catch { recordFailure = "update_record_read"; publish({ phase: "error", reason: recordFailure }); }
-  if (installIntent) installFlow = createUpdateInstallFlow({ currentVersion, store: installIntent, nativeInstaller, runtime, clock, report,
-    context: () => ({ configuration: config?.config, offer, receipt, selectedReleaseId }), download, cancelDownload: cancel,
-    bindDownloadTransaction: (release, transactionId) => downloadIntent?.write({ version: 1, sourceVersion: currentVersion,
-      nextVersion: release.version, releaseId: release.releaseId, transactionId }),
-    rediscover: async () => { const local = await selectedState(); return { local, decision: await invokeHelper("discover", { state: local }) }; },
-    verifySelection: () => selectedReleaseId ? verifyScope() : undefined,
-    publish, getState, revealPackage, clearDownloadIntent, invalidateOffer: clearOffer,
-  });
-  return { getState, check: () => check(false, true),
+  // The packaged startup inspection is authoritative for the initial reminder only.
+  const restoreInstallIntent = initialInspection => {
+    if (!installIntent || installFlow || disposed) return;
+    installFlow = createUpdateInstallFlow({ currentVersion, initialInspection, store: installIntent, nativeInstaller, runtime, clock, report,
+      context: () => ({ configuration: config?.config, offer, receipt, selectedReleaseId }), download, cancelDownload: cancel,
+      bindDownloadTransaction: (release, transactionId) => downloadIntent?.write({ version: 1, sourceVersion: currentVersion,
+        nextVersion: release.version, releaseId: release.releaseId, transactionId }),
+      rediscover: async () => { const local = await selectedState(); return { local, decision: await invokeHelper("discover", { state: local }) }; },
+      verifySelection: () => selectedReleaseId ? verifyScope() : undefined,
+      publish, getState, revealPackage, clearDownloadIntent, invalidateOffer: clearOffer,
+    });
+  };
+  if (!deferInstallIntent) restoreInstallIntent();
+  return { getState, restoreInstallIntent, check: () => check(false, true),
     async eligibilityChanged(preferenceSync = false) {
       if (disposed || !officialV2()) return;
       // Focus also syncs unchanged preferences. Account changes invalidate immediately.

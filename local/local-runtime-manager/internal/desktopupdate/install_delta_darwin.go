@@ -100,27 +100,12 @@ func stageMacPackage(ctx context.Context, c Config, d Decision, cache, runtimeRo
 		}
 		archive = tmp.Name()
 	}
-	work, err := os.MkdirTemp(cache, ".verify-app-")
-	if err != nil {
-		return "", err
-	}
-	defer removeMacVerificationDir(work)
-	if err := ExtractMacInstallZIP(ctx, archive, work, d.Next.Package.UnpackedBytes+MacArchiveMetadataAllowance); err != nil {
-		if ctx.Err() != nil {
-			return "", ctx.Err()
+	// The ad hoc helper will extract and verify this exact ZIP in its locked
+	// transaction on the application volume before the source can stop.
+	if !UnsignedTestBuild || c.Mode != "unsigned-test" || c.SigningIdentity != "adhoc" {
+		if err := verifyMacArchive(ctx, c, d, cache, archive, verify); err != nil {
+			return "", err
 		}
-		// ditto reports filesystem errors via its exit status. Compare remaining
-		// space before the partial verification tree is released.
-		if free, statErr := downloadSpaceAvailable(cache); statErr == nil && free < uint64(d.Next.Package.UnpackedBytes) {
-			return "", failure("native_space_insufficient", err)
-		}
-		return "", failure("native_package_changed", err)
-	}
-	candidate := filepath.Join(work, "LazyMind.app")
-	build := c
-	build.ReleaseID, build.Version = d.Next.ID, d.Next.Version
-	if err := verify(ctx, candidate, build); err != nil {
-		return "", err
 	}
 	if err := ctx.Err(); err != nil {
 		return "", err
@@ -131,6 +116,29 @@ func stageMacPackage(ctx context.Context, c Config, d Decision, cache, runtimeRo
 		}
 	}
 	return output, nil
+}
+
+func verifyMacArchive(ctx context.Context, c Config, d Decision, cache, archive string, verify func(context.Context, string, Config) error) error {
+	work, err := os.MkdirTemp(cache, ".verify-app-")
+	if err != nil {
+		return err
+	}
+	defer removeMacVerificationDir(work)
+	if err := ExtractMacInstallZIP(ctx, archive, work, d.Next.Package.UnpackedBytes+MacArchiveMetadataAllowance); err != nil {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		// ditto reports filesystem errors via its exit status. Compare remaining
+		// space before the partial verification tree is released.
+		if free, statErr := downloadSpaceAvailable(cache); statErr == nil && free < uint64(d.Next.Package.UnpackedBytes) {
+			return failure("native_space_insufficient", err)
+		}
+		return failure("native_package_changed", err)
+	}
+	candidate := filepath.Join(work, "LazyMind.app")
+	build := c
+	build.ReleaseID, build.Version = d.Next.ID, d.Next.Version
+	return verify(ctx, candidate, build)
 }
 
 func verifyMacTarget(ctx context.Context, app string, c Config) error {

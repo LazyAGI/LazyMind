@@ -1,3 +1,4 @@
+const { startCDCPreflight } = require("./cdc-preflight");
 const { execFile, spawn } = require("node:child_process");
 const { createHash } = require("node:crypto");
 const fs = require("node:fs");
@@ -51,7 +52,10 @@ function createUnsignedTestInstaller({ profile, currentVersion, resourcesPath, s
         throw failure("native_prepare_failed");
       }
       let pending;
-      return { install() {
+      return { preflight: receipt.cdc ? transactionId => {
+        if (disposed || transactionId !== prepared.id) throw failure("native_prepare_failed");
+        return startCDCPreflight({ spawn, helper, transactionId, timeout: helperTimeoutMs, setQuitting, quit });
+      } : undefined, install() {
         if (disposed) return Promise.reject(failure("native_install_unavailable"));
         if (!pending) pending = new Promise((resolve, reject) => {
           let text = "", settled = false;

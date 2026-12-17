@@ -999,6 +999,20 @@ func (c *CLI) updateBootstrapCommand(ctx context.Context, manager *RuntimeManage
 	if err := checkActionRecord(ctx); err != nil {
 		return blocked(err)
 	}
+	if *action == "cleanup-committed" && runtime.GOOS == "darwin" && desktopupdate.UnsignedTestBuild {
+		// Only a durable post-release receipt authorizes deferred cleanup. The
+		// remover rechecks the absence of a live intent under the native lock.
+		state, err := readRuntimeState(paths.StateFile)
+		if err != nil || record != nil || cfg.Profile != "desktop" || state.Profile != cfg.Profile ||
+			cfg.OwnerToken == "" || state.OwnerToken != cfg.OwnerToken || state.Config.UpdateBootstrap != nil ||
+			len(*tx) != 32 || !componentDigestPattern.MatchString(*tx+*tx) ||
+			state.Config.NativeCommittedTx != *tx || state.Config.NativeCommittedReleaseID == "" ||
+			!sameRuntimePath(state.RuntimeRoot, paths.RuntimeRoot) || !sameRuntimePath(state.ResourcesRoot, paths.ResourcesRoot) {
+			return blocked(updateStateFailure("update_transaction_conflict"))
+		}
+		desktopupdate.ReleaseCompletedUnsignedInstall(ctx, root, *tx)
+		return emit(map[string]string{"status": "accepted", "transactionId": *tx})
+	}
 	if *action == "inspect" || *action == "inspect-store" {
 		if record == nil {
 			if err := recoverCommittedBootstrap(ctx, manager, &cfg, &paths); err != nil {
@@ -1243,8 +1257,13 @@ func (c *CLI) updateBootstrapCommand(ctx context.Context, manager *RuntimeManage
 		if err := writeRuntimeState(paths.StateFile, state); err != nil {
 			return blocked(err)
 		}
-		desktopupdate.ReleaseCompletedUnsignedInstall(ctx, root, *tx)
-		return emit(map[string]any{"status": "completed", "transactionId": *tx, "owner": cfg.OwnerToken, "peersReleased": released})
+		result := map[string]any{"status": "completed", "transactionId": *tx, "owner": cfg.OwnerToken, "peersReleased": released}
+		if desktopupdate.UnsignedTestBuild && identity.Mode == "unsigned-test" && strings.HasSuffix(record.PackagePath, ".mac.zip") {
+			result["cleanupPending"] = true
+		} else {
+			desktopupdate.ReleaseCompletedUnsignedInstall(ctx, root, *tx)
+		}
+		return emit(result)
 	case "cancel":
 		if identity.ReleaseID != record.SourceReleaseID {
 			return blocked(updateStateFailure("update_incomplete"))

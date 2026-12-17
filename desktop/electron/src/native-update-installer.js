@@ -1,3 +1,4 @@
+const { startCDCPreflight } = require("./cdc-preflight");
 const fs = require("node:fs");
 const path = require("node:path");
 const http = require("node:http");
@@ -311,7 +312,12 @@ function createNativeUpdateInstaller({ platform = process.platform, arch = proce
           await releaseSnapshot();
         } };
         currentStage = stage;
-        return { dispose: stage.dispose, install() {
+        const preflight = windowsPolicy && receipt.cdc ? () => {
+          if (disposed || currentStage !== stage || installing || terminal) throw failure("native_install_unavailable");
+          return startCDCPreflight({ spawn, helper: path.join(resourcesPath, "runtime", "bin", "lazymind-update-helper.exe"),
+            windows: true, transactionId, timeout: handoffTimeoutMs, setQuitting, quit });
+        } : undefined;
+        return { dispose: stage.dispose, preflight, install() {
           if (stage.attempt) return stage.attempt;
           stage.attempt = (async () => {
             if (disposed || currentStage !== stage || preparing || installing || terminal) throw failure("native_install_unavailable");

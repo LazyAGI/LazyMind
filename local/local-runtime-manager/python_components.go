@@ -60,16 +60,25 @@ func prepareDesktopPythonComponents(ctx context.Context, cfg RuntimeConfig, path
 		if e != nil {
 			return nil
 		} // do not destroy evidence of an interrupted selection write
+		v2 := desktopupdate.UnsignedTestBuild || cfg.UpdateStorage != nil && cfg.UpdateStorage.Version == 2
 		if work != nil {
-			return nil // A restart never resets a user's selection.
+			// Ordinary restarts keep the current transaction without a signature scan.
+			if release := packagedComponentRelease(paths); !v2 || release == "" || release == work.ReleaseID {
+				return nil
+			}
 		}
-		if desktopupdate.UnsignedTestBuild || cfg.UpdateStorage != nil && cfg.UpdateStorage.Version == 2 {
+		if v2 {
 			identity, identityErr := readNativeConfiguration(ctx, paths)
 			if identityErr == nil && identity.UpdaterProtocol == 2 && identity.Version == version {
-				if err := retainPinnedSelections(ctx, paths); err != nil {
-					return err
+				if work == nil {
+					if err := retainPinnedSelections(ctx, paths); err != nil {
+						return err
+					}
 				}
-				return migrateManualComponentSelection(paths, identity)
+				return migrateManualComponentSelection(paths, identity, work)
+			}
+			if work != nil {
+				return nil
 			}
 			if desktopupdate.UnsignedTestBuild {
 				return retainPinnedSelections(ctx, paths)
@@ -211,6 +220,15 @@ func loadPythonComponentCatalogWithInstallationCheck(paths RuntimePaths, strictI
 }
 
 // Share selection rules between startup and the read-only update preflight.
+func packagedComponentRelease(paths RuntimePaths) string {
+	var meta struct{ LazyMind struct{ ReleaseID string } }
+	raw, err := os.ReadFile(filepath.Join(filepath.Dir(paths.ResourcesRoot), "app-update.yml"))
+	if err != nil || json.Unmarshal(raw, &meta) != nil {
+		return ""
+	}
+	return meta.LazyMind.ReleaseID
+}
+
 func resolvePythonComponentCatalog(paths RuntimePaths, data []byte, strictInstallation bool) (*pythonComponentCatalog, error) {
 	var catalog pythonComponentCatalog
 	if err := json.Unmarshal(data, &catalog); err != nil {
@@ -229,9 +247,7 @@ func resolvePythonComponentCatalog(paths RuntimePaths, data []byte, strictInstal
 	if current && len(bound.VerifiedComponents) != 0 {
 		// The signed package writes this side by side with its runtime. A
 		// replacement release sharing an identical catalog cannot run B's work.
-		var meta struct{ LazyMind struct{ ReleaseID string } }
-		raw, e := os.ReadFile(filepath.Join(filepath.Dir(paths.ResourcesRoot), "app-update.yml"))
-		current = e == nil && json.Unmarshal(raw, &meta) == nil && meta.LazyMind.ReleaseID == bound.ReleaseID
+		current = packagedComponentRelease(paths) == bound.ReleaseID
 	}
 	for _, id := range pythonComponentIDs {
 		entry, ok := catalog.Components[id]

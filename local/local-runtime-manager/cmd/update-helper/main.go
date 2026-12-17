@@ -32,6 +32,8 @@ func main() {
 		limit = 2 * time.Hour
 	} else if verifyIdentity {
 		limit = 75 * time.Second
+	} else if len(os.Args) == 3 && os.Args[1] == "windows-preflight" {
+		limit = 10 * time.Minute
 	} else if len(os.Args) == 3 && os.Args[1] == "windows-handoff" {
 		limit = 3 * time.Minute
 	} else if len(os.Args) == 3 && (os.Args[1] == "windows-handoff-worker" || os.Args[1] == "windows-delta-resume") {
@@ -99,7 +101,7 @@ func run(ctx context.Context, args []string, input io.Reader, output io.Writer, 
 			Transactions []summary `json:"transactions"`
 		}{"recovery_status", transactions})
 	}
-	handoff := len(args) == 2 && (args[0] == "windows-handoff" || args[0] == "windows-handoff-worker" || args[0] == "windows-delta-resume")
+	handoff := len(args) == 2 && (args[0] == "windows-preflight" || args[0] == "windows-handoff" || args[0] == "windows-handoff-worker" || args[0] == "windows-delta-resume")
 	if !handoff && (len(args) != 1 || (args[0] != "config" && args[0] != "cdc-capability" && args[0] != "check" && args[0] != "discover" && args[0] != "download")) {
 		return fmt.Errorf("usage: update-helper config|check|discover|download")
 	}

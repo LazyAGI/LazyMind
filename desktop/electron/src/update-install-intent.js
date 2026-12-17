@@ -69,7 +69,10 @@ function createCLIInstallIntentStore(filename, { invokeSync, invoke }) {
   };
   return {
     cancellation: legacy.cancellation,
-    read() { return readBackend() || legacy.read(); },
+    read(inspection) {
+      const current = inspection === undefined ? readBackend() : inspection;
+      return current?.transactionId ? current : legacy.read();
+    },
     async cancelFailedStop(transactionId) {
       const raw = await invoke("cancel-failed-stop", transactionId);
       const result = typeof raw === "string" ? JSON.parse(raw) : raw;

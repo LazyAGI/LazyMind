@@ -2,7 +2,7 @@ const { targetComponentRevisions, validInstalledManifest, validInstalledManifest
 const failure = code => Object.assign(new Error(code), { code });
 const reasonFor = error => /^[a-z_]{1,64}$/.test(error?.code || "") ? error.code : "update_failed";
 
-function createUpdateInstallFlow({ currentVersion, store, nativeInstaller, runtime, context, download, cancelDownload, rediscover, verifySelection,
+function createUpdateInstallFlow({ currentVersion, initialInspection, store, nativeInstaller, runtime, context, download, cancelDownload, rediscover, verifySelection,
   publish, getState, revealPackage, clearDownloadIntent, bindDownloadTransaction, report = () => {}, invalidateOffer = () => ({}), clock = { setTimeout, clearTimeout }, now = Date.now }) {
   let saved, operation, disposed = false, epoch = now(), loadFailed = false, repairRequired = false;
   let sourceInspection, cancelling = false, cancellation, cancellationRecorded = false;
@@ -24,7 +24,7 @@ function createUpdateInstallFlow({ currentVersion, store, nativeInstaller, runti
     && marker && intent.attemptId === marker.attemptId && intent.releaseId === marker.releaseId
     && intent.sourceVersion === marker.sourceVersion && intent.nextVersion === marker.nextVersion;
   try {
-    saved = store?.read();
+    saved = store?.read(initialInspection);
     if (!saved || saved.version === 1) {
       const marker = saved?.attemptId ? store.cancellation?.read() : undefined;
       if (matchesCancellation(saved, marker)) {
@@ -209,15 +209,27 @@ function createUpdateInstallFlow({ currentVersion, store, nativeInstaller, runti
         const compatible = await verifyComponents(decision.next, selected.receipt);
         if (!alive(op)) return;
         if (compatible.dataProfile !== local.dataProfile) throw failure("offer_changed");
+        if (cdc && stage.preflight) {
+          publish({ phase: "preparing", secondsRemaining: undefined });
+          op.preflight = stage.preflight(saved.transactionId);
+          await op.preflight.ready;
+          if (!alive(op)) return;
+          op.preflight.check();
+        }
         // Discovery and component inspection can outlast a pause lease.
         // Renew admission and recheck work before entering shutdown.
         if (cdc) op.epoch = runtime.nextEpoch ? runtime.nextEpoch() : ++epoch;
         const finalPause = await runtime.pause(op.epoch);
         if (!alive(op)) return;
         if (!finalPause.paused || finalPause.epoch !== op.epoch) throw failure("task_state_unknown");
-        if (finalPause.active !== 0) { await resume(op); continue; }
+        if (finalPause.active !== 0) {
+          op.preflight?.dispose();
+          await resume(op);
+          continue;
+        }
         await verifySelection?.();
         if (!alive(op)) return;
+        op.preflight?.check();
         // Persist the uncertain outcome before stopping any service. A crash at
         // this boundary must lead to repair, never a blind second installation.
         op.committing = true;
@@ -251,7 +263,7 @@ function createUpdateInstallFlow({ currentVersion, store, nativeInstaller, runti
           if (!alive(op)) return;
         }
         op.stopping = true;
-        try { await runtime.stop(op.epoch); }
+        try { op.preflight?.check(); await runtime.stop(op.epoch); }
         catch (error) {
           // Only this call site knows that stage.install was never invoked.
           // A later installer error may have the very same error code.
@@ -259,7 +271,7 @@ function createUpdateInstallFlow({ currentVersion, store, nativeInstaller, runti
           throw error;
         }
         if (disposed) return;
-        const result = await stage.install();
+        const result = await (op.preflight || stage).install();
         if (!result?.handoff) {
           if (op.v1Handoff) throw Object.assign(failure("native_handoff_unknown"), { handoffStarted: true });
           throw failure("native_handoff_unknown");
@@ -272,6 +284,7 @@ function createUpdateInstallFlow({ currentVersion, store, nativeInstaller, runti
       if (alive(op)) {
         if (op.failedStop) {
           try {
+            op.preflight?.dispose();
             await store.cancelFailedStop(saved.transactionId);
             saved = undefined;
             clearDownloadIntent();
@@ -302,6 +315,7 @@ function createUpdateInstallFlow({ currentVersion, store, nativeInstaller, runti
           phase: op.stopping || repairRequired ? "repair" : "error", reason: reasonFor(error), secondsRemaining: undefined });
       }
     } finally {
+      op.preflight?.dispose();
       try { await stage?.dispose?.(); } catch { report("native_stage_cleanup_failed"); }
       if (!op.handoff) {
         if (op.v1Handoff && !disposed) {
@@ -383,7 +397,7 @@ function createUpdateInstallFlow({ currentVersion, store, nativeInstaller, runti
         if (disposed || saved?.phase === "installing" || saved?.phase === "repair" || loadFailed || repairRequired) throw failure("update_incomplete");
         const op = operation;
         if (op) {
-          op.cancelled = true; cancelDownload();
+          op.cancelled = true; op.preflight?.dispose(); cancelDownload();
           await runtime.cancelPreparation?.();
           if (op.timer) clock.clearTimeout(op.timer);
           op.wake?.(); await op.promise;
@@ -420,7 +434,7 @@ function createUpdateInstallFlow({ currentVersion, store, nativeInstaller, runti
       } catch (error) { publish({ ...fields(), pendingUpdate: false, phase: "repair", reason: reasonFor(error) }); }
     },
     async reveal() { if (!saved?.packagePath) throw failure("download_not_ready"); await revealPackage(saved.packagePath); },
-    dispose() { disposed = true; if (operation) { operation.cancelled = true; if (operation.timer) clock.clearTimeout(operation.timer); operation.wake?.(); } nativeInstaller?.dispose(); },
+    dispose() { disposed = true; if (operation) { operation.cancelled = true; operation.preflight?.dispose(); if (operation.timer) clock.clearTimeout(operation.timer); operation.wake?.(); } nativeInstaller?.dispose(); },
   };
 }
 module.exports = { createUpdateInstallFlow };
