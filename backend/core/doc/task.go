@@ -36,7 +36,6 @@ import (
 
 	"github.com/gorilla/mux"
 	"gorm.io/gorm"
-	"gorm.io/gorm/clause"
 )
 
 var errTextIndexReceiptMissing = errors.New("索引服务未返回任务编号，请检查知识库的索引配置后重试。")
@@ -173,6 +172,7 @@ func SearchTasks(w http.ResponseWriter, r *http.Request) {
 		common.ReplyErr(w, fmt.Sprintf("%s: %v", "query tasks failed", err), http.StatusInternalServerError)
 		return
 	}
+	projectCopyFailures(store.DB().WithContext(r.Context()), rows)
 	resp := make([]TaskResponse, 0, len(rows))
 	filterState := strings.TrimSpace(req.TaskState)
 	for _, row := range rows {
@@ -214,7 +214,7 @@ func CheckFileHashes(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	available, err := findAvailableUploadedFilesByHash(r.Context(), userID, hashes)
+	available, err := findAvailableUploadedFilesByHash(r.Context(), datasetCatalogCallerFromRequest(r), hashes)
 	if err != nil {
 		common.ReplyErr(w, "query uploaded files failed", http.StatusInternalServerError)
 		return
@@ -250,35 +250,6 @@ func normalizeFileHashes(values []string) ([]string, error) {
 		out = append(out, hash)
 	}
 	return out, nil
-}
-
-func findAvailableUploadedFilesByHash(ctx context.Context, userID string, hashes []string) (map[string]orm.UploadedFile, error) {
-	available := make(map[string]orm.UploadedFile, len(hashes))
-	if len(hashes) == 0 {
-		return available, nil
-	}
-	var rows []orm.UploadedFile
-	err := store.DB().WithContext(ctx).
-		Where("create_user_id = ? AND content_hash IN ? AND status IN ? AND deleted_at IS NULL", userID, hashes, []string{UploadedFileStateUploaded, UploadedFileStateBound}).
-		Order("created_at ASC").
-		Find(&rows).Error
-	if err != nil {
-		return nil, err
-	}
-	for _, row := range rows {
-		hash := strings.ToLower(strings.TrimSpace(row.ContentHash))
-		if _, ok := available[hash]; ok {
-			continue
-		}
-		var ext uploadedFileExt
-		_ = json.Unmarshal(row.Ext, &ext)
-		info, err := os.Lstat(strings.TrimSpace(ext.StoredPath))
-		if err != nil || !info.Mode().IsRegular() {
-			continue
-		}
-		available[hash] = row
-	}
-	return available, nil
 }
 
 func parseDocumentPIDFromParentName(parent string) string {
@@ -593,10 +564,11 @@ func ListTasks(w http.ResponseWriter, r *http.Request) {
 				)`)
 			}
 			var localRows []orm.Task
-			if err := query.Session(&gorm.Session{}).Where("lazyllm_task_id = ''").Select("id, ext").Find(&localRows).Error; err != nil {
+			if err := query.Session(&gorm.Session{}).Where("lazyllm_task_id = ''").Select("id, task_type, ext").Find(&localRows).Error; err != nil {
 				common.ReplyErr(w, "query local task states failed", http.StatusInternalServerError)
 				return
 			}
+			projectCopyFailures(store.DB().WithContext(r.Context()), localRows)
 			var localIDs []string
 			for _, row := range localRows {
 				var ext taskExt
@@ -624,6 +596,7 @@ func ListTasks(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	projectCopyFailures(store.DB().WithContext(r.Context()), rows)
 	out := make([]TaskResponse, 0, len(rows))
 	for _, row := range rows {
 		out = append(out, buildTaskResponse(r, row))
@@ -786,7 +759,9 @@ func GetTask(w http.ResponseWriter, r *http.Request) {
 		common.ReplyErr(w, fmt.Sprintf("%s: %v", "task not found", err), http.StatusNotFound)
 		return
 	}
-	common.ReplyJSON(w, buildTaskResponse(r, row))
+	rows := []orm.Task{row}
+	projectCopyFailures(store.DB().WithContext(r.Context()), rows)
+	common.ReplyJSON(w, buildTaskResponse(r, rows[0]))
 }
 
 func DeleteTask(w http.ResponseWriter, r *http.Request) {
@@ -890,6 +865,10 @@ func InitUpload(w http.ResponseWriter, r *http.Request) {
 		common.ReplyErr(w, "part_size must be >= 0", http.StatusBadRequest)
 		return
 	}
+	if _, err := originalFilename(req.Filename); err != nil || req.FileSize <= 0 || req.FileSize > OriginalFileMaxBytes {
+		common.ReplyErr(w, "invalid upload name or size", http.StatusBadRequest)
+		return
+	}
 	resp, row, err := initUploadSession(r.Context(), initUploadSessionArgs{
 		Scope:          uploadScopeDataset,
 		DatasetID:      datasetID,
@@ -908,57 +887,6 @@ func InitUpload(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	_ = row
-	common.ReplyJSON(w, resp)
-}
-
-func UploadPart(w http.ResponseWriter, r *http.Request) {
-	datasetID := datasetIDFromPath(r)
-	uploadID := uploadIDFromPath(r)
-	partNumber, err := strconv.Atoi(strings.TrimSpace(mux.Vars(r)["part_number"]))
-	if datasetID == "" || uploadID == "" || err != nil || partNumber <= 0 {
-		common.ReplyErr(w, "invalid path", http.StatusBadRequest)
-		return
-	}
-	var session orm.UploadSession
-	if err := store.DB().WithContext(r.Context()).Where("upload_id = ? AND dataset_id = ? AND deleted_at IS NULL", uploadID, datasetID).Take(&session).Error; err != nil {
-		common.ReplyErr(w, fmt.Sprintf("%s: %v", "upload session not found", err), http.StatusNotFound)
-		return
-	}
-	meta, _, metaErr := loadUploadMeta(session)
-	if metaErr != nil || strings.TrimSpace(meta.UploadScope) != uploadScopeDataset {
-		common.ReplyErr(w, "upload session not found", http.StatusNotFound)
-		return
-	}
-	uploadPartInternal(w, r, session, partNumber)
-}
-
-func CompleteUpload(w http.ResponseWriter, r *http.Request) {
-	datasetID := datasetIDFromPath(r)
-	uploadID := uploadIDFromPath(r)
-	if datasetID == "" || uploadID == "" {
-		common.ReplyErr(w, "invalid path", http.StatusBadRequest)
-		return
-	}
-	ds, _, ok := requireDatasetPermission(r, datasetID, acl.PermissionDatasetUpload)
-	if !ok {
-		replyDatasetForbidden(w)
-		return
-	}
-	var session orm.UploadSession
-	if err := store.DB().WithContext(r.Context()).Where("upload_id = ? AND dataset_id = ? AND deleted_at IS NULL", uploadID, datasetID).Take(&session).Error; err != nil {
-		common.ReplyErr(w, fmt.Sprintf("%s: %v", "upload session not found", err), http.StatusNotFound)
-		return
-	}
-	meta, _, metaErr := loadUploadMeta(session)
-	if metaErr != nil || strings.TrimSpace(meta.UploadScope) != uploadScopeDataset {
-		common.ReplyErr(w, "upload session not found", http.StatusNotFound)
-		return
-	}
-	resp, statusCode, err := completeUploadInternal(r.Context(), session, completeUploadArgs{Dataset: ds})
-	if err != nil {
-		common.ReplyErr(w, fmt.Sprintf("%s: %v", "request failed", err), statusCode)
-		return
-	}
 	common.ReplyJSON(w, resp)
 }
 
@@ -1056,27 +984,6 @@ func CompleteTempUpload(w http.ResponseWriter, r *http.Request) {
 	common.ReplyJSON(w, resp)
 }
 
-func AbortUpload(w http.ResponseWriter, r *http.Request) {
-	datasetID := datasetIDFromPath(r)
-	uploadID := uploadIDFromPath(r)
-	if datasetID == "" || uploadID == "" {
-		common.ReplyErr(w, "invalid path", http.StatusBadRequest)
-		return
-	}
-	var session orm.UploadSession
-	if err := store.DB().WithContext(r.Context()).Where("upload_id = ? AND dataset_id = ? AND deleted_at IS NULL", uploadID, datasetID).Take(&session).Error; err != nil {
-		common.ReplyErr(w, fmt.Sprintf("%s: %v", "upload session not found", err), http.StatusNotFound)
-		return
-	}
-	meta, _, metaErr := loadUploadMeta(session)
-	if metaErr != nil || strings.TrimSpace(meta.UploadScope) != uploadScopeDataset {
-		common.ReplyErr(w, "upload session not found", http.StatusNotFound)
-		return
-	}
-	abortUploadSession(r.Context(), session)
-	common.ReplyJSON(w, map[string]any{"upload_id": uploadID, "upload_state": string(TaskStateCancelled)})
-}
-
 func AbortTempUpload(w http.ResponseWriter, r *http.Request) {
 	uploadID := uploadIDFromPath(r)
 	if uploadID == "" {
@@ -1167,11 +1074,19 @@ func initUploadSession(ctx context.Context, args initUploadSessionArgs) (InitUpl
 		meta.UploadScope = uploadScopeTask
 	}
 	dir := uploadDirForMeta(meta, orm.UploadSession{UploadID: uploadID, TaskID: args.TaskID, DatasetID: args.DatasetID, TenantID: args.TenantID, BaseModel: orm.BaseModel{CreateUserID: args.CreateUserID}})
-	if err := os.MkdirAll(filepath.Join(dir, "parts"), 0o755); err != nil {
-		return InitUploadResponse{}, orm.UploadSession{}, fmt.Errorf("create upload dir failed")
-	}
-	if err := os.WriteFile(filepath.Join(dir, "meta.json"), mustJSON(meta), 0o644); err != nil {
-		return InitUploadResponse{}, orm.UploadSession{}, fmt.Errorf("write upload meta failed")
+	if meta.UploadScope == uploadScopeDataset {
+		parts, err := openUploadDirectory(filepath.Join(dir, "parts"), true)
+		if err != nil {
+			return InitUploadResponse{}, orm.UploadSession{}, fmt.Errorf("create upload dir failed")
+		}
+		parts.Close()
+	} else {
+		if err := os.MkdirAll(filepath.Join(dir, "parts"), 0o755); err != nil {
+			return InitUploadResponse{}, orm.UploadSession{}, fmt.Errorf("create upload dir failed")
+		}
+		if err := os.WriteFile(filepath.Join(dir, "meta.json"), mustJSON(meta), 0o644); err != nil {
+			return InitUploadResponse{}, orm.UploadSession{}, fmt.Errorf("write upload meta failed")
+		}
 	}
 	now := time.Now().UTC()
 	row := orm.UploadSession{UploadID: uploadID, TaskID: args.TaskID, DatasetID: args.DatasetID, TenantID: args.TenantID, DocumentID: args.DocumentID, UploadState: meta.UploadState, Ext: mustJSON(meta), BaseModel: orm.BaseModel{CreateUserID: args.CreateUserID, CreateUserName: args.CreateUserName, CreatedAt: now, UpdatedAt: now}}
@@ -1227,6 +1142,9 @@ func completeUploadInternal(ctx context.Context, session orm.UploadSession, args
 	if err != nil {
 		return CompleteUploadResponse{}, http.StatusInternalServerError, fmt.Errorf("load upload meta failed")
 	}
+	if meta.UploadScope == uploadScopeDataset {
+		return CompleteUploadResponse{}, http.StatusBadRequest, fmt.Errorf("invalid session scope")
+	}
 	if len(meta.UploadedParts) == 0 {
 		return CompleteUploadResponse{}, http.StatusBadRequest, fmt.Errorf("no uploaded parts")
 	}
@@ -1239,7 +1157,7 @@ func completeUploadInternal(ctx context.Context, session orm.UploadSession, args
 		return CompleteUploadResponse{}, http.StatusInternalServerError, fmt.Errorf("create merged file failed")
 	}
 	var totalSize int64
-	contentHasher := sha256.New()
+
 	for _, part := range meta.UploadedParts {
 		p := filepath.Join(dir, "parts", fmt.Sprintf("%06d.part", part))
 		in, openErr := os.Open(p)
@@ -1247,22 +1165,13 @@ func completeUploadInternal(ctx context.Context, session orm.UploadSession, args
 			_ = merged.Close()
 			return CompleteUploadResponse{}, http.StatusBadRequest, fmt.Errorf("part not found")
 		}
-		var input io.Reader = in
-		if meta.UploadScope == uploadScopeDataset {
-			input = io.LimitReader(in, OriginalFileMaxBytes-totalSize+1)
-		}
-		n, copyErr := io.Copy(io.MultiWriter(merged, contentHasher), input)
+		n, copyErr := io.Copy(merged, in)
 		_ = in.Close()
 		if copyErr != nil {
 			_ = merged.Close()
 			return CompleteUploadResponse{}, http.StatusInternalServerError, fmt.Errorf("merge part failed")
 		}
 		totalSize += n
-		if meta.UploadScope == uploadScopeDataset && totalSize > OriginalFileMaxBytes {
-			_ = merged.Close()
-			_ = os.Remove(mergedPath)
-			return CompleteUploadResponse{}, http.StatusBadRequest, fmt.Errorf("upload size limit exceeded")
-		}
 	}
 	_ = merged.Close()
 
@@ -1287,81 +1196,7 @@ func completeUploadInternal(ctx context.Context, session orm.UploadSession, args
 		session.UpdatedAt = time.Now().UTC()
 		_ = store.DB().WithContext(ctx).Save(&session).Error
 		return CompleteUploadResponse{UploadID: session.UploadID, StoredPath: finalPath, FileURL: staticFileURLFromFullPath(finalPath), FileSize: totalSize, UploadScope: meta.UploadScope}, http.StatusOK, nil
-	case uploadScopeDataset:
-		if args.Dataset == nil {
-			return CompleteUploadResponse{}, http.StatusInternalServerError, fmt.Errorf("dataset context is required")
-		}
-		uploadFileID := newUploadID()
-		finalDir := buildDatasetDocFileDir(args.Dataset.TenantID, session.DatasetID, meta.RelativePath, uploadFileID)
-		if err := os.MkdirAll(finalDir, 0o755); err != nil {
-			return CompleteUploadResponse{}, http.StatusInternalServerError, fmt.Errorf("create final dir failed")
-		}
-		finalPath := filepath.Join(finalDir, meta.StoredName)
-		totalSize, err = normalizeUploadedTextFileInPlace(mergedPath, meta.OriginalFilename, totalSize)
-		if err != nil {
-			return CompleteUploadResponse{}, http.StatusBadRequest, fmt.Errorf("normalize upload text encoding failed: %w", err)
-		}
-		if err := os.Rename(mergedPath, finalPath); err != nil {
-			return CompleteUploadResponse{}, http.StatusInternalServerError, fmt.Errorf("move file failed")
-		}
-		meta.UploadState = string(TaskStateUploaded)
-		meta.FileSize = totalSize
-		session.Ext = mustJSON(meta)
-		session.UploadState = meta.UploadState
-		session.UpdatedAt = time.Now().UTC()
-		_ = store.DB().WithContext(ctx).Save(&session).Error
 
-		normalized, err := os.Open(finalPath)
-		if err != nil {
-			return CompleteUploadResponse{}, http.StatusInternalServerError, err
-		}
-		contentHasher.Reset()
-		_, err = io.Copy(contentHasher, normalized)
-		_ = normalized.Close()
-		if err != nil {
-			return CompleteUploadResponse{}, http.StatusInternalServerError, err
-		}
-		now := time.Now().UTC()
-		uploadedExt := uploadedFileExt{
-			StoredPath:       finalPath,
-			StoredName:       meta.StoredName,
-			OriginalFilename: meta.OriginalFilename,
-			FileSize:         totalSize,
-			ContentType:      meta.ContentType,
-			RelativePath:     meta.RelativePath,
-			DocumentPID:      meta.DocumentPID,
-		}
-		uploaded := orm.UploadedFile{
-			UploadFileID: uploadFileID,
-			ContentHash:  hex.EncodeToString(contentHasher.Sum(nil)),
-			DatasetID:    session.DatasetID,
-			TenantID:     args.Dataset.TenantID,
-			TaskID:       "",
-			DocumentID:   "",
-			Status:       UploadedFileStateUploaded,
-			Ext:          mustJSON(uploadedExt),
-			BaseModel: orm.BaseModel{
-				CreateUserID:   session.CreateUserID,
-				CreateUserName: session.CreateUserName,
-				CreatedAt:      now,
-				UpdatedAt:      now,
-			},
-		}
-		if err := store.DB().WithContext(ctx).Create(&uploaded).Error; err != nil {
-			return CompleteUploadResponse{}, http.StatusInternalServerError, fmt.Errorf("create uploaded file failed")
-		}
-		return CompleteUploadResponse{
-			UploadID:     session.UploadID,
-			UploadFileID: uploadFileID,
-			ContentHash:  uploaded.ContentHash,
-			DatasetID:    session.DatasetID,
-			StoredPath:   finalPath,
-			ContentURL:   uploadedFileContentPath(session.DatasetID, uploadFileID),
-			DownloadURL:  uploadedFileDownloadPath(session.DatasetID, uploadFileID),
-			FileURL:      staticFileURLFromFullPath(finalPath),
-			FileSize:     totalSize,
-			UploadScope:  meta.UploadScope,
-		}, http.StatusOK, nil
 	default:
 		if args.Dataset == nil {
 			return CompleteUploadResponse{}, http.StatusInternalServerError, fmt.Errorf("dataset context is required")
@@ -1441,6 +1276,13 @@ func startTasksInternal(r *http.Request, datasetID string, taskIDs []string) ([]
 
 		var control taskExt
 		_ = json.Unmarshal(taskRow.Ext, &control)
+		// A repeated start after a lost response must preserve the original
+		// receipt even if the default has changed since submission.
+		if binding := control.UploadReceipt; binding != nil && binding.Task == taskRow.LazyllmTaskID &&
+			(control.TaskState == string(TaskStateRunning) || control.TaskState == string(TaskStateSucceeded)) {
+			resultsByTaskID[taskID] = StartTaskResult{TaskID: taskID, DocumentID: taskRow.DocID, DisplayName: taskRow.DisplayName, Status: "STARTED", SubmitStatus: "ACCEPTED"}
+			continue
+		}
 		if unconfirmedMarketAttempt(taskRow, control) && r.Context().Value(marketRetryDispatchKey{}) != true {
 			resultsByTaskID[taskID] = StartTaskResult{TaskID: taskID, Status: "FAILED", SubmitStatus: "REJECTED", Message: "Previous submission outcome requires verification"}
 			continue
@@ -1576,7 +1418,13 @@ func startTasksInternal(r *http.Request, datasetID string, taskIDs []string) ([]
 			if result.Status == "FAILED" {
 				var row orm.Task
 				if err := store.DB().WithContext(r.Context()).Where("id = ? AND dataset_id = ? AND deleted_at IS NULL", taskID, datasetID).Take(&row).Error; err == nil {
-					markTaskStartFailed(r.Context(), datasetID, row, result.Message)
+					if row.TaskType == string(TaskTypeCopy) {
+						if err := rejectUnstartedCopy(r.Context(), row, store.UserID(r), result.Message); err != nil {
+							applog.Logger.Warn().Err(err).Str("task_id", row.ID).Msg("failed to record copy rejection")
+						}
+					} else {
+						markTaskStartFailed(r.Context(), datasetID, row, result.Message)
+					}
 				}
 			}
 			if result.Status == "STARTED" {
@@ -1728,6 +1576,13 @@ func startParseTasksAtLevel(ctx context.Context, userID, datasetID string, taskI
 		submittedExt.ProcessingRevision = dataset.ProcessingRevision
 		if submittedExt.IndexRequested {
 			submittedExt.IndexGeneration, _ = llmConfig["_embedding_generation"].(int64)
+		}
+		submittedExt.UploadReceipt = nil
+		if requestedLevel == "" && dataset.Scene == "general" && !isPrebuiltMarketDataset(dataset) && !submittedExt.IndexRequested &&
+			(taskRow.TaskType == string(TaskTypeParseUploaded) || taskRow.TaskType == string(TaskTypeParse)) && docRow.LazyllmDocID == "" &&
+			textUploadSource(dExt, docRow) {
+			generation, _ := llmConfig["_embedding_generation"].(int64)
+			submittedExt.UploadReceipt = &uploadReceiptBinding{KB: kbID, Generation: generation}
 		}
 		taskRow.Ext = mustJSON(submittedExt)
 		if prebuiltMarket {
@@ -1933,6 +1788,11 @@ func buildTaskResponse(r *http.Request, row orm.Task) TaskResponse {
 		resp.TaskInfo.TotalDocumentSize = dExt.FileSize
 		resp.TaskInfo.TotalDocumentCount = 1
 	}
+	// A COPY task owns a target receipt. A successful source parse is not
+	// evidence that the copy succeeded.
+	if row.TaskType == string(TaskTypeCopy) {
+		lazyDoc = ""
+	}
 	var extTask readonlyorm.LazyLLMDocServiceTaskRow
 	extTaskFound := false
 	lazyTask := strings.TrimSpace(row.LazyllmTaskID)
@@ -2027,7 +1887,9 @@ func buildTaskResponse(r *http.Request, row orm.Task) TaskResponse {
 		if resp.ErrMsg == "" {
 			resp.ErrMsg = resp.ConvertError
 		}
-		resp.ErrMsg = mapParseTaskError(resp.ErrMsg)
+		if row.TaskType != string(TaskTypeCopy) {
+			resp.ErrMsg = mapParseTaskError(resp.ErrMsg)
+		}
 		if resp.ErrMsg == "" {
 			resp.ErrMsg = defaultParseTaskErrCode
 		}
@@ -2242,8 +2104,14 @@ func isTerminalTaskStateForUI(state string) bool {
 }
 
 func markTaskStartFailed(ctx context.Context, datasetID string, taskRow orm.Task, errMsg string) {
+	if taskRow.TaskType == string(TaskTypeCopy) {
+		return
+	}
 	var ext taskExt
 	_ = json.Unmarshal(taskRow.Ext, &ext)
+	if ext.UploadReceipt != nil {
+		return // Only the bound Worker receipt can finish an admitted upload.
+	}
 	ext.TaskState = string(TaskStateFailed)
 	ext.ErrorMessage = strings.TrimSpace(errMsg)
 	if ext.ErrorMessage == "" {
@@ -2394,6 +2262,24 @@ func bindExternalBatchAddResults(datasetID string, baseTasks []orm.Task, baseDoc
 			}
 			newLazyllmDoc := strings.TrimSpace(result.DocID)
 			newLazyllmTask := strings.TrimSpace(result.TaskID)
+			var ext taskExt
+			_ = json.Unmarshal(baseTask.Ext, &ext)
+			if ext.UploadReceipt != nil {
+				// The task row is locked. An overlapping retry may already have
+				// published the same receipt or even its final processing state.
+				var current orm.Task
+				if err := tx.Where("id=?", baseTask.ID).Take(&current).Error; err != nil {
+					return err
+				}
+				var saved taskExt
+				if json.Unmarshal(current.Ext, &saved) == nil && saved.UploadReceipt != nil {
+					if current.LazyllmTaskID != newLazyllmTask || saved.UploadReceipt.Document != newLazyllmDoc {
+						return errors.New("upload task already has a different receipt")
+					}
+					created = append(created, current)
+					continue
+				}
+			}
 			displayName := firstNonEmpty(result.DisplayName, baseDoc.DisplayName)
 			docExt := baseDocExt
 			updatesDoc := map[string]any{"lazyllm_doc_id": newLazyllmDoc, "file_id": baseDoc.ID, "display_name": displayName, "ext": mustJSON(docExt), "updated_at": now}
@@ -2404,14 +2290,17 @@ func bindExternalBatchAddResults(datasetID string, baseTasks []orm.Task, baseDoc
 			if updatedDocument.RowsAffected != 1 {
 				return fmt.Errorf("document ownership changed before publication")
 			}
-			var ext taskExt
-			_ = json.Unmarshal(baseTask.Ext, &ext)
 			ext.MarketSubmission = "submitted"
 			ext.MarketPreviousTaskID = ""
 			ext.TaskState = string(TaskStateRunning)
 			ext.ErrorMessage = ""
 			ext.DisplayName = displayName
 			ext.DataSourceType = "LOCAL_FILE"
+			if ext.UploadReceipt != nil {
+				if err := bindUploadReceipt(tx, baseTask, &ext, newLazyllmDoc, newLazyllmTask, now); err != nil {
+					return err
+				}
+			}
 			updatesTask := map[string]any{"lazyllm_task_id": newLazyllmTask, "display_name": displayName, "ext": mustJSON(ext), "updated_at": now}
 			updatedTask := tx.Model(&orm.Task{}).Where("id = ? AND dataset_id = ? AND deleted_at IS NULL", baseTask.ID, datasetID).Updates(updatesTask)
 			if updatedTask.Error != nil {
@@ -2577,12 +2466,12 @@ func createUploadedFileRecord(r *http.Request, ds *orm.Dataset, datasetID, userI
 	defer file.Close()
 	uploadFileID := newUploadID()
 	storedName := storedFileName(fh.Filename, uploadFileID)
-	finalDir := buildDatasetDocFileDir(ds.TenantID, datasetID, relativePath, uploadFileID)
-	if err := os.MkdirAll(finalDir, 0o755); err != nil {
+	finalDir := buildDatasetDocFileDir(ds.TenantID, datasetID, "", uploadFileID)
+	if err := os.MkdirAll(finalDir, 0o700); err != nil {
 		return orm.UploadedFile{}, uploadedFileExt{}, fmt.Errorf("create final dir failed")
 	}
 	finalPath := filepath.Join(finalDir, storedName)
-	out, err := os.Create(finalPath)
+	out, err := os.OpenFile(finalPath, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
 	if err != nil {
 		return orm.UploadedFile{}, uploadedFileExt{}, fmt.Errorf("create upload target failed")
 	}
@@ -2631,7 +2520,12 @@ func createTaskFromContentHash(r *http.Request, ds *orm.Dataset, datasetID, user
 	if err != nil || len(hashes) != 1 {
 		return nil, fmt.Errorf("invalid content_hash")
 	}
-	available, err := findAvailableUploadedFilesByHash(r.Context(), userID, hashes)
+	caller := datasetCatalogCallerFromRequest(r)
+	caller.UserID = userID
+	if ds.ID != datasetID || resourceTenant(ds.TenantID) != resourceTenant(caller.TenantID) {
+		return nil, fmt.Errorf("reusable file not found")
+	}
+	available, err := findAvailableUploadedFilesByHash(r.Context(), caller, hashes)
 	if err != nil {
 		return nil, fmt.Errorf("query reusable file failed")
 	}
@@ -2640,68 +2534,15 @@ func createTaskFromContentHash(r *http.Request, ds *orm.Dataset, datasetID, user
 		return nil, fmt.Errorf("reusable file not found")
 	}
 
-	var sourceExt uploadedFileExt
-	if err := json.Unmarshal(source.Ext, &sourceExt); err != nil {
-		return nil, fmt.Errorf("reusable file metadata is invalid")
-	}
-	sourcePath := strings.TrimSpace(sourceExt.StoredPath)
-	info, err := os.Lstat(sourcePath)
-	if err != nil || !info.Mode().IsRegular() {
-		return nil, fmt.Errorf("reusable file is not available")
-	}
-
-	displayName := firstNonEmpty(strings.TrimSpace(item.Task.DisplayName), strings.TrimSpace(sourceExt.OriginalFilename), filepath.Base(sourcePath))
-	uploadFileID := newUploadID()
-	relativePath := strings.TrimSpace(item.Task.RelativePath)
-	finalDir := buildDatasetDocFileDir(ds.TenantID, datasetID, relativePath, uploadFileID)
-	if err := os.MkdirAll(finalDir, 0o755); err != nil {
-		return nil, fmt.Errorf("create reusable file dir failed")
-	}
-	storedName := storedFileName(displayName, uploadFileID)
-	finalPath := filepath.Join(finalDir, storedName)
-	if err := os.Link(sourcePath, finalPath); err != nil {
-		_ = os.RemoveAll(finalDir)
-		return nil, fmt.Errorf("link reusable file failed: %w", err)
-	}
-
-	now := time.Now().UTC()
-	tags := append([]string(nil), item.Task.DocumentTags...)
-	ext := uploadedFileExt{
-		StoredPath:       finalPath,
-		StoredName:       storedName,
-		OriginalFilename: displayName,
-		FileSize:         info.Size(),
-		ContentType:      sourceExt.ContentType,
-		RelativePath:     relativePath,
-		DocumentPID:      strings.TrimSpace(item.Task.DocumentPID),
-		DocumentTags:     tags,
-	}
-	row := orm.UploadedFile{
-		UploadFileID: uploadFileID,
-		ContentHash:  hashes[0],
-		DatasetID:    datasetID,
-		TenantID:     ds.TenantID,
-		Status:       UploadedFileStateUploaded,
-		Ext:          mustJSON(ext),
-		BaseModel: orm.BaseModel{
-			CreateUserID:   userID,
-			CreateUserName: userName,
-			CreatedAt:      now,
-			UpdatedAt:      now,
-		},
-	}
-	if err := store.DB().WithContext(r.Context()).Create(&row).Error; err != nil {
-		_ = os.RemoveAll(finalDir)
-		return nil, fmt.Errorf("create reusable upload record failed")
-	}
-
-	next := item
-	next.ContentHash = ""
-	next.UploadFileID = uploadFileID
-	return createTaskFromUploadedFile(r, datasetID, userID, userName, next, tType)
+	item.UploadFileID = source.UploadFileID
+	return createPageTask(r, datasetID, userID, userName, item, &source)
 }
 
 func createTaskFromUploadedFile(r *http.Request, datasetID, userID, userName string, item CreateTaskItem, tType string) ([]orm.Task, error) {
+	return createPageTask(r, datasetID, userID, userName, item, nil)
+}
+
+func createPageTask(r *http.Request, datasetID, userID, userName string, item CreateTaskItem, reuse *orm.UploadedFile) ([]orm.Task, error) {
 	if scope, ok := r.Context().Value(paperUploadKey{}).(paperUploadScope); ok {
 		if task, err := existingPaperUpload(store.DB().WithContext(r.Context()), scope); err == nil {
 			return []orm.Task{task}, nil
@@ -2721,17 +2562,25 @@ func createTaskFromUploadedFile(r *http.Request, datasetID, userID, userName str
 	if err := store.DB().WithContext(r.Context()).Where("upload_file_id = ? AND deleted_at IS NULL", uploadFileID).Take(&uploaded0).Error; err != nil {
 		return nil, fmt.Errorf("upload file not found")
 	}
-	if strings.TrimSpace(uploaded0.DatasetID) != "" && strings.TrimSpace(uploaded0.DatasetID) != datasetID {
+	if reuse != nil && !sameUploadSnapshot(uploaded0, *reuse) {
+		return nil, fmt.Errorf("reusable file changed")
+	}
+	if reuse == nil && strings.TrimSpace(uploaded0.DatasetID) != "" && strings.TrimSpace(uploaded0.DatasetID) != datasetID {
 		return nil, fmt.Errorf("upload file does not belong to current dataset")
 	}
 	if strings.TrimSpace(uploaded0.CreateUserID) != userID {
 		return nil, fmt.Errorf("upload file does not belong to current user")
 	}
-	if strings.TrimSpace(uploaded0.Status) != UploadedFileStateUploaded {
+	if reuse == nil && strings.TrimSpace(uploaded0.Status) != UploadedFileStateUploaded {
 		return nil, fmt.Errorf("upload file is not available for binding")
 	}
 	var upExt uploadedFileExt
 	_ = json.Unmarshal(uploaded0.Ext, &upExt)
+	if reuse != nil {
+		// A hash hit transfers only the bytes. Never inherit another library's folder or tags.
+		upExt.DocumentPID, upExt.RelativePath, upExt.DocumentTags = "", "", nil
+		upExt.OriginalFilename = firstNonEmpty(item.Task.DisplayName, upExt.OriginalFilename)
+	}
 
 	documentPID := firstNonEmpty(strings.TrimSpace(item.Task.DocumentPID), strings.TrimSpace(upExt.DocumentPID))
 	relativePath := firstNonEmpty(strings.TrimSpace(item.Task.RelativePath), strings.TrimSpace(upExt.RelativePath))
@@ -2749,7 +2598,7 @@ func createTaskFromUploadedFile(r *http.Request, datasetID, userID, userName str
 			virtualRelPath := zipFolderName + "/__placeholder__"
 			documentPID = createTopLevelFolder(r.Context(), datasetID, userID, userName, virtualRelPath)
 		}
-		return createTasksFromZipUpload(r, datasetID, userID, userName, uploadFileID, upExt, documentPID, item.Task.DocumentTags)
+		return createTasksFromZipUpload(r, datasetID, userID, userName, uploadFileID, upExt, documentPID, item.Task.DocumentTags, reuse)
 	}
 
 	documentID := strings.TrimSpace(item.Task.DocumentID)
@@ -2779,7 +2628,7 @@ func createTaskFromUploadedFile(r *http.Request, datasetID, userID, userName str
 		// that original intact and give the newly imported PDF its own name.
 		conflictPolicy = "rename"
 	}
-	bound, err := bindPageOriginal(r.Context(), caller, ImportOriginalRequest{FileRef: uploadFileID, DatasetID: datasetID, ParentID: documentPID, DisplayName: displayName, Tags: tags, DocumentID: documentID, TaskID: taskID, RelativePath: relativePath, DataSourceType: item.Task.DataSourceType, ConflictPolicy: conflictPolicy})
+	bound, err := bindPageFromUpload(r.Context(), caller, reuse, ImportOriginalRequest{FileRef: uploadFileID, DatasetID: datasetID, ParentID: documentPID, DisplayName: displayName, Tags: tags, DocumentID: documentID, TaskID: taskID, RelativePath: relativePath, DataSourceType: item.Task.DataSourceType, ConflictPolicy: conflictPolicy})
 	if err != nil {
 		if scope, ok := r.Context().Value(paperUploadKey{}).(paperUploadScope); ok {
 			if task, replayErr := existingPaperUpload(store.DB().WithContext(r.Context()), scope); replayErr == nil {
@@ -2792,11 +2641,25 @@ func createTaskFromUploadedFile(r *http.Request, datasetID, userID, userName str
 	return []orm.Task{bound.Task}, nil
 }
 
-func createTasksFromZipUpload(r *http.Request, datasetID, userID, userName, uploadFileID string, upExt uploadedFileExt, documentPID string, tags []string) ([]orm.Task, error) {
+func createTasksFromZipUpload(r *http.Request, datasetID, userID, userName, uploadFileID string, upExt uploadedFileExt, documentPID string, tags []string, reuse *orm.UploadedFile) ([]orm.Task, error) {
 	log.Printf("[zip] createTasksFromZipUpload start uploadFileID=%s storedPath=%s documentPID=%s", uploadFileID, upExt.StoredPath, documentPID)
-	zipBytes, err := os.ReadFile(upExt.StoredPath)
+	archive, err := openControlledOriginal(upExt.StoredPath)
+	if err != nil {
+		return nil, err
+	}
+	defer archive.Close()
+	zipBytes, err := io.ReadAll(io.LimitReader(archive, OriginalFileMaxBytes+1))
 	if err != nil {
 		return nil, fmt.Errorf("read zip file failed: %w", err)
+	}
+	if int64(len(zipBytes)) > OriginalFileMaxBytes {
+		return nil, fmt.Errorf("ZIP upload size limit exceeded")
+	}
+	if reuse != nil {
+		digest := sha256.Sum256(zipBytes)
+		if hex.EncodeToString(digest[:]) != reuse.ContentHash {
+			return nil, fmt.Errorf("reusable ZIP changed")
+		}
 	}
 	zr, err := zip.NewReader(bytes.NewReader(zipBytes), int64(len(zipBytes)))
 	if err != nil {
@@ -2904,7 +2767,7 @@ func createTasksFromZipUpload(r *http.Request, datasetID, userID, userName, uplo
 			}
 			continue
 		}
-		bound, err := bindPageOriginal(r.Context(), caller, ImportOriginalRequest{FileRef: ref.FileRef, DatasetID: datasetID, ParentID: documentPID, Tags: tags})
+		bound, err := bindPageFromUpload(r.Context(), caller, reuse, ImportOriginalRequest{FileRef: ref.FileRef, DatasetID: datasetID, ParentID: documentPID, Tags: tags})
 		if err != nil {
 			memberErrors = append(memberErrors, fmt.Errorf("%s: %w", filename, err))
 			if !allowPartial {
@@ -2916,9 +2779,9 @@ func createTasksFromZipUpload(r *http.Request, datasetID, userID, userName, uplo
 	}
 
 	// mark original zip uploaded_file as BOUND
-	if len(tasks) > 0 || len(memberErrors) == 0 {
+	if (reuse == nil || reuse.DatasetID == datasetID && reuse.Status == UploadedFileStateUploaded) && (len(tasks) > 0 || len(memberErrors) == 0) {
 		store.DB().WithContext(r.Context()).Model(&orm.UploadedFile{}).
-			Where("upload_file_id = ? AND deleted_at IS NULL", uploadFileID).
+			Where("upload_file_id = ? AND status=? AND deleted_at IS NULL", uploadFileID, UploadedFileStateUploaded).
 			Updates(map[string]any{"status": UploadedFileStateBound, "updated_at": now})
 	}
 
@@ -2958,7 +2821,7 @@ func createTaskFromExistingDocument(r *http.Request, datasetID, userID, userName
 			return orm.Task{}, fmt.Errorf("select a processing level before ingesting retained files")
 		}
 	}
-	if TaskType(tType) == TaskTypeCopy || TaskType(tType) == TaskTypeMove {
+	if TaskType(tType) == TaskTypeMove {
 		if err := validateTransferTarget(r.Context(), strings.TrimSpace(item.Task.TargetDatasetID), strings.TrimSpace(item.Task.TargetPID)); err != nil {
 			return orm.Task{}, err
 		}
@@ -2966,6 +2829,16 @@ func createTaskFromExistingDocument(r *http.Request, datasetID, userID, userName
 
 	taskRow := existingDocumentTask(baseDoc, datasetID, datasetKbIDByID(datasetID), datasetAlgoIDByID(datasetID), userID, userName, taskID, item, tType)
 	now := taskRow.CreatedAt
+	if TaskType(tType) == TaskTypeCopy {
+		caller, err := resolveDatasetCatalogCallerFromRequest(r)
+		if err != nil || caller.UserID != userID {
+			return orm.Task{}, errors.New("无法验证复制权限")
+		}
+		err = withCopyAccess(r.Context(), caller, taskRow, false, func(tx *gorm.DB, _ copyDestination) error {
+			return tx.Create(&taskRow).Error
+		})
+		return taskRow, err
+	}
 
 	if err := store.DB().WithContext(r.Context()).Transaction(func(tx *gorm.DB) error {
 		if err := tx.Create(&taskRow).Error; err != nil {
@@ -3320,231 +3193,17 @@ func validateTransferTarget(ctx context.Context, targetDatasetID, targetPID stri
 	return nil
 }
 
-func startCopyTasksInternal(r *http.Request, datasetID string, taskIDs []string) ([]StartTaskResult, error) {
-	return startTransferTasksInternal(r, datasetID, taskIDs, "copy")
-}
-
 func startMoveTasksInternal(r *http.Request, datasetID string, taskIDs []string) ([]StartTaskResult, error) {
 	return startResourceMoveTasks(r, datasetID, taskIDs)
 }
 
-func startTransferTasksInternal(r *http.Request, datasetID string, taskIDs []string, mode string) ([]StartTaskResult, error) {
-	results := make([]StartTaskResult, 0, len(taskIDs))
-	var movedParents []string
-	defer func() {
-		if len(movedParents) > 0 {
-			recalcAffectedFolderStats(r.Context(), datasetID, movedParents...)
-		}
-	}()
-	validTaskRows := make([]orm.Task, 0, len(taskIDs))
-	validDocRows := make([]orm.Document, 0, len(taskIDs))
-	preparedExts := make([]taskExt, 0, len(taskIDs))
-	transferItemsByTask := make([][]transferItem, 0, len(taskIDs))
-	allItems := make([]transferItem, 0, len(taskIDs))
-
-	for _, taskID := range taskIDs {
-		var taskRow orm.Task
-		if err := store.DB().WithContext(r.Context()).Where("id = ? AND dataset_id = ? AND deleted_at IS NULL", taskID, datasetID).Take(&taskRow).Error; err != nil {
-			results = append(results, StartTaskResult{TaskID: taskID, Status: "FAILED", SubmitStatus: "REJECTED", Message: "task not found"})
-			continue
-		}
-		var docRow orm.Document
-		if err := store.DB().WithContext(r.Context()).Where("id = ? AND dataset_id = ? AND deleted_at IS NULL", taskRow.DocID, datasetID).Take(&docRow).Error; err != nil {
-			results = append(results, StartTaskResult{TaskID: taskID, DocumentID: taskRow.DocID, DisplayName: taskRow.DisplayName, Status: "FAILED", SubmitStatus: "REJECTED", Message: "document not found"})
-			continue
-		}
-		targetDatasetID := strings.TrimSpace(taskRow.TargetDatasetID)
-		if targetDatasetID == "" {
-			results = append(results, StartTaskResult{TaskID: taskID, DocumentID: docRow.ID, DisplayName: docRow.DisplayName, Status: "FAILED", SubmitStatus: "REJECTED", Message: "target_dataset_id is required"})
-			continue
-		}
-
-		if mode == "move" && targetDatasetID == datasetID {
-			if err := validateLocalMoveTarget(r.Context(), datasetID, docRow, strings.TrimSpace(taskRow.TargetPID)); err != nil {
-				resolved := common.ResolveAppError(err.Error(), http.StatusBadRequest)
-				results = append(results, StartTaskResult{TaskID: taskID, DocumentID: docRow.ID, DisplayName: docRow.DisplayName, Status: "FAILED", SubmitStatus: "REJECTED", Message: resolved.Message, Detail: fmt.Sprint(resolved.Detail)})
-				continue
-			}
-			now := time.Now().UTC()
-			oldPID := strings.TrimSpace(docRow.PID)
-			newPID := strings.TrimSpace(taskRow.TargetPID)
-			if err := store.DB().WithContext(r.Context()).Model(&orm.Document{}).Where("id = ? AND dataset_id = ? AND deleted_at IS NULL", docRow.ID, datasetID).Updates(map[string]any{"p_id": newPID, "updated_at": now}).Error; err != nil {
-				resolved := common.ResolveAppError(err.Error(), http.StatusInternalServerError)
-				results = append(results, StartTaskResult{TaskID: taskID, DocumentID: docRow.ID, DisplayName: docRow.DisplayName, Status: "FAILED", SubmitStatus: "FAILED", Message: resolved.Message, Detail: fmt.Sprint(resolved.Detail)})
-				continue
-			}
-			var ext taskExt
-			_ = json.Unmarshal(taskRow.Ext, &ext)
-			ext.TaskState = string(TaskStateSucceeded)
-			_ = store.DB().WithContext(r.Context()).Model(&orm.Task{}).Where("id = ? AND dataset_id = ? AND deleted_at IS NULL", taskRow.ID, datasetID).Updates(map[string]any{"ext": mustJSON(ext), "updated_at": now}).Error
-			movedParents = append(movedParents, oldPID, newPID)
-			results = append(results, StartTaskResult{TaskID: taskID, DocumentID: docRow.ID, DisplayName: docRow.DisplayName, Status: "STARTED", SubmitStatus: "SUBMITTED", Message: "moved locally"})
-			continue
-		}
-
-		var ext taskExt
-		_ = json.Unmarshal(taskRow.Ext, &ext)
-		log.Printf("[transfer] start mode=%s task=%s dataset=%s source_doc=%s source_display=%q source_lazy_doc=%q target_dataset=%s target_pid=%s", mode, taskRow.ID, datasetID, docRow.ID, docRow.DisplayName, strings.TrimSpace(docRow.LazyllmDocID), strings.TrimSpace(taskRow.TargetDatasetID), strings.TrimSpace(taskRow.TargetPID))
-		bindings, taskItems, err := prepareTransferTargets(r.Context(), taskRow, docRow, mode)
-		if err != nil {
-			resolved := common.ResolveAppError(err.Error(), http.StatusInternalServerError)
-			results = append(results, StartTaskResult{TaskID: taskID, DocumentID: docRow.ID, DisplayName: docRow.DisplayName, Status: "FAILED", SubmitStatus: "FAILED", Message: resolved.Message, Detail: fmt.Sprint(resolved.Detail)})
-			continue
-		}
-		if len(taskItems) == 0 {
-			log.Printf("[transfer] no transferable items mode=%s task=%s source_doc=%s bindings=%d", mode, taskRow.ID, docRow.ID, len(bindings))
-			for idx, binding := range bindings {
-				log.Printf("[transfer] binding[%d] source_doc=%s target_doc=%s source_lazy_doc=%q display=%q stored_path=%q status=%s error=%q", idx, strings.TrimSpace(binding.SourceDocumentID), strings.TrimSpace(binding.TargetDocumentID), strings.TrimSpace(binding.SourceLazyDocID), strings.TrimSpace(binding.DisplayName), strings.TrimSpace(binding.StoredPath), strings.TrimSpace(binding.Status), strings.TrimSpace(binding.ErrorMessage))
-			}
-			ext.TransferBindings = bindings
-			ext.TaskState = string(TaskStateFailed)
-			errMsg := "no transferable file nodes found"
-			for _, binding := range bindings {
-				if strings.TrimSpace(binding.SourceDocumentID) == strings.TrimSpace(docRow.ID) && strings.TrimSpace(binding.SourceLazyDocID) == "" {
-					errMsg = "source lazyllm doc id is empty"
-					break
-				}
-			}
-			ext.ErrorMessage = errMsg
-			now := time.Now().UTC()
-			_ = store.DB().WithContext(r.Context()).Model(&orm.Task{}).Where("id = ? AND dataset_id = ? AND deleted_at IS NULL", taskRow.ID, datasetID).Updates(map[string]any{"ext": mustJSON(ext), "updated_at": now}).Error
-			results = append(results, StartTaskResult{TaskID: taskID, DocumentID: docRow.ID, DisplayName: docRow.DisplayName, Status: "FAILED", SubmitStatus: "REJECTED", Message: errMsg})
-			continue
-		}
-		ext.TransferBindings = bindings
-		validTaskRows = append(validTaskRows, taskRow)
-		validDocRows = append(validDocRows, docRow)
-		preparedExts = append(preparedExts, ext)
-		transferItemsByTask = append(transferItemsByTask, taskItems)
-		allItems = append(allItems, taskItems...)
-	}
-	if len(validTaskRows) == 0 {
-		if len(results) == 0 {
-			return nil, fmt.Errorf("no valid tasks to start")
-		}
-		return results, nil
-	}
-	log.Printf("[transfer] submit external mode=%s dataset=%s task_count=%d items_count=%d", mode, datasetID, len(validTaskRows), len(allItems))
-	for i, taskRow := range validTaskRows {
-		log.Printf("[transfer] submit task[%d]=%s source_doc=%s target_dataset=%s bindings=%d items=%d", i, taskRow.ID, taskRow.DocID, strings.TrimSpace(taskRow.TargetDatasetID), len(preparedExts[i].TransferBindings), len(transferItemsByTask[i]))
-	}
-	for i, item := range allItems {
-		log.Printf("[transfer] submit item[%d] source_lazy_doc=%s target_doc=%s source_kb=%s target_kb=%s mode=%s", i, strings.TrimSpace(item.DocID), strings.TrimSpace(item.TargetDocID), strings.TrimSpace(item.SourceKbID), strings.TrimSpace(item.TargetKbID), strings.TrimSpace(item.Mode))
-	}
-	if err := callExternalTransferDocs(r, transferRequest{Items: allItems, IdempotencyKey: newTaskID()}); err != nil {
-		for i, taskRow := range validTaskRows {
-			results = append(results, StartTaskResult{TaskID: taskRow.ID, DocumentID: validDocRows[i].ID, DisplayName: validDocRows[i].DisplayName, Status: "FAILED", SubmitStatus: "FAILED", Message: common.ResolveAppError(err.Error(), http.StatusBadGateway).Message, Detail: fmt.Sprint(common.ResolveAppError(err.Error(), http.StatusBadGateway).Detail)})
-		}
-		return results, err
-	}
-	now := time.Now().UTC()
-	for i, taskRow := range validTaskRows {
-		ext := preparedExts[i]
-		bindings, bindErr := bindTransferTargetsFromReadonly(r.Context(), taskRow, ext.TransferBindings)
-		if bindErr == nil && len(bindings) > 0 {
-			ext.TransferBindings = bindings
-		}
-		if mode == "move" && strings.TrimSpace(taskRow.TargetDatasetID) != datasetID {
-			_ = cleanupMovedSourceTree(r.Context(), datasetID, ext.TransferBindings)
-		}
-		recalcTransferFolderStats(r.Context(), datasetID, taskRow, validDocRows[i], ext.TransferBindings, mode)
-		ext.TaskState = string(TaskStateRunning)
-		ext.ErrorMessage = ""
-		_ = transferItemsByTask
-		_ = store.DB().WithContext(r.Context()).Model(&orm.Task{}).Where("id = ? AND dataset_id = ? AND deleted_at IS NULL", taskRow.ID, datasetID).Updates(map[string]any{"ext": mustJSON(ext), "updated_at": now}).Error
-		results = append(results, StartTaskResult{TaskID: taskRow.ID, DocumentID: validDocRows[i].ID, DisplayName: validDocRows[i].DisplayName, Status: "STARTED", SubmitStatus: "SUBMITTED"})
-	}
-	return results, nil
-}
-
-func validateLocalMoveTarget(ctx context.Context, datasetID string, sourceDoc orm.Document, targetPID string) error {
-	targetPID = strings.TrimSpace(targetPID)
-	if targetPID == "" {
-		return nil
-	}
-	if sourceDoc.ID == targetPID {
-		return fmt.Errorf("target_pid cannot be the same as source document")
-	}
-	if !isFolderLikeDocument(sourceDoc) {
-		return nil
-	}
-	current := targetPID
-	for current != "" {
-		if current == sourceDoc.ID {
-			return fmt.Errorf("cannot move folder into its descendant")
-		}
-		var parent orm.Document
-		if err := store.DB().WithContext(ctx).Where("id = ? AND dataset_id = ? AND deleted_at IS NULL", current, datasetID).Take(&parent).Error; err != nil {
-			break
-		}
-		current = strings.TrimSpace(parent.PID)
-	}
-	return nil
-}
-
-func prepareTransferTargets(ctx context.Context, taskRow orm.Task, rootDoc orm.Document, mode string) ([]transferBinding, []transferItem, error) {
-	targetDatasetID := strings.TrimSpace(taskRow.TargetDatasetID)
-	log.Printf("[transfer] prepare start mode=%s task=%s source_doc=%s source_display=%q source_lazy_doc=%q target_dataset=%s target_pid=%s", mode, taskRow.ID, rootDoc.ID, rootDoc.DisplayName, strings.TrimSpace(rootDoc.LazyllmDocID), targetDatasetID, strings.TrimSpace(taskRow.TargetPID))
-	targetPID := strings.TrimSpace(taskRow.TargetPID)
-	if targetDatasetID == "" {
-		return nil, nil, fmt.Errorf("target_dataset_id is required")
-	}
-	nodes, err := loadDocumentSubtree(ctx, taskRow.DatasetID, rootDoc.ID)
-	if err != nil {
-		return nil, nil, err
-	}
-	if len(nodes) == 0 {
-		nodes = []orm.Document{rootDoc}
-	}
-	log.Printf("[transfer] prepare loaded nodes task=%s count=%d", taskRow.ID, len(nodes))
-	now := time.Now().UTC()
-	bindings := make([]transferBinding, 0, len(nodes))
-	items := make([]transferItem, 0, len(nodes))
-	idMap := map[string]string{}
-	for _, node := range nodes {
-		newID := newDocID()
-		idMap[node.ID] = newID
-	}
-	for _, node := range nodes {
-		newID := idMap[node.ID]
-		newPID := targetPID
-		if node.ID != rootDoc.ID {
-			newPID = idMap[node.PID]
-		}
-		var ext documentExt
-		_ = json.Unmarshal(node.Ext, &ext)
-		clone := node
-		clone.ID = newID
-		clone.LazyllmDocID = ""
-		clone.DatasetID = targetDatasetID
-		clone.DocumentType = resolveDocumentType(node.DocumentType, firstNonEmpty(node.DisplayName, ext.OriginalFilename))
-		clone.PID = newPID
-		clone.FileID = newID
-		clone.CreatedAt = now
-		clone.UpdatedAt = now
-		clone.DeletedAt = nil
-		if err := store.DB().WithContext(ctx).Create(&clone).Error; err != nil {
-			return nil, nil, fmt.Errorf("precreate target document failed")
-		}
-		sourceLazyDocID := strings.TrimSpace(node.LazyllmDocID)
-		storedPath := strings.TrimSpace(firstNonEmpty(ext.ParseStoredPath, ext.StoredPath))
-		isFolder := isFolderLikeDocument(node)
-		log.Printf("[transfer] node task=%s source_doc=%s target_doc=%s display=%q is_folder=%t source_lazy_doc=%q stored_path=%q pid=%s", taskRow.ID, node.ID, newID, strings.TrimSpace(node.DisplayName), isFolder, sourceLazyDocID, storedPath, strings.TrimSpace(node.PID))
-		bindings = append(bindings, transferBinding{SourceDocumentID: node.ID, TargetDocumentID: newID, SourceLazyDocID: sourceLazyDocID, DisplayName: strings.TrimSpace(node.DisplayName), StoredPath: storedPath, Mode: mode, Status: string(TaskStateCreating)})
-		if isFolder || sourceLazyDocID == "" {
-			log.Printf("[transfer] skip item task=%s source_doc=%s reason=%s", taskRow.ID, node.ID, map[bool]string{true: "folder or empty source lazy doc id", false: ""}[isFolder || sourceLazyDocID == ""])
-			continue
-		}
-		items = append(items, transferItem{DocID: sourceLazyDocID, TargetDocID: newID, SourceKbID: datasetKbIDByID(taskRow.DatasetID), TargetKbID: datasetKbIDByID(targetDatasetID), Mode: mode})
-		log.Printf("[transfer] add item task=%s source_doc=%s source_lazy_doc=%s target_doc=%s", taskRow.ID, node.ID, sourceLazyDocID, newID)
-	}
-	log.Printf("[transfer] prepare done task=%s bindings=%d items=%d", taskRow.ID, len(bindings), len(items))
-	return bindings, items, nil
-}
-
 func loadDocumentSubtree(ctx context.Context, datasetID, rootID string) ([]orm.Document, error) {
+	return readDocumentSubtree(store.DB().WithContext(ctx), datasetID, rootID)
+}
+
+func readDocumentSubtree(db *gorm.DB, datasetID, rootID string) ([]orm.Document, error) {
 	var all []orm.Document
-	if err := store.DB().WithContext(ctx).Where("dataset_id = ? AND deleted_at IS NULL", datasetID).Order("created_at ASC").Find(&all).Error; err != nil {
+	if err := db.Where("dataset_id = ? AND deleted_at IS NULL", datasetID).Order("created_at ASC, id ASC").Find(&all).Error; err != nil {
 		return nil, err
 	}
 	byPID := make(map[string][]orm.Document)
@@ -3558,10 +3217,15 @@ func loadDocumentSubtree(ctx context.Context, datasetID, rootID string) ([]orm.D
 		return nil, fmt.Errorf("document not found")
 	}
 	out := make([]orm.Document, 0)
+	visited := make(map[string]bool)
 	queue := []orm.Document{root}
 	for len(queue) > 0 {
 		current := queue[0]
 		queue = queue[1:]
+		if visited[current.ID] {
+			return nil, fmt.Errorf("cycle in document subtree at %q", current.ID)
+		}
+		visited[current.ID] = true
 		out = append(out, current)
 		if !isFolderLikeDocument(current) {
 			continue
@@ -3579,223 +3243,6 @@ func isFolderLikeDocument(doc orm.Document) bool {
 	return resolveDocumentType(doc.DocumentType, name) == "FOLDER"
 }
 
-func bindTransferTargetsFromReadonly(ctx context.Context, taskRow orm.Task, bindings []transferBinding) ([]transferBinding, error) {
-	if len(bindings) == 0 {
-		log.Printf("[transfer-bind] skip empty bindings task=%s target_dataset=%s", taskRow.ID, strings.TrimSpace(taskRow.TargetDatasetID))
-		return bindings, nil
-	}
-	targetKbID := datasetKbIDByID(strings.TrimSpace(taskRow.TargetDatasetID))
-	log.Printf("[transfer-bind] start task=%s target_dataset=%s target_kb=%s bindings=%d", taskRow.ID, strings.TrimSpace(taskRow.TargetDatasetID), targetKbID, len(bindings))
-	if targetKbID == "" {
-		log.Printf("[transfer-bind] target kb empty task=%s target_dataset=%s", taskRow.ID, strings.TrimSpace(taskRow.TargetDatasetID))
-		return bindings, fmt.Errorf("target kb id is empty")
-	}
-	var kbDocs []readonlyorm.LazyLLMKBDocRow
-	if err := store.LazyLLMDB().WithContext(ctx).Table((readonlyorm.LazyLLMKBDocRow{}).TableName()).Where("kb_id = ?", targetKbID).Order("created_at DESC").Find(&kbDocs).Error; err != nil {
-		log.Printf("[transfer-bind] query kb docs failed task=%s target_kb=%s err=%v", taskRow.ID, targetKbID, err)
-		return bindings, err
-	}
-	log.Printf("[transfer-bind] loaded kb docs task=%s target_kb=%s count=%d", taskRow.ID, targetKbID, len(kbDocs))
-	if len(kbDocs) == 0 {
-		log.Printf("[transfer-bind] no kb docs task=%s target_kb=%s", taskRow.ID, targetKbID)
-		return bindings, nil
-	}
-	candidateIDs := make([]string, 0, len(kbDocs))
-	for _, row := range kbDocs {
-		candidateIDs = append(candidateIDs, row.DocID)
-	}
-	var docs []readonlyorm.LazyLLMDocRow
-	if err := store.LazyLLMDB().WithContext(ctx).Table((readonlyorm.LazyLLMDocRow{}).TableName()).Where("doc_id IN ?", candidateIDs).Order("created_at DESC").Find(&docs).Error; err != nil {
-		log.Printf("[transfer-bind] query readonly docs failed task=%s candidate_count=%d err=%v", taskRow.ID, len(candidateIDs), err)
-		return bindings, err
-	}
-	log.Printf("[transfer-bind] loaded readonly docs task=%s candidate_count=%d docs_count=%d", taskRow.ID, len(candidateIDs), len(docs))
-	for i, binding := range bindings {
-		log.Printf("[transfer-bind] binding[%d] source_doc=%s target_doc=%s source_lazy_doc=%q display=%q stored_path=%q", i, strings.TrimSpace(binding.SourceDocumentID), strings.TrimSpace(binding.TargetDocumentID), strings.TrimSpace(binding.SourceLazyDocID), strings.TrimSpace(binding.DisplayName), strings.TrimSpace(binding.StoredPath))
-	}
-	for i, row := range docs {
-		meta := ""
-		if row.Meta != nil {
-			meta = strings.TrimSpace(*row.Meta)
-		}
-		log.Printf("[transfer-bind] readonly-doc[%d] doc_id=%s filename=%q path=%q upload_status=%q meta=%q", i, strings.TrimSpace(row.DocID), strings.TrimSpace(row.Filename), strings.TrimSpace(row.Path), strings.TrimSpace(row.UploadStatus), meta)
-	}
-	updated := append([]transferBinding(nil), bindings...)
-	used := map[string]struct{}{}
-	for _, binding := range updated {
-		if strings.TrimSpace(binding.TargetLazyDocID) != "" {
-			used[strings.TrimSpace(binding.TargetLazyDocID)] = struct{}{}
-		}
-	}
-	matched := make([]bool, len(updated))
-	for i := range updated {
-		for _, row := range docs {
-			if _, ok := used[strings.TrimSpace(row.DocID)]; ok {
-				continue
-			}
-			if !matchTransferBindingCandidate(updated[i], row) {
-				continue
-			}
-			updated[i].TargetLazyDocID = strings.TrimSpace(row.DocID)
-			updated[i].Status = string(TaskStateRunning)
-			used[strings.TrimSpace(row.DocID)] = struct{}{}
-			matched[i] = true
-			log.Printf("[transfer-bind] precise match task=%s binding_index=%d target_doc=%s matched_lazy_doc=%s", taskRow.ID, i, strings.TrimSpace(updated[i].TargetDocumentID), strings.TrimSpace(row.DocID))
-			break
-		}
-	}
-	for i := range updated {
-		if matched[i] {
-			continue
-		}
-		for _, row := range docs {
-			if _, ok := used[strings.TrimSpace(row.DocID)]; ok {
-				continue
-			}
-			updated[i].TargetLazyDocID = strings.TrimSpace(row.DocID)
-			updated[i].Status = string(TaskStateRunning)
-			used[strings.TrimSpace(row.DocID)] = struct{}{}
-			matched[i] = true
-			log.Printf("[transfer-bind] fallback match task=%s binding_index=%d target_doc=%s matched_lazy_doc=%s", taskRow.ID, i, strings.TrimSpace(updated[i].TargetDocumentID), strings.TrimSpace(row.DocID))
-			break
-		}
-	}
-	now := time.Now().UTC()
-	for i := range updated {
-		if strings.TrimSpace(updated[i].TargetLazyDocID) == "" {
-			updated[i].Status = string(TaskStateFailed)
-			updated[i].ErrorMessage = "target lazy doc id not found"
-			log.Printf("[transfer-bind] final unresolved task=%s binding_index=%d target_doc=%s", taskRow.ID, i, strings.TrimSpace(updated[i].TargetDocumentID))
-			continue
-		}
-		log.Printf("[transfer-bind] persist target lazy doc task=%s binding_index=%d target_doc=%s target_lazy_doc=%s", taskRow.ID, i, strings.TrimSpace(updated[i].TargetDocumentID), strings.TrimSpace(updated[i].TargetLazyDocID))
-		publishErr := store.DB().WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-			var source orm.Document
-			if err := tx.Where("id = ? AND dataset_id = ? AND deleted_at IS NULL", taskRow.DocID, taskRow.DatasetID).Take(&source).Error; err != nil {
-				return err
-			}
-			if err := validateTaskPublication(tx, taskRow.DatasetID, taskRow, source); err != nil {
-				return err
-			}
-			var targetDataset orm.Dataset
-			if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("id = ? AND deleted_at IS NULL", taskRow.TargetDatasetID).Take(&targetDataset).Error; err != nil {
-				return err
-			}
-			result := tx.Model(&orm.Document{}).Where("id = ? AND dataset_id = ? AND deleted_at IS NULL", updated[i].TargetDocumentID, taskRow.TargetDatasetID).Updates(map[string]any{"lazyllm_doc_id": updated[i].TargetLazyDocID, "updated_at": now})
-			if result.Error != nil {
-				return result.Error
-			}
-			if result.RowsAffected != 1 {
-				return fmt.Errorf("transfer target is no longer active")
-			}
-			return nil
-		})
-		if publishErr != nil {
-			publishErr = errors.Join(publishErr, rejectExternalPublications(store.DB(), taskRow.TargetDatasetID, []string{updated[i].TargetLazyDocID}))
-			updated[i].Status = string(TaskStateFailed)
-			updated[i].ErrorMessage = publishErr.Error()
-			return updated, publishErr
-		}
-	}
-	log.Printf("[transfer-bind] done task=%s", taskRow.ID)
-	return updated, nil
-}
-
-func matchTransferBindingCandidate(binding transferBinding, row readonlyorm.LazyLLMDocRow) bool {
-	if strings.TrimSpace(binding.TargetDocumentID) != "" && strings.TrimSpace(binding.TargetDocumentID) == strings.TrimSpace(row.DocID) {
-		return true
-	}
-	if strings.TrimSpace(binding.DisplayName) != "" && strings.EqualFold(strings.TrimSpace(binding.DisplayName), strings.TrimSpace(row.Filename)) {
-		return true
-	}
-	if strings.TrimSpace(binding.StoredPath) != "" && strings.TrimSpace(binding.StoredPath) == strings.TrimSpace(row.Path) {
-		return true
-	}
-	if row.Meta != nil && strings.TrimSpace(*row.Meta) != "" {
-		meta := strings.TrimSpace(*row.Meta)
-		if strings.TrimSpace(binding.TargetDocumentID) != "" && strings.Contains(meta, strings.TrimSpace(binding.TargetDocumentID)) {
-			return true
-		}
-		if strings.TrimSpace(binding.SourceDocumentID) != "" && strings.Contains(meta, strings.TrimSpace(binding.SourceDocumentID)) {
-			return true
-		}
-	}
-	return false
-}
-
-func cleanupMovedSourceTree(ctx context.Context, datasetID string, bindings []transferBinding) error {
-	if len(bindings) == 0 {
-		return nil
-	}
-	ids := make([]string, 0, len(bindings))
-	for _, binding := range bindings {
-		if binding.Status == string(TaskStateFailed) {
-			continue
-		}
-		if strings.TrimSpace(binding.SourceDocumentID) != "" {
-			ids = append(ids, strings.TrimSpace(binding.SourceDocumentID))
-		}
-	}
-	if len(ids) == 0 {
-		return nil
-	}
-	now := time.Now().UTC()
-	return store.DB().WithContext(ctx).Model(&orm.Document{}).Where("dataset_id = ? AND id IN ? AND deleted_at IS NULL", datasetID, ids).Update("deleted_at", now).Error
-}
-
-func recalcTransferFolderStats(ctx context.Context, sourceDatasetID string, taskRow orm.Task, sourceRoot orm.Document, bindings []transferBinding, mode string) {
-	_ = mode
-	touched := map[string]struct{}{}
-	appendFolderSelf := func(datasetID, documentID string) {
-		docID := strings.TrimSpace(documentID)
-		if docID == "" {
-			return
-		}
-		var row orm.Document
-		if err := store.DB().WithContext(ctx).Where("id = ? AND dataset_id = ? AND deleted_at IS NULL", docID, datasetID).Take(&row).Error; err != nil {
-			return
-		}
-		if !isFolderLikeDocument(row) {
-			return
-		}
-		key := datasetID + ":" + docID
-		touched[key] = struct{}{}
-	}
-	appendAncestors := func(datasetID, pid string) {
-		current := strings.TrimSpace(pid)
-		for current != "" {
-			key := datasetID + ":" + current
-			if _, ok := touched[key]; ok {
-				break
-			}
-			touched[key] = struct{}{}
-			var row orm.Document
-			if err := store.DB().WithContext(ctx).Where("id = ? AND dataset_id = ? AND deleted_at IS NULL", current, datasetID).Take(&row).Error; err != nil {
-				break
-			}
-			current = strings.TrimSpace(row.PID)
-		}
-	}
-	appendAncestors(sourceDatasetID, strings.TrimSpace(sourceRoot.PID))
-	appendAncestors(strings.TrimSpace(taskRow.TargetDatasetID), strings.TrimSpace(taskRow.TargetPID))
-	appendFolderSelf(sourceDatasetID, sourceRoot.ID)
-	for _, binding := range bindings {
-		appendAncestors(sourceDatasetID, parentPIDForDocument(ctx, sourceDatasetID, binding.SourceDocumentID))
-		appendAncestors(strings.TrimSpace(taskRow.TargetDatasetID), parentPIDForDocument(ctx, strings.TrimSpace(taskRow.TargetDatasetID), binding.TargetDocumentID))
-		appendFolderSelf(strings.TrimSpace(taskRow.TargetDatasetID), binding.TargetDocumentID)
-	}
-	affected := map[string][]string{}
-	for key := range touched {
-		parts := strings.SplitN(key, ":", 2)
-		if len(parts) == 2 {
-			affected[parts[0]] = append(affected[parts[0]], parts[1])
-		}
-	}
-	for datasetID, ids := range affected {
-		recalcAffectedFolderStats(ctx, datasetID, ids...)
-	}
-}
-
 // Legacy jobs have already committed their resource changes. A derived-statistics
 // failure must be observable without reporting that the committed upload failed.
 func recalcAffectedFolderStats(ctx context.Context, datasetID string, pids ...string) {
@@ -3804,17 +3251,6 @@ func recalcAffectedFolderStats(ctx context.Context, datasetID string, pids ...st
 	}); err != nil {
 		log.Printf("refresh folder statistics failed after resource commit dataset=%s: %v", datasetID, err)
 	}
-}
-
-func parentPIDForDocument(ctx context.Context, datasetID, documentID string) string {
-	if strings.TrimSpace(documentID) == "" {
-		return ""
-	}
-	var row orm.Document
-	if err := store.DB().WithContext(ctx).Where("id = ? AND dataset_id = ? AND deleted_at IS NULL", documentID, datasetID).Take(&row).Error; err != nil {
-		return ""
-	}
-	return strings.TrimSpace(row.PID)
 }
 
 func datasetKbIDByID(datasetID string) string {

@@ -19,6 +19,7 @@ type processingSnapshot struct {
 	tasks       map[string]orm.Task
 	diagnostics map[[2]string][2]string
 	external    map[[2]string]string // exact external task ID and document ID
+	coreLoaded  bool
 }
 
 // Core ownership, latest tasks and processing revision are loaded together.
@@ -28,17 +29,21 @@ func loadProcessingSnapshot(ctx context.Context, db, lazyDB *gorm.DB, datasetID,
 	return loadProcessingSnapshotWithReceipts(ctx, db, lazyDB, datasetID, documentID, false, documentIDs...)
 }
 
+type processingReadInTransaction struct{}
+
 func loadProcessingSnapshotWithReceipts(ctx context.Context, db, lazyDB *gorm.DB, datasetID, documentID string, requireReceipt bool, documentIDs ...[]string) (processingSnapshot, error) {
 	snapshot := processingSnapshot{diagnostics: map[[2]string][2]string{}, states: map[string]orm.DocumentProcessingState{}, tasks: map[string]orm.Task{}, external: map[[2]string]string{}}
-	err := db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+	read := func(tx *gorm.DB) error {
 		if err := tx.Where("id = ? AND deleted_at IS NULL", datasetID).Take(&snapshot.dataset).Error; err != nil {
 			return err
 		}
+		var requestedIDs any
 		docs := tx.Where("dataset_id = ? AND deleted_at IS NULL", datasetID)
 		if documentID != "" {
 			docs = docs.Where("id = ?", documentID)
 		} else if len(documentIDs) > 0 {
-			docs = docs.Where("id IN ?", documentIDs[0])
+			requestedIDs = orm.StringIDSet(tx, documentIDs[0])
+			docs = docs.Where("id IN ?", requestedIDs)
 		} else {
 			docs = docs.Where("document_type <> ?", "FOLDER")
 		}
@@ -53,7 +58,7 @@ func loadProcessingSnapshotWithReceipts(ctx context.Context, db, lazyDB *gorm.DB
 		if documentID != "" {
 			q = q.Where("document_id = ?", documentID)
 		} else if len(documentIDs) > 0 {
-			q = q.Where("document_id IN ?", documentIDs[0])
+			q = q.Where("document_id IN ?", requestedIDs)
 		}
 		if err := q.Find(&states).Error; err != nil {
 			return err
@@ -67,7 +72,7 @@ func loadProcessingSnapshotWithReceipts(ctx context.Context, db, lazyDB *gorm.DB
 		if documentID != "" {
 			q = q.Where("tasks.doc_id = ?", documentID)
 		} else if len(documentIDs) > 0 {
-			q = q.Where("tasks.doc_id IN ?", documentIDs[0])
+			q = q.Where("tasks.doc_id IN ?", requestedIDs)
 		}
 		if requireReceipt {
 			q = q.Where("tasks.lazyllm_task_id <> ''")
@@ -99,10 +104,19 @@ func loadProcessingSnapshotWithReceipts(ctx context.Context, db, lazyDB *gorm.DB
 			snapshot.tasks[task.DocID] = task
 		}
 		return nil
-	}, &sql.TxOptions{Isolation: sql.LevelRepeatableRead, ReadOnly: true})
+	}
+	var err error
+	// SQLite BEGIN IMMEDIATE already owns the connection. Opening a nested
+	// read transaction here fails instead of sharing the deletion snapshot.
+	if ctx.Value(processingReadInTransaction{}) == db {
+		err = read(db)
+	} else {
+		err = db.WithContext(ctx).Transaction(read, &sql.TxOptions{Isolation: sql.LevelRepeatableRead, ReadOnly: true})
+	}
 	if err != nil {
 		return snapshot, err
 	}
+	snapshot.coreLoaded = true
 	if lazyDB == nil || snapshot.dataset.KbID == "" {
 		return snapshot, nil
 	}
@@ -157,6 +171,48 @@ func unknownProcessingState(document orm.Document) orm.DocumentProcessingState {
 	return orm.DocumentProcessingState{DatasetID: document.DatasetID, DocumentID: document.ID, ParseStatus: "unknown", ChunkStatus: "unknown", IndexStatus: "unknown"}
 }
 
+// Views can still show local evidence during a parser outage. Mutations and
+// deletion guards use the strict loader so a failed lookup never admits work.
+func loadDisplaySnapshot(ctx context.Context, db, lazyDB *gorm.DB, datasetID string, ids ...[]string) (processingSnapshot, error) {
+	snapshot, err := loadProcessingSnapshot(ctx, db, lazyDB, datasetID, "", ids...)
+	if err != nil && snapshot.coreLoaded && ctx.Err() == nil {
+		// Never combine a partial external read with a missing receipt.
+		snapshot.external = nil
+		snapshot.diagnostics = nil
+		return snapshot, nil
+	}
+	return snapshot, err
+}
+
+func (snapshot processingSnapshot) display(document orm.Document) (orm.DocumentProcessingState, string) {
+	state, raw := snapshot.observe(document)
+	task := snapshot.tasks[document.ID]
+	if snapshot.external == nil && task.LazyllmTaskID != "" && raw == "WAITING" {
+		// An unavailable parser database cannot confirm that a submitted
+		// request is still waiting. Preserve independent completed stages.
+		raw = "UNKNOWN"
+		for _, stage := range []*string{&state.ParseStatus, &state.ChunkStatus, &state.IndexStatus} {
+			if *stage == "queued" || *stage == "running" {
+				*stage = "unknown"
+			}
+		}
+	}
+	if state.EmbeddingVersion == embeddingVersionReembedManual && state.IndexArtifactRef != "core-task:"+task.ID &&
+		(state.ParseStatus == "running" || state.ParseStatus == "queued") {
+		// Clearing vectors can leave an old dispatch latch behind. A prior
+		// receipt alone cannot establish that its text survived that reset.
+		state.ParseStatus = "unknown"
+		var ext taskExt
+		_ = json.Unmarshal(task.Ext, &ext)
+		if state.ChunkStatus == "succeeded" && task.LazyllmTaskID != "" && ext.ProcessingRevision == snapshot.dataset.ProcessingRevision &&
+			NormalizeTaskStateForUI(snapshot.external[[2]string{task.LazyllmTaskID, document.LazyllmDocID}]) == "SUCCESS" {
+			state.ParseStatus = "succeeded"
+			state.ParseErrorCode, state.ParseErrorMessage = "", ""
+		}
+	}
+	return state, raw
+}
+
 // Project current failures and resets after pagination using exact task
 // bindings. An index failure leaves the document's parsed content available.
 func applyDocumentProcessingStages(ctx context.Context, datasetID string, rows []mergedDocRow) error {
@@ -172,21 +228,22 @@ func applyDocumentProcessingStages(ctx context.Context, datasetID string, rows [
 	db := store.DB()
 	var candidates []string
 	if err := db.WithContext(ctx).Model(&orm.DocumentProcessingState{}).
-		Where("dataset_id = ? AND document_id IN ?", datasetID, ids).
-		Where("embedding_version IN ? OR index_status IN ?", []string{embeddingVersionReembedManual, embeddingVersionRebuildRequired}, []string{"failed", "queued", "running"}).
+		Where("dataset_id = ? AND document_id IN ?", datasetID, orm.StringIDSet(db, ids)).
+		Where("embedding_version IN ? OR index_status IN ? OR parse_status IN ?", []string{embeddingVersionReembedManual, embeddingVersionRebuildRequired}, []string{"failed", "queued", "running"}, []string{"running", "queued", "failed"}).
 		Pluck("document_id", &candidates).Error; err != nil {
 		return err
 	}
 	for _, row := range rows {
-		switch row.DocumentStage {
-		case "FAILED", "DOCUMENT_PARSING_FAILED", "DOCUMENT_FAILED":
+		// Even SUCCESS can be a late receipt from a superseded task.
+		switch strings.ToUpper(strings.TrimSpace(row.DocumentStage)) {
+		case "SUCCESS", "SUBMITTED", "SUSPENDED", "STARTED", "PROCESSING", "CANCELED", "WAITING", "WORKING", "RUNNING", "DOCUMENT_PARSING", "DOCUMENT_QUEUED", "FAILED", "DOCUMENT_PARSING_FAILED", "DOCUMENT_FAILED":
 			candidates = append(candidates, row.DocID)
 		}
 	}
 	if len(candidates) == 0 {
 		return nil
 	}
-	snapshot, err := loadProcessingSnapshot(ctx, db, store.LazyLLMDB(), datasetID, "", candidates)
+	snapshot, err := loadDisplaySnapshot(ctx, db, store.LazyLLMDB(), datasetID, candidates)
 	if err != nil {
 		return err
 	}
@@ -195,12 +252,19 @@ func applyDocumentProcessingStages(ctx context.Context, datasetID string, rows [
 			continue
 		}
 		row := &rows[rowByDocument[document.ID]]
-		state, raw := snapshot.observe(document)
+		state, raw := snapshot.display(document)
 		row.ProcessingError = snapshot.diagnostic(document, state, raw)
 		version := snapshot.states[document.ID].EmbeddingVersion
 		if state.ParseStatus == "succeeded" && (state.IndexStatus == "queued" || state.IndexStatus == "running" ||
 			(row.ProcessingError != nil && row.ProcessingError.Stage == "index")) {
 			row.DocumentStage = "SUCCESS"
+		} else if task := snapshot.tasks[document.ID]; task.LazyllmTaskID != "" && raw != "" {
+			// The merged row can contain an older callback that arrived late.
+			// Use the exact receipt selected by Core creation order instead.
+			switch current := NormalizeTaskStateForUI(raw); current {
+			case "SUCCESS", "FAILED", "WAITING", "WORKING", "CANCELED", "UNKNOWN":
+				row.DocumentStage = current
+			}
 		}
 		if version != embeddingVersionReembedManual && version != embeddingVersionRebuildRequired {
 			continue
@@ -408,7 +472,7 @@ func (snapshot processingSnapshot) diagnostic(document orm.Document, state orm.D
 }
 
 func datasetProcessingCoverage(ctx context.Context, db, lazyDB *gorm.DB, dataset orm.Dataset) (ProcessingCoverage, error) {
-	snapshot, err := loadProcessingSnapshot(ctx, db, lazyDB, dataset.ID, "")
+	snapshot, err := loadDisplaySnapshot(ctx, db, lazyDB, dataset.ID)
 	if err != nil {
 		return ProcessingCoverage{}, err
 	}
@@ -419,7 +483,7 @@ func datasetProcessingCoverage(ctx context.Context, db, lazyDB *gorm.DB, dataset
 			result.Available++
 			continue
 		}
-		state, _ := snapshot.observe(row)
+		state, _ := snapshot.display(row)
 		status := state.ParseStatus
 		if level == ProcessingLevelChunked {
 			status = state.ChunkStatus

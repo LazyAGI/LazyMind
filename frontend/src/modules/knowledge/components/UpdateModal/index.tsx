@@ -244,7 +244,7 @@ const UpdateAppModel = forwardRef<UpdateImperativeProps, ForwardProps>(
           <Form.Item
             name="processing_level"
             label={t("knowledge.processingLevel")}
-            extra={t("knowledge.processingLevelSaveHint")}
+            extra={t((data as (Dataset & { scene?: string }) | undefined)?.scene === "academic_papers" ? "knowledge.paperIndexHint" : "knowledge.processingLevelSaveHint")}
           >
             <Select
               options={PROCESSING_LEVEL_ORDER.map((level) => ({

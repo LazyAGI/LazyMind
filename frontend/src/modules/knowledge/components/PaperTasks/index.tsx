@@ -523,7 +523,8 @@ export default function PaperTasks({ dataset, selected, selectedTitles = [], sel
             const items = chosen.map(item => previewItem(target, item)!);
             const result = await startReferenceImport(target.record.dataset_id, [], items, key, !!onNotification);
             onNotificationResolved?.(`expansion-import:${target.record.id}`);
-            setImportBatches(current => [...current, { id: result.batch_id, keys: chosen.map(item => importKey(target, item)) }]);
+            const batchId = result.batch_id;
+            if (batchId) setImportBatches(current => [...current, { id: batchId, keys: chosen.map(item => importKey(target, item)) }]);
             setPreview(current => current?.sourceKey === resultKey(target) ? {
                 ...current,
                 items: current.items.map(item => chosen.some(paper => paper.paper.paper_id === item.work_id)
@@ -533,7 +534,8 @@ export default function PaperTasks({ dataset, selected, selectedTitles = [], sel
             setSelection(current => current ? { ...current, requestKey: crypto.randomUUID() } : current);
             setConfirmation(undefined);
             importsChanged.current();
-            message.success(t('paperTasks.importSubmitted'));
+            if (batchId) message.success(t('paperTasks.importSubmitted'));
+            else message.info(t('paperTasks.importAlreadyQueued'));
             if (detailTarget.current === target.record.id) void openDetail(target.record.id).catch(() => {});
         } catch (error) {
             if (isImportPreviewExpired(error)) {

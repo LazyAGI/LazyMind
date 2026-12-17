@@ -302,16 +302,7 @@ func (s *ResourceService) moveAtomic(ctx context.Context, op ResourceOperationCo
 			}
 			item.ProcessingStatus = state
 		}
-		for i, tree := range trees {
-			if tree.dataset.ID == destination.ID {
-				continue
-			}
-			state, cleanupErr := s.cleanupResourceTree(ctx, op.Caller, tree)
-			out.Items[i].CleanupStatus = state
-			if cleanupErr != nil {
-				out.Items[i].Error = resourceErr("CLEANUP_FAILED", cleanupErr.Error())
-			}
-		}
+		s.cleanupResourceTrees(ctx, op.Caller, trees, out.Items, destination.ID)
 		summarizeResourceResult(&out)
 		if op.OperationKey != "" {
 			raw, _ := json.Marshal(out)

@@ -6,25 +6,57 @@ import (
 	"lazymind/core/common/orm"
 )
 
-// Resource visibility is already committed; cleanup errors never undo the move/delete.
-func (s *ResourceService) cleanupResourceTree(ctx context.Context, caller DatasetCatalogCaller, tree resourceTree) (string, error) {
-	if tree.root.Kind == "knowledge_base" {
-		if err := deleteScanSourceForDataset(ctx, tree.dataset.ID); err != nil {
-			return "failed", err
+// Resource visibility has committed. Preserve per-tree external failures, then
+// scan shared originals once per source library, even for a multi-paper delete.
+// A move within the destination library does not retire any originals.
+func (s *ResourceService) cleanupResourceTrees(ctx context.Context, caller DatasetCatalogCaller, trees []resourceTree, items []ResourceOperationItem, destination string) {
+	type owner struct{ tenant, dataset string }
+	type plan struct {
+		rows    []orm.Document
+		indices []int
+	}
+	groups := map[owner]*plan{}
+	report := func(i int, err error) {
+		if err != nil {
+			items[i].CleanupStatus = "failed"
+			items[i].Error = resourceErr("CLEANUP_FAILED", err.Error())
+			return
 		}
-		if err := deleteDatasetAlgoKB(ctx, s.db, &tree.dataset, caller.UserID); err != nil {
-			return "failed", err
+		items[i].CleanupStatus = "submitted"
+	}
+	for i, tree := range trees {
+		ds := tree.dataset
+		if ds.ID == destination {
+			continue
 		}
-	} else {
-		if err := deleteExternalDocsWithContext(ctx, tree.dataset.ID, tree.dataset.KbID, tree.rows); err != nil {
-			return "failed", err
+		var err error
+		if tree.root.Kind == "knowledge_base" {
+			if err = deleteScanSourceForDataset(ctx, ds.ID); err == nil {
+				err = deleteDatasetAlgoKB(ctx, s.db, &ds, caller.UserID)
+			}
+		} else {
+			err = deleteExternalDocsWithContext(ctx, ds.ID, ds.KbID, tree.rows)
+		}
+		if err != nil {
+			report(i, err)
+			continue
+		}
+		key := owner{ds.TenantID, ds.ID}
+		if groups[key] == nil {
+			groups[key] = &plan{}
+		}
+		group := groups[key]
+		group.rows = append(group.rows, tree.rows...)
+		group.indices = append(group.indices, i)
+	}
+	for key, group := range groups {
+		err := deleteUploadedFilesWithDB(ctx, s.db, key.tenant, key.dataset, group.rows)
+		for _, i := range group.indices {
+			report(i, err)
 		}
 	}
-	if err := deleteUploadedFilesWithDB(ctx, s.db, tree.dataset.TenantID, tree.dataset.ID, tree.rows); err != nil {
-		return "failed", err
-	}
-	return "submitted", nil
 }
+
 func (s *ResourceService) updateReceiptResult(ctx context.Context, op ResourceOperationContext, result ResourceOperationResult) {
 	if op.OperationKey == "" {
 		return

@@ -95,6 +95,7 @@ type PreparedOriginalBinding struct {
 	sourceDocument            *orm.Document
 	metadata                  uploadedFileExt
 	uploadID, hash, directory string
+	adopted                   os.FileInfo // a canonical page upload remains owned by the caller until commit
 }
 
 // SetParentID allows a move transaction to bind beneath its newly created folder.
@@ -247,7 +248,7 @@ func (s *OriginalService) PrepareOriginalBinding(ctx context.Context, caller Dat
 	if err != nil {
 		return nil, err
 	}
-	return s.prepare(ctx, caller, req, row, meta.uploadedFileExt, nil)
+	return s.prepare(ctx, caller, req, row, meta.uploadedFileExt, nil, false)
 }
 func (s *OriginalService) PrepareDocumentOriginalBinding(ctx context.Context, caller DatasetCatalogCaller, source orm.Document, targetDatasetID, parentID string) (*PreparedOriginalBinding, error) {
 	if _, err := ResolveResourceDataset(ctx, s.db, caller, source.DatasetID, acl.PermissionDatasetWrite); err != nil {
@@ -267,9 +268,9 @@ func (s *OriginalService) PrepareDocumentOriginalBinding(ctx context.Context, ca
 	var tags []string
 	_ = json.Unmarshal(current.Tags, &tags)
 	req := ImportOriginalRequest{DatasetID: targetDatasetID, ParentID: parentID, DisplayName: current.DisplayName, Tags: tags, DataSourceType: "LOCAL_FILE"}
-	return s.prepare(ctx, caller, req, orm.UploadedFile{}, uploadedFileExt{StoredPath: meta.StoredPath, StoredName: meta.StoredName, OriginalFilename: meta.OriginalFilename, FileSize: meta.FileSize, ContentType: meta.ContentType, RelativePath: meta.RelativePath}, &current)
+	return s.prepare(ctx, caller, req, orm.UploadedFile{}, uploadedFileExt{StoredPath: meta.StoredPath, StoredName: meta.StoredName, OriginalFilename: meta.OriginalFilename, FileSize: meta.FileSize, ContentType: meta.ContentType, RelativePath: meta.RelativePath}, &current, false)
 }
-func (s *OriginalService) prepare(ctx context.Context, caller DatasetCatalogCaller, req ImportOriginalRequest, row orm.UploadedFile, meta uploadedFileExt, source *orm.Document) (*PreparedOriginalBinding, error) {
+func (s *OriginalService) prepare(ctx context.Context, caller DatasetCatalogCaller, req ImportOriginalRequest, row orm.UploadedFile, meta uploadedFileExt, source *orm.Document, pageUpload bool) (*PreparedOriginalBinding, error) {
 	dataset, err := ResolveResourceDataset(ctx, s.db, caller, req.DatasetID, acl.PermissionDatasetUpload)
 	if err != nil {
 		return nil, err
@@ -294,6 +295,9 @@ func (s *OriginalService) prepare(ctx context.Context, caller DatasetCatalogCall
 		return nil, err
 	}
 	defer input.Close()
+	if pageUpload && canAdoptPageOriginal(dataset, row, meta) {
+		return preparePageOriginal(ctx, req, row, meta, input)
+	}
 	id := newUploadID()
 	dir := buildDatasetDocFileDir(dataset.TenantID, dataset.ID, "", id)
 	if err := os.MkdirAll(dir, 0700); err != nil {
@@ -321,6 +325,12 @@ func (s *OriginalService) CleanupPreparedBinding(p *PreparedOriginalBinding) err
 
 // BindOriginalTx never starts a transaction or copies bytes. The caller owns commit.
 func (s *OriginalService) BindOriginalTx(ctx context.Context, tx *gorm.DB, caller DatasetCatalogCaller, p *PreparedOriginalBinding) (OriginalImportResult, error) {
+	return s.bindOriginalTx(ctx, tx, caller, p, false)
+}
+
+// A paper copy is an explicit export to a new original. It cannot replace
+// another attachment or weaken the write requirement on document moves.
+func (s *OriginalService) bindOriginalTx(ctx context.Context, tx *gorm.DB, caller DatasetCatalogCaller, p *PreparedOriginalBinding, paperCopy bool) (OriginalImportResult, error) {
 	if tx == nil || p == nil {
 		return OriginalImportResult{}, errors.New("transaction and prepared original required")
 	}
@@ -335,7 +345,11 @@ func (s *OriginalService) BindOriginalTx(ctx context.Context, tx *gorm.DB, calle
 
 	if p.sourceDocument != nil {
 		src := p.sourceDocument
-		if _, err := ResolveResourceDataset(ctx, tx, caller, src.DatasetID, acl.PermissionDatasetWrite); err != nil {
+		permission := acl.PermissionDatasetWrite
+		if paperCopy {
+			permission = acl.PermissionDatasetRead
+		}
+		if _, err := ResolveResourceDataset(ctx, tx, caller, src.DatasetID, permission); err != nil {
 			return OriginalImportResult{}, err
 		}
 		var current orm.Document
@@ -389,13 +403,21 @@ func (s *OriginalService) BindOriginalTx(ctx context.Context, tx *gorm.DB, calle
 	dExt := newDocumentExt(meta.StoredPath, meta.StoredName, meta.OriginalFilename, meta.FileSize, meta.ContentType, meta.RelativePath, req.Tags)
 	d := orm.Document{ID: docID, ResourceVersion: 1, DatasetID: dataset.ID, DisplayName: req.DisplayName, DocumentType: fileDocumentTypeFromName(meta.OriginalFilename), PID: req.ParentID, Tags: mustJSON(req.Tags), FileID: docID, PDFConvertResult: dExt.ConvertStatus, Ext: mustJSON(dExt), BaseModel: base}
 	te := taskExt{TaskType: string(TaskTypeParseUploaded), DocumentPID: req.ParentID, DisplayName: req.DisplayName, DataSourceType: firstNonEmpty(req.DataSourceType, "LOCAL_FILE"), DocumentTags: req.Tags, Files: []TaskFile{{DisplayName: req.DisplayName, StoredName: meta.StoredName, StoredPath: meta.StoredPath, FileSize: meta.FileSize, RelativePath: meta.RelativePath, ContentType: meta.ContentType}}}
-	if effectiveProcessingLevel(dataset.ProcessingLevel) == ProcessingLevelStored {
+	if paperCopy || effectiveProcessingLevel(dataset.ProcessingLevel) == ProcessingLevelStored {
 		te.TaskState = string(TaskStateSucceeded)
 		te.ProcessingLevel = ProcessingLevelStored
 	}
 	task := orm.Task{ID: taskID, DocID: docID, KbID: dataset.ID, AlgoID: parseDatasetAlgo(dataset.Ext).AlgoID, DatasetID: dataset.ID, TaskType: string(TaskTypeParseUploaded), DocumentPID: req.ParentID, DisplayName: req.DisplayName, Ext: mustJSON(te), BaseModel: base}
 	upload := orm.UploadedFile{UploadFileID: p.uploadID, DatasetID: dataset.ID, TenantID: dataset.TenantID, ContentHash: p.hash, TaskID: taskID, DocumentID: docID, Status: UploadedFileStateBound, Ext: mustJSON(meta), BaseModel: base}
-	for _, row := range []any{&d, &task, &upload} {
+	rows := []any{&d, &task}
+	if p.adopted != nil {
+		if err := p.claimPageUpload(tx, upload); err != nil {
+			return OriginalImportResult{}, err
+		}
+	} else {
+		rows = append(rows, &upload)
+	}
+	for _, row := range rows {
 		if err := tx.Create(row).Error; err != nil {
 			return OriginalImportResult{}, err
 		}
@@ -530,8 +552,17 @@ func writeOriginal(ctx context.Context, path, name, expectedMIME string, reader 
 		return 0, "", "", err
 	}
 	defer f.Close()
+	n, digest, mime, err := inspectOriginal(ctx, f, name, expectedMIME, reader, f, expectedHash)
+	if err == nil {
+		err = f.Sync()
+	}
+	return n, digest, mime, err
+}
+
+// Both copying and adopting an upload enforce the same size, digest and format checks.
+func inspectOriginal(ctx context.Context, f *os.File, name, expectedMIME string, reader io.Reader, dst io.Writer, expectedHash string) (int64, string, string, error) {
 	hash := sha256.New()
-	n, err := io.Copy(io.MultiWriter(f, hash), io.LimitReader(originalContextReader{ctx, reader}, originalMaxBytes+1))
+	n, err := io.Copy(io.MultiWriter(dst, hash), io.LimitReader(originalContextReader{ctx, reader}, originalMaxBytes+1))
 	if err != nil {
 		return 0, "", "", err
 	}
@@ -544,9 +575,6 @@ func writeOriginal(ctx context.Context, path, name, expectedMIME string, reader 
 	}
 	mime, err := validateOriginalBytes(f, n, name, expectedMIME)
 	if err != nil {
-		return 0, "", "", err
-	}
-	if err := f.Sync(); err != nil {
 		return 0, "", "", err
 	}
 	return n, digest, mime, nil

@@ -6269,6 +6269,7 @@ const enUS = {
   knowledge: {
     advancedOptions: "Advanced options",
 	processingLevel: "Processing level",
+    paperIndexHint: "Selecting vector search does not automatically index imported papers. Choose documents under Semantic index in the paper collection.",
 	processingLevelHint: "Store: retain original files. Parse: extract text. Chunk: split text into segments. Index: create vectors for semantic search. You can upgrade later; downgrading keeps existing artifacts.",
 	processingStored: "Store only (no model)",
 	processingParsed: "Parse full text",
@@ -12816,6 +12817,7 @@ const enUS = {
     "previewFailed": "Unable to check import availability. Please retry.",
     "submitFailed": "Submission failed. Your selection has been kept. Check the error and retry.",
     "retry": "Retry",
+    "importAlreadyQueued": "These references are already queued.",
     "importSubmitted": "Papers submitted. Check their import status.",
     "canImport": "Available to import",
     "paperAnalysis": {

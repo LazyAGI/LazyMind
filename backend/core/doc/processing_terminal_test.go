@@ -125,8 +125,8 @@ func TestProcessingPollKeepsTerminalResultWhenAnOlderObservationArrives(t *testi
 	waitingRead, resume, done := make(chan struct{}), make(chan struct{}), make(chan struct{})
 	const callback = "test:pause-waiting-index-poll"
 	if err := db.Callback().Query().After("gorm:query").Register(callback, func(tx *gorm.DB) {
-		row, ok := tx.Statement.Dest.(*readonlyorm.LazyLLMDocServiceTaskRow)
-		if ok && row.Status == "WAITING" && paused.CompareAndSwap(false, true) {
+		rows, ok := tx.Statement.Dest.(*[]readonlyorm.LazyLLMDocServiceTaskRow)
+		if ok && len(*rows) == 1 && (*rows)[0].Status == "WAITING" && paused.CompareAndSwap(false, true) {
 			close(waitingRead)
 			<-resume
 		}

@@ -682,8 +682,8 @@ describe('paper library behavior', () => {
     it("groups search, filter, export and import notifications in the document toolbar", async () => {
         await renderLibrary();
         const tools = libraryTools();
-        expect(tools.getAllByRole("button")).toHaveLength(5);
-        for (const name of ["搜索", "筛选", "导出", "预设 / AI 阅读准备"])
+        expect(tools.getAllByRole("button")).toHaveLength(6);
+        for (const name of ["搜索", "筛选", "导出", "语义索引", "预设 / AI 阅读准备"])
             expect(tools.getByRole("button", { name })).toBeInTheDocument();
         expect(tools.getByRole("button", { name: /通知/ })).toHaveAttribute("aria-expanded", "false");
         expect(screen.queryByRole("textbox", { name: "搜索文献" })).not.toBeInTheDocument();

@@ -2,8 +2,10 @@ package doc
 
 import (
 	"context"
-	"gorm.io/gorm"
 	"sort"
+
+	"gorm.io/gorm"
+	"lazymind/core/common/orm"
 )
 
 // Budgets bound resource materialization and result cardinality independently.
@@ -36,27 +38,32 @@ func AggregateMetadata(ctx context.Context, db, lazyDB *gorm.DB, caller DatasetC
 	if err != nil {
 		return AggregateDocumentsResponse{}, err
 	}
+	authorized := make([]string, 0, len(req.DatasetIDs))
 	for _, id := range req.DatasetIDs {
-		if _, err = catalog.GetDataset(ctx, DatasetGetRequest{UserID: caller.UserID, DatasetID: id, Caller: caller}); err != nil {
+		ds, err := catalog.GetDatasetAccess(ctx, DatasetGetRequest{UserID: caller.UserID, DatasetID: id, Caller: caller})
+		if err != nil {
 			return AggregateDocumentsResponse{}, err
 		}
+		authorized = append(authorized, ds.DatasetID)
 	}
-	var ids []string
 	if req.ParentID != nil && len(req.DatasetIDs) != 1 {
 		return AggregateDocumentsResponse{}, resourceErr("INVALID_ARGUMENT", "parent_id requires a single library")
 	}
 	recursive := req.Recursive == nil || *req.Recursive
-	query, err := NewDocumentCatalog(db, catalog).filteredQuery(ctx, DocumentCatalogQuery{DatasetIDs: req.DatasetIDs, ResourceIDs: req.ResourceIDs, ResourceType: "document", ParentID: req.ParentID, Recursive: recursive, Match: req.Match, Name: req.Name, Path: req.Path})
+	query, err := NewDocumentCatalog(db, catalog).filteredQuery(ctx, DocumentCatalogQuery{DatasetIDs: authorized, ResourceIDs: req.ResourceIDs, ResourceType: "document", ParentID: req.ParentID, Recursive: recursive, Match: req.Match, Name: req.Name, Path: req.Path})
 	if err != nil {
 		return AggregateDocumentsResponse{}, err
 	}
-	if err = query.Order("id").Limit(budget.MaxDocuments+1).Pluck("id", &ids).Error; err != nil {
+	// Keep the exact authorized rows. Looking up Core IDs again as external
+	// IDs can admit another document outside the selected resources or library.
+	var docs []orm.Document
+	if err = query.Order("id").Limit(budget.MaxDocuments + 1).Find(&docs).Error; err != nil {
 		return AggregateDocumentsResponse{}, err
 	}
-	if len(ids) > budget.MaxDocuments {
-		return fail("documents", len(ids), budget.MaxDocuments)
+	if len(docs) > budget.MaxDocuments {
+		return fail("documents", len(docs), budget.MaxDocuments)
 	}
-	rows, _, err := loadMergedDocumentsWithDB(ctx, db, lazyDB, ids, "", "", "", false, budget.MaxDocuments, 0)
+	rows, _, err := mergeLibraryDocuments(ctx, db, lazyDB, docs, "", "", budget.MaxDocuments, 0)
 	if err != nil {
 		return AggregateDocumentsResponse{}, err
 	}
