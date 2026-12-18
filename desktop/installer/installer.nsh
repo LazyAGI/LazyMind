@@ -613,6 +613,18 @@
     !insertmacro LMCommitInstall
   ${EndIf}
 
+  ; Only a manual install requests clustering. Core handles it on normal startup.
+  ${IfNot} ${isUpdated}
+    CreateDirectory "$LMDataRoot\state"
+    ClearErrors
+    FileOpen $6 "$LMDataRoot\state\cluster-install" w
+    ${IfNot} ${Errors}
+      FileWrite $6 "${VERSION}"
+      FileClose $6
+    ${EndIf}
+    ClearErrors
+  ${EndIf}
+
   ${If} $InstallTypeChoice == "full"
     CreateDirectory "$LMDataRoot\Logs\desktop"
     StrCpy $5 "$LMDataRoot\Logs\desktop\installer-nsis.log"

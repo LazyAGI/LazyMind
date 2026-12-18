@@ -181,6 +181,7 @@ export interface PythonComponentStatus {
   id: "rag" | "cluster";
   installMethod?: "source";
   installed: boolean;
+  installedRevision?: string;
   active: boolean;
   restartRequired: boolean;
   installSupported: boolean;

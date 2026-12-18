@@ -23,6 +23,8 @@ import (
 type PythonComponentMaintenanceContext struct {
 	RuntimeRoot, ResourcesRoot, UpdaterRoot string
 	ReleaseID, Python, AlgorithmSource      string
+	InstalledVersion                        string
+	artifactOnly                            bool
 	UpdaterProtocol                         int
 	Client                                  *http.Client
 }
@@ -795,9 +797,21 @@ func RunIndependentPythonComponent(ctx context.Context, environment PythonCompon
 	_ = os.Setenv("LAZYMIND_ALGORITHM_PYTHON", environment.Python)
 	_ = os.Setenv("LAZYMIND_ALGORITHM_SOURCE", environment.AlgorithmSource)
 	if err := installRequestedPythonComponent(ctx, environment, entry); err != nil {
+		if errors.Is(err, errRAGTargetVerification) {
+			return emit("blocked", errRAGTargetVerification.Error())
+		}
+		if err.Error() == "component_state_unknown" || err.Error() == "update_transaction_conflict" {
+			return emit("blocked", "component_state_unknown")
+		}
 		return emit("blocked", "component_install_failed")
 	}
-	return emit("installed", "")
+	// Capture the revision before releasing the component writer. The
+	// manager must confirm that startup selects this same installation.
+	installed := installedPythonDescriptor(environment.RuntimeRoot, entry)
+	if !exactComponentSelection(environment.RuntimeRoot, installed) {
+		return emit("blocked", "component_state_unknown")
+	}
+	return json.Marshal(map[string]string{"status": "installed", "reason": "", "installedRevision": installed.Revision})
 }
 
 type boundedComponentResponse struct{ raw []byte }

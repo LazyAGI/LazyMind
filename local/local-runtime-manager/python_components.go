@@ -52,6 +52,7 @@ func prepareDesktopPythonComponents(ctx context.Context, cfg RuntimeConfig, path
 	if cfg.Profile != "desktop" || version == "" {
 		return nil
 	}
+	macWarmup := runtime.GOOS == "darwin" && cfg.MaintenanceMode == installerWarmupMaintenanceMode && cfg.UpdateBootstrap == nil
 	if cfg.UpdateBootstrap == nil {
 		if retained, err := consumeV1ComponentHandoff(ctx, paths, version); err != nil || retained {
 			return err
@@ -61,6 +62,28 @@ func prepareDesktopPythonComponents(ctx context.Context, cfg RuntimeConfig, path
 			return nil
 		} // do not destroy evidence of an interrupted selection write
 		v2 := desktopupdate.UnsignedTestBuild || cfg.UpdateStorage != nil && cfg.UpdateStorage.Version == 2
+		if v2 && macWarmup {
+			requestMacClusterInstall(ctx, paths, version)
+		}
+		if work != nil && unconfiguredDesktopPackage(cfg, paths) {
+			release := packagedComponentRelease(paths)
+			if release == "" {
+				return nil
+			}
+			if macWarmup {
+				requestMacClusterInstall(ctx, paths, version)
+			}
+			if work.ReleaseID != release {
+				// A manual cover may retain a v2 selection. Rebind only its
+				// intent, and only for a genuinely unconfigured package.
+				config, err := readInstalledUpdateConfiguration(ctx, paths, "config")
+				if err != nil || config.ReleaseID != "" {
+					return nil
+				}
+				return migrateManualComponentSelection(paths, desktopupdate.Config{ReleaseID: release}, work)
+			}
+			return nil
+		}
 		if work != nil {
 			// Ordinary restarts keep the current transaction without a signature scan.
 			if release := packagedComponentRelease(paths); !v2 || release == "" || release == work.ReleaseID {
@@ -93,16 +116,51 @@ func prepareDesktopPythonComponents(ctx context.Context, cfg RuntimeConfig, path
 		return err
 	}
 	for _, id := range pythonComponentIDs {
-		if _, deferred := catalog.Components[id]; !deferred {
+		entry, deferred := catalog.Components[id]
+		if !deferred {
 			continue
 		}
-		// Native maintenance verifies the selection and retains the source for recovery.
-		preserveInstallation := cfg.UpdateBootstrap != nil
-		if err := prepareDesktopPythonComponentVersion(ctx, paths, id, version, preserveInstallation); err != nil {
+		if err := prepareDesktopPythonComponentVersion(ctx, cfg, paths, entry, version); err != nil {
 			return fmt.Errorf("prepare Python component %s for app version %s: %w", id, version, err)
 		}
 	}
+	if macWarmup && unconfiguredDesktopPackage(cfg, paths) {
+		requestMissingCluster(ctx, paths, catalog, version)
+	}
 	return nil
+}
+
+// Only versioned desktop launches have a frontend to handle the request.
+// Artifact-only installers omit both update files.
+func unconfiguredDesktopPackage(cfg RuntimeConfig, paths RuntimePaths) bool {
+	if cfg.UpdateStorage == nil || cfg.UpdateStorage.Version != 1 || strings.TrimSpace(os.Getenv(desktopAppVersionEnvVar)) == "" {
+		return false
+	}
+	_, appErr := os.Lstat(filepath.Join(filepath.Dir(paths.ResourcesRoot), "app-update.yml"))
+	_, recipeErr := os.Lstat(filepath.Join(paths.ResourcesRoot, "config", "update-format-v2.json"))
+	return os.IsNotExist(appErr) && os.IsNotExist(recipeErr)
+}
+
+// macOS runs installation warmup once per version, sometimes on the launch
+// after an OTA. Only leave a hint; warmup never starts a transfer.
+func requestMacClusterInstall(ctx context.Context, paths RuntimePaths, version string) {
+	release := packagedComponentRelease(paths)
+	state, err := readRuntimeState(paths.StateFile)
+	if release == "" || (err != nil && !os.IsNotExist(err)) ||
+		state.Config.NativeCommittedReleaseID == release || state.Config.UpdateBootstrap != nil {
+		return
+	}
+	catalog, err := loadPythonComponentCatalog(paths)
+	if err != nil || catalog == nil {
+		return
+	}
+	requestMissingCluster(ctx, paths, catalog, version)
+}
+
+func requestMissingCluster(ctx context.Context, paths RuntimePaths, catalog *pythonComponentCatalog, version string) {
+	if pin, ok := catalog.Components["cluster"]; ok && installedPythonComponentPath(paths, pin) == "" {
+		_ = writeFileAtomically(ctx, filepath.Join(paths.StateDir, "cluster-install"), []byte(version), 0600, nil)
+	}
 }
 
 // A v0.5 offline pin may have no selection receipt. An online selection may
@@ -164,7 +222,8 @@ func retainPinnedSelections(ctx context.Context, paths RuntimePaths) error {
 	return nil
 }
 
-func prepareDesktopPythonComponentVersion(ctx context.Context, paths RuntimePaths, id, version string, preserveInstallation bool) error {
+func prepareDesktopPythonComponentVersion(ctx context.Context, cfg RuntimeConfig, paths RuntimePaths, entry pythonComponent, version string) error {
+	id := entry.ID
 	marker := filepath.Join(paths.StateDir, id+"-component-app-version")
 	previous, err := os.ReadFile(marker)
 	if err == nil && strings.TrimSpace(string(previous)) == version {
@@ -172,6 +231,17 @@ func prepareDesktopPythonComponentVersion(ctx context.Context, paths RuntimePath
 	}
 	if err != nil && !os.IsNotExist(err) {
 		return err
+	}
+	// Native maintenance retains its source for recovery. A manual cover may
+	// only reuse the exact packaged cluster, never a different v1 selection.
+	preserveInstallation := cfg.UpdateBootstrap != nil
+	if !preserveInstallation && id == "cluster" && unconfiguredDesktopPackage(cfg, paths) && installedPythonComponentPath(paths, entry) != "" {
+		var pins pythonComponentCatalog
+		raw, err := os.ReadFile(filepath.Join(paths.ResourcesRoot, "config", "python-components.json"))
+		if err == nil && json.Unmarshal(raw, &pins) == nil && reflect.DeepEqual(pins.Components[id], entry) {
+			config, err := readInstalledUpdateConfiguration(ctx, paths, "config")
+			preserveInstallation = err == nil && config.ReleaseID == ""
+		}
 	}
 	if !preserveInstallation {
 		componentDir := filepath.Join(paths.RuntimeRoot, "deps", "python-components", id)
@@ -223,6 +293,18 @@ func loadPythonComponentCatalogWithInstallationCheck(paths RuntimePaths, strictI
 func packagedComponentRelease(paths RuntimePaths) string {
 	var meta struct{ LazyMind struct{ ReleaseID string } }
 	raw, err := os.ReadFile(filepath.Join(filepath.Dir(paths.ResourcesRoot), "app-update.yml"))
+	if os.IsNotExist(err) {
+		version := strings.TrimSpace(os.Getenv(desktopAppVersionEnvVar))
+		_, recipeErr := os.Lstat(filepath.Join(paths.ResourcesRoot, "config", "update-format-v2.json"))
+		if version != "" && os.IsNotExist(recipeErr) {
+			// Local component scope only; never an updater identity.
+			data, err := os.ReadFile(filepath.Join(paths.ResourcesRoot, "config", "python-components.json"))
+			if err == nil {
+				return fmt.Sprintf("artifact-%x", sha256.Sum256(append([]byte(version+"\n"), data...)))
+			}
+		}
+		return ""
+	}
 	if err != nil || json.Unmarshal(raw, &meta) != nil {
 		return ""
 	}
@@ -367,7 +449,8 @@ func installedPythonComponentPath(paths RuntimePaths, entry pythonComponent) str
 }
 
 func (m *RuntimeManager) prepareDesktopCluster(ctx context.Context, cfg RuntimeConfig, paths RuntimePaths) {
-	if cfg.Profile != "desktop" || cfg.UpdateBootstrap != nil || desktopupdate.UnsignedTestBuild || cfg.UpdateStorage != nil && cfg.UpdateStorage.Version == 2 {
+	if cfg.Profile != "desktop" || cfg.UpdateBootstrap != nil || desktopupdate.UnsignedTestBuild ||
+		cfg.UpdateStorage != nil && cfg.UpdateStorage.Version == 2 || unconfiguredDesktopPackage(cfg, paths) {
 		return
 	}
 	if work, e := desktopupdate.ReadSelectedComponents(paths.RuntimeRoot); work != nil || e != nil {
@@ -417,6 +500,9 @@ func pythonComponentEnvironment(paths RuntimePaths, ragDisabled bool) []string {
 		"LAZYMIND_PYTHON_COMPONENT_CATALOG=" + filepath.Join(paths.ResourcesRoot, "config", "python-components.json"),
 		"LAZYMIND_ALGORITHM_PYTHON=" + paths.AlgorithmPython,
 		"LAZYMIND_ALGORITHM_SOURCE=" + filepath.Join(paths.RepoRoot, "algorithm"),
+	}
+	if version := strings.TrimSpace(os.Getenv(desktopAppVersionEnvVar)); version != "" {
+		values = append(values, desktopAppVersionEnvVar+"="+version)
 	}
 	catalog, err := loadPythonComponentCatalog(paths)
 	if err != nil || catalog == nil {

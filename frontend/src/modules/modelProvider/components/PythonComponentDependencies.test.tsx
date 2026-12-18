@@ -22,7 +22,7 @@ async function begin() {
 beforeEach(async () => {
   await i18n.changeLanguage("zh-CN");
   vi.resetAllMocks();
-  usePythonComponentTask.setState({ phase: "idle", id: null, error: "" });
+  usePythonComponentTask.setState({ phase: "idle", id: null, error: "", installFailed: false, verification: undefined });
   mocks.get.mockResolvedValue([missing]);
   mocks.install.mockResolvedValue(installed);
   mocks.restart.mockImplementation(async () => { mocks.get.mockResolvedValue([enabled]); return { ok: true }; });
@@ -124,6 +124,124 @@ it("downloads in the background across navigation, deduplicates clicks, and wait
   expect(await screen.findByText("已启用")).toBeInTheDocument();
   expect(message.success).toHaveBeenCalledOnce();
   expect(mocks.suppress).toHaveBeenLastCalledWith(false);
+});
+
+const readyRAG = {
+  overallStatus: "ready", ragDisabled: false,
+  services: Object.fromEntries(["core", "lazyllm-doc-server", "lazyllm-parse-server", "lazyllm-parse-worker", "lazyllm-algo"]
+    .map(name => [name, { status: "running" }])),
+};
+
+it("uses one post-restart read and clears uncertainty only when the installed RAG revision is active", async () => {
+  mocks.install.mockResolvedValue({ ...installed, installedRevision: "target" });
+  mocks.restart.mockImplementation(async () => {
+    mocks.get.mockClear().mockResolvedValue([{ ...installed, installedRevision: "target" }]);
+    return { ok: true, runtime: readyRAG };
+  });
+  const view = render(<MemoryRouter><RAGComponentProvider><PythonComponentDependencies /></RAGComponentProvider></MemoryRouter>);
+  await begin();
+  await waitFor(() => expect(mocks.suppress).toHaveBeenLastCalledWith(false));
+  expect(mocks.get).toHaveBeenCalledOnce();
+  expect(mocks.restart).toHaveBeenCalledOnce();
+  expect(message.error).not.toHaveBeenCalled();
+  expect(message.success).not.toHaveBeenCalled();
+  expect(usePythonComponentTask.getState().phase).toBe("unconfirmed");
+  expect(screen.queryByText("组件未完成启用")).not.toBeInTheDocument();
+  view.unmount();
+  mocks.get.mockResolvedValue([{ ...enabled, installedRevision: "old" }]);
+  const stale = mount();
+  await screen.findByRole("heading");
+  expect(usePythonComponentTask.getState().phase).toBe("unconfirmed");
+  stale.unmount();
+  mocks.get.mockResolvedValue([{ ...enabled, installedRevision: "target" }]);
+  mount();
+  expect(await screen.findByText("已启用")).toBeVisible();
+  await waitFor(() => expect(usePythonComponentTask.getState().phase).toBe("idle"));
+  expect(mocks.restart).toHaveBeenCalledOnce();
+});
+
+it.each([
+  ["ready", readyRAG, "target", "success"],
+  ["old revision", readyRAG, "old", "unconfirmed"],
+  ["disabled", { ...readyRAG, ragDisabled: true }, "target", "error"],
+  ["missing parser", { ...readyRAG, services: {} }, "target", "unconfirmed"],
+  ["missing snapshot", undefined, "target", "unconfirmed"],
+])("checks the restart snapshot and RAG revision (%s)", async (_, runtime, installedRevision, phase) => {
+  mocks.install.mockResolvedValue({ ...installed, installedRevision: "target" });
+  mocks.restart.mockResolvedValue({ ok: true, runtime });
+  mocks.get.mockResolvedValue([{ ...enabled, installedRevision }]);
+  await act(async () => { await runPythonComponentTask("rag"); });
+  expect(usePythonComponentTask.getState().phase).toBe(phase);
+  expect(message.success).toHaveBeenCalledTimes(phase === "success" ? 1 : 0);
+  expect(message.error).toHaveBeenCalledTimes(phase === "error" ? 1 : 0);
+  expect(mocks.get).toHaveBeenCalledOnce();
+});
+
+it("never offers to restart an installation rejected by the runtime", async () => {
+  mocks.install.mockImplementation(async () => {
+    mocks.get.mockResolvedValue([installed]);
+    throw { response: { data: { data: { reason: "component_state_unknown" } } } };
+  });
+  mount(); await begin();
+  await waitFor(() => expect(usePythonComponentTask.getState().installFailed).toBe(true));
+  expect(mocks.restart).not.toHaveBeenCalled();
+  expect(usePythonComponentTask.getState().error).toContain("安装记录");
+  expect(screen.queryByRole("button", { name: "重试启用组件" })).not.toBeInTheDocument();
+  expect(screen.getByRole("button", { name: "安装组件" })).toBeEnabled();
+});
+
+it("recovers from an unavailable status read after navigation without another installation or restart", async () => {
+  mocks.install.mockResolvedValue({ ...installed, installedRevision: "target" });
+  let finish!: () => void;
+  mocks.restart.mockImplementation(() => new Promise(resolve => {
+    finish = () => resolve({ ok: true, runtime: readyRAG });
+  }));
+  const view = mount(); await begin();
+  await waitFor(() => expect(mocks.restart).toHaveBeenCalledOnce());
+  view.unmount();
+  mount();
+  mocks.get.mockClear().mockRejectedValueOnce(new Error("offline"));
+  await act(async () => finish());
+  const refresh = await screen.findByRole("button", { name: "刷新状态" });
+  expect(mocks.get).toHaveBeenCalledOnce();
+  expect(message.success).not.toHaveBeenCalled();
+  expect(message.error).not.toHaveBeenCalled();
+  mocks.get.mockResolvedValue([{ ...enabled, installedRevision: "target" }]);
+  fireEvent.click(refresh);
+  expect(await screen.findByText("已启用")).toBeVisible();
+  expect(mocks.get).toHaveBeenCalledTimes(2);
+  expect(mocks.install).toHaveBeenCalledOnce();
+  expect(mocks.restart).toHaveBeenCalledOnce();
+});
+
+it("clears only activation errors on a fresh matching status, preserving a failed restart", async () => {
+  mocks.install.mockResolvedValue({ ...installed, installedRevision: "target" });
+  mocks.restart.mockResolvedValue({ ok: true, runtime: { ...readyRAG, ragDisabled: true } });
+  mocks.get.mockResolvedValue([{ ...installed, installedRevision: "target" }]);
+  await act(async () => { await runPythonComponentTask("rag"); });
+  expect(usePythonComponentTask.getState().error).toContain("未加载 RAG");
+  mocks.get.mockResolvedValue([{ ...enabled, installedRevision: "target" }]);
+  const view = mount();
+  await screen.findByText("已启用");
+  expect(usePythonComponentTask.getState().error).toBe("");
+  view.unmount();
+  mocks.restart.mockResolvedValue({ ok: false, reason: "failed", error: new Error("restart failed") });
+  await act(async () => { await runPythonComponentTask("rag"); });
+  mount();
+  await screen.findByRole("heading");
+  expect(usePythonComponentTask.getState().error).toBe("restart failed");
+});
+
+it("offers installation when a failed RAG probe leaves files, never a direct restart", async () => {
+  mocks.install.mockImplementation(async () => {
+    mocks.get.mockResolvedValue([installed]);
+    throw { response: { data: { data: { reason: "component_target_verification_failed" } } } };
+  });
+  mount(); await begin();
+  await waitFor(() => expect(usePythonComponentTask.getState().error).toContain("Python 依赖校验"));
+  expect(screen.queryByRole("button", { name: "重试启用组件" })).not.toBeInTheDocument();
+  expect(screen.getByRole("button", { name: "安装组件" })).toBeEnabled();
+  expect(mocks.restart).not.toHaveBeenCalled();
 });
 
 it("reports a download failure once and allows retry without restarting", async () => {
