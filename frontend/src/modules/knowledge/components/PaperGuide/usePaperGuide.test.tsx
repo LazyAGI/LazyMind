@@ -55,6 +55,32 @@ it("keeps the opened published revision when a new published candidate arrives",
   expect(h.result.current.revision?.id).toBe("r1");
   expect(h.result.current.availableRevision?.id).toBe("r2");
 });
+it("follows a readable replacement when a reload still lists an invalid published guide", async () => {
+  const replacement = { ...revision(), id: "r2" };
+  api.status.mockResolvedValue({ data: { ...status(), candidate_revision: replacement } });
+  api.revision.mockRejectedValueOnce({
+    response: { status: 422, data: { code: 2004406, data: { error_code: "paper_guide_invalid_evidence" } } },
+  }).mockResolvedValue(replacement);
+  const h = renderHook(() => usePaperGuide("ds", "doc", "zh", true));
+  await waitFor(() => expect(h.result.current.revision?.id).toBe("r2"));
+  expect(h.result.current.error).toBeUndefined();
+  expect(h.result.current.availableRevision).toBeUndefined();
+  await act(() => h.result.current.refresh());
+  expect(api.revision.mock.calls.map(call => call[1])).toEqual(["r1", "r2", "r2"]);
+});
+
+it("tracks a new publication when the previous one failed validation with no candidate", async () => {
+  const replacement = { ...revision(), id: "r2" };
+  api.revision.mockRejectedValueOnce({ response: { status: 422, data: { code: 2004406 } } });
+  const h = renderHook(() => usePaperGuide("ds", "doc", "zh", true));
+  await waitFor(() => expect(h.result.current.error).toBeDefined());
+  api.status.mockResolvedValue({ data: { ...status(), published_revision: replacement } });
+  api.revision.mockResolvedValue(replacement);
+  await act(() => h.result.current.refresh());
+  expect(api.revision.mock.calls.map(call => call[1])).toEqual(["r1", "r2"]);
+  expect(h.result.current.error).toBeUndefined();
+});
+
 it("aborts and ignores late document responses, then loads with fresh ETag", async () => {
   let resolve!: (v: unknown) => void;
   api.status.mockImplementationOnce(

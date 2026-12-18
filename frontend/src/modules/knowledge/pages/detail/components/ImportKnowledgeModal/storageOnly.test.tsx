@@ -57,6 +57,6 @@ describe("storage-only uploads", () => {
     await waitFor(() => expect(onOk).toHaveBeenCalled());
     expect(mocks.wait).not.toHaveBeenCalled();
     expect(mocks.create).toHaveBeenCalledWith("papers", { items: [{ upload_file_id: "upload-1" }], allow_partial: true });
-    expect(mocks.start).toHaveBeenCalledWith("papers", { task_ids: ["task-1"], start_mode: "DEFAULT" });
+    expect(mocks.start).toHaveBeenCalledWith("papers", { task_ids: ["task-1"], start_mode: "DEFAULT" }, { silentError: true });
   });
 });

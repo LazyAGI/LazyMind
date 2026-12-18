@@ -12,6 +12,7 @@ import { taskStepProgress, workflowPlannedSteps } from '@/modules/taskCenter/use
 import { SlotEditingContext, WorkflowPanelTabActiveContext, type SlotEditingContextValue } from './slotEditingContext';
 import { AcademicSummaryContext } from '@/modules/knowledge/components/PaperTasks/academicSummaryContext';
 import { WorkflowPanel } from './index';
+import './PaperExpansionArtifactView.scss';
 import { controlActions, externalPanelAction, externalContinuationStep, type WorkflowActionIntent, type WorkflowPanelActionIntent, type WorkflowControlView } from '@/modules/chat/utils/workflowControl';
 import { loadWorkflowRunSnapshot } from '@/modules/chat/utils/loadWorkflowRun';
 import { applyWorkflowApprovalSettings } from '@/modules/chat/utils/workflowApprovalSettings';
@@ -184,6 +185,7 @@ describe('shared workflow compact layout', () => {
   it('keeps a single-step automatic expansion inline and replaces the empty body with its result summary', async () => {
     fixture.ui = { source_type: 'builtin', tabs: [fixture.ui.tabs![1]] };
     fixture.session.workflow_id = 'paper_expansion';
+    fixture.session.slots = [];
     fixture.session.status = 'active';
     fixture.session.projection!.display!.status = 'running';
     const page = (completed: boolean) => <AcademicSummaryContext.Provider value={{
@@ -201,6 +203,22 @@ describe('shared workflow compact layout', () => {
     expect(screen.getByText(i18n.t('paperTasks.availableCount', { count: 2 }))).toBeVisible();
     expect(screen.queryByRole('group', { name: '回退到步骤：' })).toBeNull();
     expect(view.container.querySelector('.workflow-panel__body')).toBeNull();
+  });
+
+  it('keeps a saved paper list accessible next to the completed single-step summary', async () => {
+    fixture.ui = { source_type: 'builtin', tabs: [{ id: 'write_document', step_id: 'write_document',
+      label: '筛选与补充', layout: 'list', slots: [{ id: 'screened_candidates', type: 'text', label: '论文清单', widget: { widgetType: 'json-block' } }] }] };
+    fixture.session.workflow_id = 'paper_expansion';
+    fixture.session.slots = [{ ...fixture.session.slots![0], slot_id: 'screened_candidates', slot: 'screened_candidates' }];
+    render(<AcademicSummaryContext.Provider value={{
+      kind: 'expansion', dataset_id: 'papers', status: 'completed', version: 1, paper_count: 10, ready_count: 9,
+    }}><WorkflowPanel conversationId='layout-test' /></AcademicSummaryContext.Provider>);
+    const paper = await screen.findByText('正文 screened_candidates');
+    expect(paper).toBeVisible();
+    // A non-growing document wrapper reduces the inner result to zero height.
+    const card = paper.closest('.workflow-panel__document-item')!;
+    expect(getComputedStyle(card).flexGrow).toBe('1');
+    expect(screen.getByText(i18n.t('paperTasks.paperCount', { count: 10 }))).toBeVisible();
   });
 
   it.each(['tabs', 'auto-grid'] as const)('preserves the body flex sizing chain for %s in compact and expanded modes', async layout => {

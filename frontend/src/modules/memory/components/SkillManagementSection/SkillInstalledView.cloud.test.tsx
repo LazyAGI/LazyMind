@@ -7,6 +7,7 @@ import { useChatInputStore } from "@/modules/chat/store/chatInput";
 
 const mocks = vi.hoisted(() => ({
   mode: "desktop", session: vi.fn(), list: vi.fn(), local: vi.fn(), patch: vi.fn(), upload: vi.fn(), download: vi.fn(), create: vi.fn(),
+  runningOrganize: vi.fn(), pollOrganize: vi.fn(), approvals: vi.fn(),
 }));
 const memoryContext = vi.hoisted(() => ({current: null as any}));
 vi.mock("../../context", async (load) => {
@@ -29,7 +30,10 @@ vi.mock("../../skillApi", async (load) => ({
   listSkillCategories: vi.fn().mockResolvedValue(["internal"]), listSkillTags: vi.fn().mockResolvedValue([]),
   listIncomingSkillShares: vi.fn().mockResolvedValue([]), listOutgoingSkillShares: vi.fn().mockResolvedValue([]),
   getSkillReviewSummary: vi.fn().mockResolvedValue({ runningTask: null, pendingCount: 0 }),
-  getRunningSkillOrganizeTask: vi.fn().mockResolvedValue(null),
+  getRunningSkillOrganizeTask: mocks.runningOrganize,
+  getLatestSkillOrganizeTask: vi.fn().mockResolvedValue(null),
+  waitForSkillOrganize: mocks.pollOrganize,
+  listSkillOrganizeApprovals: mocks.approvals,
 }));
 vi.mock("@/components/auth", () => ({ AUTH_USER_CHANGE_EVENT: "lazymind:user-change", AgentAppsAuth: { getUserInfo: () => ({ id: "local-user", role: "user" }), isLoggedIn: () => true } }));
 vi.mock("react-i18next", async (load) => ({ ...await load<object>(), useTranslation: () => ({ t: translation, i18n: { language: "zh-CN" } }) }));
@@ -56,9 +60,30 @@ beforeEach(() => {
   useChatInputStore.getState().setModeDraft();
   mocks.session.mockResolvedValue({ configured: true, reachability: "reachable", state: "signed_in", account_id: "account-a" });
   mocks.list.mockResolvedValue([cloudResource("cloud-only")]);
+  mocks.runningOrganize.mockResolvedValue(null);
+  mocks.approvals.mockResolvedValue([]);
   mocks.local.mockImplementation(async ({ page = 1, pageSize = 6 }) => ({ records: [localSkill("local-only")], total: 1, page, pageSize }));
 });
 afterEach(cleanup);
+
+it.each(["desktop", "cloud"])("shows a retriable status check and then the pending proposals in %s", async (mode) => {
+  mocks.mode = mode;
+  mocks.runningOrganize.mockResolvedValueOnce({ requestId: "my-task", status: "organize_apply" });
+  mocks.pollOrganize.mockRejectedValueOnce(new Error("offline")).mockImplementationOnce(async () => {
+    mocks.approvals.mockResolvedValue([{ requestId: "my-task", items: [
+      { id: "a", type: "refactor", status: "pending" },
+      { id: "b", type: "refactor", status: "pending" },
+    ] }]);
+    return { requestId: "my-task", status: "completed" };
+  });
+  mount();
+  expect(await screen.findByRole("button", { name: "整理状态未知" })).toBeDisabled();
+  expect(screen.queryByText("技能整理失败")).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "重新查询" }));
+  expect(await screen.findByRole("button", { name: "技能整理已完成" })).toBeVisible();
+  expect(await screen.findByRole("button", { name: /待确认\s*2/ })).toBeVisible();
+  expect(mocks.pollOrganize.mock.calls.map(([id]) => id)).toEqual(["my-task", "my-task"]);
+});
 
 async function openUrlImport(url: string) {
   await screen.findByText("local-only", { exact: true });

@@ -1085,7 +1085,9 @@ export async function getSkillOrganizeTask(
     return await querySkillOrganizeTask({ requestid }, signal);
   } catch (error) {
     // Core's request-specific endpoint wraps a persisted failure in a 500.
-    const envelope = toRawObject((error as { response?: { data?: unknown } })?.response?.data);
+    const response = (error as { response?: { status?: number; data?: unknown } })?.response;
+    if (response?.status !== 500) throw error;
+    const envelope = toRawObject(response.data);
     const failure = toRawObject(envelope?.data);
     if (failure?.status !== "failed") throw error;
     return {
@@ -1133,11 +1135,15 @@ export async function waitForSkillOrganize(
     let task: SkillOrganizeTaskRecord | null = null;
     try {
       task = await getSkillOrganizeTask(requestId, signal);
+      if (!task?.status || task.requestId !== requestId.trim()) {
+        throw new Error("Skill organize status unavailable");
+      }
       consecutiveFailures = 0;
     } catch (error) {
+      task = null;
       const status = (error as { response?: { status?: number } })?.response?.status;
       consecutiveFailures += 1;
-      if (signal?.aborted || (status !== undefined && status < 500) || consecutiveFailures >= 3) throw error;
+      if (signal?.aborted || (status !== undefined && status < 500) || consecutiveFailures >= 4) throw error;
     }
     if (task && !signal?.aborted) {
       onProgress?.(task);
@@ -1153,7 +1159,9 @@ export async function waitForSkillOrganize(
         signal?.removeEventListener("abort", finish);
         resolve();
       };
-      const timer = window.setTimeout(finish, 2000);
+      // Poll progress every two seconds. Brief outages get three retries
+      // with backoff before the user is offered a manual status check.
+      const timer = window.setTimeout(finish, 2000 * 2 ** Math.max(0, consecutiveFailures - 1));
       signal?.addEventListener("abort", finish, { once: true });
     });
   }

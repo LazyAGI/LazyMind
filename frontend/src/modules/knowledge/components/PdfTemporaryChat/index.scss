@@ -80,6 +80,23 @@
 .pdf-temporary-chat__parse-status {
   flex-shrink: 0;
   margin: 8px 12px 0;
+  max-height: 50%;
+  overflow-y: auto;
+  overflow-wrap: anywhere;
+}
+
+// Keep the recovery actions visible even for a long upstream diagnosis.
+.pdf-temporary-chat__parse-reason {
+  max-height: 4.8em;
+  overflow-y: auto;
+}
+
+.pdf-temporary-chat__parse-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-top: 8px;
 }
 
 .pdf-temporary-chat .paper-chat-composer .input-bottom-actions-left{flex:1;min-width:0;}

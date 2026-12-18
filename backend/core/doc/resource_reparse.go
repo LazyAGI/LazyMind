@@ -197,7 +197,8 @@ func (s *ResourceService) Reparse(ctx context.Context, op ResourceOperationConte
 				out.Items = append(out.Items, item)
 				continue
 			}
-			if state.ParseStatus != "failed" && state.ChunkStatus != "failed" && state.IndexStatus != "failed" && NormalizeTaskStateForUI(raw) != "FAILED" {
+			cleared := state.EmbeddingVersion == embeddingVersionReembedManual && state.ParseStatus != "succeeded"
+			if !cleared && state.ParseStatus != "failed" && state.ChunkStatus != "failed" && state.IndexStatus != "failed" && NormalizeTaskStateForUI(raw) != "FAILED" {
 				item.ResourceStatus = "skipped"
 				item.ProcessingStatus = "unknown"
 				if state.ParseStatus == "succeeded" {
@@ -275,18 +276,16 @@ func (s *ResourceService) submitReparseReceipt(ctx context.Context, op ResourceO
 			item.ResourceStatus = "failed"
 			item.Error = resourceErr("PROCESSING_FAILED", SafeProcessingMessage(msg))
 			item.ProcessingError = &ProcessingDiagnostic{Stage: "submission", Code: "PROCESSING_FAILED", Message: item.Error.Message, TaskID: task.ID, Recovery: "检查解析服务后重新发起解析。"}
-			var ext taskExt
-			_ = json.Unmarshal(task.Ext, &ext)
-			ext.TaskState = string(TaskStateFailed)
-			ext.ErrorMessage = item.Error.Message
-			if e = s.db.WithContext(ctx).Model(&orm.Task{}).Where("id = ? AND lazyllm_task_id = ?", task.ID, "").Update("ext", mustJSON(ext)).Error; e != nil {
+			if e = persistParseSubmissionFailure(ctx, s.db, task, 0, "READER_SUBMIT_FAILED", item.Error.Message); e != nil {
 				item.Error = resourceErr("UNCONFIRMED", fmt.Sprintf("submission state could not be saved for task %s", task.ID))
 			}
 		}
 	}
 	if changed {
 		summarizeResourceResult(&result)
-		s.updateReceiptResult(ctx, op, result)
+		cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		defer cancel()
+		s.updateReceiptResult(cleanup, op, result)
 	}
 	return result, nil
 }

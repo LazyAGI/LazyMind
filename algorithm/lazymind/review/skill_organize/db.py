@@ -114,10 +114,16 @@ def _lock_reservation(conn: Connection, user_id: str, request_id: str):
 
 
 def _assert_sources_still_exist(conn: Connection, user_id: str, raw_request):
-    request = json.loads(raw_request) if isinstance(raw_request, str) else (raw_request or {})
-    skill_ids = set(request.get('skill_ids') or [])
-    if not skill_ids:
-        return
+    # Core binds json.RawMessage as a BLOB on desktop SQLite. PostgreSQL
+    # normally returns an already-decoded object. Both need the same ID check.
+    try:
+        request = raw_request if isinstance(raw_request, dict) else json.loads(raw_request)
+    except (TypeError, ValueError) as exc:
+        raise OrganizeSourceChanged('Cannot verify the selected skills for this task.') from exc
+    ids = request.get('skill_ids') if isinstance(request, dict) else None
+    if not isinstance(ids, list) or not ids or not all(isinstance(key, str) and key.strip() for key in ids):
+        raise OrganizeSourceChanged('Cannot verify the selected skill IDs for this task.')
+    skill_ids = set(ids)
     lock = 'FOR UPDATE' if conn.dialect.name == 'postgresql' else ''
     existing = conn.execute(text(
         'SELECT id FROM skills WHERE owner_user_id = :user_id AND deleted_at IS NULL '

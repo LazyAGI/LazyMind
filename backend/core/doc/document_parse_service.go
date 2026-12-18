@@ -2,6 +2,7 @@ package doc
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"os"
@@ -9,6 +10,7 @@ import (
 	"time"
 
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 
 	"lazymind/core/common/orm"
 	"lazymind/core/common/readonlyorm"
@@ -79,6 +81,9 @@ func waitForDocumentParsed(
 		case "parsed":
 			return nil
 		case "failed":
+			if result.Error != nil && result.Error.Message != "" {
+				return &DocumentServiceError{Code: DocumentServiceUnavailable, Message: result.Error.Message}
+			}
 			return &DocumentServiceError{Code: DocumentServiceUnavailable, Message: "document Reader parsing failed"}
 		}
 
@@ -111,8 +116,16 @@ func (s *DocumentService) EnsureDocumentParsed(r *http.Request, req EnsureDocume
 		return EnsureDocumentParsedResult{Status: "parsed"}, nil
 	}
 	// Older releases cleared parsed chunks too; only those legacy rows need a full reparse.
-	if rec.processing.EmbeddingVersion == embeddingVersionReembedManual && rec.processing.ParseStatus != "succeeded" {
-		return EnsureDocumentParsedResult{}, &DocumentServiceError{Code: DocumentServiceUnavailable, Message: "Parsed content is unavailable. Reparse this document manually in the knowledge base."}
+	if rec.processing.EmbeddingVersion == embeddingVersionReembedManual && rec.processing.ParseStatus != "succeeded" && rec.processing.ParseStatus != "running" {
+		if rec.processing.ParseStatus == "failed" && rec.diagnostic != nil {
+			return failedDocumentParseResult(rec.diagnostic), nil
+		}
+		result := failedDocumentParseResult(&ProcessingDiagnostic{Stage: "parse", Code: "REPARSE_REQUIRED",
+			Message: "文档的解析结果已清除，请重新解析。", Recovery: "请有编辑权限的用户重新解析。"})
+		if req.ObserveOnly {
+			return result, nil
+		}
+		return result, &DocumentServiceError{Code: DocumentServiceUnavailable, Message: result.Error.Message}
 	}
 	// Native reader artifacts remain usable while deferred indexing runs or fails.
 	if artifact, err := readBaseArtifact(r.Context(), rec); err != nil {
@@ -237,11 +250,24 @@ func (s *DocumentService) EnsureDocumentParsed(r *http.Request, req EnsureDocume
 		BaseModel: orm.BaseModel{CreateUserID: req.UserID, CreateUserName: rec.row.CreateUserName, CreatedAt: now, UpdatedAt: now}}
 	claimed := false
 	err = s.db.WithContext(r.Context()).Transaction(func(tx *gorm.DB) error {
+		// Older imports can lack a processing row. Do not mistake a missing
+		// latch for work in progress or create anything during a status read.
+		if rec.processing.Revision == 0 {
+			if err := lockReadingDocument(tx, req.DatasetID, req.DocumentID); err != nil {
+				return err
+			}
+			initial := newDocumentProcessingState(req.DatasetID, req.DocumentID, now)
+			if err := tx.Clauses(clause.OnConflict{DoNothing: true}).Create(&initial).Error; err != nil {
+				return err
+			}
+			rec.processing.Revision = initial.Revision
+		}
 		// The conditional update is the document-level parsing latch. Concurrent
 		// chats can all call this method, but only one transaction changes the
 		// state to running and creates a task; every loser joins that task below.
 		claim := tx.Model(&orm.DocumentProcessingState{}).
-			Where("dataset_id = ? AND document_id = ? AND parse_status <> ?", req.DatasetID, req.DocumentID, "running").
+			Where("dataset_id = ? AND document_id = ? AND parse_status NOT IN ? AND revision = ?", req.DatasetID, req.DocumentID,
+				[]string{"running", "failed", "succeeded"}, rec.processing.Revision).
 			Updates(map[string]any{"parse_status": "running", "parse_error_code": "", "parse_error_message": "", "updated_at": now})
 		if claim.Error != nil {
 			return claim.Error
@@ -259,27 +285,31 @@ func (s *DocumentService) EnsureDocumentParsed(r *http.Request, req EnsureDocume
 		return EnsureDocumentParsedResult{}, err
 	}
 	if !claimed {
-		var active orm.Task
-		_ = s.db.WithContext(r.Context()).Where(
-			"dataset_id = ? AND doc_id = ? AND task_type = ? AND deleted_at IS NULL",
-			req.DatasetID, req.DocumentID, string(TaskTypeParse),
-		).Order("created_at DESC").Take(&active).Error
-		return EnsureDocumentParsedResult{Status: "parsing", TaskID: active.ID}, nil
+		// Another caller may already have completed or failed by the time
+		// our update runs. Observe once, without initiating another attempt.
+		req.ObserveOnly = true
+		return s.EnsureDocumentParsed(r, req)
 	}
 	results, startErr := startParseTasksInternalAtLevel(r, req.DatasetID, []string{taskID}, ProcessingLevelParsed)
 	if startErr != nil || len(results) == 0 || results[0].Status != "STARTED" {
 		var nativeFailure *nativeParseError
 		if errors.As(startErr, &nativeFailure) {
-			_ = s.updateParseFailure(r, req.DatasetID, req.DocumentID, rec.processing.Revision, nativeFailure.code, nativeFailure.message)
+			_ = persistParseSubmissionFailure(r.Context(), s.db, task, rec.processing.Revision, nativeFailure.code, nativeFailure.message)
 			result := failedDocumentParseResult(&ProcessingDiagnostic{Stage: "parse", Code: nativeFailure.code, Message: nativeFailure.message, TaskID: taskID, Recovery: nativeFailure.message})
 			return result, nativeFailure
 		}
-		message := "submit document Reader parsing failed"
-		if startErr != nil {
-			message = startErr.Error()
+		message := submissionReasonMissing
+		if len(results) > 0 && strings.TrimSpace(results[0].Message) != "" && !isSubmissionSummary(results[0].Message) {
+			message = SafeProcessingMessage(results[0].Message)
+		} else if startErr != nil {
+			message = parseSubmissionMessage(startErr)
 		}
-		_ = s.updateParseFailure(r, req.DatasetID, req.DocumentID, rec.processing.Revision, "READER_SUBMIT_FAILED", message)
-		return EnsureDocumentParsedResult{Status: "failed", TaskID: taskID}, &DocumentServiceError{Code: DocumentServiceUnavailable, Message: message, Err: startErr}
+		// A CREATING task would otherwise project as running over the failed
+		// state on the next GET, keeping the reader polling indefinitely.
+		_ = persistParseSubmissionFailure(r.Context(), s.db, task, rec.processing.Revision, "READER_SUBMIT_FAILED", message)
+		result := failedDocumentParseResult(&ProcessingDiagnostic{Stage: "submission", Code: "READER_SUBMIT_FAILED",
+			Message: message, TaskID: taskID, Recovery: "检查知识库配置和解析服务后重新解析。"})
+		return result, &DocumentServiceError{Code: DocumentServiceUnavailable, Message: message, Err: startErr}
 	}
 	return EnsureDocumentParsedResult{Status: "parsing", TaskID: taskID}, nil
 }
@@ -362,13 +392,32 @@ func (s *DocumentService) parseResultWithoutRoots(ctx context.Context, rec docum
 	}
 }
 
-// Submission failures belong to the revision observed before submission.
-// A newer artifact is authoritative even when its revision has not changed.
-// Do not recreate a state removed while the request was in flight.
-func (s *DocumentService) updateParseFailure(r *http.Request, datasetID, documentID string, revision int64, code, message string) error {
-	return s.db.WithContext(r.Context()).Model(&orm.DocumentProcessingState{}).
-		Where("dataset_id = ? AND document_id = ? AND revision = ? AND parse_artifact_ref = ''", datasetID, documentID, revision).
-		Updates(map[string]any{"parse_status": "failed", "parse_error_code": code, "parse_error_message": message, "updated_at": time.Now().UTC()}).Error
+// A disconnected reader must not leave a CREATING task or a running
+// latch. Never replace a later attempt, a remote receipt or a new artifact.
+func persistParseSubmissionFailure(ctx context.Context, db *gorm.DB, task orm.Task, revision int64, code, message string) error {
+	cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancel()
+	var ext taskExt
+	_ = json.Unmarshal(task.Ext, &ext)
+	ext.TaskState, ext.ErrorMessage = string(TaskStateFailed), message
+	return db.WithContext(cleanup).Transaction(func(tx *gorm.DB) error {
+		saved := tx.Model(&orm.Task{}).
+			Where("id = ? AND dataset_id = ? AND deleted_at IS NULL AND COALESCE(lazyllm_task_id, '') = ''", task.ID, task.DatasetID).
+			Where("ext ->> 'task_state' IN ?", []string{string(TaskStateCreating), string(TaskStateFailed)}).
+			Update("ext", mustJSON(ext))
+		if saved.Error != nil || saved.RowsAffected == 0 {
+			return saved.Error
+		}
+		state := tx.Model(&orm.DocumentProcessingState{}).
+			Where("dataset_id = ? AND document_id = ? AND parse_status = 'running' AND parse_artifact_ref = ''", task.DatasetID, task.DocID).
+			Where(`NOT EXISTS (SELECT 1 FROM tasks newer WHERE newer.dataset_id = ? AND newer.doc_id = ?
+				AND newer.deleted_at IS NULL AND `+newerProcessingAttempt+`
+				AND (newer.created_at > ? OR (newer.created_at = ? AND newer.id > ?)))`, task.DatasetID, task.DocID, task.CreatedAt, task.CreatedAt, task.ID)
+		if revision > 0 {
+			state = state.Where("revision = ?", revision)
+		}
+		return state.Updates(map[string]any{"parse_status": "failed", "parse_error_code": code, "parse_error_message": message, "updated_at": time.Now().UTC()}).Error
+	})
 }
 
 func (s *DocumentService) updateParseState(r *http.Request, datasetID, documentID, status, code, message string) error {

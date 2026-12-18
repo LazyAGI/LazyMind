@@ -128,7 +128,8 @@ func observedGuideMaterial(scope paperguide.Scope, source, hash string, jobs []o
 		return obs.state, nil
 	})
 	if err != nil {
-		return paperguide.SourceState{}, err
+		// The original PDF hash is known even if rebuilding its evidence failed.
+		return paperguide.SourceState{Hash: hash}, err
 	}
 	return value.(paperguide.SourceState), nil
 }

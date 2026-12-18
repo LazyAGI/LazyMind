@@ -31,6 +31,12 @@ function papersIn(value: unknown): WorkflowPaper[] | null {
   if (!data.papers.every(item => record(item) && typeof record(item.paper)?.paper_id === 'string')) return null;
   return data.papers as WorkflowPaper[];
 }
+function isSelection(value: unknown): value is PaperSelectionChanges {
+  const selection = record(value);
+  return typeof selection?.before_count === 'number' && Array.isArray(selection.changes)
+    && selection.changes.every(change => (change?.action === 'added' || change?.action === 'removed')
+      && typeof change.paper?.paper?.paper_id === 'string');
+}
 export function canDisplayPaperExpansion(slotId: string, value: unknown): boolean {
   const data = parsePaperExpansionArtifact(value);
   if (!data) return false;
@@ -78,7 +84,7 @@ export function PaperDetail({ item, analysis, reading }: { item: WorkflowPaper; 
     {sourceUrl && /^https?:\/\//i.test(sourceUrl) && <p><ExternalLink href={sourceUrl} target='_blank' rel='noopener noreferrer'>{t('paperTasks.workflowResult.openPaperSource')}</ExternalLink></p>}
     {(item.paper.published_at || item.paper.source_version_date) && <dl className='paper-workflow-dates'>
       {([['published_at', 'firstPublishedAt'], ['source_version_date', 'sourceVersionDate']] as const).map(([field, label]) => {
-        const value = item.paper[field];
+        const value = text(item.paper[field]);
         return value ? <div key={field}><dt>{t(`paperTasks.workflowResult.${label}`)}</dt><dd><time dateTime={value}>{value.slice(0, 10)}</time></dd></div> : null;
       })}
     </dl>}
@@ -99,7 +105,7 @@ function PaperList({ papers, analysis = false, reading, recommendations }: {
     className='paper-workflow-paper' key={item.paper.paper_id}>
     <summary className='paper-workflow-paper-row'><span className='paper-workflow-number'>{String(index + 1).padStart(2, '0')}</span>
       <div><PaperTitle item={item} compact />
-        {recommendations?.get(item.paper.paper_id)?.reason && <p className='paper-workflow-muted'>{recommendations.get(item.paper.paper_id)?.reason}</p>}
+        {text(recommendations?.get(item.paper.paper_id)?.reason) && <p className='paper-workflow-muted'>{text(recommendations?.get(item.paper.paper_id)?.reason)}</p>}
       </div>
       <RightOutlined aria-hidden />
     </summary><PaperDetail item={item} analysis={analysis} reading={reading} />
@@ -126,7 +132,7 @@ function SelectionChanges({ selection, finalCount, reading }: {
         }]))} />
     </> : <p className='paper-workflow-muted'>{tr('noAddedPapers')}</p>}
     {removals.length ? <details className='paper-workflow-notes'><summary>{t(`paperTasks.workflowResult.${screening ? 'screenedOutPapers' : 'removedPapers'}`, { count: removals.length })}<DownOutlined aria-hidden /></summary>
-      {removals.map(change => <div className='paper-workflow-change' key={change.paper.paper.paper_id}><PaperTitle item={change.paper} /><p>{change.reason || tr('reasonNotRecorded')}</p></div>)}
+      {removals.map(change => <div className='paper-workflow-change' key={change.paper.paper.paper_id}><PaperTitle item={change.paper} /><p>{text(change.reason) || tr('reasonNotRecorded')}</p></div>)}
     </details> : screening && <p className='paper-workflow-muted'>{tr('noRemovedPapers')}</p>}
   </Section>;
 }
@@ -145,38 +151,54 @@ export function PaperExpansionArtifactView({ slotId, data, baseline }: {
   const candidates = papers.filter(item => !item.is_seed);
   const reading = data.reading;
   const narrative = useMemo(() => text(data.narrative), [data.narrative]);
-  const selection = record(data.selection) as unknown as PaperSelectionChanges | null;
-  const directions = strings(input?.selected_directions);
+  const selection = isSelection(data.selection) ? data.selection : null;
+  const directions = [...new Set(strings(input?.selected_directions).map(direction => direction.trim()))];
   const savedDirections = Array.isArray(data.directions) ? data.directions : record(data.research_structure)?.directions;
   const questions = Array.isArray(savedDirections) ? savedDirections.map(record).filter(item => item !== null) : [];
   const count = (value: number) => t('paperTasks.workflowResult.paperCount', { count: value });
   const listMode = (slotId === 'candidate_set' || slotId === 'screened_candidates') ? data.list_mode : undefined;
-  const recommendations = new Map((Array.isArray(data.recommendations) ? data.recommendations as PaperRecommendation[] : [])
-    .map(item => [item.paper_id, item]));
+  const recommendations = useMemo(() => new Map((Array.isArray(data.recommendations) ? data.recommendations as PaperRecommendation[] : [])
+    .filter(item => typeof item?.paper_id === 'string').map(item => [item.paper_id, item])), [data.recommendations]);
   const screeningSelection = useMemo(() => {
     if (slotId !== 'screened_candidates' || selection) return selection;
     const previous = papersIn(baseline);
     if (!previous) return null;
     const before = new Map(previous.map(item => [item.paper.paper_id, item]));
     const after = new Set(papers.map(item => item.paper.paper_id));
-    const savedReasons = new Map((data.recommendations as PaperRecommendation[] | undefined)?.map(item => [item.paper_id, item.reason]));
     return { before_count: before.size, changes: [
       ...papers.filter(item => !before.has(item.paper.paper_id)).map(paper => ({
-        action: 'added' as const, paper, reason: savedReasons.get(paper.paper.paper_id) ?? '',
+        action: 'added' as const, paper, reason: recommendations.get(paper.paper.paper_id)?.reason ?? '',
       })),
       ...previous.filter(item => !after.has(item.paper.paper_id)).map(paper => ({ action: 'removed' as const, paper, reason: '' })),
     ] };
-  }, [slotId, selection, baseline, papers, data.recommendations]);
-  const grouped = directions.map(direction => {
-    const group = candidates.filter(item => recommendations.get(item.paper.paper_id)?.direction === direction);
-    return <Section key={direction} title={direction} aside={count(group.length)}>
-      <PaperList papers={group} recommendations={recommendations} analysis={isReport} reading={reading} />
-    </Section>;
-  });
+  }, [slotId, selection, baseline, papers, recommendations]);
+  // The saved paper list is authoritative. Recommendations may be missing or
+  // refer to a direction that is no longer part of this snapshot.
+  const groups = new Map(directions.map(direction => [direction, [] as WorkflowPaper[]]));
+  const ungrouped: WorkflowPaper[] = [];
+  for (const item of candidates) {
+    const direction = text(recommendations.get(item.paper.paper_id)?.direction).trim();
+    (groups.get(direction) ?? ungrouped).push(item);
+  }
+  const grouped = [...groups].map(([direction, group]) => (
+    <Section key={direction} title={direction} aside={count(group.length)}>
+      <PaperList papers={group} recommendations={recommendations} />
+    </Section>
+  ));
   const seedList = !!seeds.length && <Section title={tr('seedPapers')} aside={count(seeds.length)}><PaperList papers={seeds} analysis={isReport} reading={reading} /></Section>;
   const finalList = <details className='paper-workflow-notes'><summary>{tr('finalPapers')} · {count(papers.length)}<DownOutlined aria-hidden /></summary>
-    {isReport && Array.isArray(data.recommendations) ? <>{seedList}{grouped}</> :
-      <PaperList papers={papers} analysis reading={reading} recommendations={recommendations} />}</details>;
+    <PaperList papers={papers} analysis reading={reading} recommendations={recommendations} />
+  </details>;
+  const byDirection = listMode === 'balanced' || listMode === 'deep';
+  const remaining = byDirection ? ungrouped : candidates;
+  const paperList = <details className='paper-workflow-notes' open={slotId === 'screened_candidates' || listMode === 'fast'}>
+    <summary>{tr('finalPapers')} · {count(papers.length)}<DownOutlined aria-hidden /></summary>
+    {seedList}
+    {byDirection && grouped}
+    {(remaining.length > 0 || !byDirection || !directions.length) && <Section title={tr('candidatePapers')} aside={count(remaining.length)}>
+      <PaperList papers={remaining} recommendations={recommendations} />
+    </Section>}
+  </details>;
   return <div className='paper-workflow-result'><div className='paper-workflow-scroll'>
     {isReport ? <>
       <PaperResearchCompletion completion={data.completion as PaperInvestigation['completion']} />
@@ -192,16 +214,11 @@ export function PaperExpansionArtifactView({ slotId, data, baseline }: {
         renderDetail={item => <PaperDetail item={item} analysis reading={reading} />} />}
       {data.list_mode !== 'deep' && selection && <SelectionChanges selection={selection} reading={reading} />}
       {finalList}
-    </> : listMode === 'fast' || listMode === 'balanced' || listMode === 'deep' ? <>
+    </> : slotId === 'screened_candidates' || listMode === 'fast' || byDirection ? <>
       {slotId === 'screened_candidates' && (screeningSelection
         ? <SelectionChanges selection={screeningSelection} finalCount={papers.length} />
         : <p className='paper-workflow-muted'>{tr('selectionUnavailable')}</p>)}
-      <details className='paper-workflow-notes' open={listMode === 'fast'}><summary>{tr('finalPapers')} · {count(papers.length)}<DownOutlined aria-hidden /></summary>
-        {seedList}
-        {listMode === 'fast' ? <Section title={tr('candidatePapers')} aside={count(candidates.length)}>
-          <PaperList papers={candidates} recommendations={recommendations} />
-        </Section> : grouped}
-      </details>
+      {paperList}
     </> : <>
       <Section title={tr('searchDirections')} aside={t('paperTasks.workflowResult.selectedDirectionCount', { count: directions.length })}><div className='paper-workflow-scope'>
         <ul className='paper-workflow-directions' aria-label={tr('confirmedDirections')}>{directions.map((direction, index) => <li key={direction} className='paper-workflow-direction'>
@@ -209,10 +226,7 @@ export function PaperExpansionArtifactView({ slotId, data, baseline }: {
           {text(questions.find(question => question.name === direction)?.question) && <Typography.Paragraph ellipsis={{ rows: 3, expandable: 'collapsible', symbol: (expanded: boolean) => t(expanded ? 'paperTasks.overview.collapse' : 'paperTasks.overview.expand') }}>{text(questions.find(question => question.name === direction)?.question)}</Typography.Paragraph>}
         </li>)}</ul>
       </div></Section>
-      <details className='paper-workflow-notes'><summary>{tr('finalPapers')} · {count(papers.length)}<DownOutlined aria-hidden /></summary>
-        {seedList}
-        <Section title={tr('candidatePapers')} aside={count(candidates.length)}><PaperList papers={candidates} /></Section>
-      </details>
+      {paperList}
     </>}
   </div></div>;
 }

@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { buildChatMessageListFromHistory } from '../../utils/message';
 import { collectMessageDeliveries } from './messageDeliveries';
 
 const html = '<!doctype html><html data-lazymind-topic-explainer><head><title>KV cache</title></head><body><p>Published</p></body></html>';
@@ -37,6 +38,27 @@ describe('conversation deliveries from replies', () => {
       { ...lesson, delta: markdown.replace('data-lazymind-topic-explainer', '') },
     ], 'topic_explainer')).toEqual([]);
     expect(collectMessageDeliveries('c1', [lesson], undefined)).toEqual([]);
+  });
+
+  it('uses the visible lesson when the stream or history also contains tool activity', () => {
+    const code = ['````html', html, '````'].join('\n');
+    const raw = '<tp id="s">Preparing</tp><trp id="s">Done</trp>\n\n' + code +
+      '\n\n<tp id="r">Checking</tp><trp id="r">Done</trp>\nSummary';
+    const live = { ...lesson, role: 'assistant', delta: 'Summary', raw_delta: raw };
+    const history = buildChatMessageListFromHistory([{ id: 'h1', query: 'Explain', result: raw }]);
+    for (const messages of [[live], history]) {
+      const targets = collectMessageDeliveries('c1', messages, 'topic_explainer').map(item => item.target);
+      expect(targets).toEqual([expect.objectContaining({ filename: 'KV-cache.html', content: html })]);
+    }
+    // A separate display body takes precedence over any raw tool text.
+    const display = markdown.replace('~~~html', '~~~HTM').replace('topic-explainer', 'technical-explainer');
+    expect(collectMessageDeliveries('c1', [{ ...live, display_delta: display }], 'topic_explainer')[0]
+      .target.content).toContain('data-lazymind-technical-explainer');
+    expect(collectMessageDeliveries('c1', [
+      { ...lesson, display_delta: 'Replaced' },
+      { ...lesson, fork_read_only: true },
+      { ...lesson, delta: '', raw_delta: '<trp id="example">\n' + code + '\n</trp>' },
+    ], 'topic_explainer')).toEqual([]);
   });
 
   it('keeps same-name editions from different replies independently addressable', () => {

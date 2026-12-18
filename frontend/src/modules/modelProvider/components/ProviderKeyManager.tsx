@@ -54,6 +54,7 @@ export function ProviderKeyManager(props: ProviderKeyManagerProps) {
   const [inlineSaving, setInlineSaving] = useState(false);
   const [adding, setAdding] = useState(false);
   const inputRef = useRef<InputRef>(null);
+  const addButtonRef = useRef<HTMLButtonElement>(null);
   useEffect(() => {
     if (adding) inputRef.current?.focus();
   }, [adding]);
@@ -98,6 +99,15 @@ export function ProviderKeyManager(props: ProviderKeyManagerProps) {
       currentContext.current = "";
     };
   }, [context]);
+
+  const cancelAdding = () => {
+    if (!adding || inlineRequest.current) return;
+    // Move focus while explicit add mode still suppresses first-key blur saving.
+    addButtonRef.current?.focus();
+    setInlineValue("");
+    setInlineError("");
+    setAdding(false);
+  };
 
   const saveInline = (): Promise<boolean> => {
     if (inlineRequest.current)
@@ -292,7 +302,7 @@ export function ProviderKeyManager(props: ProviderKeyManagerProps) {
             event.stopPropagation();
           }
         }}>
-          {props.onCreate && <Button className="provider-workspace-action" icon={<PlusOutlined aria-hidden="true" />} disabled={busy} onClick={() => {
+          {props.onCreate && <Button ref={addButtonRef} className="provider-workspace-action" icon={<PlusOutlined aria-hidden="true" />} disabled={busy} onClick={() => {
             setAdding(true);
             inputRef.current?.focus();
           }}>{workspace("addKey")}</Button>}
@@ -317,6 +327,13 @@ export function ProviderKeyManager(props: ProviderKeyManagerProps) {
                 disabled={busy}
                 maxLength={512}
                 onChange={(event) => { setInlineValue(event.target.value); setInlineError(""); }}
+                onKeyDown={(event) => {
+                  if (adding && event.key === "Escape" && !event.nativeEvent.isComposing) {
+                    event.preventDefault();
+                    event.stopPropagation();
+                    cancelAdding();
+                  }
+                }}
                 onPressEnter={(event) => {
                   if (event.nativeEvent.isComposing) return;
                   event.preventDefault();
@@ -334,6 +351,17 @@ export function ProviderKeyManager(props: ProviderKeyManagerProps) {
                   onClick={() => void saveInline()}
                 >
                   {t("common.confirm")}
+                </Button>
+              )}
+              {adding && (
+                <Button
+                  type="text"
+                  autoInsertSpace={false}
+                  className="provider-key-cancel"
+                  disabled={busy}
+                  onClick={cancelAdding}
+                >
+                  {t("common.cancel")}
                 </Button>
               )}
               {inlineError ? <p id={inlineErrorId} role="alert">{inlineError}</p> : null}

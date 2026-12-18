@@ -249,6 +249,24 @@ describe("ChatContainerComponent wheel forwarding", () => {
     mocks.runtimeWaiting = false;
   });
 
+  it('reports a live lesson only on completion and withdraws it during regeneration', () => {
+    const onMessageListChange = vi.fn();
+    const props = { sessionId: 'conversation-1', setIsChatContent: vi.fn(), onOpenSSE: vi.fn(),
+      parseErrorData: vi.fn(), setChatConfigFn: vi.fn(), onMessageListChange };
+    const reply = { role: 'Assistant', history_id: 'h1', delta: '',
+      display_delta: '~~~html\n<html data-lazymind-topic-explainer><body>Lesson</body></html>\n~~~' };
+    mocks.messageList = [reply];
+    const { rerender } = render(<ChatContainerComponent {...props} />);
+    expect(onMessageListChange).toHaveBeenLastCalledWith('conversation-1', []);
+    const published = { ...reply, run_terminal: { status: 'completed' } };
+    mocks.messageList = [published];
+    rerender(<ChatContainerComponent {...props} />);
+    expect(onMessageListChange).toHaveBeenLastCalledWith('conversation-1', [published]);
+    mocks.messageList = [reply];
+    rerender(<ChatContainerComponent {...props} />);
+    expect(onMessageListChange).toHaveBeenLastCalledWith('conversation-1', []);
+  });
+
   it('updates skill deposit counts live and excludes archived regeneration attempts', () => {
     mocks.messageList = [
       { role: "User", delta: "question" },

@@ -119,6 +119,7 @@ function Harness({
   getPdfData = noPdfData,
   getPdfVersion,
   sourceHash = "hash",
+  structure,
 }: {
   inlineSwitch?: boolean;
   document?: string;
@@ -128,6 +129,7 @@ function Harness({
   getPdfData?: () => ArrayBuffer | null;
   getPdfVersion?: () => object | null;
   sourceHash?: string;
+  structure?: Parameters<typeof PaperReadingWorkspace>[0]["structure"];
 }) {
   const [tab, setTab] = useState<string>();
   return (
@@ -136,6 +138,7 @@ function Harness({
       document={document}
       title={title}
       eligible
+      structure={structure}
       source={inlineSwitch ? control => <div><nav aria-label="PDF tools">{control}<button>Zoom</button></nav><div>PDF viewer</div></div> : <div>PDF viewer</div>}
       auxiliary={
         <div>
@@ -283,6 +286,27 @@ const invalidGuideEvidence = () => Object.assign(new Error("Invalid evidence"), 
   response: { status: 422, data: { code: 2004406, data: { error_code: "paper_guide_invalid_evidence" } } },
 });
 
+it.each([
+  ["paper_guide_disabled", "New guide generation is disabled."],
+  ["paper_guide_source_changed", "The PDF or its parsed structure has changed."],
+])("explains %s when a broken saved article cannot be regenerated", (reason, explanation) => {
+  localStorage.setItem("paper-guide-mode/u/ds/doc", "article");
+  state.value = {
+    ...state.value,
+    status: { ...status(), published_revision: revision(), can_generate: false, unavailable_reason: reason },
+    revision: undefined,
+    error: invalidGuideEvidence(),
+  };
+  render(<Harness inlineSwitch />);
+  const pane = within(screen.getByRole("main"));
+  expect(pane.getByRole("alert")).toHaveTextContent(explanation);
+  expect(pane.getByRole("alert")).not.toHaveTextContent(/generate a new guide/i);
+  expect(pane.queryByRole("button", { name: "Generate a new guide" })).toBeNull();
+  fireEvent.click(pane.getByRole("button", { name: "Check status again" }));
+  expect(state.value.refresh).toHaveBeenCalledOnce();
+  expect(api.generate).not.toHaveBeenCalled();
+});
+
 it("opens the replacement after regenerating a guide whose saved article fails validation", async () => {
   localStorage.setItem("paper-guide-mode/u/ds/doc", "article");
   state.value = {
@@ -419,6 +443,46 @@ it("opens the original if a restored guide is no longer readable", () => {
   state.value.status = { enabled: false, can_read: false };
   view.rerender(<Harness inlineSwitch />);
   expect(screen.getByText("PDF viewer")).toBeVisible();
+});
+
+it.each(["initial 422", "invalid source", "readable history"])("repairs PDF structure for %s and rechecks the guide without generating", async variant => {
+  localStorage.setItem("paper-guide-mode/u/ds/doc", "article");
+  const previous = variant === "readable history";
+  state.value = {
+    ...state.value,
+    status: variant === "initial 422" ? undefined : {
+      ...status(), published_revision: previous ? revision() : null,
+      can_generate: false, unavailable_reason: "paper_guide_invalid_evidence",
+    },
+    revision: previous ? {...revision(), source_current: false} : undefined,
+    error: variant === "initial 422" ? { response: { status: 422, data: { code: 2000103, data: { error_code: "paper_guide_invalid_evidence" } } } } : undefined,
+  };
+  const structure = { canWrite: true, loading: false, state: {status: "not_requested" as const}, start: vi.fn(), refresh: vi.fn(), starting: false };
+  const view = render(<SourcePreviewHarness structure={structure}/>);
+  if (previous) {
+    expect(screen.getByRole("article")).toBeVisible();
+    fireEvent.click(screen.getByRole("button", {name: "Generation status and actions"}));
+  }
+  await waitFor(() => expect(screen.getByText(/Invalid evidence in the parsed PDF/)).toBeVisible());
+  fireEvent.click(screen.getByRole("button", {name: "Reparse PDF"}));
+  expect(structure.start).toHaveBeenCalledWith(true);
+  view.rerender(<SourcePreviewHarness structure={{...structure, state:{status:"queued"}}}/>);
+  expect(screen.getByText("Parsing PDF…")).toBeVisible();
+  expect(state.value.refresh).not.toHaveBeenCalled();
+  view.rerender(<SourcePreviewHarness structure={{...structure, state:{status:"ready"}}}/>);
+  expect(state.value.refresh).toHaveBeenCalledOnce();
+  expect(api.generate).not.toHaveBeenCalled();
+  if (previous) expect(screen.getByRole("article")).toBeVisible();
+});
+
+it("does not offer a write action to a read-only reader when the guide source is invalid", () => {
+  localStorage.setItem("paper-guide-mode/u/ds/doc", "article");
+  state.value = { ...state.value, status: undefined, revision: undefined, error: invalidGuideEvidence() };
+  const start = vi.fn();
+  render(<Harness structure={{canWrite:false,loading:false,state:{status:"failed"},start,refresh:vi.fn(),starting:false}}/>);
+  expect(screen.getByText(/Ask a library editor/)).toBeVisible();
+  expect(screen.queryByRole("button", {name:"Reparse PDF"})).toBeNull();
+  expect(start).not.toHaveBeenCalled();
 });
 
 it("switches with a stable two-button toolbar and preserves the mounted PDF", async () => {

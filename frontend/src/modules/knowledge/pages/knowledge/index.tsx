@@ -40,7 +40,7 @@ import PaperPanelLayoutMenu, {type PaperPanelLayout} from "./components/PaperPan
 import { PaperToolDock } from "./components/PaperToolDock";
 import { PaperOutlineRail } from "./components/PaperOutlineRail";
 import { PaperReaderSidebar } from "./components/PaperReaderSidebar";
-import type { PdfIRDocument } from "@/modules/knowledge/api/pdfIR";
+import { usePdfIR, type PdfIRDocument } from "@/modules/knowledge/api/pdfIR";
 import {
   DocumentServiceApi,
   SegmentServiceApi,
@@ -611,6 +611,8 @@ const KnowledgeDocumentContent = () => {
 
 
   const hasWritePermission = useDatasetPermissionStore((state) => state.hasWritePermission());
+  const paperTarget = isPaperDocument ? {dataset: knowledgeBaseId, document: knowledgeId, canWrite: hasWritePermission} : undefined;
+  const structure = usePdfIR(paperTarget, sourceMounted);
 
   const group = useMemo(() => {
     return searchParams.get("group_name") || "";
@@ -1086,7 +1088,7 @@ const KnowledgeDocumentContent = () => {
     <div className={`knowledge-container is-document-reader !h-full !items-start${isPaperDocument ? " is-paper-document" : ""}`}>
       <div ref={workspaceRef} className="knowledge-preview-layout knowledge-paper-workspace" data-panel-layout={panelLayout} data-panel-open={!previewSideCollapsed} data-narrow={workspaceWidth<1100} data-compact={workspaceWidth<900} style={{"--paper-assistant-width": `${Math.min(paperAssistantWidth, Math.max(320, workspaceWidth * .5))}px`} as React.CSSProperties}>
         <PaperReadingWorkspace dataset={knowledgeBaseId} document={knowledgeId} title={knowledgeDetail?.display_name || ""} eligible={isPaperDocument} back={readerBackButton}
-          ir={paperIR} getPdfData={getGuidePdfData} getPdfVersion={getGuidePdfVersion} onModeChange={setGuideMode}
+          ir={paperIR} structure={paperTarget && structure} getPdfData={getGuidePdfData} getPdfVersion={getGuidePdfVersion} onModeChange={setGuideMode}
           auxiliaryOpen={!previewSideCollapsed} auxiliaryTab={previewSideTab}
           onAuxiliary={tab=>{setPreviewSideCollapsed(!tab);if(tab){setPreviewSideTab(tab);if(tab==="chat")setActivatedDocumentChatKey(documentKey);}}}
           onPaperCitation={target => {
@@ -1113,7 +1115,8 @@ const KnowledgeDocumentContent = () => {
               pdfHeaderStart={readerBackButton}
               pdfHeaderCenter={readingModeSwitch}
               pdfHeaderEnd={readerDocumentActions}
-              pdfIRTarget={isPaperDocument ? {dataset: knowledgeBaseId, document: knowledgeId, canWrite: hasWritePermission} : undefined}
+              pdfIRTarget={paperTarget}
+              pdfIRController={paperTarget && structure}
               studyResultsHost={studyResultsHost}
               onOpenStudyResults={isPaperDocument ? () => {setPreviewSideTab("study");setPreviewSideCollapsed(false);} : undefined}
               onPdfIRDocumentChange={setPaperIR}
@@ -1218,7 +1221,7 @@ const KnowledgeDocumentContent = () => {
               </div>
               {paperDetailsOpened && <div className="paper-assistant-pane" hidden={previewSideTab !== "notes"}><PaperReaderDetails documentVocabulary={isVocabularyEnabled()?<DocumentVocabularyPanel documentId={knowledgeId} refreshToken={vocabularyRefreshToken}/>:undefined} datasetId={knowledgeBaseId} documentId={knowledgeId} canWrite={hasWritePermission} refreshToken={notesRevision} selectedNoteId={selectedNoteId} initialTab={paperNotesTab} onTabChange={setPaperNotesTab} onNoteDeleted={id=>{setSelectedNoteId(current=>current===id?undefined:current);setSavedNotes(current=>current?{...current,highlights:current.highlights.filter(item=>item.id!==id)}:current);}} onNavigatePage={page=>{setPdfNavigateToPage({page,requestId:++navigationSequence.current});}} onNavigateNote={source=>{setPdfNavigateToPosition({page:source.page,progress:Math.max(0,(source.rects?.[0]?.[1]??0)-.12),requestId:++navigationSequence.current});}}/></div>}
               <div className="paper-assistant-pane" hidden={previewSideTab !== "chat"}>
-              {(isPaperDocument || activatedDocumentChatKey===documentKey) && <PdfTemporaryChat paperSourceReady={paperSourceReady} newConversationInToolbar ref={paperChatRef} key={`${knowledgeBaseId}:${knowledgeId}`} paperMode={isPaperDocument} onClearSelection={()=>setDocumentChatSelection(null)} onNavigateSelection={selection=>{if(selection.page){handlePdfViewPositionChange({page:selection.page,progress:0});setPdfNavigateToPage({page:selection.page,requestId:++navigationSequence.current});}}} datasetId={knowledgeBaseId} documentId={knowledgeId} fileName={knowledgeDetail.display_name||""} selection={documentChatSelection||undefined} onConversationChange={(id, title) => setActiveDocumentChat(id ? { documentKey, id, title } : undefined)} onClose={()=>{setDocumentChatSelection(null);setPreviewSideCollapsed(true);}}/>}
+              {(isPaperDocument || activatedDocumentChatKey===documentKey) && <PdfTemporaryChat structure={paperTarget && structure} paperSourceReady={paperSourceReady} newConversationInToolbar ref={paperChatRef} key={`${knowledgeBaseId}:${knowledgeId}`} paperMode={isPaperDocument} onClearSelection={()=>setDocumentChatSelection(null)} onNavigateSelection={selection=>{if(selection.page){handlePdfViewPositionChange({page:selection.page,progress:0});setPdfNavigateToPage({page:selection.page,requestId:++navigationSequence.current});}}} datasetId={knowledgeBaseId} documentId={knowledgeId} fileName={knowledgeDetail.display_name||""} selection={documentChatSelection||undefined} onConversationChange={(id, title) => setActiveDocumentChat(id ? { documentKey, id, title } : undefined)} onClose={()=>{setDocumentChatSelection(null);setPreviewSideCollapsed(true);}}/>}
               </div>
             </div>
 

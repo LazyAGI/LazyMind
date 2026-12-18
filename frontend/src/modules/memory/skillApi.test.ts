@@ -53,6 +53,43 @@ describe("organize cancellation review marker", () => {
   });
 });
 describe("organize polling", () => {
+  it("keeps checking the admitted task through three gateway failures", async () => {
+    vi.useFakeTimers();
+    http.get.mockReset();
+    try {
+      for (let i = 0; i < 3; i++) http.get.mockRejectedValueOnce({response: {status: 502}});
+      http.get.mockResolvedValueOnce({data: {data: {items: [{requestid: "r", status: "completed"}]}}});
+      const result = waitForSkillOrganize("r").catch((error: unknown) => error);
+      await vi.advanceTimersByTimeAsync(15000);
+      expect(await result).toMatchObject({requestId: "r", status: "completed"});
+      expect(http.get.mock.calls.map(([, config]) => config.params.requestid)).toEqual(["r", "r", "r", "r"]);
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it.each([401, 403])("does not retry or convert HTTP %d into a failed task", async (status) => {
+    const error = {response: {status, data: {data: {status: "failed"}}}};
+    http.get.mockReset().mockRejectedValueOnce(error);
+    await expect(waitForSkillOrganize("r")).rejects.toBe(error);
+    expect(http.get).toHaveBeenCalledTimes(1);
+  });
+
+  it("bounds retries when the requested task cannot be found", async () => {
+    vi.useFakeTimers();
+    http.get.mockReset().mockResolvedValue({data: {data: {items: []}}});
+    try {
+      const result = waitForSkillOrganize("r").catch((error: unknown) => error);
+      await vi.advanceTimersByTimeAsync(30000);
+      expect(vi.getTimerCount()).toBe(0);
+      expect(await result).toBeInstanceOf(Error);
+    } finally {
+      http.get.mockReset();
+      vi.useRealTimers();
+    }
+  });
+
   it("recovers from a temporary gateway failure and returns the durable outcome", async () => {
     vi.useFakeTimers();
     try {

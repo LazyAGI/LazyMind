@@ -144,13 +144,40 @@ it.each(['fast', 'balanced', 'deep'])('shows saved screening changes for %s with
   expect(within(changes).getByText('补齐方法来源')).toBeVisible();
   fireEvent.click(within(changes).getByText('本步剔除 1 篇'));
   expect(within(changes).getByText('研究对象不符')).toBeVisible();
-  if (mode === 'fast') {
-    expect(screen.getByText('Toolformer')).toBeVisible();
-  } else {
-    expect(screen.getByText('Toolformer')).not.toBeVisible();
-    fireEvent.click(screen.getByText('完整论文清单 · 2 篇'));
-  }
+  expect(screen.getByText('Toolformer')).toBeVisible();
   expect(screen.getByRole('region', { name: mode === 'fast' ? '候选论文' : '训练' })).toHaveTextContent('New source');
+});
+
+it.each(['balanced', 'deep', undefined])('keeps every unique screened paper visible even with incomplete %s directions', async mode => {
+  const candidates = Array.from({ length: 9 }, (_, i) => ({
+    paper: { paper_id: 'p' + i, title: 'Paper ' + i, abstract: 'Abstract ' + i }, is_seed: false,
+  }));
+  show(slot('screened_candidates', { ...input, list_mode: mode, selected_directions: ['训练', '训练'],
+    papers: [papers[0], ...candidates, candidates[0]], recommendations: [
+      { paper_id: 'p0', direction: '训练', reason: '推荐' },
+      { paper_id: 'p1', direction: '旧方向', reason: '保留未分类的推荐理由' },
+    ],
+  }));
+  const summary = await screen.findByText('完整论文清单 · 10 篇');
+  const list = summary.closest('details')!;
+  expect(list).toHaveAttribute('open');
+  expect(list.querySelectorAll('.paper-workflow-paper')).toHaveLength(10);
+  expect(within(list).getByText('Toolformer')).toBeVisible();
+  for (const { paper } of candidates) expect(within(list).getByText(paper.title)).toBeVisible();
+  expect(within(list).getByText('保留未分类的推荐理由')).toBeVisible();
+  fireEvent.click(within(list).getByText('Paper 8'));
+  expect(within(list).getByText('Abstract 8')).toBeVisible();
+  fireEvent.click(summary);
+  expect(within(list).getByText('Paper 8')).not.toBeVisible();
+});
+
+it.each([null, [null], [{ action: 'added' }]])('keeps the saved list readable with incomplete screening details %#', async changes => {
+  show(slot('screened_candidates', { ...input, list_mode: 'balanced', selection: { before_count: 2, changes },
+    recommendations: [null, { paper_id: 'paper-b', reason: { text: 'invalid' } }],
+  }));
+  expect(await screen.findByText('暂无法获取本步增删明细。')).toBeVisible();
+  expect(screen.getByText('ToolLLM')).toBeVisible();
+  expect(screen.getByText('Toolformer')).toBeVisible();
 });
 
 it('derives historical screening changes from the earlier candidate snapshot without inventing reasons', async () => {
