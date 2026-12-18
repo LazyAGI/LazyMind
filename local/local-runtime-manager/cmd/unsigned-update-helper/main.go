@@ -84,10 +84,11 @@ func run(ctx context.Context, args []string, out io.Writer) error {
 	if err := checkCachedHelper(ctx, p); err != nil {
 		return err
 	}
+	preflight := len(args) == 2 && args[0] == "preflight"
 	phase := "pending"
 	if len(args) == 2 && args[0] == "install" {
 		phase = "installing"
-	} else if len(args) != 1 || args[0] != "prepare" {
+	} else if !preflight && (len(args) != 1 || args[0] != "prepare") {
 		return invalid
 	}
 	r, err := update.AcceptedUnsignedHandoff(ctx, cfg, p, parent, phase)
@@ -95,7 +96,7 @@ func run(ctx context.Context, args []string, out io.Writer) error {
 		return err
 	}
 	p.Runtime = r.RuntimeRoot
-	if phase == "pending" {
+	if phase == "pending" && !preflight {
 		if err := update.WithAcceptedUnsignedPreparation(ctx, cfg, p, parent, r, func() error { return prepare(ctx, p, cfg, r) }); err != nil {
 			return err
 		}
@@ -110,7 +111,37 @@ func run(ctx context.Context, args []string, out io.Writer) error {
 			replacement.close()
 		}
 	}()
+	if preflight {
+		if !isMacCDC(r) {
+			return invalid
+		}
+		err = update.WithAcceptedUnsignedPreparation(ctx, cfg, p, parent, r, func() error {
+			var e error
+			replacement, e = prepareInstall(ctx, p, cfg, r)
+			if e != nil {
+				return e
+			}
+			return replacement.checkFiles(ctx)
+		})
+		if err != nil {
+			return err
+		}
+		// Retain only the private workspace and file identities while Electron stops.
+		r, err = update.AwaitCDCInstall(ctx, p.Updater, r, os.Stdin, out)
+		if err != nil {
+			return err
+		}
+		if err := update.CheckStartup(ctx, p.Updater, r.Scope); err != nil {
+			return err
+		}
+	}
 	if err := update.WithAcceptedUnsignedV2Handoff(ctx, cfg, p, parent, r, func(locked *update.NativeRecord) error {
+		if replacement != nil {
+			if err := replacement.workspace.CheckPrepared(backupPath(p, locked), false); err != nil {
+				return err
+			}
+			return replacement.checkFiles(ctx)
+		}
 		var e error
 		replacement, e = prepareInstall(ctx, p, cfg, locked)
 		return e
@@ -201,8 +232,18 @@ func prepare(ctx context.Context, p update.UnsignedTestPaths, cfg update.Config,
 	if err := copyVerifiedPackage(ctx, r.PackagePath, bundle, artifact); err != nil {
 		return err
 	}
-	_, err = candidate(ctx, p, cfg, r, filepath.Join(workspace.Directory, "target"))
-	return err
+	if _, err := candidate(ctx, p, cfg, r, filepath.Join(workspace.Directory, "target")); err != nil || !isMacCDC(r) {
+		return err
+	}
+	start := time.Now()
+	if err := saveSourceBackup(ctx, p, cfg, r, seal); err != nil {
+		return err
+	}
+	if err := workspace.CheckPrepared(backupPath(p, r), true); err != nil {
+		return err
+	}
+	recordTiming(p, r, "backup", start)
+	return nil
 }
 
 func copyVerifiedPackage(ctx context.Context, from, to string, artifact update.Artifact) error {
@@ -237,8 +278,8 @@ func copyVerifiedPackage(ctx context.Context, from, to string, artifact update.A
 	return os.Rename(out.Name(), to)
 }
 
-// Re-extract the verified ZIP after the source exits. The staged copy is not a
-// separate authority over the bundle that will replace the source.
+// For CDC this is the only extraction, while the source is still available.
+// Full packages retain their existing independent extraction on handoff.
 func candidate(ctx context.Context, p update.UnsignedTestPaths, cfg update.Config, r *update.NativeRecord, destination string) (string, error) {
 	dir := stagePath(p, r)
 	archive := filepath.Join(dir, "package.zip")
@@ -261,21 +302,23 @@ func candidate(ctx context.Context, p update.UnsignedTestPaths, cfg update.Confi
 	if err := os.Mkdir(destination, 0700); err != nil {
 		return "", err
 	}
-	if err := extract(ctx, archive, destination, r.PackageUnpackedBytes+update.MacArchiveMetadataAllowance); err != nil {
+	start := time.Now()
+	limit := r.PackageUnpackedBytes + update.MacArchiveMetadataAllowance
+	if err := extract(ctx, archive, destination, limit); err != nil {
 		return "", err
+	}
+	if isMacCDC(r) {
+		recordTiming(p, r, "extract", start)
+		// Authenticate the extracted executable before querying its config.
+		if err := update.VerifyPreparedMacCDC(ctx, archive, destination, artifact, limit); err != nil {
+			return "", err
+		}
 	}
 	app := filepath.Join(destination, update.TestAppName+".app")
+	if err := verifyTarget(ctx, app, cfg, r); err != nil {
+		return "", err
+	}
 	cfg.ReleaseID, cfg.Version = r.TargetReleaseID, r.TargetVersion
-	if err := update.VerifyUnsignedMacBundle(ctx, app, cfg); err != nil {
-		return "", err
-	}
-	catalog := filepath.Join(app, "Contents", "Resources", "runtime", "config", "python-components.json")
-	if err := update.NoUnsignedPathAliases(catalog); err != nil {
-		return "", err
-	}
-	if err := update.VerifyArtifact(ctx, catalog, update.Artifact{SHA256: r.ComponentsSHA256, Size: r.ComponentsSize}); err != nil {
-		return "", err
-	}
 	// The ad-hoc seal confirms bundle integrity, while the verified package
 	// digest authenticates the executable that supplies the embedded config.
 	// Keep the target on the same isolated policy and test trust keys.
@@ -293,6 +336,18 @@ func candidate(ctx context.Context, p update.UnsignedTestPaths, cfg update.Confi
 		return "", errors.New("unsigned_test_target_config")
 	}
 	return app, nil
+}
+
+func verifyTarget(ctx context.Context, app string, cfg update.Config, r *update.NativeRecord) error {
+	cfg.ReleaseID, cfg.Version = r.TargetReleaseID, r.TargetVersion
+	if err := update.VerifyUnsignedMacBundle(ctx, app, cfg); err != nil {
+		return err
+	}
+	catalog := filepath.Join(app, "Contents", "Resources", "runtime", "config", "python-components.json")
+	if err := update.NoUnsignedPathAliases(catalog); err != nil {
+		return err
+	}
+	return update.VerifyArtifact(ctx, catalog, update.Artifact{SHA256: r.ComponentsSHA256, Size: r.ComponentsSize})
 }
 
 // Validate AppleDouble and runtime link layout before letting ditto preserve

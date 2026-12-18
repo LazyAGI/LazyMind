@@ -24,6 +24,7 @@ type unsignedWorkspaceLocation struct {
 	SourceSeal                      string
 	SourceDevice, SourceInode       uint64
 	Device, Inode                   uint64
+	Prepared                        [2][2]uint64
 }
 
 type UnsignedWorkspace struct {
@@ -184,6 +185,10 @@ func (w *UnsignedWorkspace) BindSource(seal string, info os.FileInfo) error {
 	w.location.SourceSeal = seal
 	w.location.SourceDevice = uint64(st.Dev)
 	w.location.SourceInode = st.Ino
+	return w.save()
+}
+
+func (w *UnsignedWorkspace) save() error {
 	raw, _ := json.Marshal(w.location)
 	return atomicWrite(filepath.Join(w.stage, "workspace.json"), raw)
 }

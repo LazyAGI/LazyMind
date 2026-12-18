@@ -20,12 +20,21 @@ import (
 const MacArchiveMetadataAllowance = 64 << 20
 
 func ExtractMacInstallZIP(ctx context.Context, archive, destination string, limit int64) error {
-	invalid := errors.New("invalid Mac install ZIP")
 	z, err := zip.OpenReader(archive)
 	if err != nil {
 		return err
 	}
 	defer z.Close()
+	if err := validateMacArchive(ctx, z.File, limit, nil); err != nil {
+		return err
+	}
+	return exec.CommandContext(ctx, "/usr/bin/ditto", "-x", "-k", archive, destination).Run()
+}
+
+// When requested, collect only files materialized by ditto. AppleDouble
+// metadata belongs to its owner and is not a separate file in the bundle.
+func validateMacArchive(ctx context.Context, entries []*zip.File, limit int64, payload map[string]*zip.File) error {
+	invalid := errors.New("invalid Mac install ZIP")
 	if limit <= 0 {
 		return invalid
 	}
@@ -36,7 +45,7 @@ func ExtractMacInstallZIP(ctx context.Context, archive, destination string, limi
 	links := map[string]string{}
 	owners := map[string]bool{}
 	var size uint64
-	for _, entry := range z.File {
+	for _, entry := range entries {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
@@ -84,6 +93,9 @@ func ExtractMacInstallZIP(ctx context.Context, archive, destination string, limi
 		if side || !inApp {
 			return invalid
 		}
+		if payload != nil {
+			payload[norm.NFD.String(name)] = entry
+		}
 		if entry.Mode()&os.ModeSymlink != 0 {
 			r, err := entry.Open()
 			if err != nil {
@@ -117,7 +129,7 @@ func ExtractMacInstallZIP(ctx context.Context, archive, destination string, limi
 			return invalid
 		}
 	}
-	return exec.CommandContext(ctx, "/usr/bin/ditto", "-x", "-k", archive, destination).Run()
+	return nil
 }
 
 func internalLink(name, root string, links map[string]string) bool {

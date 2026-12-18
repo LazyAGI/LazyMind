@@ -311,12 +311,12 @@ test("preload exposes only fixed update commands and cleans event listeners", as
   assert.deepEqual(received, { phase: "available" }); unsubscribe(); assert.equal(listeners.size, 0);
 });
 
-test("an unavailable installer advertising file deltas still downloads the full package", async () => {
+test("an unavailable installer advertising CDC still downloads the full package", async () => {
   const calls = [];
   const updater = createDesktopUpdater({
     currentVersion: "1.0.0", readLocalState: async () => ({}),
     installIntent: { read: () => undefined }, runtime: {},
-    nativeInstaller: { capability: () => ({ supported: false, fileDelta: true }) },
+    nativeInstaller: { capability: () => ({ supported: false, cdc: true }) },
     invokeHelper: async (command, request) => {
       if (command === "config") return { status: "enabled", config: { updaterProtocol: 2, releaseId: "r1" } };
       if (command === "discover") return available();
@@ -329,6 +329,7 @@ test("an unavailable installer advertising file deltas still downloads the full 
   assert.equal(result.canInstall, false);
   assert.equal(result.phase, "downloaded");
   assert.equal(calls.length, 1);
+  assert.equal(calls[0].cdc, undefined);
   assert.equal(calls[0].fileDelta, undefined);
 });
 

@@ -334,7 +334,7 @@ func TestWindowsDeltaSourceStateRequiresStoppedOriginalStorage(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, suffix := range []string{".delta.zip", ".guarded.exe"} {
+	for _, suffix := range []string{".cdc-manifest.json.gz", ".guarded.exe"} {
 		r.PackagePath = filepath.Join(filepath.Dir(r.PackagePath), r.PackageSHA256+suffix)
 		replacementFile(t, desktopupdate.NativeRecordPath(f.root), replacementJSON(t, r))
 		measured, err := windowsDeltaSourceState(t.Context(), f.root, exe, r.TransactionID)

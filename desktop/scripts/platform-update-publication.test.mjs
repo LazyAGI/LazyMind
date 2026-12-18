@@ -1066,7 +1066,8 @@ for (const platform of platforms) {
     const built = run(config, buildCtx, mac ? config.run : "node desktop/scripts/select-installer-update-config.mjs");
     assert.equal(built.status, 0, built.stderr);
     const embedded = JSON.parse(mac ? read(env.GITHUB_ENV).LAZYMIND_UPDATE_BUILD_CONFIG_JSON : built.stdout);
-    assert.equal(embedded.policyURL, new URL("in-place/tag/policy.json", seed.policyURL).href);
+    assert.equal(embedded.policyURL, new URL(mac ? "in-place/tag/unified/policy.json" : "in-place/tag/policy.json", seed.policyURL).href);
+    assert.equal(embedded.channel, "tag");
     assert.deepEqual(embedded.publicKeys, seed.publicKeys);
     if (mac) {
       assert.equal(build.environment, "mac_dev");

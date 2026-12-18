@@ -2,7 +2,7 @@ const { targetComponentRevisions, validInstalledManifest, validInstalledManifest
 const failure = code => Object.assign(new Error(code), { code });
 const reasonFor = error => /^[a-z_]{1,64}$/.test(error?.code || "") ? error.code : "update_failed";
 
-function createUpdateInstallFlow({ currentVersion, store, nativeInstaller, runtime, context, download, cancelDownload, rediscover,
+function createUpdateInstallFlow({ currentVersion, initialInspection, store, nativeInstaller, runtime, context, download, cancelDownload, rediscover, verifySelection,
   publish, getState, revealPackage, clearDownloadIntent, bindDownloadTransaction, report = () => {}, invalidateOffer = () => ({}), clock = { setTimeout, clearTimeout }, now = Date.now }) {
   let saved, operation, disposed = false, epoch = now(), loadFailed = false, repairRequired = false;
   let sourceInspection, cancelling = false, cancellation, cancellationRecorded = false;
@@ -13,10 +13,10 @@ function createUpdateInstallFlow({ currentVersion, store, nativeInstaller, runti
       saved = value;
     } catch { throw failure("update_record_write"); }
   };
-  const supported = (configuration, fileDelta = false) => {
+  const supported = (configuration, cdc = false) => {
     if (!runtime || !store) return false;
     const capability = nativeInstaller?.capability(configuration);
-    return capability?.supported === true && (!fileDelta || capability.fileDelta === true);
+    return capability?.supported === true && (!cdc || capability.cdc === true);
   };
   const fields = () => saved ? { releaseId: saved.releaseId, nextVersion: saved.nextVersion, pendingUpdate: true, pendingDownload: false,
     packageAvailable: Boolean(saved.packagePath) } : {};
@@ -24,7 +24,7 @@ function createUpdateInstallFlow({ currentVersion, store, nativeInstaller, runti
     && marker && intent.attemptId === marker.attemptId && intent.releaseId === marker.releaseId
     && intent.sourceVersion === marker.sourceVersion && intent.nextVersion === marker.nextVersion;
   try {
-    saved = store?.read();
+    saved = store?.read(initialInspection);
     if (!saved || saved.version === 1) {
       const marker = saved?.attemptId ? store.cancellation?.read() : undefined;
       if (matchesCancellation(saved, marker)) {
@@ -146,7 +146,11 @@ function createUpdateInstallFlow({ currentVersion, store, nativeInstaller, runti
       if (!alive(op)) return;
       const selected = context();
       if (!selected.receipt || selected.offer?.next.releaseId !== saved.releaseId) throw failure(getState().reason || "download_not_ready");
+      await verifySelection?.();
+      if (!alive(op)) return;
       const windowsPolicy = selected.configuration.mode === "windows-policy";
+      if (Object.hasOwn(selected.receipt, "fileDelta")) throw failure("helper_protocol");
+      const cdc = selected.receipt.cdc;
       if (windowsPolicy && (!validInstalledManifest(selected.offer.next.installedManifest)
         || !validInstalledManifestPath(selected.receipt.installedManifestPath))) throw failure("installed_manifest_invalid");
       write({ ...saved, packagePath: selected.receipt.packagePath, dataProfile: selected.receipt.dataProfile });
@@ -159,7 +163,7 @@ function createUpdateInstallFlow({ currentVersion, store, nativeInstaller, runti
           || !/^[A-Za-z0-9._-]{1,128}$/.test(plan.dataProfile || "")
           || !targetComponentRevisions(plan)) throw failure("component_state_unknown");
         write({ ...saved, ...plan, version: 2, phase: "pending" });
-        if (windowsPolicy && (selected.receipt.fileDelta || selected.receipt.packagePath?.endsWith(".guarded.exe"))) {
+        if (windowsPolicy && (cdc || selected.receipt.packagePath?.endsWith(".guarded.exe"))) {
           try { bindDownloadTransaction?.(selected.offer.next, plan.transactionId); } catch { throw failure("update_record_write"); }
         }
       } else {
@@ -174,18 +178,21 @@ function createUpdateInstallFlow({ currentVersion, store, nativeInstaller, runti
         const status = await runtime.status();
         if (!alive(op)) return;
         if (status.active !== 0) { await delay(op, 2000); if (!alive(op)) return; continue; }
-        op.epoch = runtime.nextEpoch ? runtime.nextEpoch() : ++epoch;
-        const locked = await runtime.pause(op.epoch);
-        if (!alive(op)) return;
-        if (!locked.paused || locked.epoch !== op.epoch) throw failure("task_state_unknown");
-        if (locked.active !== 0) { await resume(op); await delay(op, 2000); if (!alive(op)) return; continue; }
+        // CDC keeps admission open through the countdown and the last network check.
+        if (!cdc) {
+          op.epoch = runtime.nextEpoch ? runtime.nextEpoch() : ++epoch;
+          const locked = await runtime.pause(op.epoch);
+          if (!alive(op)) return;
+          if (!locked.paused || locked.epoch !== op.epoch) throw failure("task_state_unknown");
+          if (locked.active !== 0) { await resume(op); await delay(op, 2000); if (!alive(op)) return; continue; }
+        }
         let retry = false;
         for (let seconds = 10; seconds > 0; seconds--) {
           publish({ phase: "countdown", secondsRemaining: seconds });
           await delay(op, 1000); if (!alive(op)) return;
-          const current = await runtime.pause(op.epoch);
+          const current = cdc ? await runtime.status() : await runtime.pause(op.epoch);
           if (!alive(op)) return;
-          if (!current.paused || current.epoch !== op.epoch) throw failure("task_state_unknown");
+          if (!cdc && (!current.paused || current.epoch !== op.epoch)) throw failure("task_state_unknown");
           if (current.active !== 0) { retry = true; break; }
         }
         if (retry) { await resume(op); continue; }
@@ -194,17 +201,35 @@ function createUpdateInstallFlow({ currentVersion, store, nativeInstaller, runti
         if (!["direct", "bridge"].includes(decision.status) || decision.next?.releaseId !== saved.releaseId
           || decision.next.version !== saved.nextVersion || JSON.stringify(decision.next.package) !== JSON.stringify(selected.offer.next.package)
           || JSON.stringify(decision.next.components) !== JSON.stringify(selected.offer.next.components)
+          || (cdc && (decision.status !== "direct" || decision.policyDigest !== selected.receipt.policyDigest
+            || decision.policySequence !== selected.receipt.policySequence
+            || JSON.stringify(decision.next.feed) !== JSON.stringify(selected.offer.next.feed)))
           || (windowsPolicy && JSON.stringify(decision.next.installedManifest) !== JSON.stringify(selected.offer.next.installedManifest))
           || local.dirty || !local.dataProfile) throw failure("offer_changed");
         const compatible = await verifyComponents(decision.next, selected.receipt);
         if (!alive(op)) return;
         if (compatible.dataProfile !== local.dataProfile) throw failure("offer_changed");
+        if (cdc && stage.preflight) {
+          publish({ phase: "preparing", secondsRemaining: undefined });
+          op.preflight = stage.preflight(saved.transactionId);
+          await op.preflight.ready;
+          if (!alive(op)) return;
+          op.preflight.check();
+        }
         // Discovery and component inspection can outlast a pause lease.
         // Renew admission and recheck work before entering shutdown.
+        if (cdc) op.epoch = runtime.nextEpoch ? runtime.nextEpoch() : ++epoch;
         const finalPause = await runtime.pause(op.epoch);
         if (!alive(op)) return;
         if (!finalPause.paused || finalPause.epoch !== op.epoch) throw failure("task_state_unknown");
-        if (finalPause.active !== 0) { await resume(op); continue; }
+        if (finalPause.active !== 0) {
+          op.preflight?.dispose();
+          await resume(op);
+          continue;
+        }
+        await verifySelection?.();
+        if (!alive(op)) return;
+        op.preflight?.check();
         // Persist the uncertain outcome before stopping any service. A crash at
         // this boundary must lead to repair, never a blind second installation.
         op.committing = true;
@@ -228,7 +253,8 @@ function createUpdateInstallFlow({ currentVersion, store, nativeInstaller, runti
             await resume(op); continue;
           }
         }
-        await write({ ...saved, phase: "installing", dataProfile: local.dataProfile, ...(saved.version === 2 ? { epoch: op.epoch } : {}) });
+        await write({ ...saved, phase: "installing", dataProfile: local.dataProfile, ...(saved.version === 2 ? { epoch: op.epoch } : {}),
+          ...(local.selectedReleaseId ? { selectedReleaseId: local.selectedReleaseId } : {}) });
         if (!alive(op)) return;
         if (selected.configuration.updaterProtocol === 1) {
           const authorized = await verifyComponents(decision.next, selected.receipt, "authorize", saved.attemptId);
@@ -237,7 +263,7 @@ function createUpdateInstallFlow({ currentVersion, store, nativeInstaller, runti
           if (!alive(op)) return;
         }
         op.stopping = true;
-        try { await runtime.stop(op.epoch); }
+        try { op.preflight?.check(); await runtime.stop(op.epoch); }
         catch (error) {
           // Only this call site knows that stage.install was never invoked.
           // A later installer error may have the very same error code.
@@ -245,7 +271,7 @@ function createUpdateInstallFlow({ currentVersion, store, nativeInstaller, runti
           throw error;
         }
         if (disposed) return;
-        const result = await stage.install();
+        const result = await (op.preflight || stage).install();
         if (!result?.handoff) {
           if (op.v1Handoff) throw Object.assign(failure("native_handoff_unknown"), { handoffStarted: true });
           throw failure("native_handoff_unknown");
@@ -258,6 +284,7 @@ function createUpdateInstallFlow({ currentVersion, store, nativeInstaller, runti
       if (alive(op)) {
         if (op.failedStop) {
           try {
+            op.preflight?.dispose();
             await store.cancelFailedStop(saved.transactionId);
             saved = undefined;
             clearDownloadIntent();
@@ -276,26 +303,19 @@ function createUpdateInstallFlow({ currentVersion, store, nativeInstaller, runti
         if (op.v1Writing && !op.stopping) {
           try { await reconcileSource(); } catch { repairRequired = true; }
         }
-        if (reasonFor(error) === "windows_delta_unowned_content" && !op.stopping && saved?.version === 2) {
-          try {
-            const current = store.read();
-            if (current?.transactionId) {
-              if (current.phase !== "pending" || current.transactionId !== saved.transactionId || current.releaseId !== saved.releaseId) throw failure("update_transaction_conflict");
-              store.clear(2, current.transactionId);
-            }
-            clearDownloadIntent();
-            saved = undefined;
-            publish({ ...invalidateOffer(), phase: "blocked", reason: "windows_delta_unowned_content",
-              pendingDownload: false, pendingUpdate: false, packageAvailable: false, updating: false });
-            return;
-          } catch (stopError) { error = stopError; }
+        const reason = reasonFor(error);
+        if (!op.committing && saved?.version === 2 &&
+          (reason === "windows_delta_unowned_content" || (op.selectedReleaseId && reason === "offer_changed"))) {
+          op.withdrawn = reason;
+          return;
         }
-        op.incompatible = !op.stopping && !repairRequired && reasonFor(error) === "component_update_incompatible";
+        op.incompatible = !op.stopping && !repairRequired && reason === "component_update_incompatible";
         try { if (saved && op.stopping) await write({ ...saved, phase: "repair" }); } catch { error = failure("update_record_write"); }
         publish({ ...fields(), updating: false, pendingUpdate: !op.stopping && !repairRequired,
           phase: op.stopping || repairRequired ? "repair" : "error", reason: reasonFor(error), secondsRemaining: undefined });
       }
     } finally {
+      op.preflight?.dispose();
       try { await stage?.dispose?.(); } catch { report("native_stage_cleanup_failed"); }
       if (!op.handoff) {
         if (op.v1Handoff && !disposed) {
@@ -314,6 +334,21 @@ function createUpdateInstallFlow({ currentVersion, store, nativeInstaller, runti
             repairRequired = true;
             try { if (!op.failedStop) await write({ ...saved, phase: "repair" }); } catch { loadFailed = true; }
             publish({ phase: "repair", reason: "update_resume_failed", updating: false, pendingUpdate: false, secondsRemaining: undefined });
+          }
+        }
+        if (op.withdrawn && !op.resumeFailed && !disposed) {
+          try {
+            const current = store.read();
+            if (current?.transactionId) {
+              if (current.phase !== "pending" || current.transactionId !== saved.transactionId || current.releaseId !== saved.releaseId) throw failure("update_transaction_conflict");
+              store.clear(2, current.transactionId);
+            }
+            clearDownloadIntent();
+            saved = undefined;
+            publish({ ...invalidateOffer(), phase: "blocked", reason: op.withdrawn,
+              pendingDownload: false, pendingUpdate: false, packageAvailable: false, updating: false, secondsRemaining: undefined });
+          } catch (error) {
+            publish({ ...fields(), phase: "error", reason: reasonFor(error), updating: false, secondsRemaining: undefined });
           }
         }
         if (op.incompatible && !op.resumeFailed && !disposed) {
@@ -348,7 +383,7 @@ function createUpdateInstallFlow({ currentVersion, store, nativeInstaller, runti
         ...(saved?.attemptId ? { attemptId: saved.attemptId } : {}),
         ...(saved?.version === 2 && saved.transactionId ? { transactionId: saved.transactionId } : {}),
         ...(saved?.packagePath ? { packagePath: saved.packagePath } : {}) });
-      const op = { cancelled: false }; operation = op;
+      const op = { cancelled: false, selectedReleaseId: selected.selectedReleaseId }; operation = op;
       publish({ ...fields(), updating: true, pendingUpdate: false, reason: undefined });
       op.promise = run(op);
       return getState();
@@ -362,7 +397,7 @@ function createUpdateInstallFlow({ currentVersion, store, nativeInstaller, runti
         if (disposed || saved?.phase === "installing" || saved?.phase === "repair" || loadFailed || repairRequired) throw failure("update_incomplete");
         const op = operation;
         if (op) {
-          op.cancelled = true; cancelDownload();
+          op.cancelled = true; op.preflight?.dispose(); cancelDownload();
           await runtime.cancelPreparation?.();
           if (op.timer) clock.clearTimeout(op.timer);
           op.wake?.(); await op.promise;
@@ -399,7 +434,7 @@ function createUpdateInstallFlow({ currentVersion, store, nativeInstaller, runti
       } catch (error) { publish({ ...fields(), pendingUpdate: false, phase: "repair", reason: reasonFor(error) }); }
     },
     async reveal() { if (!saved?.packagePath) throw failure("download_not_ready"); await revealPackage(saved.packagePath); },
-    dispose() { disposed = true; if (operation) { operation.cancelled = true; if (operation.timer) clock.clearTimeout(operation.timer); operation.wake?.(); } nativeInstaller?.dispose(); },
+    dispose() { disposed = true; if (operation) { operation.cancelled = true; operation.preflight?.dispose(); if (operation.timer) clock.clearTimeout(operation.timer); operation.wake?.(); } nativeInstaller?.dispose(); },
   };
 }
 module.exports = { createUpdateInstallFlow };

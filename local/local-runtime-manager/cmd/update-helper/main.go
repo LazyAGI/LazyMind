@@ -32,6 +32,8 @@ func main() {
 		limit = 2 * time.Hour
 	} else if verifyIdentity {
 		limit = 75 * time.Second
+	} else if len(os.Args) == 3 && os.Args[1] == "windows-preflight" {
+		limit = 10 * time.Minute
 	} else if len(os.Args) == 3 && os.Args[1] == "windows-handoff" {
 		limit = 3 * time.Minute
 	} else if len(os.Args) == 3 && (os.Args[1] == "windows-handoff-worker" || os.Args[1] == "windows-delta-resume") {
@@ -99,8 +101,8 @@ func run(ctx context.Context, args []string, input io.Reader, output io.Writer, 
 			Transactions []summary `json:"transactions"`
 		}{"recovery_status", transactions})
 	}
-	handoff := len(args) == 2 && (args[0] == "windows-handoff" || args[0] == "windows-handoff-worker" || args[0] == "windows-delta-resume")
-	if !handoff && (len(args) != 1 || (args[0] != "config" && args[0] != "file-delta-capability" && args[0] != "check" && args[0] != "discover" && args[0] != "download")) {
+	handoff := len(args) == 2 && (args[0] == "windows-preflight" || args[0] == "windows-handoff" || args[0] == "windows-handoff-worker" || args[0] == "windows-delta-resume")
+	if !handoff && (len(args) != 1 || (args[0] != "config" && args[0] != "cdc-capability" && args[0] != "check" && args[0] != "discover" && args[0] != "download")) {
 		return fmt.Errorf("usage: update-helper config|check|discover|download")
 	}
 	if encodedConfig == "" {
@@ -129,11 +131,11 @@ func run(ctx context.Context, args []string, input io.Reader, output io.Writer, 
 	if handoff {
 		return runWindowsHandoff(ctx, args, output, config, trustRoot)
 	}
-	if args[0] == "file-delta-capability" {
+	if args[0] == "cdc-capability" {
 		if config.Mode != "windows-policy" || config.UpdaterProtocol != 2 {
 			return &desktopupdate.Failure{Code: "native_install_unavailable"}
 		}
-		return json.NewEncoder(output).Encode(map[string]any{"releaseId": config.ReleaseID, "windowsFileDelta": 1, "windowsGuardedFull": 1})
+		return json.NewEncoder(output).Encode(map[string]any{"releaseId": config.ReleaseID, "windowsCDC": 1, "windowsGuardedFull": 1})
 	}
 	if args[0] == "config" {
 		return json.NewEncoder(output).Encode(struct {
@@ -145,7 +147,7 @@ func run(ctx context.Context, args []string, input io.Reader, output io.Writer, 
 		Envelope        json.RawMessage          `json:"envelope"`
 		State           desktopupdate.LocalState `json:"state"`
 		RequireExisting bool                     `json:"requireExisting"`
-		FileDelta       bool                     `json:"fileDelta,omitempty"`
+		CDC             bool                     `json:"cdc,omitempty"`
 		ReleaseID       string                   `json:"releaseId"`
 	}
 	// The envelope itself is bounded again by the verifier. This outer bound
@@ -187,7 +189,7 @@ func run(ctx context.Context, args []string, input io.Reader, output io.Writer, 
 		}()
 		encoder := json.NewEncoder(output)
 		var installation string
-		if request.FileDelta || config.Mode == "windows-policy" {
+		if request.CDC || config.Mode == "windows-policy" {
 			self, e := os.Executable()
 			if e != nil {
 				return e
@@ -198,7 +200,7 @@ func run(ctx context.Context, args []string, input io.Reader, output io.Writer, 
 			if err := encoder.Encode(progress); err != nil {
 				cancel()
 			}
-		}, request.FileDelta, installation)
+		}, request.CDC, installation)
 		if err != nil {
 			return err
 		}

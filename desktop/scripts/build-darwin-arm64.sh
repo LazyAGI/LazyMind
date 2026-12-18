@@ -527,6 +527,8 @@ export LAZYMIND_DESKTOP_OUTPUT_DIR="${DIST_ROOT}"
 export LAZYMIND_DESKTOP_MAC_LAUNCHER="${DESKTOP_LAUNCHER}"
 export LAZYMIND_DESKTOP_PACKAGE_KIND
 export LAZYMIND_DESKTOP_SIGNING_MODE
+# Electron Builder defaults to hard links on CI. CDC requires independent files in the signed app.
+export USE_HARD_LINKS=false
 if [[ "${PACKAGE_KIND}" == "dmg" ]]; then
   (cd "${ROOT}/desktop/electron" && "${PNPM_BIN}" run "dist:mac:${ELECTRON_ARCH}")
 else

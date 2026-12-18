@@ -9,7 +9,6 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
-	"strings"
 	"time"
 )
 
@@ -61,7 +60,7 @@ func VerifyAndRecordWindowsPolicyInstallation(ctx context.Context, root string, 
 	if err := verifyWindowsInstallProofFiles(ctx, root, c, r, target); err != nil {
 		return err
 	}
-	if strings.HasSuffix(r.PackagePath, ".delta.zip") {
+	if IsWindowsFileSwitch(r.PackagePath) {
 		if err := verifyWindowsDeltaResult(ctx, root, c, r, envelope, now); err != nil {
 			return err
 		}

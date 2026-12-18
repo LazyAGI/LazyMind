@@ -1,5 +1,6 @@
-"""Build file deltas from explicitly selected, locally staged native releases."""
+"""Seal native package inventories and build CDC metadata for protocol 2."""
 import base64
+import gzip
 import hashlib
 import json
 import os
@@ -7,7 +8,9 @@ from pathlib import Path
 import posixpath
 import re
 import stat
+import subprocess
 import sys
+import tempfile
 import unicodedata
 import zipfile
 import zlib
@@ -47,11 +50,6 @@ def semver(version):
         else:
             identifiers.append((1, part))
     return int(major), int(minor), int(patch), pre is None, identifiers
-
-
-def recent_delta_source_ids(releases):
-    newest = sorted(releases, key=lambda release: semver(release['version']), reverse=True)[:5]
-    return {release['releaseId'] for release in newest}
 
 
 def check_tree(tree, windows):
@@ -199,18 +197,10 @@ def check_proof(proof, release):
             'Windows packaging proof does not match package and installed manifest')
 
 
-def zip_entry(name):
-    entry = zipfile.ZipInfo(name, (1980, 1, 1, 0, 0, 0))
-    entry.create_system = 3
-    entry.external_attr = 0o100644 << 16
-    entry.compress_type = zipfile.ZIP_DEFLATED
-    return entry
-
-
 def mac_install_recipe(tree, open_file, metadata, open_metadata, root_mode):
     """Pin a local-only, stored ZIP of the verified target. Only ZIP structure,
     links and AppleDouble data travel in the layout; file bodies come from the
-    existing installation or from the normal changed-file ZIP members."""
+    verified files reconstructed from local content and downloaded chunks."""
     class Sink:
         def __init__(self):
             self.layout = bytearray()
@@ -267,48 +257,56 @@ def mac_install_recipe(tree, open_file, metadata, open_metadata, root_mode):
             'layout': base64.b64encode(zlib.compress(sink.layout)).decode('ascii')}
 
 
-def write_delta(filename, source, target, before, after, open_file, before_meta, after_meta, open_metadata, root_mode,
-                *, install_recipe=None):
-    entries = [dict(path=name, **after[name]) for name in sorted(after) if before.get(name) != after[name]]
-    delta = {'schemaVersion': 1, 'platform': target['platform'], 'arch': target['arch'],
-             'sourceReleaseId': source['releaseId'], 'targetReleaseId': target['releaseId'],
-             'sourcePackageSHA256': source['package']['sha256'], 'targetPackageSHA256': target['package']['sha256'],
-             'entries': entries, 'remove': sorted(before.keys() - after.keys())}
-    if root_mode is not None:
-        delta['rootMode'] = root_mode
-    changed_meta = {name: after_meta[name] for name in sorted(after_meta) if before_meta.get(name) != after_meta[name]}
-    if changed_meta or before_meta.keys() - after_meta.keys():
-        delta['appleDouble'] = {'files': changed_meta, 'remove': sorted(before_meta.keys() - after_meta.keys())}
-    if target['platform'] == 'darwin' and target['updaterProtocol'] == 2:
-        recipe = install_recipe() if install_recipe is not None else mac_install_recipe(after, open_file, after_meta, open_metadata, root_mode)
-        if recipe:
-            delta['macInstall'] = recipe
-            if len(json.dumps(delta, separators=(',', ':')).encode()) > 32 << 20:
-                del delta['macInstall']
-    with zipfile.ZipFile(filename, 'x') as result:
-        result.writestr(zip_entry('delta.json'), json.dumps(delta, separators=(',', ':'), sort_keys=True).encode())
-        for entry in entries:
-            name = entry['path']
-            if entry['type'] == 'file' and before.get(name, {}).get('sha256') != entry['sha256']:
-                with open_file(name) as src, result.open(zip_entry('files/' + name), 'w', force_zip64=True) as dst:
-                    require(stream_hash(src, dst) == entry['sha256'], 'Package file changed while staging delta')
-        for name, digest in changed_meta.items():
-            with open_metadata(name) as src, result.open(zip_entry('metadata/' + name), 'w', force_zip64=True) as dst:
-                require(stream_hash(src, dst) == digest, 'Archive metadata changed during staging')
+def build_cdc(request, app, tree, recipe, feed):
+    directory = Path(request['directory'])
+    release = request['release']
+    require(release['updaterProtocol'] == 2, 'CDC requires protocol 2')
+    files = [{'path': name, 'size': (app / name).stat().st_size, 'sha256': entry['sha256']}
+             for name, entry in sorted(tree.items()) if entry['type'] == 'file']
+    plan = dict(root=str(app), platform=release['platform'], arch=release['arch'], files=files,
+                targetReleaseId=release['releaseId'], targetPackageSHA256=release['package']['sha256'])
+    # Pass only the sealed inventory. The publisher rechecks bytes as it splits them.
+    with tempfile.TemporaryDirectory(dir=directory) as scratch:
+        source, output = Path(scratch) / 'plan.json', Path(scratch) / 'output'
+        source.write_text(json.dumps(plan), encoding='utf-8')
+        runtime = Path(__file__).resolve().parents[2] / 'local/local-runtime-manager'
+        subprocess.run(['go', 'run', '-mod=readonly', './cmd/update-publisher', 'cdc',
+                        '--plan', str(source.resolve()), '--output', str(output.resolve())], cwd=runtime, check=True)
+        python_index = output / 'python-inventory.sha256'
+        python_pin = python_index.read_text('ascii') if python_index.is_file() else None
+        for name in ('cdc-manifest.json.gz', 'packs'):
+            (output / name).rename(directory / name)
+    index = directory / 'cdc-manifest.json.gz'
+    feed['cdc'] = dict(version=1, size=index.stat().st_size, sha256=file_hash(index))
+    if release['platform'] == 'windows':
+        if python_pin is not None:
+            require(re.fullmatch('[0-9a-f]{64}', python_pin), 'Invalid Python inventory digest')
+            feed['windowsPythonSHA256'] = python_pin
+    else:
+        require(recipe is not None, 'Mac install layout exceeds its budget')
+        raw = json.dumps(recipe, separators=(',', ':'), sort_keys=True).encode()
+        compressed = gzip.compress(raw, mtime=0)
+        require(len(raw) <= 128 << 20 and len(compressed) <= 32 << 20, 'Mac install metadata exceeds its budget')
+        (directory / 'cdc-mac-install.json.gz').write_bytes(compressed)
+        feed['macInstall'] = dict(size=len(compressed), sha256=hashlib.sha256(compressed).hexdigest())
 
 
 def build(request, target_zip):
+    from desktop_delta_feed import feed_bytes, windows_inventory, windows_uninstaller
     directory, app = Path(request['directory']), Path(request['app']).resolve(strict=True)
+    require(not request.get('sources'), 'Unsupported pair delta sources')
     target = request['release']
     windows = target['platform'] == 'windows'
     after_meta = {}
     root_mode = open_metadata = None
     after = disk_tree(app, windows)
     if windows:
-        from desktop_delta_feed import windows_uninstaller
-        require(request.get('packagingProof'), 'Windows delta build needs a packaging proof')
+        require(request.get('packagingProof'), 'Windows release needs a packaging proof')
         proof = json.loads(Path(request['packagingProof']).read_text(encoding='utf-8-sig'))
         check_proof(proof, target)
+        if target.get('updaterProtocol') == 2:
+            require(isinstance(proof.get('emptyDirectories'), list) and windows_uninstaller(proof),
+                    'Missing Windows CDC packaging evidence')
         # Nonempty directories follow from signed paths. Only empty leaves
         # require separate evidence from the NSIS packaging step.
         empty_dirs = proof.get('emptyDirectories', [])
@@ -317,66 +315,38 @@ def build(request, target_zip):
             'releaseId': target['releaseId'], 'packageSHA256': target['package']['sha256'],
             'installedManifestSHA256': target['installedManifest']['sha256'], 'emptyDirectories': empty_dirs,
             **windows_uninstaller(proof),
-            **({'windowsFileDelta': 1} if type(proof.get('windowsFileDelta')) is int and proof['windowsFileDelta'] == 1 else {}),
         }), encoding='utf-8')
-        def open_file(name):
-            return (app / name).open('rb')
     else:
         packed, after_meta, root_mode, members = mac_tree(target_zip, target)
+        # CI staples the app after archiving it. Only the validated ticket
+        # may be absent from the ZIP. The sealed _CodeSignature must match.
+        ticket = 'Contents/CodeResources'
+        if (target.get('signingIdentity') not in (None, 'adhoc') and after.keys() - packed.keys() == {ticket}
+                and after[ticket]['type'] == 'file'):
+            subprocess.run(['/usr/bin/xcrun', 'stapler', 'validate', str(app)], check=True)
+            del after[ticket]
         require(after == packed and root_mode == stat.S_IMODE(app.stat().st_mode), 'Archive differs from the target application bundle')
         def open_file(name):
             return target_zip.open(members['LazyMind.app/' + name])
         def open_metadata(name):
             return target_zip.open(members[name])
 
-    output = directory / 'deltas'
-    recent = recent_delta_source_ids(item['release'] for item in request['sources'])
-    built = {}
-    for item in request['sources']:
-        root, source = Path(item['directory']), item['release']
-        sid = source['releaseId']
-        require(re.fullmatch(r'[a-zA-Z0-9][a-zA-Z0-9_.-]{0,127}', sid) and sid != target['releaseId']
-                and semver(source['version']) < semver(target['version']), 'Invalid delta source release or version')
-        package = root / ('package.exe' if windows else 'package.zip')
-        require(package.stat().st_size == source['package']['size'] and file_hash(package) == source['package']['sha256'],
-                'Source package digest mismatch')
-        before_meta = {}
-        if windows:
-            proof = json.loads((root / 'delta-build.json').read_text(encoding='utf-8'))
-            check_proof(proof, source)
-            before = windows_tree(item['files'], source, proof['emptyDirectories'])
-        else:
-            with zipfile.ZipFile(package) as archive:
-                before, before_meta, _, _ = mac_tree(archive, source)
-                native = json.loads(archive.read('LazyMind.app/Contents/Resources/app-update.yml'))['lazymind']
-                require(all(native[key] == source[key] for key in ('releaseId', 'version', 'arch', 'platform', 'signingIdentity')),
-                        'Source archive release identity mismatch')
-                require(native['mode'] == item['mode'] and native['protocol'] == source['updaterProtocol'],
-                        'Source archive update protocol mismatch')
-        if sid not in recent:
-            continue
-        output.mkdir(exist_ok=True)
-        write_delta(output / (sid + '.zip'), source, target, before, after, open_file, before_meta, after_meta, open_metadata, root_mode)
-        built[sid] = source['package']['sha256']
-    return built
+    if target.get('updaterProtocol') != 2:
+        return
+    feed_path = directory / 'feed.json'
+    feed = json.loads(feed_path.read_bytes())
+    if windows:
+        feed['windowsInventory'] = windows_inventory(target, {**proof, 'emptyDirectories': empty_dirs})
+        feed.update(windows_uninstaller(proof))
+    recipe = None if windows else mac_install_recipe(after, open_file, after_meta, open_metadata, root_mode)
+    build_cdc(request, app, after, recipe, feed)
+    feed_path.write_bytes(feed_bytes(feed))
 
 
 if __name__ == '__main__':
     request = json.load(sys.stdin.buffer)
     if request['release']['platform'] == 'darwin':
         with zipfile.ZipFile(Path(request['directory']) / 'package.zip') as target_zip:
-            sources = build(request, target_zip)
+            build(request, target_zip)
     else:
-        sources = build(request, None)
-
-    if request['release'].get('updaterProtocol') == 2:
-        from desktop_delta_feed import make_index, feed_bytes, windows_uninstaller
-        directory = Path(request['directory'])
-        release = request['release']
-        proof = json.loads((directory / 'delta-build.json').read_bytes()) if release['platform'] == 'windows' else None
-        feed_path = directory / 'feed.json'
-        index = make_index(release, sources, directory / 'deltas', proof)
-        feed = json.loads(feed_path.read_bytes())
-        if proof is not None:
-            feed.update(windows_uninstaller(proof))
-        feed_path.write_bytes(feed_bytes(feed, index))
+        build(request, None)

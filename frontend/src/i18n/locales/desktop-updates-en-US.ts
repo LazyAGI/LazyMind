@@ -1,5 +1,9 @@
 export default {
   title: "Software updates",
+  chooseVersion: "Choose a version",
+  recommended: "Stable (recommended)",
+  stable: "Stable",
+  preview: "Pre-release",
   keywords: "software update version download upgrade",
   description: "Check for updates compatible with this installation. You can keep working while files download.",
   desktopOnly: "Open the desktop app to check for software updates.",

@@ -147,7 +147,7 @@ func IsWindowsUpdaterCacheEntry(relative string, directory bool) bool {
 				return windowsDeltaStageName(name)
 			}
 			return name == "download.lock" || numberedUpdaterTemp(name, ".download-", ".part") ||
-				digestUpdaterArtifact(name, ".exe", ".guarded.exe", ".delta.zip", ".json", ".feed.json")
+				digestUpdaterArtifact(name, ".exe", ".guarded.exe", cdcManifestSuffix, ".json", ".feed.json")
 		}
 		return len(parts) == 4 && !directory && windowsStageFileName(name)
 	}

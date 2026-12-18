@@ -69,7 +69,10 @@ function createCLIInstallIntentStore(filename, { invokeSync, invoke }) {
   };
   return {
     cancellation: legacy.cancellation,
-    read() { return readBackend() || legacy.read(); },
+    read(inspection) {
+      const current = inspection === undefined ? readBackend() : inspection;
+      return current?.transactionId ? current : legacy.read();
+    },
     async cancelFailedStop(transactionId) {
       const raw = await invoke("cancel-failed-stop", transactionId);
       const result = typeof raw === "string" ? JSON.parse(raw) : raw;
@@ -78,7 +81,8 @@ function createCLIInstallIntentStore(filename, { invokeSync, invoke }) {
     write(record) {
       if (record.version !== 2 && !record.transactionId) return legacy.write(record);
       if (!record.transactionId || !["installing", "repair"].includes(record.phase)) return;
-      return invoke(record.phase, record.transactionId, record.epoch).then(raw => {
+      const selection = record.phase === "installing" && record.selectedReleaseId ? [record.selectedReleaseId] : [];
+      return invoke(record.phase, record.transactionId, record.epoch, ...selection).then(raw => {
         const result = typeof raw === "string" ? JSON.parse(raw) : raw;
         if (result?.status !== record.phase) throw new Error("update_record_write");
       });

@@ -72,8 +72,11 @@ async function runUpdateBootstrap(parameters, adopt, observe) {
   try { record = await call("inspect"); }
   finally { if (slowInspection) clearTimeout(slowInspection); }
   observe("inspect", record);
-  if (record.status === "allowed") return { allowed: true, runtimeStarted: false, ...(record.runtimeRoot ? { runtimeRoot: record.runtimeRoot } : {}),
-    ...(windows && record.stoppedUpdate ? { stoppedUpdate: record.stoppedUpdate } : {}) };
+  if (record.status === "allowed") {
+    parameters.onInspection?.(record);
+    return { allowed: true, runtimeStarted: false, ...(record.runtimeRoot ? { runtimeRoot: record.runtimeRoot } : {}),
+      ...(windows && record.stoppedUpdate ? { stoppedUpdate: record.stoppedUpdate } : {}) };
+  }
   const tx = record.transactionId;
   if (!/^[a-f0-9]{32}$/.test(tx || "") || record.owner !== ownerToken) throw startupFailure("update_incomplete");
   const currentRelease = parameters.currentReleaseId || record.currentReleaseId;
@@ -129,6 +132,11 @@ async function runUpdateBootstrap(parameters, adopt, observe) {
   const complete = await step("complete");
   if (complete.status !== "completed" || complete.transactionId !== tx || complete.owner !== ownerToken
     || (record.expectedPeers || ["core", "scan"]).some(name => complete.peersReleased?.[name] !== true)) throw startupFailure("update_release_failed");
+  if (platform === "darwin" && complete.cleanupPending === true) {
+    // A subsequent startup retries cleanup from the committed transaction receipt.
+    void call("cleanup-committed", tx).catch(() => {});
+  }
+  parameters.onInspection?.(record);
   return { allowed: true, runtimeStarted: true, transactionId: tx, runtimeRoot: record.runtimeRoot };
 }
 const displayVersion = value => typeof value === "string" && /^[0-9]+\.[0-9]+\.[0-9]+(?:[-+][a-zA-Z0-9.+-]+)?$/.test(value) && value.length <= 80 ? value : undefined;

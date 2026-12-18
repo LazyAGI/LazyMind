@@ -30,10 +30,13 @@ func TestPublishedV2ClientDiscoversAndCachesB(t *testing.T) {
 				f.config.Arch, f.config.Mode = "amd64", "windows-policy"
 			}
 			files := map[string][]byte{}
-			var installerRequests atomic.Int32
+			var installerRequests, targetFeeds atomic.Int32
 			server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				if strings.HasSuffix(r.URL.Path, "/package.exe") {
+				if strings.HasSuffix(r.URL.Path, "/package.exe") || strings.HasSuffix(r.URL.Path, "/package.zip") {
 					installerRequests.Add(1)
+				}
+				if r.URL.Path == "/releases/next-"+platform+"/feed.json" {
+					targetFeeds.Add(1)
 				}
 				if raw, ok := files[r.URL.Path]; ok {
 					w.Write(raw)
@@ -47,6 +50,10 @@ func TestPublishedV2ClientDiscoversAndCachesB(t *testing.T) {
 			artifact := func(id, kind string) update.Artifact {
 				path := "/releases/" + id + "/" + kind
 				raw := []byte(id + " " + kind + " TLS transfer fixture")
+				// A validly signed feed with an invalid CDC pin must stop before any full download.
+				if kind == "feed.json" && id != "current" {
+					raw = []byte(`{"cdc":{"version":1,"size":0,"sha256":"` + strings.Repeat("a", 64) + `"}}`)
+				}
 				files[path] = raw
 				sum := sha256.Sum256(raw)
 				return update.Artifact{URL: server.URL + path, Size: int64(len(raw)), SHA256: hex.EncodeToString(sum[:])}
@@ -90,6 +97,30 @@ func TestPublishedV2ClientDiscoversAndCachesB(t *testing.T) {
 			var decision update.Decision
 			if err != nil || json.Unmarshal(out, &decision) != nil || decision.Status != "direct" || decision.Next == nil || decision.Next.ID != b.ID || decision.Next.Package != b.Package {
 				t.Fatalf("A's live discover did not offer the signed B: %v %s", err, out)
+			}
+			for _, field := range []string{"fileDelta", "cdc"} {
+				t.Run(field, func(t *testing.T) {
+					isolated := *f
+					isolated.root = t.TempDir()
+					targetFeeds.Store(0)
+					cmd := isolated.command(t, "download")
+					in, err := cmd.StdinPipe()
+					if err != nil {
+						t.Fatal(err)
+					}
+					defer in.Close()
+					go func() { _ = json.NewEncoder(in).Encode(map[string]any{"state": state, "releaseId": b.ID, field: true}) }()
+					out, err := cmd.Output()
+					want, hits := "request_invalid", int32(0)
+					if field == "cdc" {
+						want, hits = "delta_index_invalid", 1
+					}
+					var denied struct{ Status, Reason string }
+					lines := bytes.Split(bytes.TrimSpace(out), []byte("\n"))
+					if err == nil || json.Unmarshal(lines[len(lines)-1], &denied) != nil || denied.Status != "check_failed" || denied.Reason != want || targetFeeds.Load() != hits || installerRequests.Load() != 0 {
+						t.Fatalf("unexpected %s delivery: %v %s, target feeds=%d packages=%d", field, err, out, targetFeeds.Load(), installerRequests.Load())
+					}
+				})
 			}
 			if platform == "windows" {
 				// A published Windows installer alone is no longer sufficient for

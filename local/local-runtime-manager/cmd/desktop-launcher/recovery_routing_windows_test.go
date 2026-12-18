@@ -10,7 +10,7 @@ import (
 	"github.com/mesotron7x/LazyMind/local/local-runtime-manager/internal/desktopupdate"
 )
 
-func TestWindowsStartupPrefersCompleteTargetOfPreparedDelta(t *testing.T) {
+func TestWindowsStartupPrefersCompleteTargetOfPreparedCDC(t *testing.T) {
 	unproven := errors.New("target has not been fully installed")
 	cacheMissing := errors.New("cached worker unavailable")
 	cannotStart := errors.New("cached worker could not start")
@@ -20,11 +20,12 @@ func TestWindowsStartupPrefersCompleteTargetOfPreparedDelta(t *testing.T) {
 		attempted                       bool
 		wantCalls                       []string
 	}{
-		{"verified target with usable worker", "offer.delta.zip", "target", nil, errWindowsResumeStarted, nil, true, []string{"prepared"}},
-		{"incomplete target resumes delta", "offer.delta.zip", "target", unproven, errWindowsResumeStarted, errWindowsResumeStarted, true, []string{"prepared", "resume"}},
-		{"source resumes delta", "offer.delta.zip", "source", nil, errWindowsResumeStarted, errWindowsResumeStarted, true, []string{"resume"}},
-		{"no cache allows full recovery", "offer.delta.zip", "target", unproven, cacheMissing, nil, false, []string{"prepared", "resume", "full"}},
-		{"failed worker launch stays visible", "offer.delta.zip", "target", unproven, cannotStart, cannotStart, true, []string{"prepared", "resume"}},
+		{"CDC source resumes in-flight transaction", "offer.cdc-manifest.json.gz", "source", nil, errWindowsResumeStarted, errWindowsResumeStarted, true, []string{"resume"}},
+		{"CDC prepared target", "offer.cdc-manifest.json.gz", "target", nil, errWindowsResumeStarted, nil, true, []string{"prepared"}},
+		{"CDC target still incomplete", "offer.cdc-manifest.json.gz", "target", unproven, errWindowsResumeStarted, errWindowsResumeStarted, true, []string{"prepared", "resume"}},
+		{"CDC cannot relaunch worker", "offer.cdc-manifest.json.gz", "target", unproven, cannotStart, cannotStart, true, []string{"prepared", "resume"}},
+		{"no cache allows full recovery", "offer.cdc-manifest.json.gz", "target", unproven, cacheMissing, nil, false, []string{"prepared", "resume", "full"}},
+		{"retired archive cannot resume a file switch", "offer.delta.zip", "source", nil, errWindowsResumeStarted, nil, true, []string{"full"}},
 		{"guarded installer keeps recovery order", "offer.guarded.exe", "target", nil, cacheMissing, nil, false, []string{"resume", "full"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

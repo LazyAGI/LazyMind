@@ -27,6 +27,15 @@ beforeEach(() => {
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
 
 describe('Markdown image download toolbar', () => {
+  it('keeps native editor actions and respects hidden settings on writer images', async () => {
+    render(<MDXEditor markdown={markdown} plugins={[
+      imagePlugin({ disableImageSettingsButton: true }), writerImageDownloadPlugin({}),
+    ]} />);
+    const download = await screen.findByRole('button', { name: label });
+    expect(download.closest('.image-action-toolbar')).toContainElement(screen.getByTitle('Delete image'));
+    expect(screen.queryByTitle('Edit image')).toBeNull();
+  });
+
   it('uses the document export handler without requiring cross-origin browser access', async () => {
     let finish!: () => void;
     const onDownload = vi.fn(() => new Promise<void>(resolve => { finish = resolve; }));

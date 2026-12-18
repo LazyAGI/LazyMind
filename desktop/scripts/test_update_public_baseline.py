@@ -172,7 +172,7 @@ class PublicBaselineTests(unittest.TestCase):
             prepare('failed')
         self.assertFalse((self.root / 'failed/plan.json').exists())
 
-    def test_only_newest_five_verified_sources_request_delta_builds(self):
+    def test_all_sources_are_verified_without_requesting_pair_archives(self):
         versions = ['0.5.9', '0.5.100', '0.5.10-rc.2', '0.5.10', '0.5.8', '0.5.10-rc.10', '0.5.99']
         pairs = []
         for version in versions:
@@ -193,8 +193,38 @@ class PublicBaselineTests(unittest.TestCase):
         with patch.object(subprocess, 'run', side_effect=native):
             PAIRS['verify_pairs'](discovery, self.root / 'current', self.root / 'verification', 'macos', False)
         self.assertEqual(set(requests), set(versions))
-        self.assertEqual({v for v in requests if requests[v]},
-                         {'0.5.100', '0.5.99', '0.5.10', '0.5.10-rc.10', '0.5.10-rc.2'})
+        self.assertFalse(any(requests.values()), requests)
+
+    def test_mac_forward_evidence_still_binds_both_packages_without_a_pair_archive(self):
+        source = FIXTURE['release_record']('0.5.1')
+        target = FIXTURE['release_record']('0.5.2')
+        target['formatProfile'] = 'format-v2-' + '8' * 64
+        current = self.root / 'target'
+        write_json(current / 'release.json', target)
+        old, new = source['release'], target['release']
+        identity = dict(sourceReleaseId=old['releaseId'], targetReleaseId=new['releaseId'],
+                        sourceDataProfile=source['formatProfile'], dataProfile=target['formatProfile'])
+        pins = dict(sourcePackageSHA256=old['package']['sha256'], targetPackageSHA256=new['package']['sha256'])
+        for fault in ('valid', 'failed', *identity, *pins):
+            report = dict(**identity, passed=fault != 'failed', packagePair=pins.copy())
+            if fault in pins:
+                report['packagePair'][fault] = '0' * 64
+            elif fault in identity:
+                report[fault] = 'different'
+            def generate(args):
+                write_json(args.source_record_output, source)
+                write_json(args.output, report)
+            def verify():
+                scratch = self.root / fault / "work"
+                scratch.mkdir(parents=True)
+                PAIRS['verify_macos_index']({**PROBE, 'generate_evidence': generate}, self.root / fault, current,
+                                           old, scratch, False, None)
+            with self.subTest(fault=fault):
+                if fault == 'valid':
+                    verify()
+                else:
+                    with self.assertRaises(ValueError):
+                        verify()
 
     def test_historical_windows_download_checks_manifest_and_catalog_bounds_separately(self):
         record = FIXTURE['release_record']('0.5.1', 'windows')

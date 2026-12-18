@@ -74,7 +74,9 @@ import { SlotJsonSlide } from './ppt/SlotJsonSlide';
 import { isSlideSpecArtifact } from './ppt/slideSchema';
 import type { TaskArtifactStream } from '@/modules/chat/store/taskCenter';
 import { Alert, ConfigProvider, Image as AntImage, Modal, Skeleton } from 'antd';
-import { CheckCircleFilled } from '@ant-design/icons';
+import { CheckCircleFilled, LoadingOutlined, UploadOutlined } from '@ant-design/icons';
+import { defaultSvgIcons } from '@mdxeditor/editor';
+import { ImageActionToolbar } from './ImageActionToolbar';
 import { isVideoArtifactValue } from './artifactMedia';
 
 export { SlotEditingContext } from './slotEditingContext';
@@ -1725,22 +1727,26 @@ export function SlotImage({
   );
   const downloadName = String(raw?.name ?? raw?.filename ?? 'workflow-image.png');
   const downloadUrl = url ? `${url}${url.includes('?') ? '&' : '?'}download=1` : '';
-  const downloadControl = downloadEnabled && downloadUrl ? (
-    <a
-      className='workflow-slot__download-btn--overlay'
-      href={downloadUrl}
-      download={downloadName}
-      title={tr('chat.slots.download')}
-      aria-label={tr('chat.slots.download')}
-      onClick={(event) => event.stopPropagation()}
-    >↓</a>
-  ) : null;
-
-  // Overlays rendered directly on top of the image (no separate action bar)
-  const overlays = hasActions ? (
+  const imageActions = (
     <>
-      {/* Delete + Upload buttons — top-right, shown on hover via CSS */}
-      {showMutationActions && (confirmDelete ? (
+      <ImageActionToolbar download={downloadEnabled && downloadUrl
+        ? { href: downloadUrl, filename: downloadName, label: tr('chat.slots.download') }
+        : undefined}>
+        {showMutationActions && !confirmDelete && (
+          <>
+            <button type='button' onClick={handleUploadClick}
+              disabled={uploading} aria-busy={uploading}
+              title={tr('chat.slots.uploadAndSelect')} aria-label={tr('chat.slots.uploadAndSelect')}>
+              {uploading ? <LoadingOutlined spin aria-hidden /> : <UploadOutlined aria-hidden />}
+            </button>
+            <button type='button' className='workflow-slot__delete-btn' onClick={handleDeleteClick}
+              title={tr('chat.slots.deleteImage')} aria-label={tr('chat.slots.deleteImage')}>
+              {defaultSvgIcons.delete_small}
+            </button>
+          </>
+        )}
+      </ImageActionToolbar>
+      {showMutationActions && confirmDelete && (
         <span className='workflow-slot__delete-confirm workflow-slot__delete-confirm--overlay'>
           <span className='workflow-slot__delete-confirm-text'>{tr('chat.slots.confirmDeleteQuestion')}</span>
           <button
@@ -1754,26 +1760,16 @@ export function SlotImage({
             aria-label={tr('chat.slots.cancelDelete')}
           >{tr('common.cancel')}</button>
         </span>
-      ) : (
-        <span className='workflow-slot__top-right-actions'>
-          <button
-            className='workflow-slot__upload-overlay-btn'
-            onClick={handleUploadClick}
-            disabled={uploading}
-            title={tr('chat.slots.uploadAndSelect')}
-            aria-label={tr('chat.slots.uploadAndSelect')}
-          >
-            {uploading ? '…' : '+'}
-          </button>
-          <button
-            className='workflow-slot__delete-btn workflow-slot__delete-btn--overlay'
-            onClick={handleDeleteClick}
-            title={tr('common.delete')}
-            aria-label={tr('chat.slots.deleteImage')}
-          >×</button>
-        </span>
-      ))}
+      )}
+      {showMutationActions && (
+        <input ref={fileInputRef} type='file' accept='image/*' style={{ display: 'none' }}
+          onChange={handleFileChange} aria-hidden='true' />
+      )}
+    </>
+  );
 
+  const overlays = hasActions ? (
+    <>
       {/* Version badge — bottom-left, always visible, overlaid on image */}
       {revisionCount !== undefined && revisionCount > 0 && (
         <div className='workflow-slot__version-overlay-badge'>
@@ -1817,19 +1813,8 @@ export function SlotImage({
           <ArtifactSourceButton value={raw} fileRecord overlay />
           {alt && <div className='workflow-slot__image-card-caption'>{alt}</div>}
           {overlays}
-          {downloadControl}
+          {imageActions}
         </div>
-        {/* Hidden file input */}
-        {showMutationActions && (
-          <input
-            ref={fileInputRef}
-            type='file'
-            accept='image/*'
-            style={{ display: 'none' }}
-            onChange={handleFileChange}
-            aria-hidden='true'
-          />
-        )}
         {hasActions && (
           <div className='workflow-slot__caption'>
             {captionEditing ? (
@@ -1865,7 +1850,7 @@ export function SlotImage({
       {imagePreview}
       <ArtifactSourceButton value={raw} fileRecord overlay />
       {overlays}
-      {downloadControl}
+      {imageActions}
       {hasActions && (
         <div className='workflow-slot__caption'>
           {captionEditing ? (

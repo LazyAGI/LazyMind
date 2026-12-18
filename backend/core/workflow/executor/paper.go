@@ -17,6 +17,7 @@ import (
 	"lazymind/core/workflow/artifactfile"
 	"lazymind/core/workflow/controlstore"
 	"lazymind/core/workflow/graphengine"
+	workflowstore "lazymind/core/workflow/store"
 )
 
 func UsesPaperAgentContract(attempt AttemptContext) bool {
@@ -71,7 +72,7 @@ func PaperToolContext(ctx context.Context, db *gorm.DB, attempt AttemptContext) 
 				if err := db.WithContext(ctx).Where("id = ? AND owner_user_id = ?", value["source_id"], session.CreateUserID).First(&resource).Error; err != nil {
 					return nil, err
 				}
-				hash := fmt.Sprintf("sha256:%x", sha256.Sum256(resource.Content))
+				hash := workflowstore.InputContentHash(resource.Content)
 				if value["content_hash"] != hash || hash != resource.ContentHash ||
 					value["source_revision"] != strconv.FormatInt(resource.Revision, 10) {
 					return nil, controlstore.Reject("INPUT_VERSION_CHANGED", "paper input no longer matches its pinned version")

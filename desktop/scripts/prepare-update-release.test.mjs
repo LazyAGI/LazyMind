@@ -5,7 +5,7 @@ import path from "node:path";
 import { execFileSync } from "node:child_process";
 import test from "node:test";
 import { prepareRelease, fingerprint } from "./prepare-update-release.mjs";
-import { archivedTree, checkArchives, checkDelta } from "./delta-release-test-helpers.mjs";
+import { checkCDCRelease } from "./cdc-release-test-helpers.mjs";
 
 const signatureFixture = () => ({ status: 0, stderr: "TeamIdentifier=fixture\nAuthority=Developer ID Application: Fixture\n" });
 const prepare = options => prepareRelease(options, signatureFixture);
@@ -35,11 +35,12 @@ test("release metadata hashes the staged package and exact built component catal
   assert.equal(record.release.components.sha256, (await fingerprint(path.join(f.runtime, "config/python-components.json"))).sha256);
   assert.equal(record.release.package.url, `https://fixture.invalid/updates/releases/r1/package${path.extname(f.packagePath)}`);
   assert.equal(JSON.parse(fs.readFileSync(path.join(staged, "feed.json"))).sha512, (await fingerprint(f.packagePath)).sha512);
+  assert.equal(fs.existsSync(path.join(staged, "cdc-manifest.json.gz")), false);
   assert.equal(record.manifestSHA256, (await fingerprint(path.join(f.runtime, "manifest.json"))).sha256);
   await assert.rejects(prepare(f), /already exists/);
 });
 
-function macDeltaFixture(t, id, version, current) {
+function macPackageFixture(t, id, version, current) {
   const f = fixture(t, "https://fixture.invalid", 2, id, version);
   fs.writeFileSync(path.join(f.runtime, "config/python-components.json"), JSON.stringify({
     schemaVersion: 1, platform: "darwin", arch: "arm64", components: { rag: { revision: "a".repeat(64) } },
@@ -57,61 +58,46 @@ function macDeltaFixture(t, id, version, current) {
   return f;
 }
 
-test("Mac delta reproduces the bundle across releases including link, mode and removal changes", { skip: process.platform === "win32" }, async t => {
-  const old = macDeltaFixture(t, "r1", "1.0.0", false);
-  const previous = macDeltaFixture(t, "r5", "1.4.0", false);
-  const next = macDeltaFixture(t, "r6", "1.5.0", true);
-  await prepare(old);
-  await prepare(previous);
-  const deltaSources = [path.join(old.output, "r1"), path.join(previous.output, "r5")];
-  const record = await prepare({ ...next, deltaSources });
-  const directory = path.join(next.output, "r6");
-  const full = path.join(directory, "package.zip");
-  assert.deepEqual(fs.readFileSync(full), fs.readFileSync(next.packagePath));
-  assert.equal(record.release.package.sha256, (await fingerprint(full)).sha256);
-  const tree = archive => archivedTree(t, archive, "LazyMind.app", "darwin");
-  for (const source of deltaSources) {
-    checkDelta(directory, source, tree(path.join(source, "package.zip")), tree(full), "darwin");
-  }
-  const repeat = next.output + "-repeat";
-  await prepare({ ...next, output: repeat, deltaSources: [...deltaSources].reverse() });
-  assert.deepEqual(checkArchives(directory, ["r1", "r5"]), checkArchives(path.join(repeat, "r6"), ["r1", "r5"]));
-});
-
-test("explicit delta sources only build the five newest patches", { skip: process.platform === "win32" }, async t => {
-  const sources = [];
-  for (const patch of [9, 12, 8, 11, 10, 13]) {
-    const id = `r${patch}`;
-    const f = macDeltaFixture(t, id, `1.0.${patch}`, false);
+test("ordinary Mac v2 builds independently reconstruct each full package from CDC", { skip: process.platform === "win32" }, async t => {
+  for (const n of [1, 10, 100]) {
+    const id = "r" + n;
+    const f = macPackageFixture(t, id, "1.0." + n, n !== 1);
     await prepare(f);
-    sources.push(path.join(f.output, id));
+    checkCDCRelease(t, path.join(f.output, id), f.packagePath);
   }
-  const next = macDeltaFixture(t, "r14", "1.0.14", true);
-  await prepare({ ...next, deltaSources: sources });
-  const directory = path.join(next.output, "r14");
-  const expected = ["r9", "r10", "r11", "r12", "r13"].sort();
-  assert.deepEqual(fs.readdirSync(path.join(directory, "deltas")).sort(), expected.map(id => id + ".zip"));
-  const feed = JSON.parse(fs.readFileSync(path.join(directory, "feed.json")));
-  assert.deepEqual(Object.keys(feed.fileDelta.sources).sort(), expected);
-  const excluded = sources.find(source => path.basename(source) === "r8");
-  fs.writeFileSync(path.join(excluded, "package.zip"), "changed after staging");
-  await assert.rejects(prepare({ ...next, output: next.output + "-invalid", deltaSources: sources }), /Source package digest mismatch/);
 });
 
-test("Mac delta inputs must agree with both complete release archives", { skip: process.platform === "win32" }, async t => {
-  for (const change of ["replaced source package", "target resource changed after packing", "different release with same version"]) {
-    await t.test(change, async t => {
-      const a = macDeltaFixture(t, "r1", "1.0.0", false);
-      const b = macDeltaFixture(t, "r6", change === "different release with same version" ? "1.0.0" : "1.5.0", true);
-      await prepare(a);
-      const source = path.join(a.output, "r1");
-      if (change === "replaced source package") fs.copyFileSync(b.packagePath, path.join(source, "package.zip"));
-      if (change === "target resource changed after packing") fs.writeFileSync(path.join(b.resources, "new-name"), "different from packaged target");
-      await assert.rejects(prepare({ ...b, deltaSources: [source] }), /package|archive|bundle|digest|hash|mismatch|release|version|source/i);
-      assert.ok(!fs.existsSync(path.join(b.output, "r6", "release.json")));
-      assert.ok(!fs.existsSync(path.join(b.output, "r6", "deltas", "r1.zip")));
-    });
+test("Mac application bytes must still match the ZIP before publishing CDC", { skip: process.platform === "win32" }, async t => {
+  const f = macPackageFixture(t, "r100", "1.0.100", true);
+  fs.writeFileSync(path.join(f.resources, "tool"), "changed after ZIP creation");
+  await assert.rejects(prepare(f));
+  assert.ok(!fs.existsSync(path.join(f.output, "r100")));
+});
+
+test("v2 cannot silently stage a full-only release when CDC generation fails", { skip: process.platform === "win32" }, async t => {
+  const f = macPackageFixture(t, "r1", "1.0.1", true);
+  const original = process.env.PATH;
+  const tools = path.join(f.output, "tools");
+  fs.mkdirSync(tools, { recursive: true });
+  fs.writeFileSync(path.join(tools, "go"), '#!/bin/sh\ntouch "$0.invoked"\nexit 1\n', { mode: 0o755 });
+  try {
+    process.env.PATH = tools + path.delimiter + original;
+    await assert.rejects(prepare(f));
+  } finally {
+    process.env.PATH = original;
   }
+  assert.ok(fs.existsSync(path.join(tools, "go.invoked")));
+  assert.ok(!fs.existsSync(path.join(f.output, "r1")));
+});
+
+test("Mac full release rejects retired pair input without emitting an offer", { skip: process.platform === "win32" }, async t => {
+  const source = macPackageFixture(t, "r1", "1.0.0", false);
+  const target = macPackageFixture(t, "r6", "1.5.0", true);
+  await prepare(source);
+  const directory = path.join(source.output, "r1");
+  assert.equal(JSON.parse(fs.readFileSync(path.join(directory, "feed.json"))).fileDelta, undefined);
+  await assert.rejects(prepare({ ...target, deltaSources: [directory] }), /delta|unsupported/i);
+  assert.ok(!fs.existsSync(path.join(target.output, "r6")));
 });
 
 test("wrong native identity, package format and unpinned sources cannot be staged", { skip: process.platform === "win32" }, async t => {

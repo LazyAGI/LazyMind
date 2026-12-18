@@ -1,8 +1,8 @@
-import { render, screen } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import i18n from '@/i18n';
-import type { SlotRevision } from '@/modules/chat/store/workflowPanel';
-import { SlotRenderer } from './SlotComponents';
+import { useWorkflowStore, type SlotRevision } from '@/modules/chat/store/workflowPanel';
+import { SlotDownloadContext, SlotImage, SlotRenderer } from './SlotComponents';
 
 vi.mock('./FilePreviewDrawer', () => ({ FilePreviewDrawer: () => null }));
 
@@ -19,6 +19,47 @@ const slot: SlotRevision = {
   slot_id: 'images', slot: 'images', revision: 1, selected: true,
   list_index: 0, created_at: '', content_type: 'image',
 };
+
+const published = { ...slot, artifact_value: { url: 'https://images.example/chart.png?v=1', name: 'chart.png' } };
+
+it.each([true, false])('groups gallery actions and keeps delete confirmation (card=%s)', async cardMode => {
+  const original = useWorkflowStore.getState().deleteSlotItem;
+  const deleteSlotItem = vi.fn().mockResolvedValue(undefined);
+  useWorkflowStore.setState({ deleteSlotItem });
+  try {
+    const { container } = render(<SlotImage slot={published} sessionId="s" slotId="images" cardMode={cardMode} />);
+    const download = await screen.findByRole('link', { name: '下载' });
+    expect(download).toHaveAttribute('href', 'https://images.example/chart.png?v=1&download=1');
+    expect(download).toHaveAttribute('download', 'chart.png');
+    const toolbar = download.closest('.image-action-toolbar');
+    expect(toolbar).toContainElement(screen.getByRole('button', { name: '上传并选用' }));
+    expect(toolbar).toContainElement(screen.getByRole('button', { name: '删除图片' }));
+    const picker = vi.spyOn(container.querySelector<HTMLInputElement>('input[type=file]')!, 'click');
+    fireEvent.click(screen.getByRole('button', { name: '上传并选用' }));
+    expect(picker).toHaveBeenCalledOnce();
+    fireEvent.click(screen.getByRole('button', { name: '删除图片' }));
+    fireEvent.click(screen.getByRole('button', { name: '取消删除' }));
+    expect(deleteSlotItem).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', { name: '删除图片' }));
+    fireEvent.click(screen.getByRole('button', { name: '确认删除' }));
+    await waitFor(() => expect(screen.queryByRole('button', { name: '确认删除' })).toBeNull());
+    expect(deleteSlotItem).toHaveBeenCalledWith('s', 'images', 0);
+  } finally {
+    useWorkflowStore.setState({ deleteSlotItem: original });
+  }
+});
+
+it.each([{ readOnly: true }, { hideMutationActions: true }])('respects independent image permissions %o', async permissions => {
+  const image = <SlotImage slot={published} sessionId="s" slotId="images" {...permissions} />;
+  const view = render(image);
+  expect(await screen.findByRole('link', { name: '下载' })).toBeInTheDocument();
+  expect(screen.queryByRole('button', { name: '上传并选用' })).toBeNull();
+  expect(screen.queryByRole('button', { name: '删除图片' })).toBeNull();
+  view.rerender(<SlotDownloadContext.Provider value={false}>{image}</SlotDownloadContext.Provider>);
+  await screen.findByRole('button', { name: /预览/ });
+  expect(screen.queryByRole('link', { name: '下载' })).toBeNull();
+  expect(view.container.querySelector('.image-action-toolbar')).toBeNull();
+});
 
 it('displays a published image using the Core image object', async () => {
   render(<SlotRenderer slot={{ ...slot, caption: 'published image',

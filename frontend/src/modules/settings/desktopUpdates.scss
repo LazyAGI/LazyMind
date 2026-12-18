@@ -1,4 +1,13 @@
 .desktop-update-settings .settings-detail-group { margin-top: 20px; }
+.desktop-update-choices {
+  display: grid;
+  gap: 8px;
+  max-height: 50vh;
+  overflow: auto;
+  padding: 4px;
+  .ant-btn { justify-content: space-between; min-height: 44px; }
+  strong { overflow: hidden; text-overflow: ellipsis; }
+}
 .desktop-update-settings .settings-detail-row { gap: 16px; flex-wrap: wrap; }
 .desktop-update-progress { padding: 16px 20px; }
 .desktop-update-progress p,

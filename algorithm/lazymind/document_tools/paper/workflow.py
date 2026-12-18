@@ -174,8 +174,10 @@ def business_input(step: str, pool: dict, request: str = '') -> dict:
         if kind == 'selected_issue_ids':
             value[kind] = copy.deepcopy(pool.get(kind, [])) if step == 'revise_document' else []
             continue
-        if kind in {'review', 'review_data'} and (step in {'write_outline', 'write_document'}
-                                                  or (step == 'revise_document' and not pool.get('selected_issue_ids'))):
+        if step in {'write_outline', 'write_document'} and kind in {'manuscript', 'review', 'review_data'}:
+            value[kind] = None
+            continue
+        if step == 'revise_document' and kind in {'review', 'review_data'} and not pool.get('selected_issue_ids'):
             value[kind] = None
             continue
         item = material(pool, kind)

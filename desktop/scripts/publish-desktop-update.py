@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Publish verified desktop update files, then one signed policy. No private key is needed."""
 import argparse
+import gzip
 import hashlib
 from http.client import IncompleteRead
 import json
@@ -15,6 +16,7 @@ import time
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlsplit, unquote
 from urllib.request import HTTPRedirectHandler, Request, build_opener
+import zlib
 
 
 MAX_POLICY_BYTES = 1024 * 1024
@@ -189,57 +191,182 @@ def check_legacy_windows_history(policy, previous):
         raise ValueError('Legacy Windows revocations must come unchanged from the signed publication history')
 
 
-def delta_items(feed_path, release, policy, base):
+def verify_pack(data, spans):
+    # An intact historical pack can still be addressed at the wrong offset.
+    for offset, length, size, key in spans:
+        decoder = zlib.decompressobj()
+        try:
+            raw = decoder.decompress(data[offset:offset + length], size + 1)
+        except zlib.error as error:
+            raise ArtifactIntegrityError('Invalid compressed CDC block') from error
+        if (len(raw) != size or not decoder.eof or decoder.unused_data or decoder.unconsumed_tail
+                or hashlib.sha256(raw).hexdigest() != key):
+            raise ArtifactIntegrityError('CDC block differs from its signed inventory')
+
+
+def descriptor(value, limit):
+    return (isinstance(value, dict) and type(value.get('size')) is int and 0 < value['size'] <= limit
+            and isinstance(value.get('sha256'), str) and re.fullmatch('[0-9a-f]{64}', value['sha256']))
+
+
+def verify_windows_source_feed(document, release):
+    # Both guarded NSIS and CDC recover ownership from the installed release.
+    if release.get('updaterProtocol') != 2:
+        raise VerificationError('Unsupported Windows source feed')
+    inventory = document.get('windowsInventory')
+    if (not isinstance(inventory, dict) or type(inventory.get('version')) is not int
+            or not isinstance(inventory.get('emptyDirectories'), list)
+            or inventory != dict(version=1, targetReleaseId=release['releaseId'],
+                                 targetPackageSHA256=release['package']['sha256'],
+                                 emptyDirectories=inventory['emptyDirectories'])):
+        raise VerificationError('Windows source inventory differs from signed release')
+    directories = set()
+    for name in inventory['emptyDirectories']:
+        if (not isinstance(name, str) or name.casefold() in directories
+                or any(not part or part.endswith((' ', '.')) or re.search(r'[\\:<>"|?*\x00-\x1f]', part)
+                       for part in name.split('/'))):
+            raise VerificationError('Invalid Windows source directory')
+        directories.add(name.casefold())
+    for name in directories:
+        parent = name.rpartition('/')[0]
+        while parent:
+            if parent in directories:
+                raise VerificationError('Windows empty source directory has children')
+            parent = parent.rpartition('/')[0]
+    if 'cdc' in document:
+        pin = document['cdc']
+        if (not descriptor(pin, 32 << 20) or set(pin) != {'version', 'size', 'sha256'}
+                or type(pin['version']) is not int or pin['version'] != 1):
+            raise VerificationError('Invalid Windows source CDC index')
+    python_pin = document.get('windowsPythonSHA256', '')
+    if python_pin != '' and ('cdc' not in document or not isinstance(python_pin, str)
+                             or not re.fullmatch('[0-9a-f]{64}', python_pin)):
+        raise VerificationError('Invalid Windows source Python inventory')
+    if 'windowsUninstaller' in document and not descriptor(document['windowsUninstaller'], (1 << 53) - 1):
+        raise VerificationError('Invalid Windows source uninstaller')
+
+
+def decode_cdc_metadata(stream):
+    with gzip.GzipFile(fileobj=stream) as compressed:
+        raw = compressed.read((128 << 20) + 1)
+    if len(raw) > 128 << 20:
+        raise ValueError('CDC metadata exceeds its budget')
+    return json.loads(raw)
+
+
+def cdc_manifest(document, release, metadata):
+    pin = document['cdc']
+    if (not isinstance(pin, dict) or set(pin) != {'version', 'size', 'sha256'}
+            or type(pin['version']) is not int or pin['version'] != 1):
+        raise ValueError('Invalid CDC feed')
+    manifest = metadata('cdc-manifest.json.gz', pin)
+    identity = {'version': 1, 'targetReleaseId': release['releaseId'], 'targetPackageSHA256': release['package']['sha256']}
+    target = {**identity, 'arch': release['arch'], 'platform': release['platform']}
+    if (set(manifest) != target.keys() | {'files', 'chunks'} or any(manifest[k] != v for k, v in target.items())
+            or not manifest['files'] or not isinstance(manifest['chunks'], dict)):
+        raise ValueError('CDC index differs from native target')
+    return manifest, identity
+
+
+def cdc_items(feed_path, document, release, base, pack_checks):
+    # Only the signed feed directory and validated hashes choose destinations.
+    folder = feed_path.parent
+    prefix = release['feed']['url'].rsplit('/', 1)[0]
+    shared = prefix.rsplit('/', 2)[0] + '/packs/'
+    result = []
+
+    def metadata(name, pin):
+        local = folder / name
+        if not descriptor(pin, 32 << 20) or local.is_symlink() or not local.is_file():
+            raise ValueError('Missing or invalid CDC metadata')
+        artifact = {'url': prefix + '/' + name, 'size': pin['size'], 'sha256': pin['sha256']}
+        with local.open('rb') as stream:
+            digest(stream, artifact)
+            stream.seek(0)
+            decoded = decode_cdc_metadata(stream)
+        result.append((artifact, destination(artifact['url'], base), local))
+        return decoded
+
+    manifest, identity = cdc_manifest(document, release, metadata)
+    chunks = manifest['chunks']
+    files, used = {}, set()
+    for entry in manifest['files']:
+        name = entry['path']
+        if (name in files or type(entry['size']) is not int or entry['size'] < 0
+                or not re.fullmatch('[0-9a-f]{64}', entry['sha256'])
+                or any(key not in chunks for key in entry['chunks'])
+                or sum(chunks[key]['size'] for key in entry['chunks']) != entry['size']):
+            raise ValueError('Invalid CDC file inventory')
+        files[name] = entry
+        used.update(entry['chunks'])
+    if used != chunks.keys() or sum(f['size'] for f in files.values()) > release['package']['unpackedBytes']:
+        raise ValueError('CDC chunks or size differ from the target inventory')
+    if release['platform'] == 'darwin':
+        recipe = metadata('cdc-mac-install.json.gz', document.get('macInstall'))
+        if (not descriptor(recipe, release['package']['unpackedBytes'] + (128 << 20))
+                or len(recipe['files']) != len(files)
+                or {item['path']: item['size'] for item in recipe['files']} != {n: f['size'] for n, f in files.items()}):
+            raise ValueError('Mac install layout differs from CDC inventory')
+    else:
+        inventory = document.get('windowsInventory', {})
+        installed = files.get('resources/installed-manifest.json', {})
+        if (not descriptor(document.get('windowsUninstaller'), (1 << 53) - 1)
+                or not isinstance(inventory.get('emptyDirectories'), list) or any(inventory.get(k) != v for k, v in identity.items())
+                or any(installed.get(k) != release['installedManifest'][k] for k in ('size', 'sha256'))):
+            raise ValueError('Windows inventory differs from CDC target')
+
+    packs = {}
+    for key, span in chunks.items():
+        name, size = span['pack'], span['packSize']
+        if (not re.fullmatch('[0-9a-f]{64}', key) or not re.fullmatch('[0-9a-f]{64}', name)
+                or any(type(span[k]) is not int for k in ('packSize', 'offset', 'length', 'size'))
+                or not 0 < size <= 4 << 20 or not 0 < span['size'] <= 128 << 10
+                or not 0 < span['length'] <= span['size'] + 1024 or not 0 <= span['offset'] <= size - span['length']):
+            raise ValueError('Invalid CDC pack span')
+        packs.setdefault(name, []).append((span['offset'], span['length'], size, span['size'], key))
+    for name, spans in packs.items():
+        end, size = 0, spans[0][2]
+        filename = name + '.pack'
+        artifact = {'url': shared + filename, 'size': size, 'sha256': name}
+        checks = pack_checks.setdefault(artifact['url'], set())
+        for offset, length, expected, raw_size, key in sorted(spans):
+            if offset < end or size != expected:
+                raise ValueError('Inconsistent CDC pack')
+            end = offset + length
+            checks.add((offset, length, raw_size, key))
+        local = folder / 'packs' / filename
+        if local.parent.is_symlink() or local.is_symlink():
+            raise ValueError('Unsafe CDC pack path')
+        if not local.exists():
+            local = None  # Reused packs must already exist and match on the server.
+        elif not local.is_file():
+            raise ValueError('Invalid local CDC pack')
+        result.append((artifact, destination(artifact['url'], base), local))
+    return result, manifest
+
+
+def delivery_items(feed_path, release, base, pack_checks):
     # The signed feed hash authenticates the index; addressing is derived from
     # the signed feed directory and release IDs, never from a local filename in it.
     if release.get('updaterProtocol') != 2:
         return []
+    if (feed_path.parent / 'deltas').exists():
+        raise ValueError('Unsupported pair delta archives')
     feed = release['feed']
     if feed['size'] > 1024 * 1024:
-        return []  # Legacy opaque feed, outside the optional delta index budget.
+        return []  # Legacy opaque feed.
     raw = feed_path.read_bytes()
     if len(raw) > 1024 * 1024 or len(raw) != feed['size'] or hashlib.sha256(raw).hexdigest() != feed['sha256']:
-        raise ValueError('Invalid delta feed bytes')
+        raise ValueError('Invalid update feed bytes')
     if not raw.lstrip().startswith(b'{'):
         return []  # Older feeds can be YAML.
     document = json.loads(raw)
-    index = document.get('fileDelta')
-    result = []
-    if release['platform'] == 'darwin' and (metadata := document.get('releaseMetadata')):
-        descriptor = metadata['macInventory']
-        if (type(descriptor.get('size')) is not int or not 0 < descriptor['size'] <= 16 << 20
-                or not re.fullmatch(r'[0-9a-f]{64}', descriptor.get('sha256', ''))):
-            raise ValueError('Invalid macOS package inventory descriptor')
-        local = feed_path.with_name('package-inventory.json.gz')
-        if local.is_symlink() or not local.is_file():
-            raise ValueError('Missing macOS package inventory')
-        artifact = {**descriptor, 'url': feed['url'].rsplit('/', 1)[0] + '/' + local.name}
-        with local.open('rb') as stream:
-            digest(stream, artifact)
-        result.append((artifact, destination(artifact['url'], base), local))
-    if index is None:
-        return result
-    rid = release['releaseId']
-    if (index['version'] != 1 or index['targetReleaseId'] != rid
-            or index['targetPackageSHA256'] != release['package']['sha256']):
-        raise ValueError('Delta feed target mismatch')
-    eligible = {e['sourceReleaseId'] for e in (policy['edges'] or []) if e['targetReleaseId'] == rid}
-    releases = {r['releaseId']: r for r in policy['releases']}
-    for sid, entry in index['sources'].items():
-        if (sid not in eligible or not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9._-]{0,127}', sid)
-                or entry['sourcePackageSHA256'] != releases[sid]['package']['sha256']
-                or not re.fullmatch(r'[0-9a-f]{64}', entry['sha256'])
-                or type(entry['size']) is not int or not 0 < entry['size'] < release['package']['size']):
-            raise ValueError('Delta outside signed upgrade edge')
-        local = feed_path.parent / 'deltas' / (sid + '.zip')
-        if local.is_symlink() or local.parent.is_symlink() or not local.is_file():
-            raise ValueError('Missing or unsafe local delta')
-        artifact = {'url': feed['url'].rsplit('/', 1)[0] + '/deltas/' + sid + '.zip',
-                    'sha256': entry['sha256'], 'size': entry['size']}
-        with local.open('rb') as stream:
-            digest(stream, artifact)
-        result.append((artifact, destination(artifact['url'], base), local))
-    return result
+    if 'fileDelta' in document:
+        raise ValueError('Unsupported pair delta release')
+    if 'cdc' in document:
+        items, _ = cdc_items(feed_path, document, release, base, pack_checks)
+        return items
+    return []
 
 
 def publish(directory, policy_path, config_path, repo, *, api=None, fetch=None, validate=None, validator=None,
@@ -294,10 +421,26 @@ def publish(directory, policy_path, config_path, repo, *, api=None, fetch=None, 
     if fetch is None:
         opener = build_opener(PinnedRedirects(config['allowedOrigins']))
         fetch = lambda url: opener.open(url, timeout=60)
+    unstaged_feeds = set()
+    pack_checks = {}
+
     def verify_remote_artifact(artifact, *, missing_ok=False):
         try:
             with fetch(artifact['url']) as stream:
-                digest(stream, artifact)
+                url = artifact['url']
+                spans = pack_checks.get(url)
+                raw = bytearray()
+                digest(stream, artifact, write=raw.extend if spans or url in unstaged_feeds or url in required_feeds else None)
+                if spans:
+                    verify_pack(raw, spans)
+                elif raw:
+                    document = json.loads(raw) if raw.lstrip().startswith(b'{') else {}
+                    if 'fileDelta' in document:
+                        raise VerificationError('Unsupported pair delta feed')
+                    if url in unstaged_feeds and 'cdc' in document:
+                        raise VerificationError('New CDC publication requires a staged feed and index')
+                    if url in required_feeds:
+                        verify_windows_source_feed(document, required_feeds[url])
             return True
         except HTTPError as error:
             if missing_ok and error.code == 404:
@@ -329,7 +472,9 @@ def publish(directory, policy_path, config_path, repo, *, api=None, fetch=None, 
             raise ValueError('Policy sequence regression or conflict')
     # Validate every local file and destination before the first remote mutation.
     log.info('Verifying local release artifacts')
-    items, seen = [], set()
+    items, seen, shared_packs = [], set(), {}
+    windows_targets = set()
+    historical_feeds = {r['releaseId']: r.get('feed') for r in previous['releases']} if previous else {}
     for release in policy['releases']:
         rid = release['releaseId']
         if not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9._-]{0,127}', rid):
@@ -357,13 +502,38 @@ def publish(directory, policy_path, config_path, repo, *, api=None, fetch=None, 
                     raise ValueError('Unsafe local artifact path')
                 with local.open('rb') as stream:
                     digest(stream, artifact)
+            if kind == 'feed' and release.get('updaterProtocol') == 2:
+                new_feed = historical_feeds.get(rid) != artifact
+                if release['platform'] == 'windows' and (new_feed or local is not None):
+                    windows_targets.add(rid)
+                if new_feed and local is None and artifact['size'] <= MAX_POLICY_BYTES:
+                    unstaged_feeds.add(artifact['url'])
             if kind == 'feed' and local is not None:
-                for patch, dest, file in delta_items(local, release, policy, base):
+                for item, dest, file in delivery_items(local, release, base, pack_checks):
+                    if dest.endswith('.pack'):
+                        prior, paths = shared_packs.setdefault(dest, (item, []))
+                        if prior != item:
+                            raise ValueError('Conflicting shared CDC pack')
+                        if file is not None:
+                            paths.append(file)
+                        continue
                     if dest in seen:
-                        raise ValueError('Duplicate delta destination')
+                        raise ValueError('Duplicate CDC destination')
                     seen.add(dest)
-                    items.append((patch, dest, file))
+                    items.append((item, dest, file))
             items.append((artifact, target, local))
+    for target, (artifact, paths) in shared_packs.items():
+        for local in paths:
+            data = bytearray()
+            with local.open('rb') as stream:
+                digest(stream, artifact, write=data.extend)
+            verify_pack(data, pack_checks[artifact['url']])
+        items.append((artifact, target, paths[0] if paths else None))
+    # A cold Windows client must recover the installed version's directory
+    # and uninstaller proof even when metadata-only publication skips old EXEs.
+    sources = {edge['sourceReleaseId'] for edge in policy.get('edges') or []
+               if edge['targetReleaseId'] in windows_targets}
+    required_feeds = {r['feed']['url']: r for r in policy['releases'] if r['releaseId'] in sources}
     if api is None:
         token = os.environ.get('MODELSCOPE_API_TOKEN')
         if not token:
@@ -394,11 +564,17 @@ def publish(directory, policy_path, config_path, repo, *, api=None, fetch=None, 
     log.info('Verifying existing remote release artifacts')
     missing = []
     for artifact, target, local in items:
+        required = artifact['url'] in required_feeds
+        if required and not 0 < artifact['size'] <= MAX_POLICY_BYTES:
+            raise VerificationError('Invalid Windows source feed size')
         if (prior := prior_artifacts.get(artifact['url'])) is not None:
             if prior != artifact:
                 raise VerificationError('Immutable historical release artifact differs from signed history')
-            continue
+            if not required:
+                continue
         if not verified_read(lambda: verify_existing(artifact, target), target.rsplit('/', 1)[-1]):
+            if required:
+                raise VerificationError('Missing Windows source feed for update')
             if local is None:
                 raise ValueError('Historical artifact missing remotely and locally')
             missing.append((artifact, target, local))

@@ -1,5 +1,9 @@
 import type { TFunction } from "i18next";
-import type { DesktopAgentIntegrationStatus } from "@/runtime/desktopBridge";
+import type { DesktopAgent, DesktopAgentIntegrationStatus } from "@/runtime/desktopBridge";
+
+export function codexControlUnavailable(agent: DesktopAgent, status?: DesktopAgentIntegrationStatus): boolean {
+  return agent === "codex" && !status?.inspection_unavailable && status?.issue?.code === "capability_unavailable";
+}
 
 const connectionIssueCodes = new Set([
   "host_unavailable", "capability_unavailable", "cdp_unavailable", "control_port_conflict",

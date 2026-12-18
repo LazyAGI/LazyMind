@@ -4,6 +4,6 @@ package desktopupdate
 
 import "context"
 
-func stagePlatformFileDelta(context.Context, Config, Decision, string, string, DownloadReceipt) (string, error) {
+func stagePlatformDelivery(context.Context, Config, Decision, string, string, DownloadReceipt) (string, error) {
 	return "", failure("delta_base_unavailable", nil)
 }

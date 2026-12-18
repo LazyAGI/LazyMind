@@ -16,7 +16,7 @@ import (
 const windowsUninstallerName = "Uninstall LazyMind.exe"
 
 // NSIS removes the complete installation, including directories unchanged by
-// the delta. Inventory actual entries before a guarded fallback and again
+// the update. Inventory actual entries before a guarded fallback and again
 // under the handoff locks before authorizing the installer process.
 func (p *windowsDeltaPlan) checkWindowsGuardedFiles(ctx context.Context, app string) error {
 	info, err := os.Lstat(app)
@@ -171,7 +171,7 @@ func mayBeInstalledWindowsPython(name string) bool {
 		name == rt+"deps/python" || strings.HasPrefix(name, rt+"deps/python/") || name == rt+"runtimes/python" || strings.HasPrefix(name, rt+"runtimes/python/")
 }
 
-// Plain file deltas keep the last full install's NSIS uninstaller. A retained
+// CDC file switches keep the last full install's NSIS uninstaller. A retained
 // executable can therefore match an earlier release instead of the current
 // one. Only a locally cached feed pinned by the current verified policy, on
 // an unrevoked route reaching the installed source profile, can establish its bytes.

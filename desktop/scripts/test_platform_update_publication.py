@@ -5,6 +5,7 @@ are real. Native index reports are fixture inputs, not an installer smoke test.
 """
 
 import base64
+import gzip
 import hashlib
 import io
 import json
@@ -17,6 +18,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 import zipfile
+import zlib
 from urllib.error import HTTPError
 
 HERE = Path(__file__).resolve().parent
@@ -76,10 +78,9 @@ class PerPlatformPublication(unittest.TestCase):
             filename = artifact['url'].split('/')[-1]
             raw = (release['releaseId'] + '/' + kind).encode()
             if platform == 'windows' and kind == 'feed':
-                delta = runpy.run_path(str(HERE / 'desktop_delta_feed.py'))
-                index = delta['make_index'](release, {}, folder)
-                index.update(emptyDirectories=[], windowsFileDelta=1)
-                raw = delta['feed_bytes']({'version': version}, index)
+                inventory = dict(version=1, targetReleaseId=release['releaseId'],
+                                 targetPackageSHA256=release['package']['sha256'], emptyDirectories=[])
+                raw = json.dumps({'version': version, 'windowsInventory': inventory}).encode()
             (folder / filename).write_bytes(raw)
             artifact.update(size=len(raw), sha256=hashlib.sha256(raw).hexdigest())
         WRITE(folder / 'release.json', record)
@@ -121,9 +122,9 @@ class PerPlatformPublication(unittest.TestCase):
         self.sign(work / 'plan', work)
         return work
 
-    def publish(self, work):
+    def publish(self, work, *, release_metadata=False):
         PLAN.publisher.publish(work / 'current', work / 'policy.json', work / 'config.json', 'fixture/updates',
-                               validator=self.validator, api=self, fetch=self.fetch,
+                               validator=self.validator, api=self, fetch=self.fetch, release_metadata=release_metadata,
                                expected_policy_sha256=(work / 'plan/expected-policy-sha256').read_text().strip())
         url = json.loads((work / 'config.json').read_bytes())['policyURL']
         self.assertEqual(self.remote[url], (work / 'policy.json').read_bytes())
@@ -157,6 +158,111 @@ class PerPlatformPublication(unittest.TestCase):
                 self.publish(self.prepare(family + '-A', a))
                 self.publish(self.prepare(family + '-B', b, a))
                 self.client_check(a, b)
+
+    def cdc_build(self, version, platform):
+        record = self.build(version, platform, BASE + f'updates/{platform}/policy.json')
+        record['componentDescriptor']['id'] = 'rag'
+        release = record['release']
+        folder = self.root / 'builds' / release['releaseId']
+        def pin(raw):
+            return dict(size=len(raw), sha256=hashlib.sha256(raw).hexdigest())
+        bodies = {'core': b'first' if version == '1.0.1' else b'stable', 'app': version.encode()}
+        feed = {}
+        if platform == 'windows':
+            bodies['resources/installed-manifest.json'] = (folder / 'installed-manifest.json').read_bytes()
+            feed = json.loads((folder / 'feed.json').read_bytes())
+            feed['windowsUninstaller'] = pin(b'uninstaller')
+        else:
+            recipe = dict(**pin(b'prepared'), files=[dict(path=k, size=len(v)) for k, v in bodies.items()])
+            data = gzip.compress(json.dumps(recipe).encode())
+            (folder / 'cdc-mac-install.json.gz').write_bytes(data)
+            feed['macInstall'] = pin(data)
+        # The new and unchanged chunks share one pack. Reusing entire packs alone is insufficient.
+        pack, files, chunks = b'', [], {}
+        for name, raw in bodies.items():
+            key = pin(raw)['sha256']
+            block = zlib.compress(raw)
+            chunks[key] = dict(offset=len(pack), length=len(block), size=len(raw))
+            files.append(dict(path=name, chunks=[key], **pin(raw)))
+            pack += block
+        (folder / 'packs').mkdir()
+        pack_id = pin(pack)['sha256']
+        (folder / 'packs' / (pack_id + '.pack')).write_bytes(pack)
+        for span in chunks.values():
+            span.update(pack=pack_id, packSize=len(pack))
+        index = dict(version=1, targetReleaseId=release['releaseId'], targetPackageSHA256=release['package']['sha256'],
+                     platform=platform, arch=release['arch'], files=files, chunks=chunks)
+        data = gzip.compress(json.dumps(index).encode())
+        (folder / 'cdc-manifest.json.gz').write_bytes(data)
+        feed['cdc'] = dict(version=1, **pin(data))
+        WRITE(folder / 'feed.json', feed)
+        release['feed'].update(pin((folder / 'feed.json').read_bytes()))
+        WRITE(folder / 'release.json', record)
+        return record, index
+
+    def plan_cdc(self, name, target, history):
+        work = self.root / name
+        rid = target['release']['releaseId']
+        build = self.root / 'builds' / rid
+        # The source discovery job and the signing job download separate copies.
+        shutil.copytree(build, work / 'discovery' / rid)
+        PLAN.prepare(work / 'discovery', None, None, self.validator, work / 'discover',
+                     verify_source_only=True, fetch=self.fetch, repo='fixture/updates')
+        shutil.copytree(build, work / 'current' / rid)
+        for prior in history:
+            WRITE(work / 'history' / prior['release']['releaseId'] / 'release.json', prior)
+        PLAN.prepare(work / 'current', work / 'history' if history else None, None, self.validator,
+                     work / 'plan', fetch=self.fetch, repo='fixture/updates', release_metadata=True, core_forward=True)
+        self.sign(work / 'plan', work)
+        return work
+
+    def test_signed_cdc_history_reuses_only_matching_chunks_without_build_flags(self):
+        for platform in ('windows', 'darwin'):
+            with self.subTest(platform=platform):
+                history = []
+                for version in ('1.0.1', '1.0.10'):
+                    source, old = self.cdc_build(version, platform)
+                    work = self.plan_cdc(platform + '-' + version, source, history)
+                    self.publish(work, release_metadata=True)
+                    record = work / 'plan/records' / source['release']['releaseId'] / 'release.json'
+                    history.append(json.loads(record.read_bytes()))
+                target, fresh = self.cdc_build('1.0.100', platform)
+                source_feed = history[-1]['release']['feed']['url']
+                for name, url in [('feed', source_feed), ('index', source_feed.replace('feed.json', 'cdc-manifest.json.gz'))]:
+                    original = self.remote[url]
+                    if name == 'feed':
+                        changed = original.replace(b': ', b':\t', 1)
+                        self.assertEqual(json.loads(changed), json.loads(original))
+                    else:
+                        changed = original[:4] + bytes([original[4] ^ 1]) + original[5:]  # gzip mtime
+                        self.assertEqual(gzip.decompress(changed), gzip.decompress(original))
+                    self.assertNotEqual(changed, original)
+                    self.assertEqual(len(changed), len(original))
+                    with self.subTest(damaged=name), patch.dict(self.remote, {url: changed}):
+                        stage = platform + '-damaged-' + name
+                        with self.assertRaises(ValueError):
+                            self.plan_cdc(stage, target, history)
+                        self.assertFalse((self.root / stage / 'plan/plan.json').exists())
+                work = self.plan_cdc(platform + '-next', target, history)
+                self.events.clear()
+                self.publish(work, release_metadata=True)
+                url = target['release']['feed']['url']
+                feed = json.loads(self.remote[url])
+                raw = self.remote[url.replace('feed.json', 'cdc-manifest.json.gz')]
+                self.assertEqual(hashlib.sha256(raw).hexdigest(), feed['cdc']['sha256'])
+                index = json.loads(gzip.decompress(raw))
+                self.assertEqual(index['files'], fresh['files'])
+                self.assertEqual(index['targetPackageSHA256'], target['release']['package']['sha256'])
+                reused = old['chunks'].keys() & fresh['chunks'].keys()
+                self.assertTrue(reused)
+                for key in reused:
+                    self.assertEqual(index['chunks'][key], old['chunks'][key])
+                uploaded = [self.remote[u] for action, u in self.events if action == 'upload' and u.endswith('.pack')]
+                added = fresh['chunks'].keys() - old['chunks'].keys()
+                self.assertEqual(sum(map(len, uploaded)), sum(fresh['chunks'][k]['length'] for k in added))
+                self.assertTrue(added)
+                for prior in history:
+                    self.client_check(prior, target)
 
     def test_same_signing_key_cannot_mix_update_histories(self):
         for family in ('windows', 'darwin'):
@@ -282,7 +388,7 @@ class PerPlatformPublication(unittest.TestCase):
                 self.assertEqual(decision['edge']['targetDataProfile'], new)
                 self.assertNotIn(self.client_decision(src, new)['status'], ('direct', 'bridge'))
 
-    def test_approved_delta_is_uploaded_and_read_back_before_signed_policy(self):
+    def test_verified_pair_archive_is_rejected_even_with_passing_compatibility_evidence(self):
         sidecar = runpy.run_path(str(HERE / 'desktop_delta_feed.py'))
         url = BASE + 'updates/darwin/policy.json'
         old, target = [self.build(v, 'darwin', url) for v in ('1.0.0', '1.4.0')]
@@ -308,30 +414,10 @@ class PerPlatformPublication(unittest.TestCase):
         WRITE(stage / 'evidence/macos' / (sid + '.json'), dict(passed=True, sourceReleaseId=sid, targetReleaseId=rid))
         current = self.root / 'current'
         shutil.copytree(directory, current / rid)
-        # A Mac cross-format delta still requires the index result bound to the exact packages.
-        forward = self.root / 'forward'
-        shutil.copytree(current, forward)
-        changed = {**target, 'formatProfile': 'format-v2-' + '8' * 64}
-        WRITE(forward / rid / 'release.json', changed)
-        packages = dict(sourcePackageSHA256=source['package']['sha256'], targetPackageSHA256=release['package']['sha256'])
-        report = dict(passed=True, sourceReleaseId=sid, targetReleaseId=rid,
-                      sourceDataProfile=old['formatProfile'], dataProfile=changed['formatProfile'], packagePair=packages)
-        for bad in [dict(passed=False), dict(packagePair={**packages, 'targetPackageSHA256': 'f' * 64})]:
-            WRITE(stage / 'evidence/macos' / (sid + '.json'), {**report, **bad})
-            with self.assertRaises(ValueError):
-                sidecar['finalize'](forward, stage, 'macos', mac_metadata={})
-        WRITE(stage / 'evidence/macos' / (sid + '.json'), report)
-        sidecar['finalize'](forward, stage, 'macos', mac_metadata={})
-        self.assertIn(sid, json.loads((stage / 'delta' / rid / 'feed.json').read_bytes())['fileDelta']['sources'])
-        updated = sidecar['finalize'](current, stage, 'macos')
-        WRITE(stage / 'macos-target.json', updated)
-        sidecar['overlay'](current, stage, 'macos')
-        shutil.copytree(current / rid, directory, dirs_exist_ok=True)
-        self.publish(self.prepare('next', updated, old))
-        delta_url = release['feed']['url'].rsplit('/', 1)[0] + '/deltas/' + sid + '.zip'
-        self.assertEqual(self.remote[delta_url], archive.read_bytes())
-        self.assertIn(('read', delta_url), self.events)
-        self.client_check(old, updated)
+        with self.assertRaisesRegex(ValueError, 'retired|unsupported|pair|delta'):
+            sidecar['finalize'](current, stage, 'macos')
+        self.assertFalse((stage / 'delta' / rid / 'feed.json').exists())
+        self.assertFalse((current / rid / 'deltas').exists())
 
     def test_windows_publication_retains_the_original_sealed_directories(self):
         delta = runpy.run_path(str(HERE / 'desktop_delta_feed.py'))
@@ -343,21 +429,22 @@ class PerPlatformPublication(unittest.TestCase):
         stage = self.root / 'verification'
         proof = dict(releaseId=rid, packageSHA256=release['package']['sha256'],
                      installedManifestSHA256=release['installedManifest']['sha256'], emptyDirectories=['sealed'])
-        index = delta['make_index'](release, {}, folder, proof)
-        feed = delta['feed_bytes']({'version': release['version']}, index)
+        index = delta['windows_inventory'](release, proof)
+        feed = delta['feed_bytes']({'version': release['version'], 'windowsInventory': index})
         (folder / 'feed.json').write_bytes(feed)
         release['feed'].update(size=len(feed), sha256=hashlib.sha256(feed).hexdigest())
         WRITE(folder / 'release.json', record)
         WRITE(folder / 'delta-build.json', {**proof, 'emptyDirectories': ['changed']})
-        with self.assertRaisesRegex(ValueError, 'immutable delta build metadata'):
+        with self.assertRaisesRegex(ValueError, 'inventory|metadata|build proof'):
             delta['finalize'](current, stage, 'windows')
         WRITE(folder / 'delta-build.json', proof)
         updated = delta['finalize'](current, stage, 'windows')
-        altered = delta['feed_bytes']({'version': release['version']}, {**index, 'emptyDirectories': ['changed']})
+        altered = delta['feed_bytes']({'version': release['version'], 'windowsInventory': {**index, 'emptyDirectories': ['changed']}})
+        (stage / 'delta' / rid).mkdir(parents=True, exist_ok=True)
         (stage / 'delta' / rid / 'feed.json').write_bytes(altered)
         updated['release']['feed'].update(size=len(altered), sha256=hashlib.sha256(altered).hexdigest())
         WRITE(stage / 'windows-target.json', updated)
-        with self.assertRaisesRegex(ValueError, 'immutable delta build metadata'):
+        with self.assertRaisesRegex(ValueError, 'inventory|metadata|build proof'):
             delta['overlay'](current, stage, 'windows')
         self.assertEqual((folder / 'feed.json').read_bytes(), feed)
 

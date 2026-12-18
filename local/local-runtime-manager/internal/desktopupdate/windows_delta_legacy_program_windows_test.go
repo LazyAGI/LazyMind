@@ -218,7 +218,7 @@ func TestWindowsDeltaManualRefreshesLegacyProgramInventory(t *testing.T) {
 func TestWindowsDeltaExcludesInstallerRecovery(t *testing.T) {
 	registry := teststorage.New(t)
 	root := t.TempDir()
-	expected := &NativeRecord{PackagePath: filepath.Join(root, "offer.delta.zip")}
+	expected := &NativeRecord{PackagePath: filepath.Join(root, "offer.cdc-manifest.json.gz")}
 	tryDelta := func(ctx context.Context) error {
 		return ApplyWindowsDelta(ctx, root, Config{}, expected, ProcessIdentity{}, false, nil, nil, nil)
 	}

@@ -3,11 +3,7 @@
 import argparse
 import base64
 from contextlib import nullcontext
-from functools import cache
-import gzip
-import hashlib
 import json
-import re
 import runpy
 from pathlib import Path
 import shutil
@@ -15,17 +11,17 @@ import subprocess
 import sys
 import tempfile
 from types import SimpleNamespace
-from urllib.error import HTTPError
-from urllib.request import build_opener
 import zipfile
+
 
 def verify_pairs(plan, current, output, platform, unsigned_test, target_components_dir=None):
     reports = output / 'evidence' / platform
     reports.mkdir(parents=True)
     probe = Path(__file__).with_name('verify-update-format.py')
     pairs = json.loads((plan / 'pairs.json').read_text(encoding='utf-8'))
-    delta_builder = runpy.run_path(str(Path(__file__).with_name('desktop-update-delta.py')))
-    delta_sources = delta_builder['recent_delta_source_ids'](pair['sourceRelease'] for pair in pairs)
+    targets = list(current.glob('*/release.json'))
+    if len(targets) != 1:
+        raise ValueError('Expected exactly one current native release for the installed upgrade smoke')
     with tempfile.TemporaryDirectory() as scratch:
         for pair in pairs:
             source = pair['sourceReleaseId']
@@ -41,16 +37,11 @@ def verify_pairs(plan, current, output, platform, unsigned_test, target_componen
             published = Path(scratch) / 'source.json'
             published.write_text(json.dumps(pair['sourceRelease']), encoding='utf-8')
             command.extend(['--published-source', str(published), '--source-record-output', str(source_record)])
-            if source in delta_sources:
-                command.extend(['--delta-output', str(output / 'delta' / target / 'deltas')])
             print(f'Verifying {source} -> {target}', flush=True)
             subprocess.run(command, check=True)
             if pair['baseline'] and json.loads((reports / (source + '.json')).read_text(encoding='utf-8')).get('passed') is not True:
                 raise ValueError('The latest published source must pass native compatibility verification')
     shutil.copyfile(plan / 'expected-policy-sha256', output / (platform + '-policy-sha256'))
-    targets = list(current.glob('*/release.json'))
-    if len(targets) != 1:
-        raise ValueError('Expected exactly one current native release for the installed upgrade smoke')
     finalize = runpy.run_path(str(Path(__file__).with_name('desktop_delta_feed.py')))['finalize']
     target_record = finalize(current, output, platform)
     (output / (platform + '-target.json')).write_text(json.dumps(target_record), encoding='utf-8')
@@ -98,36 +89,32 @@ def verify_macos_index(tools, output, target_dir, old, scratch, unsigned_test, t
         core_forward=True,
     ))
     source, report = tools['load_json'](record), tools['load_json'](evidence)
-    if source['release'] != old or report.get('passed') is not True or not report.get('packagePair'):
+    target = tools['load_json'](target_dir / 'release.json')
+    new = target['release']
+    # Bind the migration evidence to both immutable packages, even without a patch.
+    if (source['release'] != old or report.get('passed') is not True
+            or report.get('sourceReleaseId') != sid or report.get('targetReleaseId') != new['releaseId']
+            or report.get('sourceDataProfile') != source['formatProfile'] or report.get('dataProfile') != target['formatProfile']
+            or report.get('packagePair') != {'sourcePackageSHA256': old['package']['sha256'],
+                                              'targetPackageSHA256': new['package']['sha256']}):
         raise ValueError(f'{sid} did not pass native compatibility verification')
 
 
-def windows_metadata_pairs(tools, plan, output, target_dir, target, target_components, resources, temp, core_forward,
+def windows_metadata_pairs(tools, plan, output, target, target_components, resources, temp, core_forward,
                            defer_format_change):
-    delta = tools['load_script']('desktop-update-delta.py')
     config, release = target['config'], target['release']
     target_files = {item['path']: item['sha256'] for item in tools['windows_manifest_inventory'](resources, release)}
     recipe = 'resources/runtime/config/update-format-v2.json'
-    runtime = 'resources/runtime/python-runtime.zip'
     if tools['format_profile'](resources / 'runtime') != target['formatProfile'] or not target_files.get(recipe):
         raise ValueError('Windows build data format differs from the sealed application')
 
     pairs = tools['load_json'](plan / 'pairs.json')
     edges = []
-    recent = set()
     if pairs:
         # This is the same envelope verified before pairs.json was emitted.
         envelope = tools['load_json'](plan / 'previous-envelope.json')
         previous = json.loads(base64.b64decode(envelope['payload'], validate=True))
         edges = previous['edges'] or []
-        target_version = delta.semver(release['version'])
-        # Count the published versions before applying source eligibility.
-        # A revoked or incompatible release does not move the window back.
-        recent = delta.recent_delta_source_ids(
-            old for old in previous['releases']
-            if old['platform'] == release['platform'] and old['arch'] == release['arch']
-            and delta.semver(old['version']) < target_version
-        )
     output.mkdir(parents=True)
     profile = target['formatProfile']
     older_classes = published_source_classes(edges, profile, target_components)
@@ -139,13 +126,12 @@ def windows_metadata_pairs(tools, plan, output, target_dir, target, target_compo
     for pair in pairs:
         old = pair['sourceRelease']
         sid = old['releaseId']
-        if sid not in recent and (component := older_classes.get(sid)) is not None:
+        if not pair['baseline'] and (component := older_classes.get(sid)) is not None:
             write_source_record(tools, output, 'windows', config, old, profile, component)
             continue
         scratch = temp / sid
         scratch.mkdir()
-        _, catalog = tools['download_source'](old, target, scratch, include_feed=sid in recent,
-                                             include_package=False)
+        _, catalog = tools['download_source'](old, target, scratch, include_package=False)
         files = {item['path']: item['sha256'] for item in tools['windows_manifest_inventory'](scratch, old)}
         old_components, component = tools['release_catalog'](catalog, old)
         # The verified installed manifest authenticates the old recipe even for a
@@ -167,12 +153,6 @@ def windows_metadata_pairs(tools, plan, output, target_dir, target, target_compo
             continue
         write_source_record(tools, output, 'windows', config, old, source_profile, component,
                             files['resources/runtime/manifest.json'])
-        if sid in recent and files.get(runtime) == target_files[runtime]:
-            archives = output / 'delta' / release['releaseId'] / 'deltas'
-            tools['build_windows_pair_delta'](archives, scratch, old, release, resources, target_dir)
-            archive = archives / (sid + '.zip')
-            if archive.is_file() and archive.stat().st_size >= release['package']['size']:
-                archive.unlink()
     return True
 
 
@@ -190,7 +170,7 @@ def prepare_windows_trial_pairs(plan, current, output, app, *, core_forward=Fals
                      else tools['materialized_app'](package, release, temp / 'target-app', False,
                                                      mode=config['mode'], windows_metadata=True))
         with installed as resources:
-            if not windows_metadata_pairs(tools, plan, output, target_dir, target, target_components, resources,
+            if not windows_metadata_pairs(tools, plan, output, target, target_components, resources,
                                           temp, core_forward, defer_format_change):
                 return
 
@@ -201,8 +181,7 @@ def prepare_windows_trial_pairs(plan, current, output, app, *, core_forward=Fals
 
 def prepare_macos_metadata(plan, current, output, unsigned_test, *, core_forward=False, target_components_dir=None):
     tools = runpy.run_path(str(Path(__file__).with_name('verify-update-format.py')))
-    delta = tools['load_script']('desktop-update-delta.py')
-    publisher = tools['load_script']('publish-desktop-update.py')
+    builder = tools['load_script']('desktop-update-delta.py')
     target_dir, = (path.parent for path in current.glob('*/release.json'))
     target, package, _, target_components = tools['release_inputs'](target_dir, unsigned_test)
     config, release = target['config'], target['release']
@@ -214,17 +193,9 @@ def prepare_macos_metadata(plan, current, output, unsigned_test, *, core_forward
     edges = previous.get('edges') or []
     profile = target['formatProfile']
     older_classes = published_source_classes(edges, profile, target_components)
-    recent = delta.recent_delta_source_ids(
-        old for old in previous.get('releases', [])
-        if old['platform'] == release['platform'] and old['arch'] == release['arch']
-        and delta.semver(old['version']) < delta.semver(release['version'])
-    )
-    out = output / 'delta' / release['releaseId']
-    out.mkdir(parents=True)
-    origins = {origin.rstrip('/') for origin in config['allowedOrigins']}
-    opener = build_opener(publisher.PinnedRedirects(origins))
+    output.mkdir(parents=True, exist_ok=True)
     with zipfile.ZipFile(package) as archive, tempfile.TemporaryDirectory() as temp:
-        after, after_meta, root_mode, members = delta.mac_tree(archive, release)
+        _, _, _, members = builder.mac_tree(archive, release)
         runtime = Path(temp) / 'target' / 'runtime'
         recipe = runtime / 'config' / 'update-format-v2.json'
         recipe.parent.mkdir(parents=True)
@@ -235,30 +206,11 @@ def prepare_macos_metadata(plan, current, output, unsigned_test, *, core_forward
         if tools['format_profile'](runtime) != profile:
             raise ValueError('Mac package data format differs from the build record')
 
-        def open_file(name):
-            return archive.open(members['LazyMind.app/' + name])
-
-        def open_metadata(name):
-            return archive.open(members[name])
-
-        @cache
-        def install_recipe():
-            return delta.mac_install_recipe(after, open_file, after_meta, open_metadata, root_mode)
-
-        raw_inventory = json.dumps({'files': after, 'appleDouble': after_meta},
-                                   separators=(',', ':'), sort_keys=True).encode()
-        if len(raw_inventory) > 64 << 20:
-            raise ValueError('Mac package inventory exceeds size limit')
-        inventory = gzip.compress(raw_inventory, mtime=0)
-        if len(inventory) > 16 << 20:
-            raise ValueError('Mac package inventory exceeds size limit')
-        (out / 'package-inventory.json.gz').write_bytes(inventory)
-        metadata = {'formatProfile': profile, 'manifestSHA256': target['manifestSHA256'],
-                    'macInventory': {'size': len(inventory), 'sha256': hashlib.sha256(inventory).hexdigest()}}
+        metadata = {'formatProfile': profile, 'manifestSHA256': target['manifestSHA256']}
         for pair in pairs:
             old = pair['sourceRelease']
             sid = old['releaseId']
-            if sid not in recent and (component := older_classes.get(sid)) is not None:
+            if not pair['baseline'] and (component := older_classes.get(sid)) is not None:
                 write_source_record(tools, output, 'macos', config, old, profile, component)
                 continue
             scratch = Path(temp) / sid
@@ -286,33 +238,6 @@ def prepare_macos_metadata(plan, current, output, unsigned_test, *, core_forward
                 raise ValueError('The latest macOS release has no trusted evidence for the new data format and components')
             else:
                 continue  # Older Mac releases keep their signed compatibility routes.
-            if sid not in recent or not prior or 'macInventory' not in prior:
-                continue
-            descriptor = prior['macInventory']
-            if (type(descriptor.get('size')) is not int or not 0 < descriptor['size'] <= 16 << 20
-                    or not re.fullmatch(r'[0-9a-f]{64}', descriptor.get('sha256', ''))):
-                raise ValueError('Invalid historical macOS inventory descriptor')
-            url = old['feed']['url'].rsplit('/', 1)[0] + '/package-inventory.json.gz'
-            path = scratch / 'package-inventory.json.gz'
-            try:
-                tools['download_source_artifact'](publisher, opener, path, {**descriptor, 'url': url})
-            except HTTPError as error:
-                if error.code != 404:
-                    raise
-                continue  # Compatibility still permits a full update.
-            with gzip.open(path, 'rb') as stream:
-                data = stream.read((64 << 20) + 1)
-            if len(data) > 64 << 20:
-                raise ValueError('Historical Mac package inventory exceeds size limit')
-            before = json.loads(data)
-            delta.check_tree(before['files'], False)
-            deltas = out / 'deltas'
-            deltas.mkdir(exist_ok=True)
-            destination = deltas / (sid + '.zip')
-            delta.write_delta(destination, old, release, before['files'], after, open_file,
-                              before['appleDouble'], after_meta, open_metadata, root_mode, install_recipe=install_recipe)
-            if destination.stat().st_size >= release['package']['size']:
-                destination.unlink()
     shutil.copyfile(plan / 'expected-policy-sha256', output / 'macos-policy-sha256')
     target_record = tools['load_script']('desktop_delta_feed.py').finalize(current, output, 'macos', mac_metadata=metadata)
     tools['write_json'](output / 'macos-target.json', target_record)
