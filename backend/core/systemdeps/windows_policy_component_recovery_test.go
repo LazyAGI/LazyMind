@@ -10,6 +10,7 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -21,6 +22,202 @@ import (
 
 	_ "github.com/glebarez/go-sqlite"
 )
+
+func TestFullInstallArtifactClusterDownloadAllowsManualRAG(t *testing.T) {
+	f, env := freshManualRAGFixture(t)
+	_, py := replacementInterpreter(t)
+	cluster, zipData := replacementPayload(t, "cluster", "target", py)
+	file := filepath.Join(env.ResourcesRoot, "config", "python-components.json")
+	raw := fixtureJSON(t, pythonCatalog{SchemaVersion: 1, Platform: runtime.GOOS, Arch: runtime.GOARCH,
+		Components: map[string]PythonComponent{"cluster": cluster, "rag": f.target}})
+	writeMaintenanceFile(t, file, raw)
+	t.Setenv("LAZYMIND_RUNTIME_MODE", "local")
+	t.Setenv("LAZYMIND_RUNTIME_ROOT", env.RuntimeRoot)
+	t.Setenv("LAZYMIND_RUNTIME_RESOURCES_ROOT", env.ResourcesRoot)
+	t.Setenv("LAZYMIND_RUNTIME_OWNER_TOKEN", "test-owner")
+	t.Setenv("LAZYMIND_DESKTOP_APP_VERSION", "1.1.0")
+	t.Setenv("LAZYMIND_PYTHON_COMPONENT_CATALOG", file)
+	t.Setenv("LAZYMIND_FIXTURE_IDENTITY_FAIL", "1")
+	t.Setenv("LAZYMIND_FIXTURE_ARTIFACT_ONLY", "1")
+	writeMaintenanceFile(t, filepath.Join(env.RuntimeRoot, "state", "runtime-state.json"), fixtureJSON(t, map[string]string{
+		"profile": "desktop", "ownerToken": "test-owner", "runtimeRoot": env.RuntimeRoot,
+		"resourcesRoot": env.ResourcesRoot, "overallStatus": "ready"}))
+	writeMaintenanceFile(t, filepath.Join(env.RuntimeRoot, "state", "cluster-install"), []byte("1.1.0"))
+	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+	defer cancel()
+	if err := env.ResolveComponentRelease(ctx); err != nil || !env.artifactOnly {
+		t.Fatalf("unconfigured package: %v", err)
+	}
+	started, resume := make(chan struct{}), make(chan struct{})
+	env.Client = &http.Client{Transport: maintenanceHTTP(func(req *http.Request) (*http.Response, error) {
+		if req.URL.String() != cluster.URL {
+			return nil, errors.New("unexpected component transfer")
+		}
+		select {
+		case <-started:
+			return nil, errors.New("duplicate transfer")
+		default:
+			close(started)
+		}
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-resume:
+		}
+		return &http.Response{StatusCode: http.StatusOK, ContentLength: int64(len(zipData)),
+			Header: make(http.Header), Body: io.NopCloser(bytes.NewReader(zipData)), Request: req}, nil
+	})}
+	done := make(chan error, 1)
+	go func() { done <- env.ReconcileSelectedPythonComponents(ctx, time.Second) }()
+	select {
+	case <-started:
+	case err := <-done:
+		t.Fatalf("recovery ended before transfer: %v", err)
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
+	// Exercise the independent Core installation and the real HTTP writer
+	// admission check while the background transport is still blocked.
+	result, err := RunIndependentPythonComponent(ctx, env)
+	t.Setenv("LAZYMIND_COMPONENT_MAINTENANCE_MANAGER", env.Python)
+	t.Setenv("LAZYMIND_FIXTURE_MANAGER_RESULT", string(result))
+	response := httptest.NewRecorder()
+	InstallPythonComponent(response, httptest.NewRequest("POST", "/", strings.NewReader(`{"id":"rag"}`)))
+	close(resume)
+	if err != nil || response.Code != http.StatusOK {
+		t.Errorf("manual RAG installation blocked: %s %v HTTP %d %s", result, err, response.Code, response.Body)
+	}
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	got, err := readSelectedComponentUpdate(env.RuntimeRoot)
+	if err != nil || got.Verified["cluster"] != cluster.Revision || got.Verified["rag"] != f.target.Revision {
+		t.Fatalf("lost concurrent installation: %+v %v", got, err)
+	}
+}
+
+func TestFullInstallClusterRecovery(t *testing.T) {
+	f := newMaintenanceFixture(t, false)
+	if err := os.Remove(f.intent); err != nil {
+		t.Fatal(err)
+	}
+	_, python := replacementInterpreter(t)
+	cluster, archive := replacementPayload(t, "cluster", "target", python)
+	rag, _ := replacementPayload(t, "rag", "target", python)
+	catalog := fixtureJSON(t, map[string]any{"schemaVersion": 1, "platform": runtime.GOOS, "arch": runtime.GOARCH,
+		"runtimeBaseFingerprint": python.Base, "components": map[string]PythonComponent{"cluster": cluster, "rag": rag}})
+	writeMaintenanceFile(t, filepath.Join(f.targetBundle, "config", "python-components.json"), catalog)
+	env := f.environment(true)
+	env.Python, env.UpdaterProtocol = python.Exe, 2
+	env.InstalledVersion = "1.1.0"
+	request := filepath.Join(f.runtimeRoot, "state", "cluster-install")
+	writeMaintenanceFile(t, request, []byte("1.1.0"))
+	writeMaintenanceFile(t, filepath.Join(f.targetBundle, "config", "update-format-v2.json"), []byte("{}"))
+	if pending, err := HasPendingSelectedComponentWork(f.runtimeRoot, f.targetBundle); err != nil || !pending {
+		t.Fatalf("first launch did not schedule cluster: pending=%v err=%v", pending, err)
+	}
+	requests := 0
+	env.Client = &http.Client{Transport: maintenanceHTTP(func(req *http.Request) (*http.Response, error) {
+		requests++
+		if req.URL.String() != cluster.URL {
+			t.Errorf("unexpected download: %s", req.URL)
+		}
+		return &http.Response{StatusCode: http.StatusOK, ContentLength: int64(len(archive)),
+			Header: make(http.Header), Body: io.NopCloser(bytes.NewReader(archive)), Request: req}, nil
+	})}
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	t.Setenv("LAZYMIND_RUNTIME_OWNER_TOKEN", "desktop-owner")
+	statePath := filepath.Join(f.runtimeRoot, "state", "runtime-state.json")
+	state := map[string]string{"profile": "desktop", "ownerToken": "desktop-owner",
+		"runtimeRoot": f.runtimeRoot, "resourcesRoot": f.targetBundle, "overallStatus": "starting"}
+	writeMaintenanceFile(t, statePath, fixtureJSON(t, state))
+	if err := env.ReconcileSelectedPythonComponents(ctx, time.Second); err == nil || requests != 0 {
+		t.Fatal("cluster must wait for the desktop to be ready")
+	}
+	state["overallStatus"] = "ready"
+	writeMaintenanceFile(t, statePath, fixtureJSON(t, state))
+	if err := env.ReconcileSelectedPythonComponents(ctx, time.Second); err != nil {
+		t.Fatal(err)
+	}
+	got, err := readSelectedComponentUpdate(f.runtimeRoot)
+	if err != nil || !slices.Equal(got.Wanted, []string{"cluster"}) || got.Verified["cluster"] != cluster.Revision || requests != 1 {
+		t.Fatalf("expected only verified cluster, got %+v, downloads=%d, err=%v", got, requests, err)
+	}
+	if _, err := os.Stat(request); !os.IsNotExist(err) {
+		t.Fatal("request survived successful registration")
+	}
+	if pending, err := HasPendingSelectedComponentWork(f.runtimeRoot, f.targetBundle); err != nil || pending {
+		t.Fatalf("ordinary restart scheduled another download: pending=%v err=%v", pending, err)
+	}
+	// A second full installer should neither replace a verified selection nor download it again.
+	writeMaintenanceFile(t, request, []byte(env.InstalledVersion))
+	if err := env.ReconcileSelectedPythonComponents(ctx, time.Second); err != nil || requests != 1 {
+		t.Fatalf("reinstalled an existing component: %v, downloads=%d", err, requests)
+	}
+}
+
+func TestFullInstallClusterPreservesRAGAndUpdateState(t *testing.T) {
+	f := newMaintenanceFixture(t, false)
+	env := f.environment(true)
+	env.UpdaterProtocol, env.InstalledVersion = 2, "1.1.0"
+	writeMaintenanceFile(t, filepath.Join(f.targetBundle, "config", "update-format-v2.json"), []byte("{}"))
+	_, python := replacementInterpreter(t)
+	cluster, _ := replacementPayload(t, "cluster", "target", python)
+	rag, _ := replacementPayload(t, "rag", "target", python)
+	catalog := fixtureJSON(t, map[string]any{"schemaVersion": 1, "platform": runtime.GOOS, "arch": runtime.GOARCH,
+		"runtimeBaseFingerprint": python.Base, "components": map[string]PythonComponent{"cluster": cluster, "rag": rag}})
+	writeMaintenanceFile(t, filepath.Join(f.targetBundle, "config", "python-components.json"), catalog)
+	hash := sha256.Sum256(catalog)
+	prior := selectedComponentUpdate{ReleaseID: env.ReleaseID, CatalogSHA256: hex.EncodeToString(hash[:]),
+		TransactionID: strings.Repeat("a", 32), Wanted: []string{"rag"}, Verified: map[string]string{"rag": rag.Revision},
+		SourceRevisions: map[string]string{"rag": f.source.Revision}}
+	if err := prior.save(f.runtimeRoot); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("LAZYMIND_RUNTIME_OWNER_TOKEN", "desktop-owner")
+	writeMaintenanceFile(t, filepath.Join(f.runtimeRoot, "state", "runtime-state.json"), fixtureJSON(t, map[string]string{
+		"profile": "desktop", "ownerToken": "desktop-owner", "runtimeRoot": f.runtimeRoot,
+		"resourcesRoot": f.targetBundle, "overallStatus": "ready"}))
+	request := filepath.Join(f.runtimeRoot, "state", "cluster-install")
+	version := func() string { return clusterInstallVersion(f.runtimeRoot) }
+	register := func() error { return env.registerClusterInstall(t.Context(), version()) }
+	check := func(ids ...string) {
+		t.Helper()
+		got, err := readSelectedComponentUpdate(f.runtimeRoot)
+		if err != nil || !got.sameRelease(prior) || !slices.Equal(got.Wanted, ids) ||
+			got.Verified["rag"] != rag.Revision || got.SourceRevisions["rag"] != f.source.Revision || len(got.Verified) != 1 {
+			t.Fatalf("unexpected selection %+v, err=%v", got, err)
+		}
+	}
+	writeMaintenanceFile(t, request, []byte("1.0.0"))
+	if err := register(); err != nil || version() != "" {
+		t.Fatalf("stale request survived an upgrade: %v", err)
+	}
+	check("rag")
+	writeMaintenanceFile(t, request, []byte(env.InstalledVersion))
+	if err := register(); err == nil || version() == "" {
+		t.Fatal("active update did not block selection")
+	}
+	check("rag")
+	if err := os.Remove(f.intent); err != nil {
+		t.Fatal(err)
+	}
+	writer, err := acquireComponentWriter(f.runtimeRoot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = register()
+	releaseComponentLock(writer)
+	if err == nil || version() == "" {
+		t.Fatal("concurrent manual install did not retain the background request")
+	}
+	check("rag")
+	if err := register(); err != nil {
+		t.Fatal(err)
+	}
+	check("cluster", "rag")
+}
 
 // Core receives the catalog digest from the already accepted desktop update.
 // The fixture supplies that handoff and uses the real deferred selection,

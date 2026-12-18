@@ -15,6 +15,17 @@ const {
   runInstallerWarmupLifecycle,
 } = require("../electron/src/installer-warmup.js");
 
+test("both Windows manual install modes request cluster without running an installer download", () => {
+  const nsis = readFileSync(new URL("../installer/installer.nsh", import.meta.url), "utf8");
+  const install = nsis.split("!macro customInstall\n")[1].split("!macroend")[0];
+  const beforeWarmup = install.split('${If} $InstallTypeChoice == "full"')[0];
+  const request = beforeWarmup.split("!insertmacro LMCommitInstall")[1].split("${IfNot} ${isUpdated}")[1]?.split("${EndIf}")[0];
+  assert.ok(request?.includes('"$LMDataRoot\\state\\cluster-install"'));
+  assert.match(request, /FileWrite \$\d "\$\{VERSION\}"/);
+  assert.doesNotMatch(request, /Exec/);
+  assert.equal(install.match(/cluster-install/g)?.length, 1);
+});
+
 test("installer warmup uses an isolated in-memory Electron session", () => {
   const preferences = installerWarmupWebPreferences();
 

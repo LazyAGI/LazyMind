@@ -92,6 +92,66 @@ func installedReplacementSource(t *testing.T, p RuntimePaths, wanted []string, p
 	return entries, raw
 }
 
+func TestManualRAGInstallChecksPostInstallRuntimeSelection(t *testing.T) {
+	f := newUpdateStateFixtureLayout(t)
+	p := f.paths
+	old, root := resolveRuntimeRecoveryRoot, t.TempDir()
+	resolveRuntimeRecoveryRoot = func() (string, error) { return root, nil }
+	t.Cleanup(func() { resolveRuntimeRecoveryRoot = old })
+	entries, raw := installedReplacementSource(t, p, []string{"rag"}, false)
+	replacementFile(t, filepath.Join(filepath.Dir(p.ResourcesRoot), "app-update.yml"), []byte(`{"lazymind":{"releaseId":"test"}}`))
+	selection := filepath.Join(p.RuntimeRoot, "deps", "python-components", "selected-update.json")
+	t.Setenv("FIXTURE_SELECTION", selection)
+	source := filepath.Join(t.TempDir(), "core.go")
+	replacementFile(t, source, []byte(`package main
+import ("fmt"; "os")
+func main() {
+	path := os.Getenv("FIXTURE_SELECTION")
+	data, err := os.ReadFile(path+".next")
+	if err != nil || os.WriteFile(path, data, 0600) != nil { os.Exit(1) }
+	fmt.Print(os.Getenv("FIXTURE_RESULT"))
+}`))
+	if out, err := exec.Command(filepath.Join(runtime.GOROOT(), "bin", "go"), "build", "-o", p.CoreBin, source).CombinedOutput(); err != nil {
+		t.Fatalf("build fixture: %v %s", err, out)
+	}
+	args := []string{"--profile", "desktop", "--owner-token", f.cfg.OwnerToken, "--repo-root", p.RepoRoot, "--runtime-root", p.RuntimeRoot, "--resources-root", p.ResourcesRoot}
+	state := update.SelectedComponents{ReleaseID: "test", ComponentsSHA256: hexDigest(raw), TransactionID: strings.Repeat("1", 32),
+		Wanted: []string{"rag"}, VerifiedComponents: map[string]string{"rag": entries["rag"].Revision}}
+	run := func(want string) {
+		t.Helper()
+		replacementFile(t, selection+".next", replacementJSON(t, state))
+		var out bytes.Buffer
+		cli := NewCLI(&out, io.Discard, &ExecRunner{}, "fixture-manager")
+		if err := cli.installComponentCommand(context.Background(), args); err != nil {
+			t.Fatal(err)
+		}
+		var result struct{ Status, Reason, InstalledRevision string }
+		if json.Unmarshal(out.Bytes(), &result) != nil || result.Status != want || (want == "blocked" && result.Reason != "component_state_unknown") {
+			t.Fatalf("want %s, got %s", want, out.String())
+		}
+		if want == "installed" && result.InstalledRevision != entries["rag"].Revision {
+			t.Fatalf("wrong runtime revision: %+v", result)
+		}
+	}
+	t.Setenv("FIXTURE_RESULT", string(replacementJSON(t, map[string]string{"status": "installed", "installedRevision": entries["cluster"].Revision})))
+	run("blocked")
+	t.Setenv("FIXTURE_RESULT", string(replacementJSON(t, map[string]string{"status": "installed", "installedRevision": entries["rag"].Revision})))
+	state.SourceRevisions = map[string]string{"cluster": entries["cluster"].Revision}
+	run("blocked")
+	state.SourceRevisions = nil
+	run("installed")
+	state.VerifiedComponents["rag"] = entries["cluster"].Revision
+	run("blocked")
+	state.VerifiedComponents["rag"] = entries["rag"].Revision
+	state.ReleaseID = "other"
+	run("blocked")
+	state.ReleaseID = "test"
+	if err := os.Remove(filepath.Join(p.RuntimeRoot, "deps", "python-components", "rag", "catalog-"+entries["rag"].Tag+".json")); err != nil {
+		t.Fatal(err)
+	}
+	run("blocked")
+}
+
 // Exercise the source consumer and signed-catalog parser on the running host.
 // The native handoff below separately checks the signed policy and transaction.
 func TestInPlaceReplacementTargetsOnlyPreviouslyInstalledComponents(t *testing.T) {

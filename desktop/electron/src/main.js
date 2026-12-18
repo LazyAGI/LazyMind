@@ -17,7 +17,7 @@ const {
   screen,
 } = require("electron");
 const { spawn, execFile, execFileSync } = require("node:child_process");
-const { createHmac, randomBytes, randomUUID } = require("node:crypto");
+const { createHash, createHmac, randomBytes, randomUUID } = require("node:crypto");
 const fs = require("node:fs");
 const path = require("node:path");
 const { installScreenCapture } = require("./screen-capture");
@@ -1720,19 +1720,32 @@ function restartRuntimeAfterFolderAccessChange({ reload = true } = {}) {
 function scheduleComponentRefresh(status) {
   if (!isPackaged || isInstallerWarmup || checkingComponentRefresh || !status.ownerMatched || !status.runtimeRoot) return;
   const selection = path.join(status.runtimeRoot, "deps", "python-components", "selected-update.json");
-  if (!fs.existsSync(selection)) return;
+  const clusterRequest = path.join(status.runtimeRoot, "state", "cluster-install");
+  if (!fs.existsSync(clusterRequest) && !fs.existsSync(selection)) return;
   checkingComponentRefresh = true;
-  let identity;
+  let release;
   const updating = () => { const state = desktopUpdater.getState(); return state.pendingUpdate || state.updating; };
   async function check() {
     let finished = false;
     try {
       if (componentRefreshLease) { await updateRuntime.resume(componentRefreshLease); componentRefreshLease = undefined; }
       if (isQuitting || runtimeStopping || runtimeRestartPromise || !desktopUpdateAdmission || updating()) return;
+      // On first launch Core creates the selection after the desktop is ready.
+      const awaitingCluster = fs.existsSync(clusterRequest);
+      if (awaitingCluster && !fs.existsSync(selection)) return;
       const record = JSON.parse(await fs.promises.readFile(selection, "utf8"));
-      if (!Array.isArray(record.wanted) || !record.wanted.length) { finished = true; return; }
-      identity ??= await invokeUpdateHelper("config");
-      if (identity.status !== "enabled" || identity.config.releaseId !== record.releaseId) { finished = true; return; }
+      if (!Array.isArray(record.wanted) || !record.wanted.length) { finished = !awaitingCluster; return; }
+      if (!release) {
+        const identity = await invokeUpdateHelper("config");
+        if (identity.status === "enabled") release = identity.config.releaseId;
+        else if (identity.status === "disabled" && identity.reason === "not_configured" &&
+            !fs.lstatSync(path.join(runtimeResourcesRoot, "config", "update-format-v2.json"), { throwIfNoEntry: false }) &&
+            !fs.lstatSync(path.join(runtimeResourcesRoot, "..", "app-update.yml"), { throwIfNoEntry: false })) {
+          const catalog = await fs.promises.readFile(path.join(runtimeResourcesRoot, "config", "python-components.json"));
+          release = "artifact-" + createHash("sha256").update(currentVersion + "\n").update(catalog).digest("hex");
+        }
+      }
+      if (!release || release !== record.releaseId) { finished = true; return; }
       const port = Number(currentStatus?.config?.localProxy?.Port ?? currentStatus?.config?.localProxy?.port);
       if (!Number.isInteger(port) || port < 1 || port > 65535) return;
       const gateway = `http://127.0.0.1:${port}`;
@@ -1748,9 +1761,10 @@ function scheduleComponentRefresh(status) {
       const { data } = await response.json();
       if (!Array.isArray(data)) return;
       const selected = data.filter(row => record.wanted.includes(row.id));
-      if (selected.every(row => row.active)) { finished = true; return; }
+      if (selected.every(row => row.active)) { finished = !awaitingCluster; return; }
       if (!selected.some(row => row.installed && row.restartRequired && row.installedRevision && row.installedRevision === record.verifiedComponents?.[row.id])) return;
-      if ((await updateRuntime.status()).active || updating() || !desktopUpdateAdmission) return;
+      if (isQuitting || runtimeStopping || runtimeRestartPromise ||
+          (await updateRuntime.status()).active || updating() || !desktopUpdateAdmission) return;
       componentRefreshLease = updateRuntime.nextEpoch();
       if (!(await updateRuntime.pause(componentRefreshLease)).active && !isQuitting && !updating()) {
         await restartRuntimeAfterFolderAccessChange({ reload: false });

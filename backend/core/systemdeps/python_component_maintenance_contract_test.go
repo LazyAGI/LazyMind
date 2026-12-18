@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -626,6 +627,156 @@ func buildMaintenanceProbe(t *testing.T, f *maintenanceFixture) PythonComponentM
 	}
 	t.Setenv("LAZYMIND_ALGORITHM_PYTHON", filepath.Join(f.sourceBundle, executableNameForFixture()))
 	return env
+}
+
+func manualRAGFixture(t *testing.T) (*maintenanceFixture, PythonComponentMaintenanceContext) {
+	t.Helper()
+	f := newMaintenanceFixture(t, true)
+	env := buildMaintenanceProbe(t, f)
+	t.Setenv("LAZYMIND_ALGORITHM_SOURCE", "")
+	helper := filepath.Join(env.ResourcesRoot, "bin", "lazymind-update-helper")
+	if runtime.GOOS == "windows" {
+		helper += ".exe"
+	}
+	if err := os.MkdirAll(filepath.Dir(helper), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Link(env.Python, helper); err != nil {
+		t.Fatal(err)
+	}
+	writeMaintenanceFile(t, filepath.Join(env.ResourcesRoot, "config", "python-components.json"), fixtureJSON(t,
+		pythonCatalog{SchemaVersion: 1, Platform: runtime.GOOS, Arch: runtime.GOARCH, Components: map[string]PythonComponent{"rag": f.target}}))
+	if err := os.Remove(f.intent); err != nil {
+		t.Fatal(err)
+	}
+	return f, env
+}
+
+func TestManualRAGReuseRestoresReceiptOnlyAfterVerification(t *testing.T) {
+	f, env := manualRAGFixture(t)
+	receipt := pythonDescriptorPath(f.runtimeRoot, f.target)
+	if err := os.Remove(receipt); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeSelectedComponentContent(pythonComponentDir(f.runtimeRoot, f.target), f.target); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("LAZYMIND_FIXTURE_COMPONENT_PROBE_FAIL", "1")
+	if raw, err := RunIndependentPythonComponent(t.Context(), env); err != nil || !bytes.Contains(raw, []byte("component_target_verification_failed")) {
+		t.Fatalf("failed probe: %s %v", raw, err)
+	}
+	if _, err := os.Lstat(receipt); !os.IsNotExist(err) {
+		t.Fatal("failed probe published a receipt")
+	}
+	t.Setenv("LAZYMIND_FIXTURE_COMPONENT_PROBE_FAIL", "")
+	if raw, err := RunIndependentPythonComponent(t.Context(), env); err != nil || !bytes.Contains(raw, []byte(`"status":"installed"`)) {
+		t.Fatalf("verified reuse: %s %v", raw, err)
+	}
+	want, err := readSelectedComponentUpdate(f.runtimeRoot)
+	if err != nil || want.Verified["rag"] != f.target.Revision {
+		t.Fatalf("verified selection: %+v %v", want, err)
+	}
+	if err := readMaintenanceSelection(f.runtimeRoot, f.target); err != nil {
+		t.Fatalf("installation reported success without the runtime receipt: %v", err)
+	}
+}
+
+func freshManualRAGFixture(t *testing.T) (*maintenanceFixture, PythonComponentMaintenanceContext) {
+	t.Helper()
+	f, env := manualRAGFixture(t)
+	env.RuntimeRoot = t.TempDir()
+	catalog := filepath.Join(env.ResourcesRoot, "config", "python-components.json")
+	previous := http.DefaultTransport
+	t.Cleanup(func() { http.DefaultTransport = previous })
+	http.DefaultTransport = maintenanceHTTP(func(r *http.Request) (*http.Response, error) {
+		if r.URL.String() != f.target.CatalogURL {
+			return f.client.Transport.RoundTrip(r)
+		}
+		file, err := os.Open(catalog)
+		return &http.Response{StatusCode: http.StatusOK, Body: file, Request: r}, err
+	})
+	return f, env
+}
+
+func TestManualRAGFreshInstallGuards(t *testing.T) {
+	f, env := freshManualRAGFixture(t)
+	for _, tc := range []struct {
+		name              string
+		protocol          int
+		probeFail, legacy bool
+	}{
+		{"v2 identity unavailable", 2, false, false},
+		{"v2 target probe failed", 2, true, false},
+		{"v1 without helper", 1, false, true},
+		{"unconfigured bundle", 0, false, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			current := env
+			current.RuntimeRoot = t.TempDir()
+			meta := filepath.Join(filepath.Dir(current.ResourcesRoot), "app-update.yml")
+			if tc.protocol != 0 {
+				writeMaintenanceFile(t, meta, fixtureJSON(t, map[string]any{"lazymind": map[string]any{"releaseId": "target", "protocol": tc.protocol}}))
+				t.Cleanup(func() { os.Remove(meta) })
+			}
+			if tc.probeFail {
+				t.Setenv("LAZYMIND_FIXTURE_COMPONENT_PROBE_FAIL_PATH", ".probe-")
+			} else {
+				t.Setenv("LAZYMIND_FIXTURE_IDENTITY_FAIL", "1")
+			}
+			before := f.requests
+			raw, err := RunIndependentPythonComponent(t.Context(), current)
+			status := pythonComponentStatus(current.RuntimeRoot, &pythonCatalog{Components: map[string]PythonComponent{"rag": f.target}}, "rag")
+			if err != nil || bytes.Contains(raw, []byte(`"status":"installed"`)) != tc.legacy || status.Installed != tc.legacy || status.RestartRequired && !tc.legacy {
+				t.Fatalf("unexpected installation: %s %v, status %+v", raw, err, status)
+			}
+			if !tc.legacy && !tc.probeFail && f.requests != before {
+				t.Fatal("unverified v2 identity fell back to a legacy download")
+			}
+			if tc.probeFail && (f.requests != before+1 || !bytes.Contains(raw, []byte("component_target_verification_failed"))) {
+				t.Fatal("target probe was not exercised after a fresh download")
+			}
+		})
+	}
+}
+
+func TestManualRAGFreshInstallAndHTTPConfirmation(t *testing.T) {
+	f, env := freshManualRAGFixture(t)
+	catalog := filepath.Join(env.ResourcesRoot, "config", "python-components.json")
+	raw, err := RunIndependentPythonComponent(t.Context(), env)
+	var installed map[string]string
+	if err != nil || json.Unmarshal(raw, &installed) != nil || installed["status"] != "installed" || installed["installedRevision"] != f.target.Revision || f.requests != 1 {
+		t.Fatalf("fresh install: %s %v, downloads: %d", raw, err, f.requests)
+	}
+	t.Setenv("LAZYMIND_RUNTIME_MODE", "local")
+	t.Setenv("LAZYMIND_RUNTIME_ROOT", env.RuntimeRoot)
+	t.Setenv("LAZYMIND_PYTHON_COMPONENT_CATALOG", catalog)
+	t.Setenv("LAZYMIND_COMPONENT_MAINTENANCE_MANAGER", env.Python)
+	t.Setenv("LAZYMIND_RAG_ENABLED", "0")
+	for _, result := range []map[string]string{
+		{"status": "blocked", "reason": "component_state_unknown"},
+		{"status": "installed", "installedRevision": strings.Repeat("f", 64)},
+		installed,
+	} {
+		t.Setenv("LAZYMIND_FIXTURE_MANAGER_RESULT", string(fixtureJSON(t, result)))
+		response := httptest.NewRecorder()
+		InstallPythonComponent(response, httptest.NewRequest("POST", "/", strings.NewReader(`{"id":"rag"}`)))
+		var body struct {
+			Data struct {
+				PythonComponentStatus
+				Reason string
+			}
+		}
+		if err := json.Unmarshal(response.Body.Bytes(), &body); err != nil {
+			t.Fatal(err)
+		}
+		if result["installedRevision"] == f.target.Revision {
+			if response.Code != http.StatusOK || body.Data.InstalledRevision != f.target.Revision || body.Data.Installing || !body.Data.RestartRequired {
+				t.Fatalf("expected inactive installed revision: %s", response.Body)
+			}
+		} else if response.Code < 400 || body.Data.Reason != "component_state_unknown" {
+			t.Fatalf("expected rejection before restart: %s", response.Body)
+		}
+	}
 }
 
 func TestMaintenanceFailedTargetProbeNeverMarksReady(t *testing.T) {
