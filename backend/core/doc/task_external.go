@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"strings"
 	"time"
 
 	"lazymind/core/common"
@@ -11,6 +12,7 @@ import (
 )
 
 type addResultItem struct {
+	Rejection      string
 	TaskID         string
 	DocID          string
 	FilePath       string
@@ -92,7 +94,14 @@ func callExternalAddDocsContext(ctx context.Context, req addRequest) ([]addResul
 		Str("handler", "StartTask").
 		Int("items_count", len(req.Items)).
 		Msg("external add-docs request succeeded")
-	return parseAddResponse(resp, req), nil
+	items := parseAddResponse(resp, req)
+	if len(items) != len(req.Items) {
+		return nil, errors.New(missingParseReceiptMessage)
+	}
+	if len(items) == 1 && items[0].Rejection != "" {
+		return nil, errors.New(items[0].Rejection)
+	}
+	return items, nil
 }
 
 func callExternalReparseDocs(r *http.Request, req reparseRequest) ([]string, error) {
@@ -184,11 +193,16 @@ func callExternalSetNodeGroupLazyMode(ctx context.Context, groupName string, laz
 	return common.ApiPost(ctx, url, nil, nil, nil, 15*time.Second)
 }
 
+const missingParseReceiptMessage = "解析服务未返回对应的任务编号，请检查知识库解析配置后重试。"
+
 func parseAddResponse(resp any, req addRequest) []addResultItem {
 	items := make([]addResultItem, 0)
+	byDoc := make(map[string]int, len(req.Items))
 	for _, in := range req.Items {
+		if in.DocID != "" {
+			byDoc[in.DocID] = len(items)
+		}
 		items = append(items, addResultItem{
-			TaskID:         firstString(in.Metadata, "task_id", "external_task_id"),
 			DocID:          firstNonEmpty(in.DocID, firstString(in.Metadata, "doc_id", "document_id")),
 			FilePath:       in.FilePath,
 			DisplayName:    firstString(in.Metadata, "display_name", "filename", "name"),
@@ -200,7 +214,7 @@ func parseAddResponse(resp any, req addRequest) []addResultItem {
 
 	root, ok := resp.(map[string]any)
 	if !ok {
-		return items
+		return nil
 	}
 	parseArray := func(arr []any) []addResultItem {
 		parsed := make([]addResultItem, 0, len(arr))
@@ -210,22 +224,36 @@ func parseAddResponse(resp any, req addRequest) []addResultItem {
 				continue
 			}
 			fallback := addResultItem{}
-			if i < len(items) {
+			if index, exists := byDoc[firstString(m, "doc_id", "document_id")]; exists {
+				fallback = items[index]
+			} else if i < len(items) {
 				fallback = items[i]
 			}
 			meta := nestedMap(m, "metadata")
+			// Never use task IDs supplied with the request as proof of acceptance.
+			taskID := firstAnyStringWithMeta(m, meta, "", "task_id", "id", "service_task_id")
 			if len(meta) == 0 {
 				meta = fallback.Metadata
 			}
-			parsed = append(parsed, addResultItem{
-				TaskID:         firstAnyStringWithMeta(m, meta, fallback.TaskID, "task_id", "id", "service_task_id"),
+			result := addResultItem{
+				TaskID:         taskID,
 				DocID:          firstAnyStringWithMeta(m, meta, fallback.DocID, "doc_id", "document_id"),
 				FilePath:       firstAnyStringWithMeta(m, meta, fallback.FilePath, "file_path", "path"),
 				DisplayName:    firstAnyStringWithMeta(m, meta, fallback.DisplayName, "display_name", "filename", "name"),
 				CoreTaskID:     firstAnyStringWithMeta(m, meta, fallback.CoreTaskID, "core_task_id"),
 				CoreDocumentID: firstAnyStringWithMeta(m, meta, fallback.CoreDocumentID, "core_document_id"),
 				Metadata:       meta,
-			})
+			}
+			// DocServer can reject a single item in a successful HTTP batch.
+			// Its task_id can be an older snapshot, not an acceptance receipt.
+			if accepted, known := m["accepted"].(bool); known && !accepted {
+				result.TaskID = ""
+				result.Rejection = taskProcessingMessage(firstString(m, "error_code"), firstNonEmpty(
+					firstString(m, "error_msg", "error_message", "message", "msg"), submissionReasonMissing))
+			} else if strings.TrimSpace(result.TaskID) == "" {
+				result.Rejection = missingParseReceiptMessage
+			}
+			parsed = append(parsed, result)
 		}
 		return parsed
 	}
@@ -256,7 +284,7 @@ func parseAddResponse(resp any, req addRequest) []addResultItem {
 			}
 		}
 	}
-	return items
+	return nil
 }
 
 func firstString(m map[string]any, keys ...string) string {

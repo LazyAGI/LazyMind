@@ -155,6 +155,23 @@ describe("document question context", () => {
     expect(screen.queryByText("Reader could not decode the PDF")).not.toBeInTheDocument();
   });
 
+  it("shows the local task ID only with its own missing diagnosis", async () => {
+    const error = { message: "解析服务未返回具体原因，请根据任务 ID 检查任务记录。" };
+    getDocumentParseStatus.mockResolvedValueOnce({ status: "failed", task_id: "task_first", error });
+    retryDocumentParsed.mockResolvedValueOnce({ status: "failed", task_id: "task_second", error })
+      .mockResolvedValueOnce({ status: "failed", error });
+    render(<PdfTemporaryChat datasetId="d" documentId="paper" fileName="paper.pdf" paperMode onClose={() => {}} />);
+    const retry = await screen.findByRole("button", { name: "knowledge.pdfChatRetryParse" });
+    expect(screen.getByText("task_first")).toBeVisible();
+    fireEvent.click(retry);
+    await screen.findByText("task_second");
+    expect(screen.queryByText("task_first")).not.toBeInTheDocument();
+    fireEvent.click(retry);
+    await act(async () => { await Promise.resolve(); });
+    expect(screen.queryByText("task_second")).not.toBeInTheDocument();
+    expect(screen.getByText("knowledge.pdfChatParseReasonUnknown")).toBeVisible();
+  });
+
   it("keeps the reason from the current reparse attempt when the previous status reported another failure", async () => {
     const reason = "This knowledge base has no parsing algorithm binding";
     getDocumentParseStatus.mockResolvedValueOnce({ status: "failed", error: { message: "Previous parse failed" } });

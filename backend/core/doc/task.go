@@ -1807,6 +1807,12 @@ func startParseTasksAtLevel(ctx context.Context, userID, datasetID string, taskI
 						resultsByTaskID[taskRow.ID] = StartTaskResult{TaskID: taskRow.ID, DocumentID: baseDocs[i].ID, DisplayName: baseDocs[i].DisplayName, Status: "FAILED", SubmitStatus: "FAILED", Message: resolved.Message, Detail: fmt.Sprint(resolved.Detail)}
 					}
 				} else {
+					for _, item := range extResults {
+						if item.Rejection != "" {
+							resultsByTaskID[item.CoreTaskID] = StartTaskResult{TaskID: item.CoreTaskID, DocumentID: item.CoreDocumentID,
+								DisplayName: item.DisplayName, Status: "FAILED", SubmitStatus: "REJECTED", Message: item.Rejection}
+						}
+					}
 					for _, row := range created {
 						resultsByTaskID[row.ID] = StartTaskResult{TaskID: row.ID, DocumentID: row.DocID, DisplayName: row.DisplayName, Status: "STARTED", SubmitStatus: "SUBMITTED"}
 					}
@@ -2386,6 +2392,9 @@ func bindExternalBatchAddResults(datasetID string, baseTasks []orm.Task, baseDoc
 		// Keep only results from the transaction attempt that commits.
 		created = created[:0]
 		for i, result := range matchedResults {
+			if result.Rejection != "" {
+				continue
+			}
 			baseTask := baseTasks[i]
 			baseDoc := baseDocs[i]
 			baseDocExt := baseDocExts[i]
@@ -3158,9 +3167,15 @@ func startReparseTasksInternalAtLevel(r *http.Request, datasetID string, taskIDs
 		}
 		var ext taskExt
 		_ = json.Unmarshal(taskRow.Ext, &ext)
-		if ext.IndexRequested && (len(lazyllmTaskIDs) != len(taskRows) || lazyllmTaskID == "") {
+		if len(lazyllmTaskIDs) != len(taskRows) || lazyllmTaskID == "" {
+			message := missingParseReceiptMessage
+			if ext.IndexRequested {
+				message = errTextIndexReceiptMissing.Error()
+			} else {
+				markTaskStartFailed(r.Context(), datasetID, taskRow, message)
+			}
 			results = append(results, StartTaskResult{TaskID: taskRow.ID, DocumentID: docRows[i].ID, DisplayName: docRows[i].DisplayName,
-				Status: "FAILED", SubmitStatus: "REJECTED", Message: errTextIndexReceiptMissing.Error()})
+				Status: "FAILED", SubmitStatus: "REJECTED", Message: message})
 			continue
 		}
 		publishErr := publishReparseSubmission(r.Context(), store.DB(), dataset, taskRow, docRows[i], processingLevel, lazyllmTaskID, now)

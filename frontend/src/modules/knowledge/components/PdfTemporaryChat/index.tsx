@@ -192,7 +192,7 @@ const PdfTemporaryChat = forwardRef<PdfTemporaryChatHandle, PdfTemporaryChatProp
     : paperNotParsed && observedParseState === "unknown" ? "not_requested" : observedParseState;
   const hasSource = parseState === "parsed" || (isPaper && Boolean(activeSelection?.text.trim()));
   const [parseError, setParseError] = useState("");
-  const lastTask = useRef<string>();
+  const [lastTask, setLastTask] = useState<string>();
   const [submissionFailure, setSubmissionFailure] = useState<{message: string; previous?: string; previousTask?: string}>();
   const parseErrorDescription = () => {
     const reason = submissionFailure?.message || parseError;
@@ -202,6 +202,10 @@ const PdfTemporaryChat = forwardRef<PdfTemporaryChatHandle, PdfTemporaryChatProp
       return <span>{t("knowledge.pdfChatParserRequired")} <a href="/settings?section=model_defaults&service=parsing">{t("pdfFormula.configureService")}</a></span>;
     }
     if (submissionFailure) return reason;
+    if (parseState === "failed" && (reason === t("knowledge.pdfChatParseReasonUnknown") ||
+        reason === "解析服务未返回具体原因，请根据任务 ID 检查任务记录。")) {
+      return <>{t("knowledge.pdfChatParseReasonUnknown")}{lastTask && <> <code>{lastTask}</code></>}</>;
+    }
     if (paperNotParsed && structure.canWrite && observedParseState === "unknown") {
       return zh ? "无法读取问答正文状态。可直接解析 PDF，完成后即可提问。" : "Cannot check chat text. Parse the PDF to ask questions.";
     }
@@ -215,7 +219,7 @@ const PdfTemporaryChat = forwardRef<PdfTemporaryChatHandle, PdfTemporaryChatProp
     // Invalidate pending actions on document switches (including A → B → A)
     // and unmount, without cancelling work already accepted by the server.
     parseScopeRef.current += 1;
-    lastTask.current = undefined;
+    setLastTask(undefined);
     setRetrying(false);
     setSubmissionFailure(undefined);
     return () => { parseScopeRef.current += 1; };
@@ -230,7 +234,7 @@ const PdfTemporaryChat = forwardRef<PdfTemporaryChatHandle, PdfTemporaryChatProp
       const result = await (retry ? retryDocumentParsed : ensureDocumentParsed)(datasetId, documentId);
       if (scope !== parseScopeRef.current) return;
       if (result?.status === "failed") {
-        lastTask.current = result.task_id;
+        setLastTask(result.task_id);
         setParseState("failed");
         setParseError(result.error?.message || t("knowledge.pdfChatParseReasonUnknown"));
         return;
@@ -244,13 +248,13 @@ const PdfTemporaryChat = forwardRef<PdfTemporaryChatHandle, PdfTemporaryChatProp
         setSubmissionFailure({
           message: result.error?.message || (zh ? "无法确认解析任务是否已提交，请重新检查状态。" : "Submission not confirmed. Check the parsing status again."),
           previous: retry ? parseError : undefined,
-          previousTask: lastTask.current,
+          previousTask: lastTask,
         });
       }
       setParseAttempt(value => value + 1);
     } catch (error) {
       if (scope !== parseScopeRef.current) return;
-      setSubmissionFailure({ message: getLocalizedErrorMessage(error), previous: retry ? parseError : undefined, previousTask: lastTask.current });
+      setSubmissionFailure({ message: getLocalizedErrorMessage(error), previous: retry ? parseError : undefined, previousTask: lastTask });
       setParseAttempt(value => value + 1);
     } finally {
       if (scope === parseScopeRef.current) setRetrying(false);
@@ -271,7 +275,7 @@ const PdfTemporaryChat = forwardRef<PdfTemporaryChatHandle, PdfTemporaryChatProp
       try {
         const result = await getDocumentParseStatus(datasetId, documentId);
         if (cancelled) return;
-        lastTask.current = result.task_id;
+        setLastTask(result.task_id);
         setParseState(result.status);
         const reason = result.error?.message || (result.status === "failed" ? t("knowledge.pdfChatParseReasonUnknown") : "");
         setParseError(reason);
