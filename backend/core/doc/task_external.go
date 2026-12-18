@@ -96,10 +96,10 @@ func callExternalAddDocsContext(ctx context.Context, req addRequest) ([]addResul
 		Msg("external add-docs request succeeded")
 	items := parseAddResponse(resp, req)
 	if len(items) != len(req.Items) {
-		return nil, errors.New(missingParseReceiptMessage)
+		return nil, &DocumentServiceError{Code: DocumentServiceUnavailable, Message: missingParseReceiptMessage}
 	}
 	if len(items) == 1 && items[0].Rejection != "" {
-		return nil, errors.New(items[0].Rejection)
+		return nil, &DocumentServiceError{Code: DocumentServiceUnavailable, Message: items[0].Rejection}
 	}
 	return items, nil
 }

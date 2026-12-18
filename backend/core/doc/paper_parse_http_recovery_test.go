@@ -106,9 +106,13 @@ func TestPaperParseHTTPRecovery(t *testing.T) {
 			}
 			status("not_requested")
 			var failure struct {
+				Code int                        `json:"code"`
 				Data EnsureDocumentParsedResult `json:"data"`
 			}
 			call("owner", "POST", ":ensure-parsed", "", 502, &failure)
+			if failure.Code != 2002214 {
+				t.Fatalf("expected the catalogued parse submission error, got %+v", failure)
+			}
 			got := status("failed")
 			if got.TaskID == "" || got.TaskID != failure.Data.TaskID || got.Error == nil || got.Error.Message != missingAlgorithmMessage || failure.Data.Error == nil || failure.Data.Error.Message != got.Error.Message {
 				t.Fatalf("diagnostic lost: %+v %+v", got, failure.Data)

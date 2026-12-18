@@ -473,7 +473,7 @@ func EnsureParsed(w http.ResponseWriter, r *http.Request) {
 		if result.Status == "failed" && result.Error != nil {
 			// Keep the failure HTTP status while preserving the task-specific
 			// diagnosis for clients that understand parse results.
-			common.ReplyErrWithData(w, "document Reader parsing failed", result, http.StatusBadGateway)
+			common.ReplyErrWithData(w, "submit parse tasks failed", result, http.StatusBadGateway)
 			return
 		}
 		common.ReplyErr(w, err.Error(), http.StatusBadGateway)
