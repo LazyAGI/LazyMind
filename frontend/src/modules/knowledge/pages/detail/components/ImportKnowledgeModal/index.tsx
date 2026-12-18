@@ -5,6 +5,7 @@ import {
   forwardRef,
   Ref,
   useEffect,
+  useId,
   useImperativeHandle,
   useRef,
   useState,
@@ -14,7 +15,7 @@ import { DataSourceType } from "@/modules/knowledge/constants/common";
 import DragUpload, { ALLOWED_FILE_TYPES } from "../DragUpload";
 import { DocumentServiceApi, TaskServiceApi, getKnowledgeOptions, type KnowledgeOptions } from "@/modules/knowledge/utils/request";
 import { buildUploadTaskItems } from "@/modules/knowledge/utils/uploadByHash";
-import { getImportErrorMessage } from "@/modules/knowledge/utils/importError";
+import { getImportErrorMessage, ImportTaskStartError } from "@/modules/knowledge/utils/importError";
 import TagSelect from "@/modules/knowledge/components/TagSelect";
 import { useDatasetPermissionStore } from "@/modules/knowledge/store/dataset_permission";
 import { localizeErrorCode } from "@/components/request";
@@ -69,6 +70,7 @@ const ImportKnowledgeModal = (props: IProps, ref: Ref<unknown> | undefined) => {
   const [visible, setVisible] = useState(false);
   const [loading, setLoading] = useState(false);
   const [importError, setImportError] = useState("");
+  const uploadNoticeKey = useId();
   const retryParents = useRef(new Map<File, string>());
   const [tags, setTags] = useState<string[]>([]);
   const [hasZipError, setHasZipError] = useState(false);
@@ -130,6 +132,7 @@ const ImportKnowledgeModal = (props: IProps, ref: Ref<unknown> | undefined) => {
   }
 
   async function submit(values: any) {
+    message.destroy(uploadNoticeKey);
     setLoading(true);
     setImportError("");
     // Each item from DragUpload carries { originFile: File, path: string }
@@ -148,18 +151,25 @@ const ImportKnowledgeModal = (props: IProps, ref: Ref<unknown> | undefined) => {
         : undefined;
 
     try {
-      const {tasks, failures, retryFiles} = await submitWithHashReuse(fileItems, values.tags, startMode);
+      const { tasks, failures, retryFiles, startWarning } = await submitWithHashReuse(fileItems, values.tags, startMode);
       if (tasks.length) onOk({ pId: data.p_id, tasks });
+      const warnings: string[] = [];
       if (failures.length) {
         form.setFieldValue("fileList", (values.fileList || []).filter((file: any) => retryFiles.has(file.originFile ?? file)));
-        const summary = failures.join("\n");
-        setImportError(summary);
-        message.warning(tasks.length ? "部分文件已保存，未成功的文件可修正后重试" : "文件未保存，请查看具体原因");
-        return;
+        setImportError(failures.join("\n"));
+        warnings.push(tasks.length ? "部分文件已保存，未成功的文件可修正后重试" : "文件未保存，请查看具体原因");
       }
-      message.success(props.storageOnly ? "文件已保留在知识库内，未解析、未建立索引"
-        : "原文件已保存，可在知识库中查看解析和索引状态");
-      handleClose();
+      if (startWarning) warnings.push(startWarning);
+      if (warnings.length) {
+        message.warning({ key: uploadNoticeKey, content: warnings.join("。") });
+      } else {
+        message.success({
+          key: uploadNoticeKey,
+          content: props.storageOnly ? "文件已保留在知识库内，未解析、未建立索引"
+            : "原文件已保存，可在知识库中查看解析和索引状态",
+        });
+      }
+      if (!failures.length) handleClose();
     } catch (err) {
       if ((err as Error)?.name === "AbortError") {
         return;
@@ -167,7 +177,7 @@ const ImportKnowledgeModal = (props: IProps, ref: Ref<unknown> | undefined) => {
       console.error(err);
       const errorMessage = getImportErrorMessage(err, localizeErrorCode("2000509"));
       setImportError(errorMessage);
-      message.error(errorMessage);
+      message.error({ key: uploadNoticeKey, content: errorMessage });
     } finally {
       setLoading(false);
     }
@@ -180,7 +190,7 @@ const ImportKnowledgeModal = (props: IProps, ref: Ref<unknown> | undefined) => {
     return TaskServiceApi().startTasks(data.dataset_id, {
       task_ids: taskIds,
       ...(startMode ? { start_mode: startMode } : {}),
-    });
+    }, { silentError: true });
   }
 
   /**
@@ -264,15 +274,31 @@ const ImportKnowledgeModal = (props: IProps, ref: Ref<unknown> | undefined) => {
         throw new Error(localizeErrorCode("2000509"));
       }
 
+      // Creation has already committed the originals. Only an explicit
+      // rejection means it is safe to suggest retrying their processing.
       let startedTasks;
+      let rejected = 0;
+      let unconfirmed = false;
       try {
-        const started = await startTasksAfterUpload(taskIds, startMode);
-        startedTasks = started.data.tasks || [];
-      } catch {
-        // Creation already committed the originals. A processing outage must
-        // not ask the user to upload the same files again.
-        message.warning("原文件已保存，处理暂未启动；服务就绪后可在知识库中重试");
+        const { data } = await startTasksAfterUpload(taskIds, startMode);
+        startedTasks = data.tasks || [];
+        rejected = data.failed_count || startedTasks.filter(task =>
+          task.status === "FAILED" || task.submit_status === "FAILED" || task.submit_status === "REJECTED"
+        ).length;
+        unconfirmed = startedTasks.length < taskIds.length || startedTasks.some(task => task.status !== "STARTED");
+      } catch (error) {
+        // The shared request client converts per-task HTTP 200 failures
+        // to ImportTaskStartError before returning the response.
+        if (error instanceof ImportTaskStartError) rejected = error.rejectedTaskIds.length;
+        unconfirmed = !rejected;
         startedTasks = createRes.data.tasks || [];
+      }
+      const saved = failures.length ? "已保存的文件中，" : "原文件已保存，";
+      let startWarning = "";
+      if (rejected) {
+        startWarning = saved + (rejected < taskIds.length ? "部分" : "") + "处理任务未启动，请在知识库中重试";
+      } else if (unconfirmed) {
+        startWarning = saved + "暂时无法确认处理任务是否已启动，请在知识库中核对状态";
       }
       // Track every saved task even if start returns only a subset of outcomes.
       const tasks = (createRes.data.tasks || []).map((created): ImportTaskRef => {
@@ -283,7 +309,7 @@ const ImportKnowledgeModal = (props: IProps, ref: Ref<unknown> | undefined) => {
           display_name: task.display_name || created?.display_name,
         };
       });
-      return {tasks, failures, retryFiles};
+      return { tasks, failures, retryFiles, startWarning };
     } finally {
       onUploadSettled?.();
     }
