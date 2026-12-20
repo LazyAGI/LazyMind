@@ -17,7 +17,7 @@ const {
 
 test("both Windows manual install modes request cluster without running an installer download", () => {
   const nsis = readFileSync(new URL("../installer/installer.nsh", import.meta.url), "utf8");
-  const install = nsis.split("!macro customInstall\n")[1].split("!macroend")[0];
+  const install = nsis.split(/!macro customInstall\r?\n/)[1].split("!macroend")[0];
   const beforeWarmup = install.split('${If} $InstallTypeChoice == "full"')[0];
   const request = beforeWarmup.split("!insertmacro LMCommitInstall")[1].split("${IfNot} ${isUpdated}")[1]?.split("${EndIf}")[0];
   assert.ok(request?.includes('"$LMDataRoot\\state\\cluster-install"'));
