@@ -11,13 +11,11 @@ from pathlib import Path
 from typing import Any
 
 import lazyllm
-from lazyllm.common.globals import init_session
 from lazyllm.tools import ToolManager
 
-from lazymind.chat.engine.tool_auth import inject_tool_config
+from lazymind.chat.request_scope import request_configuration_scope
 from lazymind.chat.service.component.tool_registry import DEFAULT_TOOLS, _instance_is_active, tool_is_active
 from lazymind.chat.service.external_tool_errors import from_exception, from_result
-from lazymind.model_config import inject_model_config
 from lazymind.vision_model import VisionModelUnavailable, select_vision_model_role
 
 
@@ -123,39 +121,37 @@ def _schema(methods):
 
 def run_external_tools(payload: dict, *, execute: bool = False) -> dict:
     """Use a fresh request session so one user's injected keys cannot reach another."""
-    init_session()
     try:
-        inject_model_config(payload.get('llm_config') or {})
-        inject_tool_config(payload.get('tool_config') or {})
-        if execute:
-            return _execute(payload)
-        items = []
-        requested = str(payload.get('tool_name') or '')
-        for config in DEFAULT_TOOLS:
-            if requested and config.name != requested:
-                continue
-            _, methods, reason = _resolve(config)
-            schema = _schema(methods)
-            for key in _EXTERNAL_MEDIA_FIELDS.get(config.name, ()):
-                prop = schema.get('properties', {}).get(key)
-                if prop is not None:
-                    prop['description'] = (
-                        'Use resource:<id> from workflow.input.import for each image. '
-                        'Local paths, remote URLs and credentials are not accepted.'
-                    )
-            items.append({
-                'name': config.name, 'description': config.description,
-                'input_schema': schema, 'available': not reason, 'reason': reason,
-                'model_role': getattr(config, 'model_role', None),
-            })
-        return {'items': items}
+        with request_configuration_scope(
+            model_config=payload.get('llm_config') or {}, tool_config=payload.get('tool_config') or {},
+        ):
+            if execute:
+                return _execute(payload)
+            items = []
+            requested = str(payload.get('tool_name') or '')
+            for config in DEFAULT_TOOLS:
+                if requested and config.name != requested:
+                    continue
+                _, methods, reason = _resolve(config)
+                schema = _schema(methods)
+                for key in _EXTERNAL_MEDIA_FIELDS.get(config.name, ()):
+                    prop = schema.get('properties', {}).get(key)
+                    if prop is not None:
+                        prop['description'] = (
+                            'Use resource:<id> from workflow.input.import for each image. '
+                            'Local paths, remote URLs and credentials are not accepted.'
+                        )
+                items.append({
+                    'name': config.name, 'description': config.description,
+                    'input_schema': schema, 'available': not reason, 'reason': reason,
+                    'model_role': getattr(config, 'model_role', None),
+                })
+            return {'items': items}
     except Exception as exc:
         name = next((item.name for item in DEFAULT_TOOLS if item.name == payload.get('tool_name')), 'unknown')
         LOG.error('External tool request failed tool=%s execute=%s error_type=%s',
                   name, execute, type(exc).__name__)
         raise
-    finally:
-        lazyllm.globals.clear()
 
 
 def _execute(payload):

@@ -161,6 +161,14 @@ def _paper_count(papers):
     return sum(paper.get('review_role') != 'background' for paper in papers)
 
 
+def _has_readable_review_paper(papers):
+    return any(
+        paper.get('review_role') != 'background'
+        and any(isinstance(paper.get(field), str) and paper[field].strip() for field in ('text', 'abstract'))
+        for paper in papers
+    )
+
+
 def _search_kb(toolkit, queries, knowledge_bases, warnings):
     documents, more_queries = {}, {}
     for query, count in queries.items():
@@ -270,7 +278,7 @@ def prepare(inputs: dict, knowledge_bases: list[str]) -> list[dict]:
     if remaining and plan.queries and not is_model_role_available(EMBED_MAIN):
         plan.queries = {}
         message = '知识库检索需要可用的文本向量模型，请在设置中的默认模型配置补全服务来源后重试。'
-        if not any(paper.get('review_role') != 'background' for paper in selected) and not plan.external_query:
+        if not _has_readable_review_paper(selected) and not plan.external_query:
             raise MissingMaterials(message)
         warnings.append(message + '本轮已跳过知识库检索，仅使用实际取得的材料。')
     _limit_queries(plan, remaining)
