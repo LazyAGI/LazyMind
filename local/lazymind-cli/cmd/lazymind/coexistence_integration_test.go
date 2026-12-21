@@ -118,6 +118,18 @@ func TestLocalStartupChecksLegacyBridgeOutsidePublishedEndpoint(t *testing.T) {
 			t.Setenv("LAZYMIND_RUNTIME_PROFILE", connectorconfig.LocalBridgeProfile)
 			t.Setenv("LAZYMIND_COEXISTENCE_TEST_HELPER", "1")
 			t.Setenv(connectorconfig.EnvironmentKey, "")
+			// Keep host Agent discovery and executable probes out of the Bridge shutdown test.
+			missing := filepath.Join(root, "not-installed")
+			bindings, err := json.Marshal(map[string]any{
+				"version": 1,
+				"paths":   map[string]string{"codex-cli": missing, "cursor-cli": missing, "workbuddy-desktop": missing},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(root, "agent-bindings.json"), bindings, 0600); err != nil {
+				t.Fatal(err)
+			}
 			client := assistantbridge.ClientOptions{ID: "local:test:8090", Home: root}
 			ctx, cancel := context.WithTimeout(t.Context(), 25*time.Second)
 			defer cancel()
