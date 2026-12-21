@@ -3,8 +3,10 @@ package server
 import (
 	"encoding/json"
 	"fmt"
+	"net"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 	"time"
 
@@ -13,10 +15,15 @@ import (
 
 var statusRoundTripper http.RoundTripper
 
-func healthz(w http.ResponseWriter, r *http.Request) {
+func healthz(w http.ResponseWriter, r *http.Request, cfg config.Config) {
 	if r.Method != http.MethodGet {
 		w.WriteHeader(http.StatusMethodNotAllowed)
 		return
+	}
+	// The frontend also forwards this path. Preserve its origin for callers
+	// already connected through the frontend (including their login session).
+	if _, port, err := net.SplitHostPort(r.Host); err == nil && port == strconv.Itoa(cfg.Listen.Port) && cfg.FrontendPort > 0 {
+		w.Header().Set("X-LazyMind-Frontend-Port", strconv.Itoa(cfg.FrontendPort))
 	}
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(http.StatusOK)

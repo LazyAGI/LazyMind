@@ -37,6 +37,7 @@ async function exportAs(format = 'editable-pptx') {
   fireEvent.click(await screen.findByText(`chat.workflowExportMode${suffix}`));
 }
 beforeEach(() => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'], shouldAdvanceTime: true });
   mocks.post.mockResolvedValue({ data: new Blob(['pptx']), headers: { 'x-lazymind-pptx-quality': 'passed' } });
   mocks.raster.mockResolvedValue(new Blob(['raster-pptx']));
   mocks.sign.mockImplementation(async path => '/signed/' + path);
@@ -44,7 +45,19 @@ beforeEach(() => {
   vi.stubGlobal('URL', Object.assign(class extends URL {}, { createObjectURL: vi.fn(() => 'blob:test'), revokeObjectURL: vi.fn() }));
   vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {});
 });
-afterEach(() => { cleanup(); vi.unstubAllGlobals(); vi.restoreAllMocks(); vi.resetAllMocks(); });
+afterEach(() => {
+  try {
+    cleanup();
+    // Downloads revoke their object URLs on a timer. Keep the URL mock alive until then.
+    vi.runOnlyPendingTimers();
+    expect(URL.revokeObjectURL).toHaveBeenCalledTimes(vi.mocked(URL.createObjectURL).mock.calls.length);
+  } finally {
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
+    vi.resetAllMocks();
+  }
+});
 
 it.each(['editable-pptx', 'raster-pptx', 'pdf'])('exports revised UTF-8 HTML and notes in visible order as %s', async format => {
   mount([

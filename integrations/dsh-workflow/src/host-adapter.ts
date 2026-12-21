@@ -6,6 +6,7 @@ import type { SessionId } from '@deepseek-ai/dsh-session'
 import { createHash } from 'node:crypto'
 import type { RuntimeAdapter } from '../../workflow-agent-core/src/adapter'
 import { object } from '../../workflow-agent-core/src/protocol'
+import { canReturnResult } from './tool-registry'
 import { eventRun } from './events'
 import { hostLogEntry, type HostLogEntry, type HostLogRead } from '../../workflow-agent-core/src/log-record'
 
@@ -137,7 +138,7 @@ export function dshRuntime(ctx: Context, serverName: string, webUrl: string): Ru
     history: agent => [...agent.session.ownEvents()].map(event => ({
       seq: event.seq, time: event.time, user: event.type === 'user/message', run: eventRun(event, serverName, webUrl),
     })),
-    canReturnResult: agent => !!ctx.tools.get('structured_output', agent),
+    canReturnResult: agent => canReturnResult(ctx.tools, agent),
     goal: agent => goals?.get(agent),
     suspendGoal(agent, input) {
       const goal = goals?.get(agent)

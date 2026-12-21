@@ -17,8 +17,8 @@ const publicName = (name: string) => name.startsWith('mcp__lazymind__workflow_')
 const cleanup: Array<() => Promise<unknown>> = []
 afterEach(async () => { for (const dispose of cleanup.splice(0).reverse()) await dispose() })
 
-async function fixture({ history, native = false, ownership = 'legacy' }: {
-  history?: 'start' | 'completion'; native?: boolean; ownership?: 'legacy' | 'subagents' | 'none'
+async function fixture({ conflict = false, earlyAllow = false, history, native = false, ownership = 'legacy' }: {
+  conflict?: boolean; earlyAllow?: boolean; history?: 'start' | 'completion'; native?: boolean; ownership?: 'legacy' | 'subagents' | 'none'
 } = {}) {
   const ctx = new Context()
   const prompt = ctx.plugin(SystemPrompt)
@@ -105,8 +105,13 @@ async function fixture({ history, native = false, ownership = 'legacy' }: {
       runId: 'run-1', hostSessionId: root.session.id, operation: 'start',
     } }) }],
   })
+  const releaseConflict = conflict
+    ? root.ctx.tools.register(definition('mcp__lazymind__workflow_start', async () => ({}))) : undefined
+  if (earlyAllow) ctx.on('tools/pre-execute', async () => ({ kind: 'allow' as const }))
+  let toolIssue!: () => string | undefined
   const installed = ctx.inject(['tools', 'agents'], injected => {
-    const dispose = installHost(injected, bridge, { serverName: 'lazymind', webUrl: 'http://localhost:8090' }, 'instance-1')
+    const { dispose, refreshToolIssue } = installHost(injected, bridge, { serverName: 'lazymind', webUrl: 'http://localhost:8090' }, 'instance-1')
+    toolIssue = refreshToolIssue
     injected.effect(() => dispose)
   })
   await installed.await()
@@ -118,7 +123,7 @@ async function fixture({ history, native = false, ownership = 'legacy' }: {
   const turn = (agent = root, messages: UserMessage[] = []) => ctx.waterfall(scopeTarget(agent, agent), 'agent/pre-step', {
     agent, turn: 2, step: 0, messages, signal: new AbortController().signal,
   }, async () => ({ kind: 'enter' as const, messages }))
-  return { turn, ctx, root, child, unrelated, bridge, shell, execute, begin, publish, rootOf, makeAgent, agents }
+  return { turn, toolIssue, releaseConflict, ctx, root, child, unrelated, bridge, shell, definition, execute, begin, publish, rootOf, makeAgent, agents }
 }
 
 it.each(['subagents', 'none'] as const)('allows ordinary conversation without isOwnedBy (%s)', async ownership => {
@@ -375,4 +380,107 @@ it('reads DSH tool metadata for the bound run through the export cutoff', async 
   expect(rows).toContainEqual({ time: new Date(time + 52).toISOString(), event: 'tool.result', tool: 'complete', status: 'completed', duration_ms: 7 })
   expect(rows?.filter(row => row.tool === 'outstanding').map(row => row.event)).toEqual(['tool.call'])
   expect(JSON.stringify(rows)).not.toMatch(/PRIVATE_|late-tool/)
+})
+
+it.each(['native', 'ptc'])('binds the driver through the %s registry without schemas()', async mode => {
+  // Keep Cordis scopes and dispatch real. Expose just the 0.3 enumeration surface.
+  const prototype = ToolRuntime.prototype
+  const schemas = prototype.schemas
+  const definitions = function(this: ToolRuntime, agent?: Agent) {
+    return schemas.call(this, agent).map(({ name }) => this.get(name, agent)!)
+  }
+  const legacy = vi.spyOn(prototype, 'schemas').mockImplementation(() => { throw new Error('removed API') })
+  Object.assign(prototype, {
+    getAll: mode === 'native' ? definitions : () => [{ name: 'run_code' }],
+    selectRoot(this: ToolRuntime) { return { bindings: definitions.bind(this) } },
+  })
+  try {
+    const f = await fixture()
+    expect((await f.turn()).kind).toBe('enter')
+    expect(f.toolIssue()).toBeUndefined()
+    expect((await f.execute('mcp__lazymind__workflow_start')).isError).toBe(false)
+    expect(f.bridge.bind).toHaveBeenCalledWith('run-1', f.root.session.id, expect.any(AbortSignal))
+    expect(legacy).not.toHaveBeenCalled()
+  } finally {
+    legacy.mockRestore()
+    Reflect.deleteProperty(prototype, 'getAll')
+    Reflect.deleteProperty(prototype, 'selectRoot')
+  }
+})
+
+it.each([false, true])('isolates a scoped registration conflict and recovers (early allow: %s)', async earlyAllow => {
+  const f = await fixture({ conflict: true, earlyAllow })
+  expect((await f.turn()).kind).toBe('enter')
+  expect(f.toolIssue()).toBe('dsh_tool_registration_failed')
+  expect((await f.execute('shell')).isError).toBe(false)
+  // Only start collides. Without the guard, step_begin reaches the raw MCP implementation.
+  expect((await f.execute('mcp__lazymind__workflow_step_begin')).isError).toBe(true)
+  expect(f.begin).not.toHaveBeenCalled()
+  expect((await f.execute('mcp__lazymind__workflow_start')).isError).toBe(true)
+  expect(f.bridge.bind).not.toHaveBeenCalled()
+  expect((await f.execute('mcp__lazymind__workflow_start', f.unrelated)).isError).toBe(false)
+  f.releaseConflict!()
+  // A heartbeat can recover the registration before the agent gets a new turn.
+  expect(f.toolIssue()).toBeUndefined()
+  expect((await f.turn()).kind).toBe('enter')
+  expect((await f.execute('mcp__lazymind__workflow_start')).isError).toBe(false)
+  expect(f.bridge.bind).toHaveBeenCalledWith('run-1', f.root.session.id, expect.any(AbortSignal))
+})
+
+it.each([
+  'draft_create', 'draft_get', 'draft_update', 'draft_diagnose', 'draft_start',
+  'worker_grant', 'action_get', 'action_respond', 'action_cancel',
+  'edit_context', 'edit_commit', 'artifact_preview',
+])('blocks workflow_%s in a failed scope until registration recovers', async operation => {
+  const f = await fixture({ conflict: true, earlyAllow: true })
+  const name = `mcp__lazymind__workflow_${operation}`
+  const raw = vi.fn(async () => ({ done: true }))
+  f.ctx.tools.register(f.definition(name, raw))
+  expect((await f.turn()).kind).toBe('enter')
+  expect(f.toolIssue()).toBe('dsh_tool_registration_failed')
+  expect((await f.execute(name)).isError).toBe(true)
+  expect(raw).not.toHaveBeenCalled()
+
+  expect((await f.execute(name, f.unrelated)).isError).toBe(false)
+  f.releaseConflict!()
+  expect(f.toolIssue()).toBeUndefined()
+  expect((await f.execute(name)).isError).toBe(false)
+  expect(raw).toHaveBeenCalledTimes(2)
+})
+
+it('isolates new workflow tools without blocking other servers or non-workflow tools', async () => {
+  const f = await fixture({ conflict: true })
+  const future = 'mcp__lazymind__workflow_future'
+  const otherServer = 'mcp__other__workflow_draft_start'
+  const search = 'mcp__lazymind__search'
+  for (const name of [future, otherServer, search]) {
+    f.ctx.tools.register(f.definition(name, async () => ({ done: true })))
+  }
+  expect(f.toolIssue()).toBe('dsh_tool_registration_failed')
+  expect((await f.execute(future)).isError).toBe(true)
+  expect((await f.execute(otherServer)).isError).toBe(false)
+  expect((await f.execute(search)).isError).toBe(false)
+})
+
+it('keeps the review barrier and allows unrelated chat when the registry fails mid-session', async () => {
+  const f = await fixture({ history: 'completion' })
+  const failure = vi.spyOn(ToolRuntime.prototype, 'schemas').mockImplementation(() => { throw new Error('offline') })
+  try {
+    expect((await f.turn(f.unrelated)).kind).toBe('enter')
+    expect((await f.turn()).kind).toBe('reject')
+    expect(f.toolIssue()).toBeTruthy()
+  } finally { failure.mockRestore() }
+  expect((await f.turn()).kind).toBe('reject')
+  expect((await f.turn(f.unrelated)).kind).toBe('enter')
+  expect(f.toolIssue()).toBeUndefined()
+})
+
+it('does not expose restricted workflow tools by wrapping them in the child scope', async () => {
+  const f = await fixture()
+  const child = f.makeAgent('restricted', f.root)
+  const name = publicName('mcp__lazymind__workflow_start')
+  child.ctx.tools.restrict({ deny: [name] })
+  expect((await f.turn(child)).kind).toBe('enter')
+  expect(f.ctx.tools.get(name, child)).toBeUndefined()
+  expect(f.toolIssue()).toBeUndefined()
 })

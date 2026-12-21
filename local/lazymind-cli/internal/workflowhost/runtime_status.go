@@ -38,6 +38,7 @@ type DSHRuntimeIdentity struct {
 
 // DSHLoad describes the evidence reported by the running plugin.
 type DSHLoad struct {
+	ToolIssue   string `json:"tool_issue,omitempty"`
 	Build       string `json:"build,omitempty"`
 	Instance    string `json:"process_instance,omitempty"`
 	StartedAt   int64  `json:"process_started_at,omitempty"`
@@ -55,6 +56,11 @@ func (load DSHLoad) valid(checkedAt int64) bool {
 func (load DSHLoad) sanitize() DSHLoad {
 	if !workflowconnector.ValidDSHBuild(load.ClientBuild) {
 		load.ClientBuild = ""
+	}
+	switch load.ToolIssue {
+	case "dsh_tool_api_incompatible", "dsh_tool_registration_failed":
+	default:
+		load.ToolIssue = ""
 	}
 	switch load.Panel {
 	case "", "waiting-session", "bound", "unbound", "unavailable", "access-denied":
@@ -237,6 +243,7 @@ func ReadRuntimeStatus(home string, pair Pairing) (RuntimeStatus, error) {
 	if !value.Alive(home, pair) {
 		return RuntimeStatus{}, errors.New("dispatcher runtime status expired")
 	}
+	value.DSHLoad = value.DSHLoad.sanitize()
 	return value, nil
 }
 

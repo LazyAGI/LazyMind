@@ -10,6 +10,6 @@ export function dshErrorMessage(status: DesktopAgentIntegrationStatus | undefine
     "operation_failed", "process_inspection_failed",
     "configuration_unreadable", "environment_mismatch", "pairing_required", "pairing_disabled", "pairing_account_mismatch",
     "pairing_credential_mismatch", "pairing_invalid", "pairing_unreadable", "mcp_enable_required", "host_unavailable",
-    "capability_unavailable", "installation_unavailable", "lazymind_auth_required", "lazymind_unavailable", "mcp_unavailable"];
+    "capability_unavailable", "installation_unavailable", "lazymind_auth_required", "lazymind_unavailable", "mcp_unavailable", "dsh_tool_api_incompatible", "dsh_tool_registration_failed"];
   return t(`agentIntegration.dshErrors.${code && known.includes(code) ? code : "operation_failed"}`);
 }
