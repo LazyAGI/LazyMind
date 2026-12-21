@@ -11,6 +11,21 @@ import (
 )
 
 func main() {
+	if len(os.Args) == 2 && os.Args[1] == "config" && os.Getenv("LAZYMIND_FIXTURE_ARTIFACT_ONLY") == "1" {
+		fmt.Print(`{"status":"disabled","reason":"not_configured"}`)
+		return
+	}
+	if len(os.Args) > 1 && os.Args[1] == "install-component" {
+		fmt.Print(os.Getenv("LAZYMIND_FIXTURE_MANAGER_RESULT"))
+		return
+	}
+	if len(os.Args) == 2 && os.Args[1] == "verify-identity" {
+		if os.Getenv("LAZYMIND_FIXTURE_IDENTITY_FAIL") == "1" {
+			os.Exit(1)
+		}
+		fmt.Print(`{"status":"enabled","config":{"releaseId":"target","updaterProtocol":2}}`)
+		return
+	}
 	if filename := os.Getenv("LAZYMIND_FIXTURE_COMPONENT_LOCK_PATH"); filename != "" {
 		if canLock(filename) {
 			fmt.Print("locked")
