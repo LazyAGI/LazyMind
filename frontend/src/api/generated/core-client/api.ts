@@ -8803,6 +8803,7 @@ export interface SearchDatasetMemberRequest {
 }
 export interface SearchDocumentsRequest {
     'dir_path'?: string;
+    'entry_kind'?: string;
     'keyword'?: string;
     'keyword_list'?: Array<string>;
     'order_by'?: string;
