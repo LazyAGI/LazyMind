@@ -824,8 +824,11 @@ function presentationRun(meta, webUrl) {
 		...typeof value.modelJobStatus === "string" ? { modelJobStatus: value.modelJobStatus } : {}
 	};
 }
+function workflowToolPrefix(serverName) {
+	return `mcp__${serverName}__workflow_`;
+}
 function workflowOperation(name, serverName) {
-	const prefix = `mcp__${serverName}__workflow_`;
+	const prefix = workflowToolPrefix(serverName);
 	if (!name.startsWith(prefix)) return null;
 	return workflowOperationName(name.slice(prefix.length).replace(/_[0-9a-f]{12}$/, ""));
 }
@@ -1509,8 +1512,9 @@ function installHost(ctx, bridge, config, instanceId, pairing) {
 		attach(agent, entry);
 		return entry;
 	}
+	const workflowPrefix = workflowToolPrefix(config.serverName);
 	const removeToolGuard = ctx.tools.guard((exec) => {
-		if (exec.agent && registrations.get(exec.agent)?.issue && workflowOperation(exec.name, config.serverName)) return "LazyMind workflow tools are unavailable. Retry after the connector recovers.";
+		if (exec.agent && registrations.get(exec.agent)?.issue && exec.name.startsWith(workflowPrefix)) return "LazyMind workflow tools are unavailable. Retry after the connector recovers.";
 	});
 	const removeHook0 = ctx.on("agent/pre-step", (payload, next) => own((async () => {
 		const registration = ensure(payload.agent);
@@ -2045,7 +2049,7 @@ async function pollChat(ctx, bridge, pairing, signal) {
 
 //#endregion
 //#region src/connector-build.ts
-const connectorBuild = "0.1.6+72ddc7411c73ed7e";
+const connectorBuild = "0.1.6+a9215118bd558c2e";
 
 //#endregion
 //#region src/binding-rpc.ts

@@ -6,7 +6,7 @@ import type { ToolCall } from '../../workflow-agent-core/src/adapter'
 import { createCoordinator } from '../../workflow-agent-core/src/coordinator'
 import { createDispatcher } from '../../workflow-agent-core/src/dispatcher'
 import { object } from '../../workflow-agent-core/src/protocol'
-import { workflowOperation } from './events'
+import { workflowOperation, workflowToolPrefix } from './events'
 import { dshRuntime } from './host-adapter'
 import { toolDefinitions, toolIssue, type ToolIssue } from './tool-registry'
 import { workflowTool } from './tool'
@@ -127,9 +127,11 @@ export function installHost(ctx: Context, bridge: HostTransport, config: HostCon
     return entry
   }
 
-  // Guards run even when an earlier tools/pre-execute listener short-circuits with allow.
+  // The coordinator recognizes only a subset of the server's workflow tools.
+  // Guard the whole namespace even if an earlier pre-execute listener allows the call.
+  const workflowPrefix = workflowToolPrefix(config.serverName)
   const removeToolGuard = ctx.tools.guard(exec => {
-    if (exec.agent && registrations.get(exec.agent)?.issue && workflowOperation(exec.name, config.serverName)) {
+    if (exec.agent && registrations.get(exec.agent)?.issue && exec.name.startsWith(workflowPrefix)) {
       return 'LazyMind workflow tools are unavailable. Retry after the connector recovers.'
     }
   })

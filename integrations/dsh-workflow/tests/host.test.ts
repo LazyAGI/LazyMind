@@ -123,7 +123,7 @@ async function fixture({ conflict = false, earlyAllow = false, history, native =
   const turn = (agent = root, messages: UserMessage[] = []) => ctx.waterfall(scopeTarget(agent, agent), 'agent/pre-step', {
     agent, turn: 2, step: 0, messages, signal: new AbortController().signal,
   }, async () => ({ kind: 'enter' as const, messages }))
-  return { turn, toolIssue, releaseConflict, ctx, root, child, unrelated, bridge, shell, execute, begin, publish, rootOf, makeAgent, agents }
+  return { turn, toolIssue, releaseConflict, ctx, root, child, unrelated, bridge, shell, definition, execute, begin, publish, rootOf, makeAgent, agents }
 }
 
 it.each(['subagents', 'none'] as const)('allows ordinary conversation without isOwnedBy (%s)', async ownership => {
@@ -425,6 +425,41 @@ it.each([false, true])('isolates a scoped registration conflict and recovers (ea
   expect((await f.turn()).kind).toBe('enter')
   expect((await f.execute('mcp__lazymind__workflow_start')).isError).toBe(false)
   expect(f.bridge.bind).toHaveBeenCalledWith('run-1', f.root.session.id, expect.any(AbortSignal))
+})
+
+it.each([
+  'draft_create', 'draft_get', 'draft_update', 'draft_diagnose', 'draft_start',
+  'worker_grant', 'action_get', 'action_respond', 'action_cancel',
+  'edit_context', 'edit_commit', 'artifact_preview',
+])('blocks workflow_%s in a failed scope until registration recovers', async operation => {
+  const f = await fixture({ conflict: true, earlyAllow: true })
+  const name = `mcp__lazymind__workflow_${operation}`
+  const raw = vi.fn(async () => ({ done: true }))
+  f.ctx.tools.register(f.definition(name, raw))
+  expect((await f.turn()).kind).toBe('enter')
+  expect(f.toolIssue()).toBe('dsh_tool_registration_failed')
+  expect((await f.execute(name)).isError).toBe(true)
+  expect(raw).not.toHaveBeenCalled()
+
+  expect((await f.execute(name, f.unrelated)).isError).toBe(false)
+  f.releaseConflict!()
+  expect(f.toolIssue()).toBeUndefined()
+  expect((await f.execute(name)).isError).toBe(false)
+  expect(raw).toHaveBeenCalledTimes(2)
+})
+
+it('isolates new workflow tools without blocking other servers or non-workflow tools', async () => {
+  const f = await fixture({ conflict: true })
+  const future = 'mcp__lazymind__workflow_future'
+  const otherServer = 'mcp__other__workflow_draft_start'
+  const search = 'mcp__lazymind__search'
+  for (const name of [future, otherServer, search]) {
+    f.ctx.tools.register(f.definition(name, async () => ({ done: true })))
+  }
+  expect(f.toolIssue()).toBe('dsh_tool_registration_failed')
+  expect((await f.execute(future)).isError).toBe(true)
+  expect((await f.execute(otherServer)).isError).toBe(false)
+  expect((await f.execute(search)).isError).toBe(false)
 })
 
 it('keeps the review barrier and allows unrelated chat when the registry fails mid-session', async () => {
