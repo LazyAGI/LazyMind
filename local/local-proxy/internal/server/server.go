@@ -31,7 +31,9 @@ func NewHandler(cfg config.Config) http.Handler {
 	streamTransport := transport.Clone()
 	client := &http.Client{Transport: transport, Timeout: 15 * time.Second}
 	workspaces := newWorkspaceHandler(cfg, client)
-	mux.HandleFunc("/_local/healthz", healthz)
+	mux.HandleFunc("/_local/healthz", func(w http.ResponseWriter, r *http.Request) {
+		healthz(w, r, cfg)
+	})
 	mux.HandleFunc("/_local/status", func(w http.ResponseWriter, r *http.Request) {
 		status(w, r, cfg)
 	})
