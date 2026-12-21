@@ -16,6 +16,17 @@ import (
 	"golang.org/x/sys/windows"
 )
 
+// ReadWindowsLaunchRecord serializes the launcher's background observation
+// with activation and commit. An open active.json can prevent a Windows rename.
+func ReadWindowsLaunchRecord(ctx context.Context, root string) (*NativeRecord, error) {
+	lock, err := nativeStateLock(ctx, root)
+	if err != nil {
+		return nil, err
+	}
+	defer releaseLock(lock)
+	return ReadNativeRecord(root)
+}
+
 // PinWindowsCDCSource keeps the signed source tree immutable through dispatch.
 // The worker rechecks the policy and staged delivery before it may write.
 func PinWindowsCDCSource(ctx context.Context, root string, c Config, r *NativeRecord) (func(), error) {

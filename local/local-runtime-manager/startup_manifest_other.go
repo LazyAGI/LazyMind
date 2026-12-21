@@ -14,6 +14,10 @@ func pinStartupManifest(context.Context, RuntimePaths, string) (func(), error) {
 
 func startupManifestBusy(error) bool { return false }
 
+func readPinnedWindowsIdentity(context.Context, RuntimePaths, *desktopupdate.NativeRecord, string) (desktopupdate.Config, error) {
+	return desktopupdate.Config{}, errors.ErrUnsupported
+}
+
 func verifyWindowsStartupIndependently(context.Context, RuntimePaths, string, string) (desktopupdate.Config, error) {
 	return desktopupdate.Config{}, errors.ErrUnsupported
 }

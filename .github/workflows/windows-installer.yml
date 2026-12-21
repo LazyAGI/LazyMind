@@ -825,6 +825,7 @@ jobs:
         with:
           name: windows-rag-publication
           path: desktop/dist/python-components/windows-amd64/
+          digest-mismatch: error
       - uses: astral-sh/setup-uv@v6
       - name: Publish Windows RAG and tag catalog to MS or HF
         env:
@@ -857,6 +858,17 @@ jobs:
             --directory desktop/dist/python-components/windows-amd64 \
             --host "${MIRROR_HOST}" --repo "${repo}"
           echo 'RAG uploaded to its existing path; public download SHA-256 verified.' >> "${GITHUB_STEP_SUMMARY}"
+      - name: Save the Windows catalog verified on ModelScope
+        if: >-
+          matrix.host == 'ms' && env.LAZYMIND_WINDOWS_EXISTING_BRANCH_SIGNER == 'true' &&
+          !inputs.artifact_only && needs['build-windows-installer'].outputs.source_sha == github.sha
+        uses: actions/upload-artifact@v7
+        with:
+          name: verified-windows-rag-${{ github.run_id }}-${{ github.sha }}
+          path: desktop/dist/python-components/windows-amd64/python-components.json
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 14
 
   test-windows-installer:
     name: Install, verify, and uninstall (${{ matrix.os }})

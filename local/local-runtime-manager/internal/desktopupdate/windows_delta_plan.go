@@ -186,9 +186,8 @@ func signedWindowsDeltaInventory(ctx context.Context, cache string, release *Rel
 	}
 	var content struct {
 		deliveryFeed
-		WindowsInventory    json.RawMessage
-		WindowsPythonSHA256 string
-		WindowsUninstaller  *struct {
+		WindowsInventory   json.RawMessage
+		WindowsUninstaller *struct {
 			Size   int64
 			SHA256 string
 		}
@@ -196,18 +195,13 @@ func signedWindowsDeltaInventory(ctx context.Context, cache string, release *Rel
 	if err := json.Unmarshal(raw, &content); err != nil {
 		return inventory, failure("delta_index_invalid", err)
 	}
-	if release.Platform != "windows" || release.UpdaterProtocol != 2 || len(content.RetiredDelta) != 0 {
+	if release.Platform != "windows" || release.UpdaterProtocol != 2 {
 		return inventory, failure("delta_index_invalid", nil)
 	}
-	if len(content.CDC) != 0 {
-		if _, err := cdcPin(content.CDC); err != nil {
-			return inventory, err
-		}
+	inventory.pythonPin, err = content.normalize(release.Platform)
+	if err != nil {
+		return inventory, err
 	}
-	if content.WindowsPythonSHA256 != "" && (len(content.CDC) == 0 || !digestPattern.MatchString(content.WindowsPythonSHA256)) {
-		return inventory, failure("delta_index_invalid", nil)
-	}
-	inventory.pythonPin = content.WindowsPythonSHA256
 	var index struct {
 		Version             int      `json:"version"`
 		TargetReleaseID     string   `json:"targetReleaseId"`

@@ -30,6 +30,9 @@ from urllib.parse import quote, urlsplit
 from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener
 
 
+delta_feed = runpy.run_path(str(Path(__file__).with_name('desktop_delta_feed.py')))
+
+
 def require(ok, message):
     if not ok:
         raise RuntimeError(message)
@@ -243,7 +246,7 @@ def pinned_feed(path, release):
     with path.open('rb') as stream:
         raw = stream.read(descriptor['size'] + 1)
     require(len(raw) == descriptor['size'] and hashlib.sha256(raw).hexdigest() == descriptor['sha256'], 'Published feed size or SHA-256 mismatch')
-    return json.loads(raw) if raw.lstrip().startswith(b'{') else None
+    return delta_feed['read_feed'](raw) if raw.lstrip().startswith(b'{') else None
 
 
 @contextmanager
@@ -302,9 +305,21 @@ def verified_downloads(cache, feed, source, target, windows_capability):
             candidates[path] = {'deliveryKind': kind, 'downloadSha256': transport['sha256'], 'transportArtifactBytes': transport['size'],
                                 'deliverySha256': delivery['sha256'], 'deliveryBytes': delivery['size'], 'targetPackageSha256': full['sha256']}
 
-    if not (windows and windows_capability.get('windowsGuardedFull') == 1):
+    if windows and windows_capability.get('windowsCDCGuard') == 1:
+        require(isinstance(feed, dict) and feed, 'Missing verified target feed for Windows handoff')
+    feed = feed or {}
+    require('fileDelta' not in feed, 'Unsupported pair delta feed')
+    try:
+        pin = delta_feed['cdc_index'](feed, target['platform'])
+    except ValueError as error:
+        raise RuntimeError('Invalid CDC delivery') from error
+    guarded_cdc = 'windowsCDC' in feed and windows_capability.get('windowsCDCGuard') == 1
+    if guarded_cdc:
+        require(windows_capability.get('windowsCDC') == 1 and windows_capability.get('windowsGuardedFull') == 1,
+                'Inconsistent Windows handoff capability')
+    elif not (windows and windows_capability.get('windowsGuardedFull') == 1):
         add(cached(full, '.exe' if windows else '.zip'), 'full', full, full)
-    if windows and windows_capability.get('windowsGuardedFull') == 1:
+    else:
         add(cached(full, '.guarded.exe'), 'guarded-full', full, full)
 
     def read_metadata(pin, suffix):
@@ -317,10 +332,7 @@ def verified_downloads(cache, feed, source, target, windows_capability):
         require(len(raw) <= 128 << 20, 'CDC metadata exceeds size limit')
         return path, json.loads(raw)
 
-    feed = feed or {}
-    require('fileDelta' not in feed, 'Unsupported pair delta feed')
-    if 'cdc' in feed and (not windows or windows_capability.get('windowsCDC') == 1):
-        pin = feed['cdc']
+    if guarded_cdc or ('cdc' in feed and (not windows or windows_capability.get('windowsCDC') == 1)):
         path, manifest = read_metadata(pin, '.cdc-manifest.json.gz')
         require(pin.get('version') == 1 and manifest.get('version') == 1
                 and manifest.get('targetReleaseId') == target['releaseId']
@@ -472,13 +484,16 @@ def run(args):
     windows_capability = {}
     if ca['mode'] == 'windows-policy':
         source_feed = pinned_feed(args.source / 'feed.json', a['release']) or {}
-        advertised = 'cdc' in source_feed
+        advertised = 'cdc' in source_feed or 'windowsCDC' in source_feed
         capability = subprocess.run([str(helper), 'cdc-capability'], capture_output=True, timeout=30)
         result = json.loads(capability.stdout)
         if capability.returncode == 0:
             guard = result.get('windowsGuardedFull', 0)
+            cdc_guard = result.get('windowsCDCGuard', 0)
             require(result.get('releaseId') == ca['releaseId'] and type(result.get('windowsCDC')) is int
-                    and result['windowsCDC'] == 1 and type(guard) is int and guard in (0, 1),
+                    and result['windowsCDC'] == 1 and type(guard) is int and guard in (0, 1)
+                    and type(cdc_guard) is int and cdc_guard in (0, 1) and cdc_guard <= guard
+                    and ('windowsCDC' not in source_feed or cdc_guard == 1),
                     'Unexpected installed Windows source capability')
             windows_capability = result
         else:

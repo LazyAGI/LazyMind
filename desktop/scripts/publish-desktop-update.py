@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """Publish verified desktop update files, then one signed policy. No private key is needed."""
 import argparse
+from collections import deque
+from concurrent.futures import ThreadPoolExecutor
 import gzip
 import hashlib
 from http.client import IncompleteRead
@@ -9,6 +11,7 @@ import logging
 import os
 from pathlib import Path
 import re
+import runpy
 import socket
 import subprocess
 import tempfile
@@ -19,6 +22,9 @@ from urllib.request import HTTPRedirectHandler, Request, build_opener
 import zlib
 
 
+readback = runpy.run_path(str(Path(__file__).with_name('artifact_readback.py')))
+delta_feed = runpy.run_path(str(Path(__file__).with_name('desktop_delta_feed.py')))
+PACK_READ_WORKERS = 8
 MAX_POLICY_BYTES = 1024 * 1024
 MAX_INSTALLED_MANIFEST_BYTES = 4 * 1024 * 1024
 WINDOWS_TRIAL_BRANCH_POLICY_URL = ('https://modelscope.cn/datasets/sunjh2222/lazymind-updates/resolve/master/'
@@ -233,11 +239,10 @@ def verify_windows_source_feed(document, release):
             if parent in directories:
                 raise VerificationError('Windows empty source directory has children')
             parent = parent.rpartition('/')[0]
-    if 'cdc' in document:
-        pin = document['cdc']
-        if (not descriptor(pin, 32 << 20) or set(pin) != {'version', 'size', 'sha256'}
-                or type(pin['version']) is not int or pin['version'] != 1):
-            raise VerificationError('Invalid Windows source CDC index')
+    try:
+        delta_feed['cdc_index'](document, 'windows')
+    except ValueError as error:
+        raise VerificationError('Invalid Windows source CDC index') from error
     python_pin = document.get('windowsPythonSHA256', '')
     if python_pin != '' and ('cdc' not in document or not isinstance(python_pin, str)
                              or not re.fullmatch('[0-9a-f]{64}', python_pin)):
@@ -255,9 +260,8 @@ def decode_cdc_metadata(stream):
 
 
 def cdc_manifest(document, release, metadata):
-    pin = document['cdc']
-    if (not isinstance(pin, dict) or set(pin) != {'version', 'size', 'sha256'}
-            or type(pin['version']) is not int or pin['version'] != 1):
+    pin = delta_feed['cdc_index'](document, release['platform'])
+    if pin is None:
         raise ValueError('Invalid CDC feed')
     manifest = metadata('cdc-manifest.json.gz', pin)
     identity = {'version': 1, 'targetReleaseId': release['releaseId'], 'targetPackageSHA256': release['package']['sha256']}
@@ -360,10 +364,10 @@ def delivery_items(feed_path, release, base, pack_checks):
         raise ValueError('Invalid update feed bytes')
     if not raw.lstrip().startswith(b'{'):
         return []  # Older feeds can be YAML.
-    document = json.loads(raw)
+    document = delta_feed['read_feed'](raw)
     if 'fileDelta' in document:
         raise ValueError('Unsupported pair delta release')
-    if 'cdc' in document:
+    if 'cdc' in document or 'windowsCDC' in document:
         items, _ = cdc_items(feed_path, document, release, base, pack_checks)
         return items
     return []
@@ -426,18 +430,25 @@ def publish(directory, policy_path, config_path, repo, *, api=None, fetch=None, 
 
     def verify_remote_artifact(artifact, *, missing_ok=False):
         try:
-            with fetch(artifact['url']) as stream:
-                url = artifact['url']
+            url = artifact['url']
+            if url.endswith(('/package.exe', '/package.zip')) and artifact['size'] >= readback['RANGE_THRESHOLD']:
+                hashed = hashlib.sha256()
+                for chunk in readback['read_artifact'](fetch, url, artifact['size'], retry=verified_read):
+                    hashed.update(chunk)
+                if hashed.hexdigest() != artifact['sha256']:
+                    raise ArtifactIntegrityError('Artifact SHA-256 hash mismatch')
+                return True
+            with fetch(url) as stream:
                 spans = pack_checks.get(url)
                 raw = bytearray()
                 digest(stream, artifact, write=raw.extend if spans or url in unstaged_feeds or url in required_feeds else None)
                 if spans:
                     verify_pack(raw, spans)
                 elif raw:
-                    document = json.loads(raw) if raw.lstrip().startswith(b'{') else {}
+                    document = delta_feed['read_feed'](raw) if raw.lstrip().startswith(b'{') else {}
                     if 'fileDelta' in document:
                         raise VerificationError('Unsupported pair delta feed')
-                    if url in unstaged_feeds and 'cdc' in document:
+                    if url in unstaged_feeds and ('cdc' in document or 'windowsCDC' in document):
                         raise VerificationError('New CDC publication requires a staged feed and index')
                     if url in required_feeds:
                         verify_windows_source_feed(document, required_feeds[url])
@@ -522,13 +533,14 @@ def publish(directory, policy_path, config_path, repo, *, api=None, fetch=None, 
                     seen.add(dest)
                     items.append((item, dest, file))
             items.append((artifact, target, local))
+    packs = []
     for target, (artifact, paths) in shared_packs.items():
         for local in paths:
             data = bytearray()
             with local.open('rb') as stream:
                 digest(stream, artifact, write=data.extend)
             verify_pack(data, pack_checks[artifact['url']])
-        items.append((artifact, target, paths[0] if paths else None))
+        packs.append((artifact, target, paths[0] if paths else None))
     # A cold Windows client must recover the installed version's directory
     # and uninstaller proof even when metadata-only publication skips old EXEs.
     sources = {edge['sourceReleaseId'] for edge in policy.get('edges') or []
@@ -548,22 +560,15 @@ def publish(directory, policy_path, config_path, repo, *, api=None, fetch=None, 
                                if release['platform'] == 'windows'}
     metadata = trial_package_metadata(api, repo, policy_destination) if historical_packages else {}
 
-    def verify_existing(artifact, target):
-        historical = historical_packages.get(artifact['url']) == artifact
-        if historical and verify_trial_package_metadata(fetch, artifact, metadata.get(target)):
-            log.info('Verified historical trial package metadata for %s', target)
-            return True
-        return verify_remote_artifact(artifact, missing_ok=not historical)
-
     prior_artifacts = {}
     if release_metadata and previous is not None:
         for release in previous['releases']:
             for kind in ('package', 'feed', 'components', 'installedManifest'):
                 if artifact := release.get(kind):
                     prior_artifacts[artifact['url']] = artifact
-    log.info('Verifying existing remote release artifacts')
-    missing = []
-    for artifact, target, local in items:
+
+    def check_existing(item):
+        artifact, target, local = item
         required = artifact['url'] in required_feeds
         if required and not 0 < artifact['size'] <= MAX_POLICY_BYTES:
             raise VerificationError('Invalid Windows source feed size')
@@ -571,22 +576,60 @@ def publish(directory, policy_path, config_path, repo, *, api=None, fetch=None, 
             if prior != artifact:
                 raise VerificationError('Immutable historical release artifact differs from signed history')
             if not required:
-                continue
-        if not verified_read(lambda: verify_existing(artifact, target), target.rsplit('/', 1)[-1]):
+                return
+        historical = historical_packages.get(artifact['url']) == artifact
+        first_probe = True
+
+        def probe():
+            # Only a direct 404 on the initial lookup permits creation. A later
+            # 404 after a timeout cannot prove the immutable object was absent.
+            nonlocal first_probe
+            missing_ok = first_probe and not historical
+            first_probe = False
+            if historical and verify_trial_package_metadata(fetch, artifact, metadata.get(target)):
+                log.info('Verified historical trial package metadata for %s', target)
+                return True
+            return verify_remote_artifact(artifact, missing_ok=missing_ok)
+
+        if not verified_read(probe, target.rsplit('/', 1)[-1]):
             if required:
                 raise VerificationError('Missing Windows source feed for update')
             if local is None:
                 raise ValueError('Historical artifact missing remotely and locally')
-            missing.append((artifact, target, local))
+            return item
+
+    # Finish every preflight before the first write. Keep large package reads
+    # outside the pack pool so the two concurrency limits never stack.
+    log.info('Verifying existing remote release artifacts')
+    missing = [item for item in items if check_existing(item)]
+    with ThreadPoolExecutor(max_workers=PACK_READ_WORKERS) as pool:
+        missing_packs = [item for item in pool.map(check_existing, packs) if item]
+    log.info('CDC packs: %d checked, %d to upload', len(packs), len(missing_packs))
 
     def upload(source, target):
         api.upload_file(repo_id=repo, repo_type='dataset', path_or_fileobj=str(source), path_in_repo=target,
                         revision='master', commit_message='Publish desktop update artifact')
+
+    def read_back(artifact, filename):
+        log.info('Reading back immutable %s', filename)
+        verified_read(lambda: verify_remote_artifact(artifact), filename)
+
     for artifact, target, local in missing:
         log.info('Uploading immutable %s', local.name)
         upload(local, target)
-        log.info('Reading back immutable %s', local.name)
-        verified_read(lambda: verify_remote_artifact(artifact), local.name)
+        read_back(artifact, local.name)
+
+    # The SDK writes one revision at a time. Only independent GETs overlap.
+    with ThreadPoolExecutor(max_workers=PACK_READ_WORKERS) as pool:
+        pending = deque()
+        for artifact, target, local in missing_packs:
+            if len(pending) == PACK_READ_WORKERS:
+                pending.popleft().result()
+            upload(local, target)
+            pending.append(pool.submit(read_back, artifact, local.name))
+        for result in pending:
+            result.result()
+
     # Workflows serialize this operation. Detect intervening external publishers too.
     log.info('Rechecking the previous policy')
     if read_remote_policy(fetch, policy_url) != old:
