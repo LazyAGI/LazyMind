@@ -1,7 +1,8 @@
 import { createElement, createRef } from 'react';
 import { createRequire } from 'node:module';
 import { webcrypto } from 'node:crypto';
-import { act, cleanup, fireEvent, render, waitFor } from '@testing-library/react';
+import { message } from 'antd';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import ImageUpload, { allowedTextTypes, type ImageUploadImperativeProps } from '.';
 
@@ -38,7 +39,12 @@ beforeEach(() => {
   });
   http.put.mockReset().mockResolvedValue({ data: {} });
 });
-afterEach(() => { cleanup(); delete window.lazymindDesktop; vi.unstubAllGlobals(); });
+afterEach(async () => {
+  await act(async () => { message.destroy(); });
+  cleanup();
+  delete window.lazymindDesktop;
+  vi.unstubAllGlobals();
+});
 
 it('preserves each picker File through real Ant Design cloning and imports its local image', async () => {
   const originals = [new File([body], 'material.md', { type: 'text/markdown' }),
@@ -91,4 +97,43 @@ it('finishes the picker upload when native image collection fails', async () => 
   expect(dependencies(uploaded).images).toEqual([]);
   expect(dependencies(uploaded).warnings.join()).toContain('引用图片读取失败或超时');
   expect(http.post.mock.calls.some(([url]) => url.endsWith('/workflow-input-resources'))).toBe(false);
+});
+
+it.each([32, 35])('reports the image limit when uploading %i distinct local references', async count => {
+  const references = Array.from({ length: count }, (_, index) => `images/${index + 1}.png`);
+  const markdown = [
+    ...references.map(source => `![figure](${source})`),
+    `![duplicate](${references[0]})`,
+    '![remote](https://example.com/remote.png)',
+  ].join('\n');
+  const original = new File([markdown], 'material.md', { type: 'text/markdown' });
+  const invoke = vi.fn(async (_channel, { references }: { references: string[] }) => ({
+    images: references.map(source => ({ source, name: source, mime_type: 'image/png', content_base64: image })),
+    warnings: [],
+  }));
+  window.lazymindDesktop = createDesktopBridge({ invoke }, { getPathForFile: () => '/local/material.md' });
+  const ref = createRef<ImageUploadImperativeProps>();
+  const { container } = render(createElement(ImageUpload, { ref, max: 1, types: allowedTextTypes,
+    icon: createElement('span'), updateFiles: vi.fn(), listNum: 0 }));
+
+  await act(async () => fireEvent.change(container.querySelector('input[type="file"]')!, { target: { files: [original] } }));
+  await waitFor(() => expect(ref.current?.getFiles()[0]?.uri).toBe('/uploads/material.md'));
+
+  const allowed = references.slice(0, 32);
+  expect(invoke).toHaveBeenCalledOnce();
+  expect(invoke).toHaveBeenCalledWith('lazymind:collectMarkdownImages', {
+    filename: '/local/material.md', references: allowed,
+  });
+  const uploaded = await readText(http.put.mock.calls[0][1]);
+  expect(uploaded.startsWith(markdown + '\n\n<!--')).toBe(true);
+  const manifest = dependencies(uploaded);
+  expect(manifest.images.map((entry: { source: string }) => entry.source)).toEqual(allowed);
+  if (count === 32) {
+    expect(screen.queryByText(/导入上限/)).not.toBeInTheDocument();
+    expect(manifest.warnings).toEqual([]);
+  } else {
+    const warning = '“material.md”中有 3 张本地图片超出 32 张的导入上限，未导入。';
+    expect(await screen.findByText(warning)).toBeVisible();
+    expect(manifest.warnings).toEqual([warning]);
+  }
 });
