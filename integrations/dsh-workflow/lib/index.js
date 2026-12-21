@@ -884,6 +884,38 @@ function eventRun(event, serverName, webUrl) {
 }
 
 //#endregion
+//#region src/tool-registry.ts
+var UnsupportedToolRegistry = class extends Error {};
+function toolIssue(error) {
+	return error instanceof UnsupportedToolRegistry ? "dsh_tool_api_incompatible" : "dsh_tool_registration_failed";
+}
+function toolDefinitions(tools, agent) {
+	const registry = tools;
+	if (typeof registry.getAll === "function") {
+		const entries = registry.getAll(agent);
+		if (!entries.some((entry) => entry.name === "run_code")) return entries;
+		const root = registry.selectRoot?.(agent);
+		if (typeof root?.bindings !== "function") throw new UnsupportedToolRegistry();
+		return root.bindings(agent);
+	}
+	if (typeof registry.schemas !== "function" || typeof registry.get !== "function") throw new UnsupportedToolRegistry();
+	const definitions = [];
+	for (const { name } of registry.schemas(agent)) {
+		const definition = registry.get(name, agent);
+		if (definition) definitions.push(definition);
+	}
+	return definitions;
+}
+function canReturnResult(tools, agent) {
+	try {
+		if (tools.get?.("structured_output", agent)) return true;
+		return toolDefinitions(tools, agent).some((tool) => tool.name === "structured_output");
+	} catch {
+		return false;
+	}
+}
+
+//#endregion
 //#region ../workflow-agent-core/src/log-record.ts
 /** Also serialized into desktop renderers. Extract only fields safe for export. */
 function hostLogEntry(event, time, cutoff, status, tool, duration) {
@@ -1073,7 +1105,7 @@ function dshRuntime(ctx, serverName, webUrl) {
 			user: event.type === "user/message",
 			run: eventRun(event, serverName, webUrl)
 		})),
-		canReturnResult: (agent) => !!ctx.tools.get("structured_output", agent),
+		canReturnResult: (agent) => canReturnResult(ctx.tools, agent),
 		goal: (agent) => goals?.get(agent),
 		suspendGoal(agent, input) {
 			const goal = goals?.get(agent);
@@ -1387,52 +1419,99 @@ function installHost(ctx, bridge, config, instanceId, pairing) {
 		callId: exec.callId,
 		nested: !!exec.parent
 	});
-	function wrap(agent, registration) {
-		const context = registration.context;
-		if (!context) return;
-		const live = /* @__PURE__ */ new Set();
-		for (const schema of ctx.tools.schemas()) {
-			const operation = workflowOperation(schema.name, config.serverName);
-			if (operation === null && (!pairing || !schema.name.startsWith(`mcp__${config.serverName}__`))) continue;
-			live.add(schema.name);
-			const original = ctx.tools.get(schema.name);
-			const previous = registration.wrappers.get(schema.name);
-			if (!original || previous?.original === original) continue;
-			previous?.dispose();
-			const definition = operation === null ? original : workflowTool(original, {
-				hostSessionId: runtime.id(coordinator.driver(agent)),
-				operation,
-				afterResult: (value, exec) => own(coordinator.afterResult(value, call(exec))),
-				shouldConclude: (control) => coordinator.shouldConclude(agent, control)
-			});
-			registration.wrappers.set(schema.name, {
-				original,
-				dispose: context.tools.register(pairing ? nativeConversationTool(definition, pairing) : definition)
-			});
+	function clear(entry) {
+		for (const wrapper of entry.wrappers.values()) try {
+			wrapper.dispose();
+		} catch {
+			runtime.warn("LazyMind Workflow: tool cleanup failed");
 		}
-		for (const [name, value] of registration.wrappers) if (!live.has(name)) {
-			value.dispose();
-			registration.wrappers.delete(name);
+		entry.wrappers.clear();
+	}
+	function failed(entry, error) {
+		const issue = toolIssue(error);
+		if (entry.issue !== issue) runtime.warn(`LazyMind Workflow: ${issue}`);
+		entry.issue = issue;
+		clear(entry);
+	}
+	function wrap(agent, entry) {
+		const context = entry.context;
+		if (!context) return;
+		try {
+			const live = /* @__PURE__ */ new Set();
+			let visible;
+			for (const original of toolDefinitions(ctx.tools)) {
+				const { name } = original;
+				const operation = workflowOperation(name, config.serverName);
+				if (operation === null && (!pairing || !name.startsWith(`mcp__${config.serverName}__`))) continue;
+				const previous = entry.wrappers.get(name);
+				if (!previous) {
+					visible ??= new Set(toolDefinitions(ctx.tools, agent).map((tool) => tool.name));
+					if (!visible.has(name)) continue;
+				}
+				live.add(name);
+				if (previous?.original === original) continue;
+				entry.wrappers.delete(name);
+				previous?.dispose();
+				const definition = operation === null ? original : workflowTool(original, {
+					hostSessionId: runtime.id(coordinator.driver(agent)),
+					operation,
+					afterResult: (value, exec) => own(coordinator.afterResult(value, call(exec))),
+					shouldConclude: (control) => coordinator.shouldConclude(agent, control)
+				});
+				const dispose$1 = context.tools.register(pairing ? nativeConversationTool(definition, pairing) : definition);
+				entry.wrappers.set(name, {
+					original,
+					dispose: dispose$1
+				});
+			}
+			for (const [name, wrapper] of entry.wrappers) {
+				if (live.has(name)) continue;
+				entry.wrappers.delete(name);
+				wrapper.dispose();
+			}
+			entry.issue = void 0;
+		} catch (error) {
+			failed(entry, error);
+		}
+	}
+	function attach(agent, entry) {
+		try {
+			const registration = agent.ctx.inject(["tools"], (injected) => {
+				entry.context = injected;
+				injected.effect(() => () => {
+					entry.context = void 0;
+					entry.wrappers.clear();
+				});
+				wrap(agent, entry);
+			});
+			entry.ready = registration.await().catch(async (error) => {
+				failed(entry, error);
+				await registration.dispose().catch(() => runtime.warn("LazyMind Workflow: tool subscription cleanup failed"));
+				entry.dispose = void 0;
+			});
+			entry.dispose = () => registration.dispose();
+		} catch (error) {
+			failed(entry, error);
 		}
 	}
 	function ensure(agent) {
 		const existing = registrations.get(agent);
-		if (existing) return existing;
+		if (existing) {
+			if (!existing.dispose) attach(agent, existing);
+			return existing;
+		}
 		coordinator.ensure(agent);
 		const entry = {
 			ready: Promise.resolve(),
-			dispose: async () => {},
 			wrappers: /* @__PURE__ */ new Map()
 		};
 		registrations.set(agent, entry);
-		const registration = agent.ctx.inject(["tools"], (injected) => {
-			entry.context = injected;
-			wrap(agent, entry);
-		});
-		entry.ready = registration.await();
-		entry.dispose = () => registration.dispose();
+		attach(agent, entry);
 		return entry;
 	}
+	const removeToolGuard = ctx.tools.guard((exec) => {
+		if (exec.agent && registrations.get(exec.agent)?.issue && workflowOperation(exec.name, config.serverName)) return "LazyMind workflow tools are unavailable. Retry after the connector recovers.";
+	});
 	const removeHook0 = ctx.on("agent/pre-step", (payload, next) => own((async () => {
 		const registration = ensure(payload.agent);
 		const decision = coordinator.beforeTurn({
@@ -1478,16 +1557,17 @@ function installHost(ctx, bridge, config, instanceId, pairing) {
 	const removeHook3 = ctx.on("agent/disposed", ({ agent }) => {
 		const entry = registrations.get(agent);
 		if (entry) {
-			for (const wrapper of entry.wrappers.values()) wrapper.dispose();
+			clear(entry);
 			registrations.delete(agent);
-			own(entry.dispose());
+			if (entry.dispose) own(entry.dispose());
 		}
 		coordinator.forget(agent);
 	});
 	for (const agent of ctx.agents.list()) ensure(agent);
 	const polling = createDispatcher(runtime, coordinator, bridge, instanceId, lifetime.signal).poll();
-	return async () => {
+	const dispose = async () => {
 		lifetime.abort();
+		removeToolGuard();
 		removeHook0();
 		removeHook1();
 		removeHook2();
@@ -1495,11 +1575,25 @@ function installHost(ctx, bridge, config, instanceId, pairing) {
 		await polling;
 		await Promise.allSettled([...tracked]);
 		for (const entry of registrations.values()) {
-			for (const wrapper of entry.wrappers.values()) wrapper.dispose();
-			await entry.dispose();
+			clear(entry);
+			await entry.dispose?.();
 		}
 		registrations.clear();
 		coordinator.dispose();
+	};
+	function refreshToolIssue() {
+		let issue;
+		for (const [agent, entry] of registrations) {
+			if (!entry.issue) continue;
+			if (!entry.dispose) attach(agent, entry);
+			else wrap(agent, entry);
+			issue ??= entry.issue;
+		}
+		return issue;
+	}
+	return {
+		dispose,
+		refreshToolIssue
 	};
 }
 
@@ -1692,17 +1786,22 @@ function mcpReadiness(ctx, serverName) {
 			resources = void 0;
 		});
 	});
-	const toolsReady = () => {
-		const operations = new Set(ctx.tools.schemas().filter((schema) => ctx.tools.get(schema.name)).map((schema) => workflowOperation(schema.name, serverName)));
-		return [
-			"start",
-			"state",
-			"step_begin"
-		].every((operation) => operations.has(operation));
-	};
-	return async (signal) => {
+	return async (signal, onIssue) => {
+		const toolsReady = () => {
+			try {
+				const operations = new Set(toolDefinitions(ctx.tools).map((tool) => workflowOperation(tool.name, serverName)));
+				return [
+					"start",
+					"state",
+					"step_begin"
+				].every((operation) => operations.has(operation));
+			} catch (error) {
+				onIssue?.(toolIssue(error));
+				return false;
+			}
+		};
 		const current = resources;
-		if (!current || !toolsReady() || signal.aborted) return false;
+		if (signal.aborted || !current || !toolsReady()) return false;
 		const bounded = new AbortController();
 		let interrupt$1;
 		const interrupted = new Promise((_resolve, reject) => {
@@ -1946,7 +2045,7 @@ async function pollChat(ctx, bridge, pairing, signal) {
 
 //#endregion
 //#region src/connector-build.ts
-const connectorBuild = "0.1.6+2445893330eb5902";
+const connectorBuild = "0.1.6+72ddc7411c73ed7e";
 
 //#endregion
 //#region src/binding-rpc.ts
@@ -2045,17 +2144,25 @@ async function apply(ctx, config) {
 				"X-LazyMind-DSH-Config-Revision": current.configRevision,
 				"X-LazyMind-DSH-Pairing-Revision": pairing.runtime_revision
 			} : {};
-			const runtimeHeaders = async (signal) => ({
-				...identity,
-				"X-LazyMind-MCP-Ready": await mcpReady(signal) ? "1" : "0",
-				"X-LazyMind-DSH-Build": connectorBuild,
-				"X-LazyMind-DSH-Process": processInstance,
-				"X-LazyMind-DSH-Process-Started-At": String(processStartedAt),
-				"X-LazyMind-DSH-Panel": panel && Date.now() - panel.at < 2e4 ? panel.status : "waiting-session",
-				...clientBuild ? { "X-LazyMind-DSH-Client-Build": clientBuild } : {}
-			});
 			const host = new DshBridge(current.bridgeUrl, pairing, async () => identity);
-			const dispose = installHost(ctx, host, current, instance, pairing);
+			const { dispose, refreshToolIssue } = installHost(ctx, host, current, instance, pairing);
+			const runtimeHeaders = async (signal) => {
+				let issue;
+				const ready = await mcpReady(signal, (value) => {
+					issue = value;
+				});
+				issue ??= refreshToolIssue();
+				return {
+					...identity,
+					"X-LazyMind-MCP-Ready": ready && !issue ? "1" : "0",
+					...issue ? { "X-LazyMind-DSH-Tool-Issue": issue } : {},
+					"X-LazyMind-DSH-Build": connectorBuild,
+					"X-LazyMind-DSH-Process": processInstance,
+					"X-LazyMind-DSH-Process-Started-At": String(processStartedAt),
+					"X-LazyMind-DSH-Panel": panel && Date.now() - panel.at < 2e4 ? panel.status : "waiting-session",
+					...clientBuild ? { "X-LazyMind-DSH-Client-Build": clientBuild } : {}
+				};
+			};
 			const stopReviewObserver = observeChatReviews(ctx, pairing, current.serverName);
 			const runtimeLifetime = new AbortController();
 			const heartbeat = current.configRevision && pairing.runtime_revision ? reportRuntime(host, runtimeHeaders, runtimeLifetime.signal) : Promise.resolve();

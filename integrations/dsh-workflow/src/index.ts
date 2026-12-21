@@ -6,6 +6,7 @@ import { pollNativeConversations } from './conversation'
 import { dispatcherLock } from './runtime-lock'
 import { installPresentationConfig, type PresentationConfig } from './presentation-config'
 import { resolveConnection, watchConnection, type ConnectionConfig } from './connection'
+import type { ToolIssue } from './tool-registry'
 import { mcpReadiness } from './mcp-readiness'
 import { observeChatReviews, pollChat } from './outbound-chat'
 import { connectorBuild } from './connector-build'
@@ -45,17 +46,23 @@ export async function apply(ctx: Context, config: Config): Promise<void> {
         'X-LazyMind-DSH-Config-Revision': current.configRevision,
         'X-LazyMind-DSH-Pairing-Revision': pairing.runtime_revision,
       } : {}
-      const runtimeHeaders = async (signal: AbortSignal) => ({
-        ...identity,
-        'X-LazyMind-MCP-Ready': await mcpReady(signal) ? '1' : '0',
-        'X-LazyMind-DSH-Build': connectorBuild,
-        'X-LazyMind-DSH-Process': processInstance,
-        'X-LazyMind-DSH-Process-Started-At': String(processStartedAt),
-        'X-LazyMind-DSH-Panel': panel && Date.now() - panel.at < 20_000 ? panel.status : 'waiting-session',
-        ...(clientBuild ? { 'X-LazyMind-DSH-Client-Build': clientBuild } : {}),
-      })
       const host = new DshBridge(current.bridgeUrl, pairing, async () => identity)
-      const dispose = installHost(ctx, host, current, instance, pairing)
+      const { dispose, refreshToolIssue } = installHost(ctx, host, current, instance, pairing)
+      const runtimeHeaders = async (signal: AbortSignal) => {
+        let issue: ToolIssue | undefined
+        const ready = await mcpReady(signal, value => { issue = value })
+        issue ??= refreshToolIssue()
+        return {
+          ...identity,
+          'X-LazyMind-MCP-Ready': ready && !issue ? '1' : '0',
+          ...(issue ? { 'X-LazyMind-DSH-Tool-Issue': issue } : {}),
+          'X-LazyMind-DSH-Build': connectorBuild,
+          'X-LazyMind-DSH-Process': processInstance,
+          'X-LazyMind-DSH-Process-Started-At': String(processStartedAt),
+          'X-LazyMind-DSH-Panel': panel && Date.now() - panel.at < 20_000 ? panel.status : 'waiting-session',
+          ...(clientBuild ? { 'X-LazyMind-DSH-Client-Build': clientBuild } : {}),
+        }
+      }
       const stopReviewObserver = observeChatReviews(ctx, pairing, current.serverName)
       const runtimeLifetime = new AbortController()
       const heartbeat = current.configRevision && pairing.runtime_revision

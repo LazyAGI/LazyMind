@@ -2758,6 +2758,8 @@ const zhCN = {
       host_unavailable: "会话控制不可用",
       installation_unavailable: "安装组件不可用",
       mcp_unavailable: "工具连接不可用",
+      dsh_tool_api_incompatible: "工作流插件与 DSH 不兼容",
+      dsh_tool_registration_failed: "工作流工具注册失败",
     },
     loginStates: {
       running: "正在登录",
@@ -2870,6 +2872,8 @@ const zhCN = {
       mcp_enable_required: "请在 DeepSeek Harness 的插件页面开启 @lazymind/dsh-workflow，完成后会自动检查。",
       host_unavailable: "插件尚未确认在线。请确认插件已开启并重新检测；若仍未恢复，请打开「安装引导」重新连接。",
       mcp_unavailable: "尚未连接 LazyMind MCP。请检查插件是否开启；若仍未恢复，请通过「安装引导」重新连接以更新组件。",
+      dsh_tool_api_incompatible: "当前工作流插件与 DSH 的工具接口不兼容。请更新 LazyMind 工作流插件后重新连接。",
+      dsh_tool_registration_failed: "LazyMind 工作流工具暂时无法注册。普通对话可以继续使用，请稍后重新检测。",
       capability_unavailable: "插件缺少所需的控制能力。请通过「安装引导」重新连接以更新插件。",
       lazymind_auth_required: "无法通过当前 LazyMind 账号验证，请重新登录 LazyMind 后重新连接。",
       lazymind_unavailable: "LazyMind 本地服务暂不可用，请等待服务就绪后重新检测。",

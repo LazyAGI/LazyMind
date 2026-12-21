@@ -2796,6 +2796,8 @@ const enUS = {
       host_unavailable: "Session control unavailable",
       installation_unavailable: "Installation components unavailable",
       mcp_unavailable: "Tool connection unavailable",
+      dsh_tool_api_incompatible: "Incompatible DSH workflow plugin",
+      dsh_tool_registration_failed: "Workflow tool registration failed",
     },
     loginStates: {
       running: "Signing in",
@@ -2908,6 +2910,8 @@ const enUS = {
       mcp_enable_required: "Enable @lazymind/dsh-workflow on the DeepSeek Harness Plugins page. The connection will be checked automatically.", // workflow-naming: dsh-external
       host_unavailable: "The plugin has not been confirmed online. Make sure it is enabled and check again. If it does not recover, open the Installation guide and reconnect.",
       mcp_unavailable: "LazyMind MCP is not connected. Check that the plugin is enabled. If it does not recover, reconnect through the Installation guide to update the components.",
+      dsh_tool_api_incompatible: "The workflow plugin is incompatible with the DSH tool API. Update the LazyMind workflow plugin and reconnect.",
+      dsh_tool_registration_failed: "LazyMind could not register its workflow tools. You can still chat in DSH. Check the connection again shortly.",
       capability_unavailable: "The plugin lacks the required control capabilities. Reconnect through the Installation guide to update it.",
       lazymind_auth_required: "Unable to authenticate the current LazyMind account. Sign in to LazyMind again and reconnect.",
       lazymind_unavailable: "The local LazyMind service is unavailable. Wait for it to become ready, then check again.",

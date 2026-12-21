@@ -1,4 +1,5 @@
 import type { Context } from '@deepseek-ai/cordis'
+import { toolDefinitions, toolIssue, type ToolIssue } from './tool-registry'
 import { workflowOperation } from './events'
 
 // Only the public, read-only resource request surface is needed. Keeping this
@@ -20,14 +21,18 @@ export function mcpReadiness(ctx: Context, serverName: string) {
     resources = injected.mcpResources
     injected.effect(() => () => { resources = undefined })
   })
-  const toolsReady = () => {
-    const operations = new Set(ctx.tools.schemas().filter(schema => ctx.tools.get(schema.name))
-      .map(schema => workflowOperation(schema.name, serverName)))
-    return ['start', 'state', 'step_begin'].every(operation => operations.has(operation))
-  }
-  return async (signal: AbortSignal): Promise<boolean> => {
+  return async (signal: AbortSignal, onIssue?: (issue: ToolIssue) => void): Promise<boolean> => {
+    const toolsReady = () => {
+      try {
+        const operations = new Set(toolDefinitions(ctx.tools).map(tool => workflowOperation(tool.name, serverName)))
+        return ['start', 'state', 'step_begin'].every(operation => operations.has(operation))
+      } catch (error) {
+        onIssue?.(toolIssue(error))
+        return false
+      }
+    }
     const current = resources
-    if (!current || !toolsReady() || signal.aborted) return false
+    if (signal.aborted || !current || !toolsReady()) return false
     const bounded = new AbortController()
     let interrupt!: () => void
     const interrupted = new Promise<never>((_resolve, reject) => {

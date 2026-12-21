@@ -8,21 +8,23 @@ import { createDispatcher } from '../../workflow-agent-core/src/dispatcher'
 import { object } from '../../workflow-agent-core/src/protocol'
 import { workflowOperation } from './events'
 import { dshRuntime } from './host-adapter'
+import { toolDefinitions, toolIssue, type ToolIssue } from './tool-registry'
 import { workflowTool } from './tool'
 import type { Pairing } from './bridge'
 import { nativeConversationTool } from './conversation'
 
 interface Registration {
+  issue?: ToolIssue
   context?: Context
   ready: Promise<unknown>
-  dispose(): Promise<void>
+  dispose?(): Promise<void>
   wrappers: Map<string, { original: ToolDefinition; dispose(): void }>
   resumeInbox?: boolean
 }
 export interface HostConfig { serverName: string; webUrl: string }
 
 /** Wire DSH public hooks to the shared coordinator. MCP execution remains in workflowTool. */
-export function installHost(ctx: Context, bridge: HostTransport, config: HostConfig, instanceId: string, pairing?: Pairing): () => Promise<void> {
+export function installHost(ctx: Context, bridge: HostTransport, config: HostConfig, instanceId: string, pairing?: Pairing) {
   const lifetime = new AbortController()
   const runtime = dshRuntime(ctx, config.serverName, config.webUrl)
   const coordinator = createCoordinator(runtime, bridge, config.webUrl, lifetime.signal)
@@ -40,44 +42,97 @@ export function installHost(ctx: Context, bridge: HostTransport, config: HostCon
     callId: exec.callId, nested: !!exec.parent,
   })
 
-  function wrap(agent: Agent, registration: Registration) {
-    const context = registration.context
-    if (!context) return
-    const live = new Set<string>()
-    for (const schema of ctx.tools.schemas()) {
-      const operation = workflowOperation(schema.name, config.serverName)
-      if (operation === null && (!pairing || !schema.name.startsWith(`mcp__${config.serverName}__`))) continue
-      live.add(schema.name)
-      const original = ctx.tools.get(schema.name)
-      const previous = registration.wrappers.get(schema.name)
-      if (!original || previous?.original === original) continue
-      previous?.dispose()
-      const definition = operation === null ? original : workflowTool(original, {
-        hostSessionId: runtime.id(coordinator.driver(agent)), operation,
-        afterResult: (value, exec) => own(coordinator.afterResult(value, call(exec))),
-        shouldConclude: control => coordinator.shouldConclude(agent, control),
-      })
-      registration.wrappers.set(schema.name, { original, dispose: context.tools.register(pairing ? nativeConversationTool(definition, pairing) : definition) })
+  function clear(entry: Registration) {
+    for (const wrapper of entry.wrappers.values()) {
+      try { wrapper.dispose() } catch { runtime.warn('LazyMind Workflow: tool cleanup failed') }
     }
-    for (const [name, value] of registration.wrappers) if (!live.has(name)) { value.dispose(); registration.wrappers.delete(name) }
+    entry.wrappers.clear()
+  }
+
+  function failed(entry: Registration, error: unknown) {
+    const issue = toolIssue(error)
+    if (entry.issue !== issue) runtime.warn(`LazyMind Workflow: ${issue}`)
+    entry.issue = issue
+    clear(entry)
+  }
+
+  function wrap(agent: Agent, entry: Registration) {
+    const context = entry.context
+    if (!context) return
+    try {
+      const live = new Set<string>()
+      let visible: Set<string> | undefined
+      for (const original of toolDefinitions(ctx.tools)) {
+        const { name } = original
+        const operation = workflowOperation(name, config.serverName)
+        if (operation === null && (!pairing || !name.startsWith(`mcp__${config.serverName}__`))) continue
+        const previous = entry.wrappers.get(name)
+        if (!previous) {
+          // A local registration shadows inherited restrictions. Do not restore
+          // a tool that this agent was never allowed to see.
+          visible ??= new Set(toolDefinitions(ctx.tools, agent).map(tool => tool.name))
+          if (!visible.has(name)) continue
+        }
+        live.add(name)
+        if (previous?.original === original) continue
+        entry.wrappers.delete(name)
+        previous?.dispose()
+        const definition = operation === null ? original : workflowTool(original, {
+          hostSessionId: runtime.id(coordinator.driver(agent)), operation,
+          afterResult: (value, exec) => own(coordinator.afterResult(value, call(exec))),
+          shouldConclude: control => coordinator.shouldConclude(agent, control),
+        })
+        const dispose = context.tools.register(pairing ? nativeConversationTool(definition, pairing) : definition)
+        entry.wrappers.set(name, { original, dispose })
+      }
+      for (const [name, wrapper] of entry.wrappers) {
+        if (live.has(name)) continue
+        entry.wrappers.delete(name)
+        wrapper.dispose()
+      }
+      entry.issue = undefined
+    } catch (error) { failed(entry, error) }
+  }
+
+  function attach(agent: Agent, entry: Registration) {
+    // Inherit the real Agent context's scope tag, never a second copy of dsh-scope.
+    try {
+      const registration = agent.ctx.inject(['tools'], injected => {
+        entry.context = injected
+        injected.effect(() => () => {
+          entry.context = undefined
+          entry.wrappers.clear()
+        })
+        wrap(agent, entry)
+      })
+      entry.ready = registration.await().catch(async error => {
+        failed(entry, error)
+        await registration.dispose().catch(() => runtime.warn('LazyMind Workflow: tool subscription cleanup failed'))
+        entry.dispose = undefined
+      })
+      entry.dispose = () => registration.dispose()
+    } catch (error) { failed(entry, error) }
   }
 
   function ensure(agent: Agent): Registration {
     const existing = registrations.get(agent)
-    if (existing) return existing
+    if (existing) {
+      if (!existing.dispose) attach(agent, existing)
+      return existing
+    }
     coordinator.ensure(agent)
-    const entry: Registration = { ready: Promise.resolve(), dispose: async () => {}, wrappers: new Map() }
+    const entry: Registration = { ready: Promise.resolve(), wrappers: new Map() }
     registrations.set(agent, entry)
-    // Inherit the real Agent context's scope tag, never a second copy of dsh-scope.
-    const registration = agent.ctx.inject(['tools'], injected => {
-      entry.context = injected
-      wrap(agent, entry)
-    })
-    entry.ready = registration.await()
-    entry.dispose = () => registration.dispose()
+    attach(agent, entry)
     return entry
   }
 
+  // Guards run even when an earlier tools/pre-execute listener short-circuits with allow.
+  const removeToolGuard = ctx.tools.guard(exec => {
+    if (exec.agent && registrations.get(exec.agent)?.issue && workflowOperation(exec.name, config.serverName)) {
+      return 'LazyMind workflow tools are unavailable. Retry after the connector recovers.'
+    }
+  })
   const removeHook0 = ctx.on('agent/pre-step', (payload, next) => own((async () => {
     const registration = ensure(payload.agent)
     const decision = coordinator.beforeTurn({ ...payload, messages: payload.messages.map(message => {
@@ -113,25 +168,39 @@ export function installHost(ctx: Context, bridge: HostTransport, config: HostCon
   const removeHook3 = ctx.on('agent/disposed', ({ agent }) => {
     const entry = registrations.get(agent)
     if (entry) {
-      for (const wrapper of entry.wrappers.values()) wrapper.dispose()
+      clear(entry)
       registrations.delete(agent)
-      void own(entry.dispose())
+      if (entry.dispose) void own(entry.dispose())
     }
     coordinator.forget(agent)
   })
   for (const agent of ctx.agents.list()) ensure(agent)
 
   const polling = createDispatcher(runtime, coordinator, bridge, instanceId, lifetime.signal).poll()
-  return async () => {
+  const dispose = async () => {
     lifetime.abort()
+    removeToolGuard()
     removeHook0(); removeHook1(); removeHook2(); removeHook3()
     await polling
     await Promise.allSettled([...tracked])
     for (const entry of registrations.values()) {
-      for (const wrapper of entry.wrappers.values()) wrapper.dispose()
-      await entry.dispose()
+      clear(entry)
+      await entry.dispose?.()
     }
     registrations.clear()
     coordinator.dispose()
   }
+  // The registry may arrive after startup. Retry only failed scopes on the
+  // next live MCP probe, including idle agents that receive no further turns.
+  function refreshToolIssue(): ToolIssue | undefined {
+    let issue: ToolIssue | undefined
+    for (const [agent, entry] of registrations) {
+      if (!entry.issue) continue
+      if (!entry.dispose) attach(agent, entry)
+      else wrap(agent, entry)
+      issue ??= entry.issue
+    }
+    return issue
+  }
+  return { dispose, refreshToolIssue }
 }
