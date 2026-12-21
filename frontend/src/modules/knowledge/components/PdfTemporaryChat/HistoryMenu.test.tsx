@@ -95,7 +95,13 @@ it("exposes the full title and searches titles and summaries across all pages", 
   const select = vi.fn().mockResolvedValue(true);
   render(<HistoryMenu dataset="d" document="p" zh onSelect={select} />);
   fireEvent.click(screen.getByRole("button", { name: "历史对话" }));
-  expect(await screen.findByTitle(title)).toHaveTextContent(title);
+  const heading = await screen.findByText(title);
+  expect(heading).not.toHaveAttribute("title");
+  fireEvent.mouseOver(heading);
+  // The history popover itself also has role="tooltip".
+  const tooltip = await screen.findByText(title, { selector: '[role="tooltip"]' });
+  expect(heading).toHaveAttribute("aria-describedby", tooltip.id);
+  fireEvent.mouseOut(heading);
   const search = screen.getByRole("searchbox", { name: "搜索历史对话" });
   fireEvent.change(search, { target: { value: " gpu " } });
   expect(screen.queryByText(title)).toBeNull();

@@ -20,6 +20,7 @@ it("uses conditional GET and treats a 304 as unchanged rather than empty content
   expect(config.headers["If-None-Match"]).toBe('"v2"');
   expect(config.params.language).toBe("en");
   expect(config.signal).toBe(abort.signal);
+  expect(config.silentError).toBe(true);
   expect(config.validateStatus(304)).toBe(true);
   expect(config.validateStatus(403)).toBe(false);
 });
@@ -31,6 +32,7 @@ it("requests corrections after the last change version using exact revision IDs"
     17,
   );
   expect(http.get.mock.calls[0][0]).toContain("/revisions/old%2Fr1");
+  expect(http.get.mock.calls[0][1].silentError).toBe(true);
   expect(http.get.mock.calls[0][1].params).toEqual({
     language: "zh",
     after_version: 17,

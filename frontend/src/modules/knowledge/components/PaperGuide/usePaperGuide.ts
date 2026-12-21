@@ -6,6 +6,7 @@ import type {
 import { paperGuideApi } from "../../api/paperGuide";
 import { usePaperReaderSession } from "../../api/paperReader";
 import { isGuideRunActive } from "./guideRunState";
+import { guideErrorCode, invalidEvidence } from "./guideErrors";
 
 export function mergeRevision(
   previous: PaperGuideRevisionResponse | undefined,
@@ -42,6 +43,7 @@ export function usePaperGuide(
     key: string;
     etag?: string;
     selected?: string;
+    invalidRevision?: string;
     revisionPending?: boolean;
     revision?: PaperGuideRevisionResponse;
     writingRevision?: PaperGuideRevisionResponse;
@@ -76,7 +78,7 @@ export function usePaperGuide(
         session.status?.candidate_revision?.id;
       // An empty, unpublished failed attempt is not a reading position to
       // preserve. Follow its replacement without disturbing any readable draft.
-      const selected = followLatest
+      let selected = followLatest
         ? newest || session.selected
         : session.selected || newest;
       // Expose the confirmed job stage while chapter content is in flight.
@@ -86,13 +88,30 @@ export function usePaperGuide(
       if (selected) {
         session.selected = selected;
         session.revisionPending = true;
-        const delta = await paperGuideApi.revision(
+        const loadRevision = (id: string) => paperGuideApi.revision(
           { dataset, document, language },
-          selected,
-          session.revision?.id === selected ? session.revision.version : 0,
+          id,
+          session.revision?.id === id ? session.revision.version : 0,
           controller.signal,
         );
+        let delta: PaperGuideRevisionResponse;
+        try {
+          delta = await loadRevision(selected);
+        } catch (error) {
+          if (controller.signal.aborted || live.current !== session) return;
+          // A reload during regeneration can still advertise a broken
+          // published article first. Open only its server-listed replacement.
+          if (!invalidEvidence(guideErrorCode(error)) || session.revision) throw error;
+          session.invalidRevision = selected;
+          session.selected = undefined;
+          const replacement = session.status?.candidate_revision?.id;
+          if (!replacement || replacement === selected) throw error;
+          selected = replacement;
+          session.selected = selected;
+          delta = await loadRevision(selected);
+        }
         if (controller.signal.aborted || live.current !== session) return;
+        if (selected === session.invalidRevision) session.invalidRevision = undefined;
         session.revision = mergeRevision(session.revision, delta);
       }
       const candidate = session.status?.candidate_revision;
@@ -182,7 +201,8 @@ export function usePaperGuide(
   );
   const current = state.key === key ? state : { key, loading: enabled };
   const available =
-    current.status?.published_revision?.id !== current.revision?.id
+    current.status?.published_revision?.id !== current.revision?.id &&
+    current.status?.published_revision?.id !== live.current?.invalidRevision
       ? current.status?.published_revision
       : undefined;
   return {

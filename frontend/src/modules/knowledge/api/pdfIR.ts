@@ -93,27 +93,37 @@ export async function requestPdfIR(dataset: string, document: string, force: boo
 }
 
 const initial: PdfIRState = {status: 'not_requested'};
-export function usePdfIR(target?: PdfIRTarget) {
+export type PdfIRController = ReturnType<typeof usePdfIR>;
+export function usePdfIR(target?: PdfIRTarget, observe = true) {
   const dataset = target?.dataset, document = target?.document;
   const key = dataset && document ? JSON.stringify([dataset, document]) : '';
   const [result, setResult] = useState<{key: string; state: PdfIRState}>({key:'',state:initial});
-  const [revision, setRevision] = useState(0);
+  const [revision, setRevision] = useState<{key: string}>();
   const currentKey = useRef(key);
   currentKey.current = key;
+  const startRequest = useRef<AbortController>();
   // External preparation may create artifacts after terminal observation stopped.
   const refresh = useCallback(() => {
-    if (key && currentKey.current === key) setRevision(value => value + 1);
+    if (key && currentKey.current === key && !startRequest.current) setRevision({key});
   }, [key]);
   const [starting, setStarting] = useState(false);
   const pollRequest = useRef<AbortController>();
   const pollTimer = useRef<ReturnType<typeof setTimeout>>();
-  const startRequest = useRef<AbortController>();
   const url = pdfIRUrl(dataset || '', document || '');
   useEffect(() => {
+    setStarting(false);
+    return () => {
+      startRequest.current?.abort();
+      startRequest.current = undefined;
+    };
+  }, [key]);
+  useEffect(() => {
+    if (startRequest.current) return;
     const controller = new AbortController();
     pollRequest.current = controller;
-    setStarting(false);
-    if (dataset && document) {
+    // A guide can open without mounting the PDF. Defer the full structure
+    // until the viewer mounts or the reader explicitly requests recovery.
+    if (dataset && document && (observe || revision?.key === key)) {
       const poll = async () => {
         try {
           const state = await getPdfIR(dataset, document, controller.signal);
@@ -129,10 +139,10 @@ export function usePdfIR(target?: PdfIRTarget) {
       };
       void poll();
     }
-    return () => { controller.abort(); startRequest.current?.abort(); clearTimeout(pollTimer.current); };
-  }, [key, dataset, document, revision]);
+    return () => { controller.abort(); clearTimeout(pollTimer.current); };
+  }, [key, dataset, document, revision, observe]);
   const start = useCallback(async (force = false) => {
-    if (!key || target?.canWrite === false || startRequest.current && !startRequest.current.signal.aborted) return;
+    if (!key || currentKey.current !== key || target?.canWrite === false || startRequest.current) return;
     pollRequest.current?.abort();
     clearTimeout(pollTimer.current);
     const controller = new AbortController();
@@ -143,11 +153,13 @@ export function usePdfIR(target?: PdfIRTarget) {
       if (!controller.signal.aborted) {
         const state = response.data.data;
         setResult(previous => ({ key, state: { ...state, document: state.document || (previous.key === key ? previous.state.document : undefined) } }));
-        if (state.status === "queued" || state.status === "running") setRevision(v=>v+1);
+        if (state.status === "queued" || state.status === "running") setRevision({key});
       }
-    } catch {
+    } catch (error) {
+      const status = (error as { response?: { status?: number } })?.response?.status;
       if (!controller.signal.aborted) setResult(previous => ({key,state:{
-        status:'failed', error_message:i18n.t("pdfFormula.startError"),
+        status:'failed', error_message:status === 403 || status === 404
+          ? '请检查原文、文档编辑权限和阅读准备设置后重试。' : i18n.t("pdfFormula.startError"),
         document: previous.key === key ? previous.state.document : undefined,
       }}));
     } finally {
@@ -155,5 +167,5 @@ export function usePdfIR(target?: PdfIRTarget) {
       if (startRequest.current === controller) startRequest.current = undefined;
     }
   }, [key,url,target?.canWrite]);
-  return {state: result.key === key ? result.state : initial, loading: !!key && result.key !== key, starting, start, refresh};
+  return {state: result.key === key ? result.state : initial, loading: !!key && result.key !== key, starting, start, refresh, canWrite: target?.canWrite !== false};
 }

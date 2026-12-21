@@ -74,6 +74,7 @@ interface FileViewerProps {
   pdfNavigateToPage?: {page: number; requestId: number};
   pdfNavigateToPosition?: {page:number;progress:number;requestId:number;sourceLocator?:boolean;bbox?:number[]};
   pdfIRTarget?: import("@/modules/knowledge/api/pdfIR").PdfIRTarget;
+  pdfIRController?: import("@/modules/knowledge/api/pdfIR").PdfIRController;
   renderMarkdown?: (markdown: string) => ReactNode;
   data?: ArrayBuffer;
   onPreviewError?: () => void;
@@ -439,6 +440,7 @@ const FileViewer = forwardRef<FileViewerRef, FileViewerProps>((props, ref) => {
             key={`${props.pdfIRTarget?.dataset || ""}:${props.pdfIRTarget?.document || ""}:${props.file || ""}`}
             onStudyOpenChange={props.onPdfStudyOpenChange}
             pdfIRTarget={props.pdfIRTarget}
+            pdfIRController={props.pdfIRController}
             studyResultsHost={props.studyResultsHost} onOpenStudyResults={props.onOpenStudyResults}
             onPdfIRDocumentChange={props.onPdfIRDocumentChange}
             onPdfOutlineChange={props.onPdfOutlineChange}
@@ -563,6 +565,7 @@ const FileViewer = forwardRef<FileViewerRef, FileViewerProps>((props, ref) => {
     pdfPreviewData,
     pdfFingerprint,
     props.pdfIRTarget,
+    props.pdfIRController,
     props.pdfScrollSync,
     props.pdfToolbarMode,
     props.pdfSelectableText,

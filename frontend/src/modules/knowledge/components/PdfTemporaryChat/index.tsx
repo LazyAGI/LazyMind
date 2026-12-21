@@ -1,5 +1,5 @@
 import { forwardRef, useEffect, useImperativeHandle, useRef, useState } from "react";
-import { Alert, Button, Space, message } from "antd";
+import { Alert, Button, message } from "antd";
 import { CloseOutlined, MessageOutlined, PlusOutlined, SaveOutlined } from "@ant-design/icons";
 import { useTranslation } from "react-i18next";
 import { ChatConversationsRequestActionEnum, type Query } from "@/api/generated/chatbot-client";
@@ -25,6 +25,8 @@ import type { DocumentTranslationRequest } from "./types";
 import { getDocumentConversations, getDocumentTranscript, type DocumentConversation } from "./history";
 import { clearCachedPdfChat, readCachedPdfChat, touchCachedPdfChat } from "./cache";
 import { getDocumentParseStatus, ensureDocumentParsed, retryDocumentParsed, type DocumentParseResult } from "@/modules/knowledge/api/pdfArtifacts";
+import type { PdfIRController } from "../../api/pdfIR";
+import PaperStructureRecovery, { preparingStructure } from "../PaperStructureRecovery";
 import { useChatModelProviderGuard } from "@/modules/chat/hooks/useChatModelProviderGuard";
 import { toChatModelSelectionRequest, useModelSelectionStore } from "@/modules/chat/store/modelSelection";
 
@@ -34,6 +36,7 @@ interface PdfTemporaryChatProps {
   fileName: string;
   paperMode?: boolean;
   paperSourceReady?: boolean;
+  structure?: PdfIRController;
   newConversationInToolbar?: boolean;
   selection?: DocumentChatSelection;
   translationRequest?: DocumentTranslationRequest | null;
@@ -102,6 +105,7 @@ const PdfTemporaryChat = forwardRef<PdfTemporaryChatHandle, PdfTemporaryChatProp
   fileName,
   paperMode = false,
   paperSourceReady = false,
+  structure,
   newConversationInToolbar = false,
   selection,
   translationRequest,
@@ -181,12 +185,32 @@ const PdfTemporaryChat = forwardRef<PdfTemporaryChatHandle, PdfTemporaryChatProp
   const [restartKey, setRestartKey] = useState(0);
   const [chatConfig, setChatConfig] = useState<ChatConfig>({ knowledgeBaseId: [datasetId] });
   const [observedParseState, setParseState] = useState<DocumentParseResult["status"] | "loading">("loading");
-  const parseState = isPaper && paperSourceReady ? "parsed" : observedParseState;
+  const preparingPdf = isPaper && preparingStructure(structure);
+  const paperNotParsed = isPaper && structure && !structure.loading && structure.state.status === "not_requested";
+  const parseState = isPaper && paperSourceReady ? "parsed"
+    : preparingPdf && observedParseState !== "parsed" ? "parsing"
+    : paperNotParsed && observedParseState === "unknown" ? "not_requested" : observedParseState;
   const hasSource = parseState === "parsed" || (isPaper && Boolean(activeSelection?.text.trim()));
   const [parseError, setParseError] = useState("");
-  const parseErrorDescription = /dynamic_ocr_auth|ocr_auth.{0,40}mineru.{0,40}not set/i.test(parseError)
-    ? <span>{t("knowledge.pdfChatParserRequired")} <a href="/settings?section=model_defaults&service=parsing">{t("pdfFormula.configureService")}</a></span>
-    : parseError;
+  const [lastTask, setLastTask] = useState<string>();
+  const [submissionFailure, setSubmissionFailure] = useState<{message: string; previous?: string; previousTask?: string}>();
+  const parseErrorDescription = () => {
+    const reason = submissionFailure?.message || parseError;
+    if (/no algorithm binding|缺少解析算法绑定/i.test(reason)) return t("knowledge.pdfChatMissingBinding");
+    if (/no tasks submitted successfully|^2001797$|没有任务提交成功/i.test(reason)) return t("knowledge.pdfChatSubmissionReasonMissing");
+    if (/dynamic_ocr_auth|ocr_auth.{0,40}mineru.{0,40}not set/i.test(reason)) {
+      return <span>{t("knowledge.pdfChatParserRequired")} <a href="/settings?section=model_defaults&service=parsing">{t("pdfFormula.configureService")}</a></span>;
+    }
+    if (submissionFailure) return reason;
+    if (parseState === "failed" && (reason === t("knowledge.pdfChatParseReasonUnknown") ||
+        reason === "解析服务未返回具体原因，请根据任务 ID 检查任务记录。")) {
+      return <>{t("knowledge.pdfChatParseReasonUnknown")}{lastTask && <> <code>{lastTask}</code></>}</>;
+    }
+    if (paperNotParsed && structure.canWrite && observedParseState === "unknown") {
+      return zh ? "无法读取问答正文状态。可直接解析 PDF，完成后即可提问。" : "Cannot check chat text. Parse the PDF to ask questions.";
+    }
+    return parseError;
+  };
   const [parseAttempt, setParseAttempt] = useState(0);
   const [retrying, setRetrying] = useState(false);
 
@@ -195,25 +219,42 @@ const PdfTemporaryChat = forwardRef<PdfTemporaryChatHandle, PdfTemporaryChatProp
     // Invalidate pending actions on document switches (including A → B → A)
     // and unmount, without cancelling work already accepted by the server.
     parseScopeRef.current += 1;
+    setLastTask(undefined);
     setRetrying(false);
+    setSubmissionFailure(undefined);
     return () => { parseScopeRef.current += 1; };
   }, [datasetId, documentId]);
 
   const requestParse = async (retry: boolean) => {
+    if (retrying || preparingPdf) return;
     const scope = parseScopeRef.current;
     setRetrying(true);
+    setSubmissionFailure(undefined);
     try {
       const result = await (retry ? retryDocumentParsed : ensureDocumentParsed)(datasetId, documentId);
       if (scope !== parseScopeRef.current) return;
       if (result?.status === "failed") {
+        setLastTask(result.task_id);
         setParseState("failed");
         setParseError(result.error?.message || t("knowledge.pdfChatParseReasonUnknown"));
         return;
       }
+      if (result?.status === "parsed") {
+        setParseState("parsed");
+        setParseError("");
+        return;
+      }
+      if (result?.status === "unknown") {
+        setSubmissionFailure({
+          message: result.error?.message || (zh ? "无法确认解析任务是否已提交，请重新检查状态。" : "Submission not confirmed. Check the parsing status again."),
+          previous: retry ? parseError : undefined,
+          previousTask: lastTask,
+        });
+      }
       setParseAttempt(value => value + 1);
     } catch (error) {
       if (scope !== parseScopeRef.current) return;
-      setParseError(getLocalizedErrorMessage(error));
+      setSubmissionFailure({ message: getLocalizedErrorMessage(error), previous: retry ? parseError : undefined, previousTask: lastTask });
       setParseAttempt(value => value + 1);
     } finally {
       if (scope === parseScopeRef.current) setRetrying(false);
@@ -221,7 +262,10 @@ const PdfTemporaryChat = forwardRef<PdfTemporaryChatHandle, PdfTemporaryChatProp
   };
 
   useEffect(() => {
-    if (isPaper && paperSourceReady) return;
+    if (isPaper && paperSourceReady) {
+      setSubmissionFailure(undefined);
+      return;
+    }
     // Observation never creates paid parsing work.
     let cancelled = false;
     setParseState("loading");
@@ -231,8 +275,16 @@ const PdfTemporaryChat = forwardRef<PdfTemporaryChatHandle, PdfTemporaryChatProp
       try {
         const result = await getDocumentParseStatus(datasetId, documentId);
         if (cancelled) return;
+        setLastTask(result.task_id);
         setParseState(result.status);
-        setParseError(result.error?.message || (result.status === "failed" ? t("knowledge.pdfChatParseReasonUnknown") : ""));
+        const reason = result.error?.message || (result.status === "failed" ? t("knowledge.pdfChatParseReasonUnknown") : "");
+        setParseError(reason);
+        // A POST can time out before its outcome is known. The next GET may
+        // still describe the previous failure or have no task to report.
+        if (result.status === "parsing" || result.status === "parsed") setSubmissionFailure(undefined);
+        if (result.status === "failed" && result.error?.message) {
+          setSubmissionFailure(failure => failure?.previous === reason && (!result.task_id || result.task_id === failure.previousTask) ? failure : undefined);
+        }
         if (result.status === "parsing") timer = window.setTimeout(poll, 1000);
       } catch (error) {
         if (cancelled) return;
@@ -354,7 +406,7 @@ const PdfTemporaryChat = forwardRef<PdfTemporaryChatHandle, PdfTemporaryChatProp
         if (result.status === "parsing") setParseAttempt(value => value + 1);
       }).catch(error => {
         if (scope !== parseScopeRef.current) return;
-        setParseError(getLocalizedErrorMessage(error));
+        setSubmissionFailure({ message: getLocalizedErrorMessage(error) });
         setParseState("failed");
         setParseAttempt(value => value + 1);
       });
@@ -546,6 +598,11 @@ const PdfTemporaryChat = forwardRef<PdfTemporaryChatHandle, PdfTemporaryChatProp
     }
   };
 
+  const refreshStatus = <Button size="small" disabled={retrying} onClick={() => {
+    setSubmissionFailure(undefined);
+    structure?.refresh();
+    setParseAttempt(value => value + 1);
+  }}>{t("knowledge.pdfChatRefreshStatus")}</Button>;
   return (
     <aside
       className={`pdf-temporary-chat${isPaper ? " pdf-temporary-chat--paper" : ""}`}
@@ -598,21 +655,41 @@ const PdfTemporaryChat = forwardRef<PdfTemporaryChatHandle, PdfTemporaryChatProp
       </div>}
       <div className="pdf-temporary-chat__body">
         {!hasSource && parseState === "parsing" ? (
-          <Alert className="pdf-temporary-chat__parse-status" type="info" showIcon message={t("knowledge.pdfChatParsing")} description={t("knowledge.pdfChatParsingHint")} />
+          <Alert className="pdf-temporary-chat__parse-status" type="info" showIcon
+            message={preparingPdf ? (zh ? "正在解析 PDF…" : "Parsing PDF…") : t("knowledge.pdfChatParsing")}
+            description={!preparingPdf && <>{t("knowledge.pdfChatParsingHint")}
+              {isPaper && structure?.canWrite && !structure.loading && structure.state.status !== "ready" &&
+                <div className="pdf-temporary-chat__parse-actions"><PaperStructureRecovery controller={structure}/></div>}
+            </>} />
         ) : null}
         {parseState === "parsed" && !isPaper ? (
           <Alert className="pdf-temporary-chat__parse-status" type="success" showIcon message={t("knowledge.pdfChatParsed")} />
         ) : null}
         {!hasSource && parseState === "failed" ? (
-          <Alert className="pdf-temporary-chat__parse-status" type="error" showIcon message={t("knowledge.pdfChatParseFailed")} description={parseErrorDescription} action={<Button size="small" loading={retrying} onClick={() => void requestParse(true)}>{t("knowledge.pdfChatRetryParse")}</Button>} />
+          <Alert className="pdf-temporary-chat__parse-status" type="error" showIcon message={t("knowledge.pdfChatParseFailed")}
+            description={<>
+              <div className="pdf-temporary-chat__parse-reason">{parseErrorDescription()}</div>
+              <div className="pdf-temporary-chat__parse-actions">
+                {submissionFailure && refreshStatus}
+                {structure?.canWrite !== false && <Button size="small" loading={retrying} onClick={() => void requestParse(true)}>{t("knowledge.pdfChatRetryParse")}</Button>}
+                {isPaper && structure && <PaperStructureRecovery controller={structure} disabled={retrying}/>}
+              </div>
+            </>} />
         ) : null}
         {!hasSource && ["loading", "unknown", "not_requested"].includes(parseState) && <Alert
           className="pdf-temporary-chat__parse-status"
-          type={parseState === "loading" ? "info" : "warning"}
+          type={parseState === "unknown" ? "warning" : "info"}
           showIcon
           message={t(parseState === "loading" ? "knowledge.pdfChatChecking" : parseState === "not_requested" ? "knowledge.pdfChatNotParsed" : "knowledge.pdfChatUnknown")}
-          description={parseErrorDescription}
-          action={parseState !== "loading" ? <Space><Button size="small" onClick={() => setParseAttempt(value => value + 1)}>{t("knowledge.pdfChatRefreshStatus")}</Button><Button size="small" loading={retrying} onClick={() => void requestParse(false)}>{i18n.language.startsWith("zh") ? '准备文档' : 'Prepare document'}</Button></Space> : undefined}
+          description={parseState !== "loading" && <>
+            <div className="pdf-temporary-chat__parse-reason">{parseErrorDescription()}</div>
+            <div className="pdf-temporary-chat__parse-actions">
+              {refreshStatus}
+              {isPaper && structure?.canWrite && <PaperStructureRecovery controller={structure} disabled={retrying}/>}
+              {(!isPaper || !structure?.canWrite || ["failed", "unavailable", "ready"].includes(structure.state.status)) &&
+                <Button size="small" loading={retrying} onClick={() => void requestParse(false)}>{zh ? '准备文档' : 'Prepare document'}</Button>}
+            </div>
+          </>}
         />}
         <ChatContainerComponent
           ref={chatRef}
@@ -621,7 +698,7 @@ const PdfTemporaryChat = forwardRef<PdfTemporaryChatHandle, PdfTemporaryChatProp
             language={zh ? "zh" : "en"} ready={parseState === "loading" ? undefined : parseState === "parsed"}
             onPrepare={text => chatRef.current?.prepareMessage({ text, appendCitations: true })} /> : undefined}
           canChat={hasSource}
-          disabledReason={hasSource ? undefined : t(parseState === "failed" ? "knowledge.pdfChatParseFailed" : parseState === "parsing" ? "knowledge.pdfChatParsing" : parseState === "loading" ? "knowledge.pdfChatChecking" : "knowledge.pdfChatUnknown")}
+          disabledReason={hasSource ? undefined : t(parseState === "failed" ? "knowledge.pdfChatParseFailed" : parseState === "parsing" ? "knowledge.pdfChatParsing" : parseState === "loading" ? "knowledge.pdfChatChecking" : parseState === "not_requested" ? "knowledge.pdfChatNotParsed" : "knowledge.pdfChatUnknown")}
           sessionId={conversationId}
           onOpenSSE={openSSE}
           onOpenResumeSSE={openResumeSSE}

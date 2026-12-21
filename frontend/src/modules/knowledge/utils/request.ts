@@ -541,7 +541,7 @@ export function TaskServiceApi() {
     async startTasks(
       dataset: string,
       body: StartTaskRequest,
-      options?: RawAxiosRequestConfig,
+      options?: RawAxiosRequestConfig & { silentError?: boolean },
     ) {
       const response = await coreClient.apiCoreDatasetsDatasetTasksStartPost(
         {

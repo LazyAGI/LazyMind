@@ -12,7 +12,7 @@ vi.mock("@/modules/chat/utils/chunkUpload", () => ({uploadFileInChunks: uploadCr
 const requests = vi.hoisted(() => ({ options: [] as Array<{ payload: string }> }));
 const locale = vi.hoisted(() => ({ language: "en-US" }));
 const modelGuard = vi.hoisted(() => ({ vlmReady: false as boolean | null }));
-vi.mock("react-i18next", () => ({ useTranslation: () => ({ t: (key: string) => key, i18n: locale }) }));
+vi.mock("react-i18next", async original => ({ ...await original<typeof import("react-i18next")>(), useTranslation: () => ({ t: (key: string) => key, i18n: locale }) }));
 vi.mock("@/modules/chat/hooks/useChatModelProviderGuard", () => ({ useChatModelProviderGuard: () => modelGuard }));
 vi.mock("@/components/auth", () => ({ AgentAppsAuth: { getAuthHeaders: () => ({}) } }));
 vi.mock("@/components/request", () => ({
@@ -153,6 +153,23 @@ describe("document question context", () => {
     expect(retryDocumentParsed).toHaveBeenCalledWith("dataset-a", "broken-pdf");
     expect(screen.getByText("knowledge.pdfChatParsing")).toBeInTheDocument();
     expect(screen.queryByText("Reader could not decode the PDF")).not.toBeInTheDocument();
+  });
+
+  it("shows the local task ID only with its own missing diagnosis", async () => {
+    const error = { message: "解析服务未返回具体原因，请根据任务 ID 检查任务记录。" };
+    getDocumentParseStatus.mockResolvedValueOnce({ status: "failed", task_id: "task_first", error });
+    retryDocumentParsed.mockResolvedValueOnce({ status: "failed", task_id: "task_second", error })
+      .mockResolvedValueOnce({ status: "failed", error });
+    render(<PdfTemporaryChat datasetId="d" documentId="paper" fileName="paper.pdf" paperMode onClose={() => {}} />);
+    const retry = await screen.findByRole("button", { name: "knowledge.pdfChatRetryParse" });
+    expect(screen.getByText("task_first")).toBeVisible();
+    fireEvent.click(retry);
+    await screen.findByText("task_second");
+    expect(screen.queryByText("task_first")).not.toBeInTheDocument();
+    fireEvent.click(retry);
+    await act(async () => { await Promise.resolve(); });
+    expect(screen.queryByText("task_second")).not.toBeInTheDocument();
+    expect(screen.getByText("knowledge.pdfChatParseReasonUnknown")).toBeVisible();
   });
 
   it("keeps the reason from the current reparse attempt when the previous status reported another failure", async () => {
@@ -768,4 +785,106 @@ it("keeps the open chat unless the deleted conversation is current", async () =>
   expect(changed.mock.calls).toEqual([[undefined]]);
   fireEvent.click(screen.getByRole("button", { name: "Ask document" }));
   expect(JSON.parse(requests.options[0].payload).conversation_id).not.toBe("current");
+});
+
+describe("paper preparation recovery", () => {
+  const props = { datasetId: "library", documentId: "unparsed", fileName: "paper.pdf", paperMode: true, onClose: vi.fn() };
+
+  it("offers manual PDF parsing when chat status returns 502 and waits for the viewer to verify the source", async () => {
+    getDocumentParseStatus.mockRejectedValueOnce(new Error("上游服务错误")).mockRejectedValueOnce(new Error("上游服务错误"));
+    const structure = { canWrite: true, loading: false, state: {status:"not_requested" as const}, start: vi.fn(), refresh: vi.fn(), starting: false };
+    const view = render(<PdfTemporaryChat {...props} structure={structure}/>);
+    await screen.findByText("knowledge.pdfChatNotParsed");
+    expect(screen.queryByText("上游服务错误")).toBeNull();
+    expect(chatActions.composer.disabledReason).toBe("knowledge.pdfChatNotParsed");
+    fireEvent.click(screen.getByRole("button", {name:"knowledge.pdfChatRefreshStatus"}));
+    await screen.findByText("knowledge.pdfChatNotParsed");
+    expect(structure.refresh).toHaveBeenCalledOnce();
+    expect(structure.start).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", {name:"Parse PDF"}));
+    expect(structure.start).toHaveBeenCalledWith(false);
+    expect(ensureDocumentParsed).not.toHaveBeenCalled();
+    view.rerender(<PdfTemporaryChat {...props} structure={{...structure,state:{status:"running"}}}/>);
+    expect(screen.getByText("Parsing PDF…")).toBeVisible();
+    expect(screen.queryByRole("button",{name:"Parse PDF"})).toBeNull();
+    view.rerender(<PdfTemporaryChat {...props} structure={{...structure,state:{status:"ready"}}}/>);
+    expect(chatActions.composer.canChat).toBe(false);
+    view.rerender(<PdfTemporaryChat {...props} structure={{...structure,state:{status:"ready"}}} paperSourceReady/>);
+    expect(chatActions.composer.canChat).toBe(true);
+    expect(screen.queryByText("上游服务错误")).toBeNull();
+    expect(screen.getByRole("status")).toHaveTextContent("Paper ready");
+  });
+
+  it("never shows historical task summaries and retains the new rejection", async () => {
+    getDocumentParseStatus.mockResolvedValueOnce({status:"failed",error:{message:"no tasks submitted successfully"}});
+    retryDocumentParsed.mockResolvedValueOnce({status:"failed",error:{message:"kb has no algorithm binding: kb-internal"}});
+    render(<PdfTemporaryChat {...props}/>);
+    await screen.findByText("knowledge.pdfChatSubmissionReasonMissing");
+    expect(screen.queryByText(/no tasks submitted/i)).toBeNull();
+    fireEvent.click(screen.getByRole("button",{name:"knowledge.pdfChatRetryParse"}));
+    await screen.findByText("knowledge.pdfChatMissingBinding");
+    expect(screen.queryByText(/kb-internal/)).toBeNull();
+    expect(getDocumentParseStatus).toHaveBeenCalledOnce();
+  });
+
+  it("lets the reader prepare text if the ready PDF structure cannot be verified", async () => {
+    getDocumentParseStatus.mockResolvedValueOnce({status: "not_requested"});
+    ensureDocumentParsed.mockResolvedValueOnce({status: "parsed"});
+    const structure = { canWrite: true, loading: false, state: {status: "ready" as const}, start: vi.fn(), refresh: vi.fn(), starting: false };
+    render(<PdfTemporaryChat {...props} structure={structure} paperSourceReady={false}/>);
+    fireEvent.click(await screen.findByRole("button", {name: "Prepare document"}));
+    expect(chatActions.composer.canChat).toBe(false);
+    await waitFor(() => expect(chatActions.composer.canChat).toBe(true));
+    expect(structure.start).not.toHaveBeenCalled();
+    expect(ensureDocumentParsed).toHaveBeenCalledOnce();
+  });
+
+  it.each(["not_requested", "failed"] as const)("offers independent PDF parsing for %s while text preparation is still running", async status => {
+    getDocumentParseStatus.mockResolvedValueOnce({status: "parsing"});
+    const structure = { canWrite: true, loading: false, state: {status}, start: vi.fn(), refresh: vi.fn(), starting: false };
+    render(<PdfTemporaryChat {...props} structure={structure}/>);
+    fireEvent.click(await screen.findByRole("button", {name: "Parse PDF"}));
+    expect(structure.start).toHaveBeenCalledWith(false);
+    expect(ensureDocumentParsed).not.toHaveBeenCalled();
+  });
+
+  it("retains a rejected prepare until a manual refresh when GET cannot confirm the submission", async () => {
+    getDocumentParseStatus.mockResolvedValueOnce({status: "not_requested"})
+      .mockRejectedValueOnce(new Error("Status unavailable"))
+      .mockResolvedValueOnce({status: "not_requested"});
+    ensureDocumentParsed.mockRejectedValueOnce(new Error("Prepare denied"));
+    render(<PdfTemporaryChat {...props}/>);
+    fireEvent.click(await screen.findByRole("button", {name: "Prepare document"}));
+    await screen.findByText("Prepare denied");
+    expect(getDocumentParseStatus).toHaveBeenCalledTimes(2);
+    fireEvent.click(screen.getByRole("button", {name: "knowledge.pdfChatRefreshStatus"}));
+    await screen.findByText("knowledge.pdfChatNotParsed");
+    expect(screen.queryByText("Prepare denied")).toBeNull();
+  });
+
+  it("replaces an unconfirmed receipt when another task reaches the same terminal failure", async () => {
+    const stale = { status: "failed", task_id: "previous", error: { message: "Persistent failure" } };
+    getDocumentParseStatus.mockResolvedValueOnce(stale).mockResolvedValueOnce({ ...stale, task_id: "new" });
+    retryDocumentParsed.mockResolvedValueOnce({ status: "unknown", error: { message: "Not confirmed" } });
+    render(<PdfTemporaryChat {...props}/>);
+    fireEvent.click(await screen.findByRole("button", { name: "knowledge.pdfChatRetryParse" }));
+    await waitFor(() => expect(getDocumentParseStatus).toHaveBeenCalledTimes(2));
+    expect(await screen.findByText("Persistent failure")).toBeVisible();
+    expect(screen.queryByText("Not confirmed")).toBeNull();
+  });
+
+  it.each(["rejected", "unconfirmed"])("keeps the %s retry error when GET still returns the old failed task", async result => {
+    const stale = {status: "failed", error: {message: "Previous failure"}};
+    getDocumentParseStatus.mockResolvedValueOnce(stale).mockResolvedValueOnce(stale);
+    if (result === "rejected") retryDocumentParsed.mockRejectedValueOnce(new Error("Retry denied"));
+    else retryDocumentParsed.mockResolvedValueOnce({status: "unknown", error: {message: "Retry denied"}});
+    render(<PdfTemporaryChat {...props}/>);
+    fireEvent.click(await screen.findByRole("button", {name: "knowledge.pdfChatRetryParse"}));
+    await screen.findByText("Retry denied");
+    expect(screen.queryByText("Previous failure")).toBeNull();
+    expect(getDocumentParseStatus).toHaveBeenCalledTimes(2);
+    fireEvent.click(screen.getByRole("button", {name: "knowledge.pdfChatRefreshStatus"}));
+    await screen.findByText("knowledge.pdfChatParsing");
+    expect(screen.queryByText("Retry denied")).toBeNull();
+  });
 });
