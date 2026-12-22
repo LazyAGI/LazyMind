@@ -17,7 +17,6 @@ import {
   isImageEmbedRequired,
   MODEL_FEATURES_CHANGED_EVENT,
 } from "@/hooks/useModelFeatures";
-import type { MenuProps } from "antd";
 import { useEffect, useRef, useState, useCallback, useMemo, MouseEvent } from "react";
 import { useParams } from "react-router-dom";
 import {
@@ -43,7 +42,6 @@ import RenameModel, {
 } from "@/modules/knowledge/components/RenameModel";
 import KnowledgeTable, {
   IKnowledgeListRef,
-  TreeNode,
 } from "./components/KnowledgeTable";
 import ImportKnowledgeModal, {
   IImportKnowledgeModalRef,
@@ -51,7 +49,7 @@ import ImportKnowledgeModal, {
 import ImportTaskManage, {
   IImportTaskManageRef,
 } from "./components/ImportTaskManage";
-import TreeUtils from "@/modules/knowledge/utils/tree";
+import { DocumentFolders, useDocumentFolders } from "./components/DocumentFolders";
 import { IMPORT_TASK_POLL_INTERVAL } from "@/modules/knowledge/constants/common";
 import { getImportErrorMessage } from "@/modules/knowledge/utils/importError";
 import { inspectFinishedImportTasks, mergeTrackedImportTasks, reconcileImportTaskFailures, type ImportTaskFailure, type ImportTaskState } from "./importTaskFailures";
@@ -123,6 +121,11 @@ async function writeTextToClipboard(text: string) {
 }
 
 const Detail = () => {
+  const { id } = useParams();
+  return <LibraryDetail key={id} />;
+};
+
+const LibraryDetail = () => {
   const { t } = useTranslation();
   const { availability: ragAvailability } = useRAGComponent();
   const ragReady = ragAvailability === "ready";
@@ -155,6 +158,7 @@ const Detail = () => {
   activeDatasetIdRef.current = id;
   const paperLibrary = detail?.dataset_id === id && isPaperLibrary(detail.scene);
 
+  const folders = useDocumentFolders(detail && !paperLibrary ? id : "");
   const navigate = useNavigate();
   const { returnToList, listUrl } = useKnowledgeListReturn();
 
@@ -326,37 +330,8 @@ const Detail = () => {
     }
     void notifyImportTaskFailures(completeTasks);
 
-    // There are multiple tasks to complete or the root node needs to be updated.
-    if (
-      completeTasks.length > 1 ||
-      completeTasks.find((item) => !item.target_pid)
-    ) {
-      knowledgeListRef.current?.getTableData();
-      return;
-    }
-
-    // Only one task is completed to update the parent node and child node.
-    const task = completeTasks[0];
-    const parentNode: TreeNode | undefined = TreeUtils.findNode(
-      knowledgeListRef.current?.treeData || [],
-      (node: TreeNode) => {
-        return node.document_id === task.target_pid;
-      },
-    );
-    if (!parentNode) {
-      return;
-    }
-    if (parentNode?.loaded) {
-      knowledgeListRef.current!.getTableData({
-        pId: parentNode.document_id ?? "",
-        level: parentNode.level + 1,
-        parentNode: { ...parentNode, loaded: false },
-      });
-      return;
-    }
-    knowledgeListRef.current!.updateDocument({
-      documentId: parentNode.document_id ?? "",
-    });
+    folders.refresh();
+    knowledgeListRef.current?.getTableData();
   }
 
   async function notifyImportTaskFailures(tasks: any[]) {
@@ -387,7 +362,12 @@ const Detail = () => {
   }
 
   function openImportModal(data?: any) {
-    const modalData = { ...detail, ...data };
+    const modalData = {
+      ...detail,
+      p_id: folders.active?.document_id,
+      targetPath: folders.active?.rel_path || folders.active?.display_name,
+      ...data,
+    };
     importKnowledgeRef.current?.handleOpen(modalData);
   }
 
@@ -399,11 +379,12 @@ const Detail = () => {
           display_name: data.name,
           name: data.name,
           type: DocTypeEnum.Folder,
+          p_id: folders.active?.document_id,
         },
       })
       .then(() => {
         message.success(t("knowledge.createFolderSuccess"));
-        knowledgeListRef.current?.getTableData();
+        folders.refresh();
       });
   }
 
@@ -445,8 +426,9 @@ const Detail = () => {
   const refreshKnowledgeAfterSync = useCallback(() => {
     getDetail();
     getImportingTotal();
+    folders.refresh();
     knowledgeListRef.current?.getTableData();
-  }, [getDetail]);
+  }, [getDetail, folders.refresh]);
 
   return (
     <div
@@ -456,12 +438,12 @@ const Detail = () => {
         minWidth: 0,
         display: "flex",
         flexDirection: "column",
-        paddingBottom: paperLibrary ? "12px" : "24px",
+        paddingBottom: "12px",
       }}
     >
-      {!paperLibrary && <header className="document-library-header">
-        <div className="document-library-heading">
-          <Button type="text" icon={<ArrowLeftOutlined aria-hidden />} aria-label={t("common.back")} onClick={() => returnToList()} />
+      {!paperLibrary && <header className="paper-library-head">
+        <div className="paper-library-heading document-library-heading">
+          <Button className="paper-library-back" type="text" icon={<ArrowLeftOutlined aria-hidden />} aria-label={t("common.back")} onClick={() => returnToList()} />
           <nav aria-label={t("layout.knowledgeBase")}>
             <Link to={listUrl} onClick={(event: MouseEvent<HTMLAnchorElement>) => {
               if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
@@ -545,17 +527,9 @@ const Detail = () => {
           />
         </div>
       ) : null}
-      {!paperLibrary && <div className={`document-library-layout${canImport ? "" : " is-readonly"}`}>
-        {canImport && <aside className="document-library-rail" aria-label={t("knowledge.libraryActions")}>
-          {detail?.desc && <p className="document-library-description">{detail.desc}</p>}
-          <div className="document-library-actions">
-            {showDataSourceSync && detail?.dataset_id ? (
-              <KnowledgeBaseSyncNow
-                datasetId={detail.dataset_id}
-                documentParsingEnabled={documentParsingEnabled}
-                onSyncComplete={refreshKnowledgeAfterSync}
-              />
-            ) : null}
+      {!paperLibrary && <div className="paper-library-layout">
+        <aside className="paper-library-rail" aria-label={t("knowledge.libraryActions")}>
+          {canImport && <div className="document-library-actions">
             <Badge count={runningTotal} size="small" style={{ zIndex: 2 }}>
               <Tooltip
                 title={
@@ -661,7 +635,7 @@ const Detail = () => {
                   trigger={["click"]}
                 >
                   <Button
-                    className="knowledge-toolbar-dropdown-button"
+                    className="paper-library-import-button"
                     type="primary"
                     icon={<PlusOutlined aria-hidden />}
                   >
@@ -712,66 +686,24 @@ const Detail = () => {
                 {t("knowledge.createFolder")}
               </Button>
             )}
-            {hasWritePermission && (
-              <Dropdown
-                menu={{
-                  items: [
-                    {
-                      key: "importPaperReferences",
-                      label: "导入所选论文的参考文献",
-                      disabled: !ragReady,
-                      onClick: () => {
-                        knowledgeListRef.current?.importSelectedPaperReferences?.();
-                      },
-                    },
-                    {
-                      key: "batchMove",
-                      label: t("knowledge.batchMove"),
-                      onClick: () => {
-                        knowledgeListRef.current?.openBatchMove?.();
-                      },
-                    },
-                    {
-                      key: "batchDelete",
-                      label: t("knowledge.batchDelete"),
-                      onClick: () => {
-                        knowledgeListRef.current?.deleteKnowledge();
-                      },
-                    },
-                    {
-                      key: "batchReparse",
-                      label: t("knowledge.batchReparse"),
-                      onClick: () => {
-                        knowledgeListRef.current?.restartCheckedKnowledge();
-                      },
-                    },
-                    {
-                      key: "batchEditTags",
-                      label: t("knowledge.batchEditTags"),
-                      onClick: () => {
-                        knowledgeListRef.current?.openBatchEditTags?.();
-                      },
-                    },
-                  ] as MenuProps["items"],
-                }}
-                trigger={["click"]}
-              >
-                <span style={{ display: "inline-flex" }}>
-                  <Button
-                    className="knowledge-toolbar-dropdown-button"
-                  >
-                    {t("knowledge.batchActions")}
-                    <DownOutlined aria-hidden />
-                  </Button>
-                </span>
-              </Dropdown>
+          </div>}
+          <DocumentFolders
+            navigation={folders}
+            onAction={hasWritePermission ? (key, folder) => knowledgeListRef.current?.folderAction(key, folder) : undefined}
+          />
+        </aside>
+        <section className="paper-library-board" aria-label={detail?.display_name}>
+          <div className="paper-library-view-heading document-library-toolbar">
+            <h2 title={folders.active?.rel_path}>{folders.active?.display_name || t("knowledge.documentList")}</h2>
+            {canImport && showDataSourceSync && detail?.dataset_id && (
+              <KnowledgeBaseSyncNow
+                datasetId={detail.dataset_id}
+                documentParsingEnabled={documentParsingEnabled}
+                onSyncComplete={refreshKnowledgeAfterSync}
+              />
             )}
-          </div>
-        </aside>}
-        <section className="document-library-board" aria-label={detail?.display_name}>
-          <div className="document-library-toolbar">
-            <h2>{t("knowledge.documentList")}</h2>
             <Search
+              key={folders.active?.key || id}
               className="search-input"
               placeholder={t("knowledge.searchDocPlaceholder")}
               allowClear
@@ -779,13 +711,16 @@ const Detail = () => {
               onSearch={onSearch}
             />
           </div>
-          {!canImport && detail?.desc && <p className="document-library-description">{detail.desc}</p>}
+          {detail?.desc && <p className="document-library-description">{detail.desc}</p>}
           {detail && (
             <KnowledgeTable
+              key={folders.active?.key || id}
               ref={knowledgeListRef}
+              folders={folders.roots}
+              folderId={folders.active?.key || ""}
+              refreshFolders={folders.refresh}
               detail={detail}
               documentParsingEnabled={documentParsingEnabled}
-              onImportKnowledge={(data) => openImportModal(data)}
               getImportingTotal={getImportingTotal}
               getDetail={getDetail}
             />
@@ -803,28 +738,13 @@ const Detail = () => {
         ref={importKnowledgeRef}
         onUploadStart={() => setUploadingNoticeVisible(true)}
         onUploadSettled={() => setUploadingNoticeVisible(false)}
-        onOk={({ pId, tasks = [] } = {}) => {
+        onOk={({ tasks = [] } = {}) => {
           importingTaskListRef.current = mergeTrackedImportTasks(importingTaskListRef.current, tasks);
           getImportingTotal();
           getDetail();
 
-          if (pId) {
-            const parentNode = TreeUtils.findNode(
-              knowledgeListRef.current?.treeData || [],
-              (node: TreeNode) => node.document_id === pId,
-            );
-
-            if (parentNode) {
-              knowledgeListRef.current?.getTableData({
-                pId,
-                level: parentNode.level + 1,
-                parentNode,
-              });
-              return;
-            }
-          }
-
-          knowledgeListRef.current?.getTableData({ pId: "", level: 0 });
+          folders.refresh();
+          knowledgeListRef.current?.getTableData();
         }}
       />
 
@@ -838,7 +758,8 @@ const Detail = () => {
         onClose={(hasSuspended) => {
           if (hasSuspended) {
             getImportingTotal();
-            knowledgeListRef.current?.getTableData({ pId: "", level: 0 });
+            folders.refresh();
+            knowledgeListRef.current?.getTableData();
           } else {
             getImportingTotal();
           }

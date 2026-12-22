@@ -192,7 +192,8 @@ test("Windows full release binds the signed file set without generating pair arc
   assert.deepEqual(fs.readFileSync(path.join(directory, "installed-manifest.json")), manifest);
   const feed = JSON.parse(fs.readFileSync(path.join(directory, "feed.json")));
   assert.equal(feed.fileDelta, undefined);
-  assert.equal(feed.cdc.version, 1);
+  assert.equal(feed.cdc, undefined);
+  assert.equal(feed.windowsCDC.index.version, 1);
   assert.deepEqual(feed.windowsInventory, { version: 1, targetReleaseId: targetId, targetPackageSHA256: record.release.package.sha256, emptyDirectories: [] });
   assert.ok(!fs.existsSync(path.join(directory, "deltas")));
 });
@@ -349,7 +350,7 @@ test("the real release stager describes one final EXE and its exact embedded man
   assert.deepEqual(staged, record);
   assert.deepEqual(staged.config, f.configuration);
   assert.equal(staged.release.releaseId, releaseId);
-  assert.equal(JSON.parse(fs.readFileSync(path.join(output, "feed.json"))).cdc.version, 1);
+  assert.equal(JSON.parse(fs.readFileSync(path.join(output, "feed.json"))).windowsCDC.index.version, 1);
   const expected = (filename, raw) => ({ url: `${base}releases/${releaseId}/${filename}`, size: raw.length, sha256: hashed(raw) });
   const { unpackedBytes, ...packageArtifact } = staged.release.package;
   assert.ok(unpackedBytes > 0);

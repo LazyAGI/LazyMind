@@ -133,6 +133,8 @@ func TestFinalPPTXReviewResponsePreservesFallbackBytesAndStatus(t *testing.T) {
 					w.Header().Set("X-LazyMind-Pptx-Quality", quality)
 					w.Header().Set("X-LazyMind-Pptx-Sha256", strings.Repeat("a", 64))
 					w.Header().Set("X-LazyMind-Pptx-Review-Cost", `{"render_calls":1,"model_requests":0}`)
+					w.Header().Set("X-Pptx-Readability-Choice", "available")
+					w.Header().Set("X-Pptx-Continuation-Pages", "3")
 				}
 				w.WriteHeader(upstreamStatus)
 				_, _ = w.Write(file)
@@ -158,7 +160,7 @@ func TestFinalPPTXReviewResponsePreservesFallbackBytesAndStatus(t *testing.T) {
 				}
 				return
 			}
-			for _, header := range []string{"X-LazyMind-Pptx-Quality", "X-LazyMind-Pptx-Sha256", "X-LazyMind-Pptx-Review-Cost"} {
+			for _, header := range []string{"X-LazyMind-Pptx-Quality", "X-LazyMind-Pptx-Sha256", "X-LazyMind-Pptx-Review-Cost", "X-Pptx-Readability-Choice", "X-Pptx-Continuation-Pages"} {
 				if recorder.Header().Get(header) == "" || !strings.Contains(recorder.Header().Get("Access-Control-Expose-Headers"), header) {
 					t.Fatalf("review metadata not accessible to panel: %s", header)
 				}

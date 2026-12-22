@@ -191,10 +191,10 @@ def historical_chunks(source, target, base, fetch):
         return publisher.verified_read(download, name)
 
     raw = read('feed.json', feed, publisher.MAX_POLICY_BYTES)
-    document = json.loads(raw) if raw.lstrip().startswith(b'{') else {}
+    document = publisher.delta_feed['read_feed'](raw) if raw.lstrip().startswith(b'{') else {}
     if 'fileDelta' in document:
         raise PlanError('Unsupported pair delta feed')
-    if 'cdc' not in document:
+    if 'cdc' not in document and 'windowsCDC' not in document:
         return {}  # A full-only predecessor supplies no blocks.
 
     def metadata(name, pin):
@@ -263,7 +263,8 @@ def reuse_cdc(record, path, source, base, fetch):
     compressed = gzip.compress(raw, mtime=0)
     if len(raw) > 128 << 20 or len(compressed) > 32 << 20:
         raise PlanError('CDC index exceeds its budget')
-    document['cdc'].update(size=len(compressed), sha256=hashlib.sha256(compressed).hexdigest())
+    pin = publisher.delta_feed['cdc_index'](document, release['platform'])
+    pin.update(size=len(compressed), sha256=hashlib.sha256(compressed).hexdigest())
     feed = (json.dumps(document, separators=(',', ':'), sort_keys=True) + '\n').encode()
     if len(feed) > publisher.MAX_POLICY_BYTES:
         raise PlanError('CDC feed exceeds its budget')

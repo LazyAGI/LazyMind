@@ -14,6 +14,7 @@ import (
 
 type Config struct {
 	Listen            ListenConfig  `yaml:"listen"`
+	FrontendPort      int           `yaml:"-"`
 	AllowNonLocalBind bool          `yaml:"allowNonLocalBind"`
 	Auth              AuthConfig    `yaml:"auth"`
 	CORS              CORSConfig    `yaml:"cors"`
@@ -186,6 +187,10 @@ func defaultRoutes() []RouteConfig {
 }
 
 func (c *Config) applyEnvOverrides() {
+	// Optional discovery hint supplied by the runtime after port allocation.
+	if port, err := strconv.Atoi(strings.TrimSpace(os.Getenv("LAZYMIND_FRONTEND_PORT"))); err == nil && port > 0 && port <= 65535 {
+		c.FrontendPort = port
+	}
 	if address := strings.TrimSpace(os.Getenv("LAZYMIND_LOCAL_PROXY_ADDRESS")); address != "" {
 		c.Listen.Host = address
 	}

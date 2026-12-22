@@ -13000,6 +13000,8 @@ components:
             properties:
                 dir_path:
                     type: string
+                entry_kind:
+                    type: string
                 keyword:
                     type: string
                 keyword_list:

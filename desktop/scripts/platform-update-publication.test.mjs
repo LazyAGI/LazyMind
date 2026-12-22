@@ -408,13 +408,59 @@ function calledInputs(spec, caller, dispatch) {
     [key, supplied[key] ?? input.default ?? (input.type === "boolean" ? false : "")]));
 }
 
-function completedInstaller(platform, track, ref) {
+test("macOS branch and tag reruns consume exactly the successful producers' artifacts", () => {
+  const installer = workflow("macos-installer");
+  const spec = workflow("desktop-update-publish");
+  const { native_evidence_ready: native, "publish-macos-rag": rag } = installer.jobs;
+  const downloads = (job, ctx) => job.steps.filter(s => s.uses?.startsWith("actions/download-artifact@") && enabled(s, ctx))
+    .map(step => {
+      assert.equal(step.with["digest-mismatch"], "error");
+      assert.equal(step.with["run-id"], undefined);
+      assert.equal(step.with.pattern, undefined);
+      return value(step.with.name, ctx);
+    }).sort();
+  function direct(job, ctx) {
+    return { ...ctx, needs: Object.fromEntries(needs(job).map(key => [key, ctx.needs[key]])) };
+  }
+  for (const track of ["branch", "tag"]) {
+    const release = workflow("desktop-release");
+    const caller = (track === "tag" ? release : installer).jobs.publish_macos_update;
+    for (const [built, verified, publishing] of [["1", "1", "2"], ["1", "2", "3"], ["3", "3", "3"]]) {
+      const run = completedInstaller("macos", track, track === "tag" ? "v1.2.0" : "feat-a", built, verified);
+      run.github.event_name = "workflow_dispatch";
+      if (track === "tag") run.inputs.publish = true;
+      const local = track === "tag" ? { ...run, inputs: calledInputs(installer, release.jobs.macos, run) } : run;
+      const update = `desktop-update-macos-81-${built}`, components = `macos-rag-components-81-${built}`;
+      const evidence = `desktop-format-evidence-macos-81-${verified}`;
+      assert.deepEqual(downloads(native, direct(native, local)), [update, components]);
+      assert.ok(native.steps.some(s => s.uses?.startsWith("actions/upload-artifact@") && value(s.with.name, direct(native, local)) === evidence));
+      run.github.run_attempt = publishing;
+      const dispatch = direct(caller, run);
+      assert.ok(enabled(caller, dispatch));
+      const ctx = { ...run, needs: {}, inputs: calledInputs(spec, caller, dispatch) };
+      assert.deepEqual(downloads(spec.jobs.publish, ctx), [evidence, update]);
+      assert.deepEqual(downloads(rag, direct(rag, local)), [components]);
+      if (process.platform !== "win32") {
+        const guard = spec.jobs.publish.steps.find(s => s.env?.BUILD_ATTEMPT && s.env?.EVIDENCE_ATTEMPT);
+        assert.ok(guard && enabled(guard, ctx));
+        const result = spawnSync("bash", ["-euc", guard.run], { env: { GITHUB_RUN_ATTEMPT: publishing,
+          BUILD_ATTEMPT: value(guard.env.BUILD_ATTEMPT, ctx), EVIDENCE_ATTEMPT: value(guard.env.EVIDENCE_ATTEMPT, ctx) } });
+        assert.equal(result.status, 0, result.stderr);
+      }
+      const save = spec.jobs.publish.steps.find(s => s.name === "Save public publication records");
+      assert.equal(value(save.with.name, ctx), `desktop-update-policy-macos-81-${publishing}`);
+    }
+  }
+});
+
+function completedInstaller(platform, track, ref, buildAttempt = "2", evidenceAttempt = buildAttempt) {
   const installer = workflow(platform + "-installer");
   const dispatch = context(platform, track === "tag" ? "push" : "workflow_dispatch");
   dispatch.inputs = track === "tag" ? {} : Object.fromEntries(Object.entries(installer.on.workflow_dispatch.inputs)
     .map(([k, input]) => [k, input.default ?? (input.type === "boolean" ? false : "")]));
   Object.assign(dispatch.github, { ref_name: ref, ref: `refs/${track === "tag" ? "tags" : "heads"}/${ref}`,
     repository: "fixture/LazyMind", repository_owner: "fixture", actor: "fixture", triggering_actor: "fixture" });
+  dispatch.github.run_attempt = buildAttempt;
   const build = `build-${platform}-installer`, smoke = `test-${platform}-installer`;
   const releaseTag = track === "tag" ? ref : "";
   const steps = { update_config: { outcome: "success" }, release: { outputs: { tag: releaseTag, release_tag: releaseTag, is_tag: String(!!releaseTag),
@@ -424,8 +470,8 @@ function completedInstaller(platform, track, ref) {
   Object.assign(dispatch.steps, steps);
   const outputs = {};
   for (const [key, expr] of Object.entries(installer.jobs[build].outputs))
-    if (["release_tag", "source_sha", "is_release", "installer_available", "official_release", "update_track", "update_config_result", "publication_metadata"].includes(key))
-      outputs[key] = value(expr, { steps });
+    if (["release_tag", "source_sha", "is_release", "installer_available", "official_release", "update_track", "update_config_result", "publication_metadata", "build_attempt"].includes(key))
+      outputs[key] = value(expr, dispatch);
   dispatch.needs[build] = { result: "success", outputs };
   if (platform === "macos") {
     const record = { ...outputs, installer_artifact_name: steps.test_artifact.outputs.name, source_sha: dispatch.github.sha,
@@ -433,14 +479,18 @@ function completedInstaller(platform, track, ref) {
     const received = { ...dispatch, steps: { handoff: { outputs: { record: JSON.stringify(record) } } } };
     dispatch.needs.installer_ready = { result: "success", outputs: Object.fromEntries(
       Object.entries(installer.jobs.installer_ready.outputs).map(([key, expr]) => [key, value(expr, received)])) };
-    dispatch.needs.native_evidence_ready = { result: "success" };
+    dispatch.github.run_attempt = evidenceAttempt;
+    const native = installer.jobs.native_evidence_ready;
+    const direct = { ...dispatch, needs: Object.fromEntries(needs(native).map(key => [key, dispatch.needs[key]])) };
+    dispatch.needs.native_evidence_ready = { result: "success", outputs: Object.fromEntries(
+      Object.entries(native.outputs ?? {}).map(([key, expr]) => [key, value(expr, direct)])) };
   } else {
     dispatch.needs[smoke] = { result: "success" };
   }
   const callOutputs = {};
   for (const [key, declaration] of Object.entries(installer.on.workflow_call.outputs))
-    if (["official_release", "release_tag", "update_track", "publication_metadata"].includes(key))
-      callOutputs[key] = value(declaration.value, { jobs: { [build]: { outputs } } });
+    if (["official_release", "release_tag", "update_track", "publication_metadata", "build_attempt", "evidence_attempt"].includes(key))
+      callOutputs[key] = value(declaration.value, { jobs: dispatch.needs });
   dispatch.needs[platform] = { result: "success", outputs: callOutputs };
   return dispatch;
 }

@@ -717,7 +717,7 @@ func ListDocuments(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	rows, total, err := loadDatasetDocuments(r.Context(), datasetID, "", pid, true, pageSize, offset)
+	rows, total, err := loadDatasetDocuments(r.Context(), datasetID, "", pid, "", true, pageSize, offset)
 	if err != nil {
 		common.ReplyErr(w, fmt.Sprintf("%s: %v", "query documents failed", err), http.StatusInternalServerError)
 		return
@@ -1013,7 +1013,13 @@ func SearchDocuments(w http.ResponseWriter, r *http.Request) {
 	keyword := strings.TrimSpace(req.Keyword)
 	pid := firstNonEmpty(strings.TrimSpace(req.PID), parseDocumentPIDFromParentName(strings.TrimSpace(req.Parent)))
 
-	rows, total, err := loadDatasetDocuments(r.Context(), datasetID, keyword, pid, true, int(pageSize), offset)
+	if req.EntryKind != "" && req.EntryKind != "folder" && req.EntryKind != "file" {
+		common.ReplyErr(w, "invalid entry_kind", http.StatusBadRequest)
+		return
+	}
+	// Keep the existing mixed listing for callers that do not request separate views.
+	recursive := req.EntryKind != "" && req.Recursive && pid == ""
+	rows, total, err := loadDatasetDocuments(r.Context(), datasetID, keyword, pid, req.EntryKind, !recursive, int(pageSize), offset)
 	if err != nil {
 		common.ReplyErr(w, fmt.Sprintf("%s: %v", "search documents failed", err), http.StatusInternalServerError)
 		return
@@ -1592,6 +1598,7 @@ type ListDocumentsResponse struct {
 }
 
 type SearchDocumentsRequest struct {
+	EntryKind   string   `json:"entry_kind,omitempty"`
 	Parent      string   `json:"parent,omitempty"`
 	PID         string   `json:"p_id,omitempty"`
 	DirPath     string   `json:"dir_path,omitempty"`
@@ -1817,7 +1824,7 @@ func firstNonZeroTime(values ...time.Time) time.Time {
 	return time.Time{}
 }
 
-func loadDatasetDocuments(ctx context.Context, datasetID, keyword, pid string, applyPIDFilter bool, limit, offset int) ([]mergedDocRow, int64, error) {
+func loadDatasetDocuments(ctx context.Context, datasetID, keyword, pid, entryKind string, applyPIDFilter bool, limit, offset int) ([]mergedDocRow, int64, error) {
 	if limit <= 0 {
 		limit = 20
 	}
@@ -1856,6 +1863,9 @@ func loadDatasetDocuments(ctx context.Context, datasetID, keyword, pid string, a
 
 	docIDs := make([]string, 0, len(docs))
 	for _, doc := range docs {
+		if entryKind != "" && isFolderLikeDocument(doc) != (entryKind == "folder") {
+			continue
+		}
 		docIDs = append(docIDs, doc.ID)
 	}
 	rows, total, err := loadMergedDocumentsByDocIDs(ctx, docIDs, datasetID, keyword, pid, mergedPIDFilter, limit, offset)

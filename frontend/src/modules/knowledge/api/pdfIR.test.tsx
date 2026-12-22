@@ -90,3 +90,25 @@ it('ignores an external refresh callback captured for a previous document', asyn
  expect(view.result.current.state.status).toBe('not_requested');
  view.unmount();
  });
+
+it("defers parsing in guide mode, joins explicit recovery and ignores stale callbacks", async () => {
+  mocks.get.mockReset().mockResolvedValue({data:{data:{status:"ready"}}});
+  let finish!: (value: unknown) => void;
+  mocks.post.mockReset().mockImplementationOnce(()=>new Promise(done=>{finish=done}));
+  const view = renderHook(({document})=>usePdfIR({dataset:"a", document},false),{initialProps:{document:"first"}});
+  const {start,refresh}=view.result.current;
+  expect(mocks.get).not.toHaveBeenCalled();
+  await act(async()=>{void start(true);void start(true);refresh();});
+  expect(mocks.post).toHaveBeenCalledOnce();
+  expect(mocks.post).toHaveBeenCalledWith(expect.stringContaining("first/pdf-ir"),{force:true},expect.anything());
+  expect(mocks.get).not.toHaveBeenCalled();
+  await act(async()=>finish({data:{data:{status:"queued"}}}));
+  await waitFor(()=>expect(view.result.current.state.status).toBe("ready"));
+  expect(mocks.get).toHaveBeenCalledOnce();
+  view.rerender({document:"second"});
+  await act(async()=>{void start(true);refresh();});
+  expect(mocks.post).toHaveBeenCalledOnce();
+  expect(mocks.get).toHaveBeenCalledOnce();
+  expect(view.result.current.state.status).toBe("not_requested");
+  view.unmount();
+});

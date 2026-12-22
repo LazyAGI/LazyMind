@@ -14,6 +14,40 @@ verify = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(verify)
 
 
+def check_windows_catalog(directory, repo):
+    """Recheck the public tag pointers after the MS job has verified the ZIPs."""
+    catalog = json.loads((directory / 'python-components.json').read_bytes())
+    entries = catalog['components']
+    verify.require(type(catalog.get('schemaVersion')) is int and catalog['schemaVersion'] == 1
+                   and catalog.get('platform') == 'windows' and catalog.get('arch') == 'amd64',
+                   'Expected a Windows x64 catalog')
+    verify.require('rag' in entries and entries.keys() <= {'rag', 'cluster'}, 'Invalid component list')
+    verify.require(re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9._-]*/[A-Za-z0-9][A-Za-z0-9._-]*', repo),
+                   'Invalid ModelScope repository')
+    for name, entry in entries.items():
+        tag = entry['tag']
+        base = f'https://modelscope.cn/datasets/{repo}/resolve/master/RAG/tags/{tag}/'
+        verify.require(entry['id'] == name and entry['platform'] == 'windows' and entry['arch'] == 'amd64'
+                       and re.fullmatch(r'[a-f0-9]{64}', tag) and entry['url'] == base + entry['filename']
+                       and entry['catalogUrl'] == base + 'python-components.json', 'Wrong component destination')
+        # The ordinary client resolver can repair missing tag metadata. Publication
+        # must see the original entry, including its tag and exact download URL.
+        with verify.build_opener(verify.HTTPSRedirects()).open(entry['catalogUrl'], timeout=30) as response:
+            verify.require(getattr(response, 'status', 200) == 200, 'Expected a complete HTTP 200 catalog')
+            data = response.read(1024 * 1024 + 1)
+            verify.require(not getattr(response, 'length', 0), 'Incomplete catalog response')
+        verify.require(len(data) <= 1024 * 1024, 'Catalog exceeds 1 MiB')
+        online = json.loads(data)
+        # The Go client decodes the whole catalog into typed structs. Python
+        # equality alone would equate true with 1 and integer sizes with floats.
+        verify.require(type(online.get('schemaVersion')) is int and all(
+            type(item.get(key)) is int and 0 < item[key] < 1 << 63
+            for item in online['components'].values() for key in ('sizeBytes', 'unpackedBytes')),
+            'Invalid Windows component catalog integers')
+        verify.require(all(online.get(key) == catalog[key] for key in ('schemaVersion', 'platform', 'arch'))
+                       and online['components'][name] == entry, 'Published Windows catalog changed')
+
+
 def publish(directory, repo, python=None, api=None, host='ms', signing_mode='developer-id', verified_macos_catalog_sha256=None):
     verify.require(host in ('ms', 'hf'), 'Invalid publication host')
     verify.require(signing_mode in ('developer-id', 'adhoc'), 'Invalid component signing mode')
@@ -79,6 +113,10 @@ def publish(directory, repo, python=None, api=None, host='ms', signing_mode='dev
             published = verify.resolve_catalog_entry(entry)
             verify.require(published['sha256'] == entry['sha256'] and published['revision'] == entry['revision'],
                            'Published catalog does not match this build')
+            if host == 'ms' and entry['platform'] == 'windows':
+                verify.require(published == entry, 'Published Windows component differs from this build')
+                published = dict(published)
+                published.pop('fallbackUrl', None)
             verify.acquire_bundle(published, temp, None)
             print(f'Published and downloaded/verified {entry["catalogUrl"]}', flush=True)
 
@@ -91,6 +129,10 @@ if __name__ == '__main__':
     parser.add_argument('--host', choices=('ms', 'hf'), default='ms')
     parser.add_argument('--signing-mode', choices=('developer-id', 'adhoc'), default='developer-id')
     parser.add_argument('--verified-macos-catalog-sha256', help='Digest exported by the native DMG verification job')
+    parser.add_argument('--check-windows-catalog', action='store_true', help='Only compare verified MS tag catalogs')
     args = parser.parse_args()
-    publish(args.directory, args.repo, args.python, host=args.host, signing_mode=args.signing_mode,
-            verified_macos_catalog_sha256=args.verified_macos_catalog_sha256)
+    if args.check_windows_catalog:
+        check_windows_catalog(args.directory, args.repo)
+    else:
+        publish(args.directory, args.repo, args.python, host=args.host, signing_mode=args.signing_mode,
+                verified_macos_catalog_sha256=args.verified_macos_catalog_sha256)

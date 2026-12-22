@@ -87,6 +87,9 @@ func validateAdaptiveExperiment(r adaptiveEvaluation, p adaptiveProposal) error 
 		if op.Kind == "skip_step" && c.Kind != "step_skipped" {
 			return fmt.Errorf("skip requires runtime bypass evidence")
 		}
+		if (op.Kind == "repair_artifacts" || op.Kind == "repair_inputs") && c.Kind != "material_changed" {
+			return fmt.Errorf("artifact repair requires changed material evidence, not new tool execution")
+		}
 		node := compiled.Graph.Nodes[c.StepID]
 		switch c.Kind {
 		case "tool_used", "tool_input_changed":

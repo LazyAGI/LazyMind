@@ -14,6 +14,7 @@ vi.mock("@/components/request", () => ({
   localizeErrorCode: (_code: string, fallback = "") => fallback,
 }));
 
+import i18n from "@/i18n";
 import { TaskServiceApi } from "./request";
 import { getImportErrorMessage } from "./importError";
 
@@ -36,6 +37,33 @@ describe("import request failures", () => {
     });
     expect(getImportErrorMessage(error)).toContain("同名");
     expect(getImportErrorMessage(error)).not.toContain("Invalid request");
+  });
+
+  it("explains older and nested image import failures without leaking Core diagnostics", () => {
+    const mismatch = "image format does not match filename";
+    for (const error of [mismatch, { message: mismatch },
+      { response: { data: { message: "Invalid request", data: { detail: mismatch } } } }]) {
+      const text = getImportErrorMessage(error);
+      expect(text).toMatch(/图片.*后缀.*另存为.*重新/);
+      expect(text).not.toContain(mismatch);
+      expect(text).not.toContain("Invalid request");
+    }
+    expect(getImportErrorMessage({ message: "invalid image original" })).toMatch(/无法识别.*图片.*导出/);
+    expect(getImportErrorMessage("original MIME mismatch: expected image/png, got image/jpeg")).toMatch(/图片.*导出/);
+  });
+
+  it("preserves archive member names and gives the correct extension for each image", async () => {
+    const error = {message: "first.png: image format does not match filename: detected jpeg\nsecond.jpg: image format does not match filename: detected webp"};
+    const text = getImportErrorMessage(error);
+    expect(text).toMatch(/first.png.*JPEG.*\.jpg/);
+    expect(text).toMatch(/second.jpg.*WEBP.*\.webp/);
+    expect(text).not.toContain("image format");
+    try {
+      await i18n.changeLanguage("en-US");
+      expect(getImportErrorMessage(error)).toMatch(/first.png.*JPEG.*\.jpg.*upload/);
+    } finally {
+      await i18n.changeLanguage("zh-CN");
+    }
   });
 
   it("preserves other nested Core error details", () => {

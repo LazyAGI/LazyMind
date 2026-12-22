@@ -44,6 +44,27 @@ func TestHealthzReturnsOKJSON(t *testing.T) {
 	}
 }
 
+func TestHealthzAdvertisesRuntimeFrontendPortOnlyOnDirectProxyRequests(t *testing.T) {
+	t.Setenv("LAZYMIND_LOCAL_PROXY_PORT", "18234")
+	t.Setenv("LAZYMIND_FRONTEND_PORT", "19234")
+	t.Setenv("LAZYMIND_LOCAL_PROXY_CONFIG", "")
+	cfg, err := config.Load("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	handler := NewHandler(cfg)
+	for host, want := range map[string]string{
+		"127.0.0.1:18234": "19234",
+		"localhost:19234": "",
+	} {
+		resp := httptest.NewRecorder()
+		handler.ServeHTTP(resp, httptest.NewRequest(http.MethodGet, "http://"+host+"/_local/healthz", nil))
+		if got := resp.Header().Get("X-LazyMind-Frontend-Port"); got != want {
+			t.Errorf("host %s advertised %q, want %q", host, got, want)
+		}
+	}
+}
+
 func TestHealthzRejectsNonGet(t *testing.T) {
 	t.Parallel()
 	handler := NewHandler(config.Config{

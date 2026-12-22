@@ -43,6 +43,47 @@ func bindAdaptiveTrialSources(ctx context.Context, db *gorm.DB, step orm.Workflo
 	if err := json.Unmarshal([]byte(v.ChangesJSON), &operations); err != nil {
 		return err
 	}
+	// Dependent steps are invalidated too, even when the operation edits only
+	// their producer. They must receive the repair purpose and publication
+	// boundary instead of treating the previous workspace's completed state as
+	// proof that this new attempt has already delivered its outputs.
+	value.Instruction += "\n\nAdaptive trial execution requirements:\n" +
+		"This step is executing again as part of the current adjustment. Use the current bound inputs; " +
+		"previous outputs and existing workspace state are revision sources, not completed outputs of this attempt. " +
+		"Before a local edit, inspect the actual target through an available reader and use only observed " +
+		"identifiers and operations supported by the editor's contract; a requested missing section is not an existing edit target. " +
+		"Preserve unaffected content, apply the repair, and publish all required outputs through the available tools " +
+		"for this attempt before invoking completion checks. An editor that documents automatic publication also fulfills " +
+		"that publication responsibility; do not require a separate publish tool or an output-slot argument unless its contract requires one. " +
+		"Check the available tool descriptions before reporting a missing capability. Report unsupported edits rather than guessing targets.\n" +
+		"Adjustment purpose (current trial only):"
+	for _, op := range operations {
+		value.Instruction += "\n- " + op.StepID + ": " + op.Description
+	}
+	// A downstream attempt may still have an adopted method from an earlier
+	// repair in its objective. Its old local-edit scope must not prevent the
+	// consumer from applying a different correction in this trial's inputs.
+	for _, op := range operations {
+		if op.StepID != step.StepID && strings.TrimSpace(op.ExecutionInstruction) != "" {
+			value.Instruction += "\n\nCurrent adjustment at " + op.StepID + " (producer context, not this step's tool instructions):\n" + op.ExecutionInstruction
+		}
+	}
+	value.Instruction += "\n\nDerive this attempt's affected content from the current bound inputs and current adjustment context. " +
+		"A previous adjustment's local-edit target or preserve-other-items restriction does not exclude content changed by this adjustment. " +
+		"Keep the original user requirements, permissions and acceptance criteria. Apply changed inputs to this step's own outputs; " +
+		"do not repeat a producer's work or use its source aliases or tools unless they are explicitly bound or available to this step. " +
+		"Preserve content unaffected by the current adjustment."
+	if retained := t.RetainedOutputs[step.StepID]; retained != nil {
+		value.Instruction += "\n\nCore has already carried the following unchanged outputs to this attempt. " +
+			"They count toward its delivery; do not edit or republish them solely to claim ownership:"
+		for _, row := range retained.Rows {
+			address := row.SlotID + " (single output)"
+			if row.ListIndex != nil {
+				address = fmt.Sprintf("%s (list_index=%d)", row.SlotID, *row.ListIndex)
+			}
+			value.Instruction += "\n- " + address
+		}
+	}
 	for _, op := range operations {
 		if op.StepID == step.StepID && strings.TrimSpace(op.ExecutionInstruction) != "" {
 			value.Instruction += "\n\nCurrent adjustment execution context:\n" + op.ExecutionInstruction
@@ -58,7 +99,7 @@ func bindAdaptiveTrialSources(ctx context.Context, db *gorm.DB, step orm.Workflo
 	}
 	own := []adaptiveArtifact{}
 	for _, a := range artifacts {
-		if a.StepID == step.StepID {
+		if a.StepID == step.StepID && len(a.InputFor) == 0 {
 			own = append(own, a)
 		}
 	}

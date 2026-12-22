@@ -177,6 +177,7 @@ class PptExportRequest(BaseModel):
     content_base64: Optional[str] = None
     filename: Optional[str] = None
     embed_fonts: bool = True
+    table_overflow: Literal['paginate', 'preserve', 'strict'] = 'paginate'
 
 
 def _writer_artifact(result: dict, key: Optional[str] = None) -> str:
@@ -693,6 +694,7 @@ async def export_ppt_from_html(req: PptExportRequest):
         if export_env.get('LAZYMIND_NODE_RUN_AS_NODE', '').strip().lower() == 'true':
             export_env['ELECTRON_RUN_AS_NODE'] = '1'
         args = [export_node, export_cli, '--deck-dir', str(deck_dir), '--force']
+        args.extend(['--table-overflow', req.table_overflow])
         if not req.embed_fonts:
             args.append('--no-embed-fonts')
         process = await asyncio.create_subprocess_exec(
@@ -707,14 +709,17 @@ async def export_ppt_from_html(req: PptExportRequest):
             logger.error('PPTX export failed: job=%s pages=%d exit_code=%s error=%s',
                          job_id, len(pages), process.returncode, export_error_for_log(detail))
             shutil.rmtree(deck_dir, ignore_errors=True)
-            raise HTTPException(status_code=502, detail=f'ppt-export failed: {detail[-1500:]}')
+            raise HTTPException(
+                status_code=422 if 'PPTX_READABILITY:' in detail else 502,
+                detail=f'ppt-export failed: {detail[-1500:]}',
+            )
     else:
         export_base = (
             os.environ.get('LAZYMIND_PPT_EXPORT_URL') or os.environ.get('PPT_EXPORT_URL')
             or 'http://ppt-export:8099'
         ).rstrip('/')
         url = f'{export_base}/export'
-        export_body: Dict[str, Any] = {'deck_dir': str(deck_dir)}
+        export_body: Dict[str, Any] = {'deck_dir': str(deck_dir), 'table_overflow': req.table_overflow}
         if not req.embed_fonts:
             export_body['embed_fonts'] = False
         request = urllib.request.Request(
@@ -728,7 +733,10 @@ async def export_ppt_from_html(req: PptExportRequest):
             detail = exc.read().decode('utf-8', errors='replace') if exc.fp else str(exc)
             logger.error('PPTX export failed: job=%s pages=%d upstream_status=%s', job_id, len(pages), exc.code)
             shutil.rmtree(deck_dir, ignore_errors=True)
-            raise HTTPException(status_code=502, detail=f'ppt-export failed: {detail[:1500]}') from exc
+            raise HTTPException(
+                status_code=422 if 'PPTX_READABILITY:' in detail else 502,
+                detail=f'ppt-export failed: {detail[:1500]}',
+            ) from exc
         except Exception as exc:
             shutil.rmtree(deck_dir, ignore_errors=True)
             raise HTTPException(status_code=503, detail=f'ppt-export unreachable at {url}: {exc}') from exc
@@ -756,18 +764,27 @@ async def export_ppt_from_html(req: PptExportRequest):
         logger.error('PPTX export produced no file: job=%s pages=%d exporter_ok=%s error=%s',
                      job_id, len(pages), ok, export_error_for_log(detail))
         shutil.rmtree(deck_dir, ignore_errors=True)
-        raise HTTPException(status_code=502, detail=detail or 'PPTX not produced')
+        raise HTTPException(
+            status_code=422 if 'PPTX_READABILITY:' in detail else 502,
+            detail=detail or 'PPTX not produced',
+        )
 
     filename = Path((req.filename or f'{job_id}.pptx').strip()).name
     if not filename.lower().endswith('.pptx'):
         filename += '.pptx'
     try:
-        return await _final_pptx_response(pptx_path, filename)
+        response = await _final_pptx_response(pptx_path, filename)
+        response.headers.update({
+            'X-Pptx-Readability-Choice': 'available' if payload.get('readabilityChoiceAvailable') else 'none',
+            'X-Pptx-Continuation-Pages': str(payload.get('continuationPages', 0)),
+        })
+        return response
     finally:
         shutil.rmtree(deck_dir, ignore_errors=True)
 
 
 class WorkflowOptimizeRequest(BaseModel):
+    timeout_seconds: float = Field(default=295, gt=0, le=300, allow_inf_nan=False)
     assessment_only: bool = False
     evaluation_wait_supported: bool = False
     reuse: List[Dict[str, Any]] = Field(default_factory=list, max_length=8)
@@ -798,8 +815,22 @@ async def workflow_optimize(req: WorkflowOptimizeRequest):
     from lazymind.chat.workflow.adaptive_optimizer import optimize_workflow
     from lazymind.chat.workflow.adaptive_evidence import AdaptiveEvidenceUnavailable
     from lazymind.vision_model import VisionModelUnavailable
+    from lazyllm.module.llms.onlinemodule.base.model_request import _ModelCallDeadlineExceeded
+    from lazymind.chat.workflow.evaluation_budget import evaluation_budget, EvaluationTimeout, remaining_seconds
+
+    def evaluate():
+        with evaluation_budget(req.timeout_seconds):
+            result = optimize_workflow(req.model_dump(exclude={'timeout_seconds'}))
+            remaining_seconds(1)
+            return result
+
     try:
-        return await asyncio.to_thread(optimize_workflow, req.model_dump())
+        return await asyncio.to_thread(evaluate)
+    except (EvaluationTimeout, _ModelCallDeadlineExceeded) as exc:
+        raise HTTPException(status_code=504, detail={
+            'code': 'WORKFLOW_OPTIMIZER_TIMEOUT',
+            'message': 'Workflow evaluation exhausted its evidence/model budget',
+        }) from exc
     except (AdaptiveEvidenceUnavailable, VisionModelUnavailable) as exc:
         logger.warning('Workflow evidence could not be inspected for %s: %s', req.session_id, exc)
         raise HTTPException(status_code=422, detail={

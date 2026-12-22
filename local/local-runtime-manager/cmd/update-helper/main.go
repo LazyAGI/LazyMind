@@ -135,7 +135,7 @@ func run(ctx context.Context, args []string, input io.Reader, output io.Writer, 
 		if config.Mode != "windows-policy" || config.UpdaterProtocol != 2 {
 			return &desktopupdate.Failure{Code: "native_install_unavailable"}
 		}
-		return json.NewEncoder(output).Encode(map[string]any{"releaseId": config.ReleaseID, "windowsCDC": 1, "windowsGuardedFull": 1})
+		return json.NewEncoder(output).Encode(map[string]any{"releaseId": config.ReleaseID, "windowsCDC": 1, "windowsGuardedFull": 1, "windowsCDCGuard": 1})
 	}
 	if args[0] == "config" {
 		return json.NewEncoder(output).Encode(struct {

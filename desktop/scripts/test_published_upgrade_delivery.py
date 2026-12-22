@@ -71,6 +71,21 @@ class PublishedDelivery(unittest.TestCase):
         with self.assertRaises(RuntimeError):
             self.verify(guarded)
 
+    def test_same_signed_windows_target_serves_two_updater_generations(self):
+        manifest = self.stage_index()
+        self.feed['windowsCDC'] = {'index': self.feed.pop('cdc')}
+        guarded = self.write(b'complete B installer', '.guarded.exe')
+        self.assertEqual(self.verify(guarded)['deliveryKind'], 'guarded-full')
+        with self.assertRaises(RuntimeError):
+            self.verify(manifest)
+        current = dict(windowsCDC=1, windowsGuardedFull=1, windowsCDCGuard=1)
+        self.assertEqual(self.verify(manifest, capability=current)['deliveryKind'], 'windows-cdc')
+        with self.assertRaises(RuntimeError):
+            self.verify(guarded, capability=current)
+        self.feed['cdc'] = self.feed['windowsCDC']['index']
+        with self.assertRaises(RuntimeError):
+            self.verify(manifest, capability=current)
+
     def test_mac_cdc_requires_authenticated_manifest_recipe_and_prepared_zip(self):
         self.target.update(platform='darwin', arch='arm64')
         prepared = self.write(b'reconstructed B', '.mac.zip')

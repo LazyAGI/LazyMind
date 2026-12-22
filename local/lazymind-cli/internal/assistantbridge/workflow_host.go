@@ -117,7 +117,8 @@ func dshRuntimeLoad(r *http.Request) (bool, workflowhost.DSHLoad) {
 	startedAt, _ := strconv.ParseInt(r.Header.Get("X-LazyMind-DSH-Process-Started-At"), 10, 64)
 	return r.Header.Get("X-LazyMind-MCP-Ready") == "1", workflowhost.DSHLoad{
 		Build: r.Header.Get("X-LazyMind-DSH-Build"), Instance: r.Header.Get("X-LazyMind-DSH-Process"), StartedAt: startedAt,
-		Panel: r.Header.Get("X-LazyMind-DSH-Panel"), ClientBuild: r.Header.Get("X-LazyMind-DSH-Client-Build"),
+		ToolIssue: r.Header.Get("X-LazyMind-DSH-Tool-Issue"),
+		Panel:     r.Header.Get("X-LazyMind-DSH-Panel"), ClientBuild: r.Header.Get("X-LazyMind-DSH-Client-Build"),
 	}
 }
 

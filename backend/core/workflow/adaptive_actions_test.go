@@ -351,6 +351,10 @@ func TestAdaptiveHelpKeepsOneTrialAcrossAnswer(t *testing.T) {
 			if err := db.Model(&s).Update("adaptive_enabled", true).Error; err != nil {
 				t.Fatal(err)
 			}
+			// A later repair uses the final pool; answering the original question did not charge twice.
+			if err := db.Model(&orm.WorkflowAdaptiveRun{}).Where("session_id=?", s.ID).Update("final_evaluations", 1).Error; err != nil {
+				t.Fatal(err)
+			}
 			if err := commitAdaptiveOptimization(t.Context(), db, s, resumed, out, affected, p); err != nil {
 				t.Fatal(err)
 			}

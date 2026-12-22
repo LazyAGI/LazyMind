@@ -20,6 +20,7 @@ from zipfile import BadZipFile, ZipFile
 from PIL import Image
 
 from lazymind.chat.service.utils.static_file_url import _upload_root
+from .evaluation_budget import remaining_seconds, EvaluationTimeout
 
 MAX_FILE_BYTES = 20 << 20
 # A bundle includes final deliverables AND the upstream artifacts needed to
@@ -96,7 +97,7 @@ def _render_html(data: bytes, *, screenshots: bool = True, downloads: bool = Fal
             source.write_bytes(data)
             flags = ([] if screenshots else ['--no-screenshots']) + (['--check-downloads'] if downloads else [])
             inspection = _run([node, str(Path(__file__).with_name('render_html_evidence.mjs')),
-                               str(cli), str(source), str(output), *flags], timeout=45)
+                               str(cli), str(source), str(output), *flags], timeout=remaining_seconds(45))
             if not screenshots:
                 return None, inspection['downloads']
             # One image keeps the per-artifact evidence budget unchanged.
@@ -113,7 +114,10 @@ def _render_html(data: bytes, *, screenshots: bool = True, downloads: bool = Fal
             encoded = io.BytesIO()
             composite.save(encoded, format='PNG')
             return encoded.getvalue(), inspection['downloads']
+    except EvaluationTimeout:
+        raise
     except (ExternalToolError, OSError) as exc:
+        remaining_seconds(1)
         code = exc.code if isinstance(exc, ExternalToolError) else 'RENDER_OUTPUT_UNAVAILABLE'
         raise AdaptiveEvidenceUnavailable(f'HTML 产物离线渲染失败（{code}），不能以源码代替视觉验收') from exc
 
@@ -278,6 +282,7 @@ class _Bundle:
     def artifacts(self, artifacts: list) -> list:
         result = []
         for index, artifact in enumerate(artifacts):
+            remaining_seconds(45)
             item = deepcopy(artifact)
             label = f'{self.side}, slot={item.get("slotId", "")}, item={index + 1}'
             if item.get('id'):
@@ -301,6 +306,8 @@ class _Bundle:
                     raise AdaptiveEvidenceUnavailable('文件产物缺少内容快照，需要重新评估后再比较')
                 try:
                     item['inspectedContent'] = self.file(content, label)
+                except EvaluationTimeout:
+                    raise
                 except (ValueError, OSError, BadZipFile, ElementTree.ParseError) as exc:
                     raise AdaptiveEvidenceUnavailable('产物内容无法解析') from exc
                 # This receipt comes from a successful managed-file read and hash
@@ -348,6 +355,16 @@ def prepare_adaptive_evidence(evidence: dict, *, workspace: str = '', render_htm
         for side in ('a', 'b'):
             bundle = _Bundle(side, html_renders=html_renders, render_html=render_html, check_downloads=check_downloads)
             evidence['comparison'][side] = bundle.artifacts(evidence['comparison'][side])
+            bundles.append(bundle)
+    elif evidence.get('publication'):
+        # Old inputs and the proposed output are separate evidence populations,
+        # just like the two sides of an adaptive comparison. A local edit of an
+        # eight-page input must not consume a ninth image in the input's quota.
+        # Keep both populations complete and retain the per-population limit.
+        for side in ('inputs', 'outputs'):
+            bundle = _Bundle('publication_' + side, workspace, html_renders=html_renders,
+                             render_html=render_html, check_downloads=check_downloads)
+            evidence['publication'][side] = bundle.artifacts(evidence['publication'][side])
             bundles.append(bundle)
     else:
         bundle = _Bundle('current', workspace, html_renders=html_renders,

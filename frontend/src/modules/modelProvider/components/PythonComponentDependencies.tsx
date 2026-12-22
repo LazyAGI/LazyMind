@@ -7,7 +7,7 @@ import { Link, useLocation } from "react-router-dom";
 import { getPythonComponents, type PythonComponentStatus } from "../api/systemDependencies";
 import {
   usePythonComponentTask, pythonComponentTaskBusy, runPythonComponentTask,
-  cancelPythonComponentDownload, pythonComponentErrorText,
+  cancelPythonComponentDownload, pythonComponentErrorText, reconcileRAGActivation,
 } from "../store/pythonComponentTask";
 
 function componentLabel(id: PythonComponentStatus["id"]) {
@@ -20,6 +20,7 @@ export default function PythonComponentDependencies() {
   const [loadError, setLoadError] = useState("");
   const [selected, setSelected] = useState<PythonComponentStatus | null>(null);
   const task = usePythonComponentTask();
+  const lastVerification = useRef(task.verification);
   const busy = pythonComponentTaskBusy(task.phase);
   const requestId = useRef(0);
   const location = useLocation();
@@ -28,15 +29,26 @@ export default function PythonComponentDependencies() {
     const id = ++requestId.current;
     try {
       const next = await getPythonComponents();
-      if (id === requestId.current) { setItems(next); setLoadError(""); }
+      if (id === requestId.current) {
+        setItems(next);
+        setLoadError("");
+        reconcileRAGActivation(next);
+      }
     } catch (error) {
       if (id === requestId.current) setLoadError(pythonComponentErrorText(error));
     }
   }, []);
   useEffect(() => {
-    void refresh();
+    const verification = task.verification;
+    if (verification && lastVerification.current !== verification) {
+      if (verification.items.some(item => item.id === "rag")) setItems(verification.items);
+      setLoadError("");
+    } else {
+      void refresh();
+    }
+    lastVerification.current = verification;
     return () => { ++requestId.current; };
-  }, [refresh, task.phase]);
+  }, [refresh, task.phase, task.verification]);
   useEffect(() => {
     if (location.hash.startsWith("#python-")) document.getElementById(location.hash.slice(1))?.scrollIntoView();
   }, [location.hash, items]);
@@ -49,9 +61,17 @@ export default function PythonComponentDependencies() {
   return <>
     {loadError && !busy && <Alert type="error" showIcon message={t("ragComponent.loadFailed")} description={loadError}
       action={<Button onClick={() => void refresh()}>{t("common.retry")}</Button>} />}
+    {!loadError && task.verification && (task.phase === "unconfirmed" || task.phase === "error") && !items.some(item => item.id === "rag") &&
+      <Alert type={task.phase === "error" ? "error" : "info"} showIcon message={task.error || t("ragComponent.activationUnknown")}
+        action={<Button onClick={() => void refresh()}>{t("ragComponent.refreshStatus")}</Button>} />}
     {items.filter(item => item.installSupported).map(item => {
       const label = componentLabel(item.id);
       const inProgress = busy && task.id === item.id;
+      const unconfirmed = task.id === item.id && task.phase === "unconfirmed";
+      const blocked = task.id === item.id && task.installFailed && item.installMethod !== "source";
+      const disabled = task.id === item.id && task.phase === "error" && !!task.verification;
+      const active = item.active && !unconfirmed && !disabled && !blocked;
+      const needsInstall = blocked || (!item.installed && !disabled);
       return <section key={item.id}
           id={`python-${item.id}-dependency`} className="model-provider-service-category model-provider-python-component">
           <div className="model-provider-python-component-row">
@@ -60,8 +80,9 @@ export default function PythonComponentDependencies() {
               <div className="model-provider-python-component-copy">
                 <div className="model-provider-python-component-title">
                   <h3>{t(`${label}.name`)}</h3>
-                  <Tag color={item.active ? "success" : "default"}>
-                    {inProgress ? progressLabel : item.active ? t("common.enabled") : item.restartRequired ? t("ragComponent.pendingRestart") : t("ragComponent.notInstalled")}
+                  <Tag color={active ? "success" : "default"}>
+                    {inProgress ? progressLabel : unconfirmed || (blocked && item.installed) ? t("ragComponent.unconfirmed") : active ? t("common.enabled") :
+                      item.restartRequired || disabled ? t("ragComponent.pendingRestart") : t("ragComponent.notInstalled")}
                   </Tag>
                 </div>
                 <p>{t(`${label}.description`)}</p>
@@ -69,18 +90,22 @@ export default function PythonComponentDependencies() {
               </div>
             </div>
             <Space className="model-provider-python-component-actions" wrap>
-              {inProgress ? <Button type="primary" loading disabled>{progressLabel}</Button> : <>
-                {!item.installed && <Button type="primary" disabled={busy || item.installing} onClick={() => setSelected(item)}>
+              {inProgress ? <Button type="primary" loading disabled>{progressLabel}</Button> :
+                unconfirmed ? <Button onClick={() => void refresh()}>{t("ragComponent.refreshStatus")}</Button> : <>
+                {needsInstall && <Button type="primary" disabled={busy || item.installing} onClick={() => setSelected(item)}>
                   {item.installing ? t("ragComponent.installing") : t("ragComponent.install")}
                 </Button>}
-                {item.restartRequired && item.installMethod !== "source" && <Button disabled={busy} onClick={() => void runPythonComponentTask(item.id, true)}>{t("ragComponent.retryActivation")}</Button>}
+                {!needsInstall && (item.restartRequired || disabled) && item.installMethod !== "source" &&
+                  <Button disabled={busy} onClick={() => void runPythonComponentTask(item.id, true, item.installedRevision)}>{t("ragComponent.retryActivation")}</Button>}
               </>}
               {inProgress && task.phase === "installing" && <Button onClick={cancelPythonComponentDownload}>{t("ragComponent.cancelDownload")}</Button>}
             </Space>
           </div>
           {!busy && item.restartRequired && item.installMethod === "source" && <p className="model-provider-python-component-notice">{t("ragComponent.sourceRestart")}</p>}
           {inProgress && <p className="model-provider-python-component-notice">{t("ragComponent.backgroundNotice")}</p>}
-          {task.id === item.id && task.phase === "error" && <Alert type="error" showIcon message={t("ragComponent.activationFailed")} description={task.error} />}
+          {unconfirmed && <Alert type="info" showIcon message={t("ragComponent.activationUnknown")} />}
+          {blocked && <Alert type="error" showIcon message={task.error} />}
+          {!blocked && task.id === item.id && task.phase === "error" && <Alert type="error" showIcon message={t("ragComponent.activationFailed")} description={task.error} />}
         </section>;
     })}
     <Modal title={selected ? t("ragComponent.installTitle", { name: t(`${componentLabel(selected.id)}.name`) }) : t("ragComponent.install")} open={!!selected}

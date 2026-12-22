@@ -10,7 +10,9 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"strconv"
 	"strings"
+	"time"
 
 	"lazymind/agentconnector/internal/connectorconfig"
 	"lazymind/agentconnector/internal/credentials"
@@ -77,7 +79,44 @@ func (c *Client) WebURL(ctx context.Context) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	if connectorconfig.Value("LAZYMIND_WEB_URL") == "" {
+		server = localFrontend(ctx, server)
+	}
 	return connectorconfig.URL("LAZYMIND_WEB_URL", server)
+}
+
+// Local credentials can point directly at the API proxy. Ask only that
+// loopback origin for its allocated UI port, without sending credentials.
+// Older proxies and combined API/UI servers keep their existing origin.
+func localFrontend(ctx context.Context, server string) string {
+	u, err := url.Parse(server)
+	if err != nil || u.Scheme != "http" || u.User != nil || u.Port() == "" ||
+		u.Path != "" || u.RawQuery != "" || u.Fragment != "" {
+		return server
+	}
+	switch u.Hostname() {
+	case "127.0.0.1", "localhost", "::1":
+	default:
+		return server
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, server+"/_local/healthz", nil)
+	if err != nil {
+		return server
+	}
+	client := http.Client{
+		Timeout:       500 * time.Millisecond,
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		return server
+	}
+	defer resp.Body.Close()
+	port, err := strconv.ParseUint(resp.Header.Get("X-LazyMind-Frontend-Port"), 10, 16)
+	if resp.StatusCode != http.StatusOK || err != nil || port == 0 || strconv.FormatUint(port, 10) == u.Port() {
+		return server
+	}
+	return fmt.Sprintf("http://localhost:%d", port)
 }
 
 func (c *Client) MCPURL(ctx context.Context) (string, error) {

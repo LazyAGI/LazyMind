@@ -11,7 +11,7 @@ import (
 )
 
 func TestCDCNativeWindowsHandoff(t *testing.T) {
-	for _, mode := range []string{"unchanged", "changed", "unknown dependency", "altered stage", "late unknown", "partial switch", "occupied target"} {
+	for _, mode := range []string{"unchanged", "changed", "unknown dependency", "altered stage", "late unknown", "partial switch", "occupied target", "occupied manager"} {
 		t.Run(mode, func(t *testing.T) {
 			f := newWindowsManifestDownloadFixture(t)
 			base := t.TempDir()
@@ -23,18 +23,22 @@ func TestCDCNativeWindowsHandoff(t *testing.T) {
 			disk.manifest["trustDomain"] = f.config.TrustDomain
 			const frontend = "resources/app.asar"
 			const core = "resources/runtime/bin/core.exe"
+			const manager = "resources/runtime/bin/local-runtime-manager.exe"
 			keep := "LazyMind.exe"
 			var before, after map[string][]byte
 			for slot := 0; slot < 2; slot++ {
 				release := f.policy["releases"].([]any)[slot].(map[string]any)
 				disk.manifest["releaseId"], disk.manifest["version"] = release["releaseId"], release["version"]
 				files := map[string][]byte{}
-				for _, name := range []string{keep, "LazyMindApp.exe", windowsHelperName, "resources/runtime/bin/local-runtime-manager.exe", "resources/runtime/config/python-components.json"} {
+				for _, name := range []string{keep, "LazyMindApp.exe", windowsHelperName, manager, "resources/runtime/config/python-components.json"} {
 					files[name] = []byte("unchanged " + name)
 				}
 				revision := "v1"
 				if slot == 1 && mode != "unchanged" {
 					revision = "v2"
+				}
+				if mode == "occupied manager" {
+					files[manager] = []byte("manager " + revision)
 				}
 				python, expanded := cdcPythonBundle(t, revision)
 				files[windowsPythonArchive] = python
@@ -195,6 +199,26 @@ func TestCDCNativeWindowsHandoff(t *testing.T) {
 			}
 			var done os.FileInfo
 			added := filepath.Join(app, "added.dll")
+			if mode == "occupied manager" {
+				release, err := PinWindowsUpdatePath(filepath.Join(app, manager), false)
+				cdcOK(t, err)
+				var mutated bool
+				err = p.installWindowsFiles(t.Context(), app, stage, false, &mutated)
+				release()
+				if err == nil || mutated {
+					t.Fatalf("manager must be checked before Python: mutated=%v err=%v", mutated, err)
+				}
+				for name, b := range before {
+					if !bytes.Equal(cdcRead(t, filepath.Join(app, name)), b) {
+						t.Fatal("premature mutation", name)
+					}
+				}
+				if !os.SameFile(original, cdcStat(t, dep)) || string(cdcRead(t, dep)) != "v1" ||
+					!os.SameFile(oldBase, cdcStat(t, interpreter)) || string(cdcRead(t, interpreter)) != "interpreter v1" ||
+					!os.SameFile(oldMarker, cdcStat(t, marker)) || string(cdcRead(t, marker)) != markerValue() {
+					t.Fatal("manager conflict changed Python")
+				}
+			}
 			if mode == "partial switch" {
 				// Simulate losing the worker immediately after one committed file move.
 				cdcOK(t, os.Rename(stagedWindowsFile(stage, "new-", "added.dll"), added))

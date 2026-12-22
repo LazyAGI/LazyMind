@@ -137,7 +137,7 @@ func replayArtifacts(ctx context.Context, db *gorm.DB, session string, witnesses
 	for _, witness := range witnesses {
 		row, ok := rowsByID[witness.RevisionID]
 		if !ok {
-			return nil, gorm.ErrRecordNotFound
+			return nil, fmt.Errorf("reuse material %s revision %s in session %s: %w", witness.MaterialID, witness.RevisionID, session, gorm.ErrRecordNotFound)
 		}
 		if row.SlotID != witness.MaterialID {
 			return nil, fmt.Errorf("reuse witness does not match material %s", witness.MaterialID)
@@ -582,7 +582,7 @@ func validateReuseDecisions(requests []adaptiveReuseRequest, decisions []adaptiv
 // The coordinator owns all decisions. Exact input equality needs no model call;
 // changed inputs are reviewed as one bounded batch by the existing evaluator.
 func coordinateAdaptiveReuse(ctx context.Context, db *gorm.DB, sessionID, taskID string, evaluate func(context.Context, adaptiveEvaluation) (adaptiveProposal, error)) (bool, error) {
-	ctx, cancel := context.WithTimeout(ctx, workflowEvaluationTimeout)
+	ctx, cancel := context.WithTimeout(ctx, adaptiveEvaluationTimeout)
 	defer cancel()
 	changed := false
 	for {
@@ -722,7 +722,7 @@ func coordinateAdaptiveReuse(ctx context.Context, db *gorm.DB, sessionID, taskID
 			if err := tx.Save(&run).Error; err != nil {
 				return err
 			}
-			expires := time.Now().UTC().Add(workflowEvaluationTimeout)
+			expires := time.Now().UTC().Add(adaptiveEvaluationTimeout)
 			assessment = orm.WorkflowAdaptiveAssessment{ID: uuid.NewString(), SessionID: s.ID, TaskID: key,
 				VersionID: v.ID, RevisionID: s.WorkflowRevisionID, Scope: "__reuse__", Phase: "reuse_evaluating", Verdict: "unknown",
 				Complete: true, ClaimStateVersion: s.StateVersion, BoundaryTaskID: taskID, LeaseExpiresAt: &expires,

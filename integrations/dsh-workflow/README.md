@@ -2,13 +2,22 @@
 
 LazyMind distributes this precompiled bundle with its connector. Connect DeepSeek Harness from LazyMind to install the selected release, configure MCP and create a private pairing file. A fresh installation with no selected or retained release selects the bundled release on first connection. LazyMind Desktop connects the Desktop and Web profiles through DSH's installer.
 
-The supported SDK baseline is DSH 0.1.6-alpha.1. The Node Host adapter uses public scoped tools, lifecycle gates and SessionController; the browser adapter opens the default panel for the current chat’s Core binding and projects standard tool events into historical cards. It never appends a custom `lazymind-workflow/open` event and never reads DSH's signing credentials.
+The supported SDK baseline is DSH 0.1.6-alpha.1. The Node Host adapter uses scoped tools, lifecycle gates and SessionController; the browser adapter opens the default panel for the current chat’s Core binding and projects standard tool events into historical cards. It never appends a custom `lazymind-workflow/open` event and never reads DSH's signing credentials.
 
 DSH 0.2.2-rc.2 removed `agents.isOwnedBy`. The adapter uses
 `subagents.rootOf` on that host and retains the registry ownership API for older
 hosts. Ordinary Session forks remain independent; delegated sessions without a
 live runtime owner cannot acquire an independent Workflow binding. The plugin
-accepts the Cordis 4.0.2 and 4.1.x hosts used by these SDK versions.
+accepts Cordis 4.0.2, 4.1.x and 4.2.x.
+
+DSH 0.3.0-rc.2 replaces `tools.schemas()` with `tools.getAll()`. The native
+registry lists definitions directly. The PTC registry lists only `run_code`,
+so the adapter checks for the internal `selectRoot` accessor and reads the
+selected registry's `bindings()`. If the API is unavailable or registration
+fails, the plugin reports the issue in its heartbeat and blocks unwrapped
+workflow calls in the affected session. Ordinary chat and other tools remain
+available. A new step or heartbeat retries registration. Existing workflow
+review and pause decisions still apply.
 
 Workflow approval, execution fencing and delivery intent live in Core. The local Bridge authenticates the plugin with a scoped pairing file and relays protocol messages. `concludeTurn` is used only on successful results; already granted workers can drain, including their required structured output. Delivery uncertainty is reconciled against standard host input records and is not blindly retried.
 

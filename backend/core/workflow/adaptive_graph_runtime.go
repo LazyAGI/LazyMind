@@ -28,7 +28,12 @@ func adaptiveRuntimeEvidence(ctx context.Context, db *gorm.DB, s orm.WorkflowSes
 	if err != nil {
 		return "", err
 	}
-	raw, err := json.Marshal(map[string]any{"projection": graphengine.Project(graph, snapshot), "materials": snapshot.Materials, "insertionOptions": options})
+	var run orm.WorkflowAdaptiveRun
+	if err := db.WithContext(ctx).First(&run, "session_id=?", s.ID).Error; err != nil {
+		return "", err
+	}
+	raw, err := json.Marshal(map[string]any{"projection": graphengine.Project(graph, snapshot), "materials": snapshot.Materials, "insertionOptions": options,
+		"repairBudget": adaptiveAvailableRepairs(s, run)})
 	return string(raw), err
 }
 

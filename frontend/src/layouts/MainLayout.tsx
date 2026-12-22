@@ -88,7 +88,6 @@ import {
 import { useAppVersion } from "@/runtime/useAppVersion";
 import { useConversationOpening } from "@/modules/chat/hooks/useConversationOpening";
 import ConversationGroups from "@/modules/chat/conversationOrganizer/ConversationGroups";
-import { isPaperLibrary } from "@/modules/knowledge/paper/store";
 import { useDatasetPermissionStore } from "@/modules/knowledge/store/dataset_permission";
 import SidebarResizeHandle, { normalizeSidebarWidth, SIDEBAR_MAX_WIDTH, SIDEBAR_MIN_WIDTH } from "./SidebarResizeHandle";
 import "./index.scss";
@@ -222,10 +221,7 @@ export default function MainLayout() {
   const { currentDataset: currentKnowledgeDataset, requestedDatasetId, datasetLoading, datasetError, datasetErrorStatus, loadDataset, clearDataset } = useDatasetPermissionStore();
   const datasetOwner = useRef(datasetUserKey);
   const knowledgeDatasetReady = datasetOwner.current === datasetUserKey && currentKnowledgeDataset?.dataset_id === knowledgeDatasetId;
-  const isPaperPage = Boolean(
-    knowledgeDatasetReady && isPaperLibrary(currentKnowledgeDataset?.scene),
-  );
-  const startsWithCompactSidebar = isWorkflowDetail || isPaperPage || Boolean(matchPath("/document-directories/:directoryId", pathname));
+  const startsWithCompactSidebar = isWorkflowDetail || Boolean(knowledgeDatasetId) || Boolean(matchPath("/document-directories/:directoryId", pathname));
   const defaultSidebarWidth = startsWithCompactSidebar ? SIDEBAR_MIN_WIDTH : SIDEBAR_MAX_WIDTH;
   const [sidebarSize, setSidebarSize] = useState({
     pathname,
@@ -235,11 +231,15 @@ export default function MainLayout() {
     normalWidth: SIDEBAR_MAX_WIDTH,
   });
   // Reading and workflow pages start narrow while preserving the user's width elsewhere.
-  const routeSidebarWidth = startsWithCompactSidebar ? SIDEBAR_MIN_WIDTH : sidebarSize.normalWidth;
+  const returningToLibraries = pathname === "/lib/knowledge/list" && sidebarSize.pathname.startsWith("/lib/knowledge/");
+  const normalWidth = returningToLibraries && sidebarSize.normalWidth === SIDEBAR_MIN_WIDTH
+    ? SIDEBAR_MAX_WIDTH : sidebarSize.normalWidth;
+  const routeSidebarWidth = startsWithCompactSidebar ? SIDEBAR_MIN_WIDTH : normalWidth;
   const sidebarRouteChanged = sidebarSize.pathname !== pathname;
   if (sidebarRouteChanged || sidebarSize.startsCompact !== startsWithCompactSidebar) {
     setSidebarSize({
       ...sidebarSize,
+      normalWidth,
       pathname,
       startsCompact: startsWithCompactSidebar,
       manuallyResized: sidebarRouteChanged ? false : sidebarSize.manuallyResized,

@@ -306,11 +306,11 @@ for name in json.loads(sys.argv[2]):
 }
 
 func installPythonComponent(ctx context.Context, root string, entry PythonComponent, address string) error {
-	return installPythonComponentWithContentCheck(ctx, root, entry, address, false)
+	return installPythonComponentWithContentCheck(ctx, root, entry, address, nil)
 }
 
-func installPythonComponentWithContentCheck(ctx context.Context, root string, entry PythonComponent, address string, verifyContent bool) (installErr error) {
-	if pythonComponentInstalled(root, entry) && (!verifyContent || reusableSelectedComponent(root, entry, true)) {
+func installPythonComponentWithContentCheck(ctx context.Context, root string, entry PythonComponent, address string, prepare func(string, PythonComponent) error) (installErr error) {
+	if pythonComponentInstalled(root, entry) && (prepare == nil || reusableSelectedComponent(root, entry, true)) {
 		appLog.Logger.Info().Str("component", entry.ID).Str("revision", entry.Revision).Msg("python_component.install.reused")
 		return nil
 	}
@@ -359,8 +359,8 @@ func installPythonComponentWithContentCheck(ctx context.Context, root string, en
 	if err := verifyPythonComponent(ctx, payload, entry); err != nil {
 		return err
 	}
-	if verifyContent {
-		if err := writeSelectedComponentContent(payload, entry); err != nil {
+	if prepare != nil {
+		if err := prepare(payload, entry); err != nil {
 			return err
 		}
 	}
@@ -475,14 +475,28 @@ func InstallPythonComponent(w http.ResponseWriter, r *http.Request) {
 		command.Stdout = &output
 		command.Stderr = io.Discard
 		err = command.Run()
-		var response struct{ Status, Reason string }
-		if err != nil || json.Unmarshal(output.raw, &response) != nil || response.Status != "installed" {
+		var response struct{ Status, Reason, InstalledRevision string }
+		if err != nil || json.Unmarshal(output.raw, &response) != nil {
 			common.ReplyErr(w, "component_install_failed", http.StatusServiceUnavailable)
+			return
+		}
+		if response.Status != "installed" {
+			if response.Reason == "component_state_unknown" || response.Reason == errRAGTargetVerification.Error() {
+				replyPythonComponentBlocked(w, response.Reason)
+			} else {
+				common.ReplyErr(w, "component_install_failed", http.StatusServiceUnavailable)
+			}
 			return
 		}
 		entry := installedPythonDescriptor(root, catalog.Components[request.ID])
 		catalog.Components[request.ID] = entry
-		common.ReplyOK(w, pythonComponentStatus(root, catalog, request.ID))
+		status := pythonComponentStatus(root, catalog, request.ID)
+		if !status.Installed || status.InstalledRevision != response.InstalledRevision || !exactComponentSelection(root, entry) {
+			replyPythonComponentBlocked(w, "component_state_unknown")
+			return
+		}
+		status.Installing = false
+		common.ReplyOK(w, status)
 		return
 	}
 	// Legacy/local callers share the same physical writer mutex as OTA.
@@ -554,6 +568,10 @@ func InstallPythonComponent(w http.ResponseWriter, r *http.Request) {
 	status := pythonComponentStatus(root, catalog, request.ID)
 	status.Installing = false
 	common.ReplyOK(w, status)
+}
+
+func replyPythonComponentBlocked(w http.ResponseWriter, reason string) {
+	common.ReplyErrWithData(w, reason, map[string]string{"reason": reason}, http.StatusServiceUnavailable)
 }
 
 func RequireRAG(next http.HandlerFunc) http.HandlerFunc {

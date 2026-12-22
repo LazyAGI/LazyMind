@@ -1,5 +1,6 @@
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { message } from 'antd';
 import type { SlotRevision, WorkflowSession, WorkflowTabAction } from '@/modules/chat/store/workflowPanel';
 import { PresentationExportAction } from './ppt/PresentationExportAction';
 
@@ -35,8 +36,11 @@ async function exportAs(format = 'editable-pptx') {
   fireEvent.click(screen.getByText('chat.workflowExportPptx'));
   const suffix = format === 'pdf' ? 'Pdf' : format === 'raster-pptx' ? 'Raster' : 'Editable';
   fireEvent.click(await screen.findByText(`chat.workflowExportMode${suffix}`));
+  await waitFor(() => expect(screen.getByText('chat.workflowExportPptx')).toBeEnabled());
 }
 beforeEach(() => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'], shouldAdvanceTime: true });
+  vi.spyOn(message, 'warning');
   mocks.post.mockResolvedValue({ data: new Blob(['pptx']), headers: { 'x-lazymind-pptx-quality': 'passed' } });
   mocks.raster.mockResolvedValue(new Blob(['raster-pptx']));
   mocks.sign.mockImplementation(async path => '/signed/' + path);
@@ -44,7 +48,20 @@ beforeEach(() => {
   vi.stubGlobal('URL', Object.assign(class extends URL {}, { createObjectURL: vi.fn(() => 'blob:test'), revokeObjectURL: vi.fn() }));
   vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {});
 });
-afterEach(() => { cleanup(); vi.unstubAllGlobals(); vi.restoreAllMocks(); vi.resetAllMocks(); });
+afterEach(() => {
+  try {
+    cleanup();
+    message.destroy();
+    // Downloads revoke their object URLs on a timer. Keep the URL mock alive until then.
+    vi.runOnlyPendingTimers();
+    expect(URL.revokeObjectURL).toHaveBeenCalledTimes(vi.mocked(URL.createObjectURL).mock.calls.length);
+  } finally {
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
+    vi.resetAllMocks();
+  }
+});
 
 it.each(['editable-pptx', 'raster-pptx', 'pdf'])('exports revised UTF-8 HTML and notes in visible order as %s', async format => {
   mount([
@@ -104,15 +121,15 @@ it('reports an inaccessible revised file and allows a successful retry', async (
   expect(mocks.post.mock.calls[0][1].pages[0].html).toBe(html('恢复后的页面'));
 });
 
-it.each(['needs_revision', 'unavailable'])('retains a %s fallback without downloading it as accepted', async quality => {
+it.each(['needs_revision', 'unavailable'])('delivers a %s fallback while reporting its actual quality', async quality => {
   const fallback = new Blob(['original-fallback']);
   mocks.post.mockRejectedValue({ response: { status: 422, data: fallback,
     headers: { 'x-lazymind-pptx-quality': quality } } });
   mount([revision('pages', 1, html('Original'))], 'editable-pptx', [1]);
   await exportAs();
-  const button = await screen.findByText('chat.workflowExportDownloadFallback');
-  expect(HTMLAnchorElement.prototype.click).not.toHaveBeenCalled();
-  fireEvent.click(button);
+  if (quality === 'needs_revision') expect(screen.getByText('chat.workflowExportDeliveredNeedsRevision')).toBeVisible();
+  else expect(message.warning).toHaveBeenCalledWith('chat.workflowExportDownloadedUnreviewed');
+  expect(screen.queryByText('chat.workflowExportDownloadFallback')).toBeNull();
   expect(HTMLAnchorElement.prototype.click).toHaveBeenCalledTimes(1);
   expect(URL.createObjectURL).toHaveBeenCalledWith(fallback);
 });
@@ -122,20 +139,20 @@ it('downloads a structurally valid PPTX on the first attempt when visual review 
   mocks.post.mockResolvedValue({ data: file, headers: { 'x-lazymind-pptx-quality': 'unavailable' } });
   mount([revision('pages', 1, html('Original'))], 'editable-pptx', [1]);
   await exportAs();
-  expect(await screen.findByText('chat.workflowExportDownloadedUnreviewed')).toBeVisible();
+  expect(message.warning).toHaveBeenCalledWith('chat.workflowExportDownloadedUnreviewed');
   expect(URL.createObjectURL).toHaveBeenCalledWith(file);
   expect(HTMLAnchorElement.prototype.click).toHaveBeenCalledTimes(1);
   expect(screen.queryByText('chat.workflowExportDownloadFallback')).toBeNull();
 });
 
 it('clears a prior fallback when a new export fails before obtaining a file', async () => {
-  mocks.post.mockRejectedValueOnce({ response: { status: 422, data: new Blob(['stale']),
-    headers: { 'x-lazymind-pptx-quality': 'needs_revision' } } });
-  mocks.post.mockRejectedValueOnce(new Error('export disconnected'));
-  mount([revision('pages', 1, html('Original'))], 'editable-pptx', [1]);
-  await exportAs();
+  mocks.post.mockRejectedValueOnce(new Error('checker offline'));
+  mocks.raster.mockResolvedValueOnce(new Blob(['stale']));
+  mocks.raster.mockRejectedValueOnce(new Error('export disconnected'));
+  mount([revision('pages', 1, html('Original'))], 'raster-pptx', [1]);
+  await exportAs('raster-pptx');
   await screen.findByText('chat.workflowExportDownloadFallback');
-  await exportAs();
+  await exportAs('raster-pptx');
   await screen.findByText('export disconnected');
   expect(screen.queryByText('chat.workflowExportDownloadFallback')).toBeNull();
 });
@@ -159,9 +176,9 @@ it('does not treat an older server response with no quality result as acceptance
   mocks.post.mockResolvedValue({ data: new Blob(['unverified']) });
   mount([revision('pages', 1, html('Original'))], 'editable-pptx', [1]);
   await exportAs();
-  expect(await screen.findByText('chat.workflowExportReviewUnavailable')).toBeVisible();
-  expect(HTMLAnchorElement.prototype.click).not.toHaveBeenCalled();
-  expect(screen.getByText('chat.workflowExportDownloadFallback')).toBeVisible();
+  expect(message.warning).toHaveBeenCalledWith('chat.workflowExportDownloadedUnreviewed');
+  expect(HTMLAnchorElement.prototype.click).toHaveBeenCalledTimes(1);
+  expect(screen.queryByText('chat.workflowExportDownloadFallback')).toBeNull();
 });
 
 it('checks final raster PPTX bytes before download', async () => {

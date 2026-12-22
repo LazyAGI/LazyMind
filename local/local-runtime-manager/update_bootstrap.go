@@ -147,6 +147,9 @@ func guardNativeMutation(ctx context.Context, cfg RuntimeConfig, paths RuntimePa
 	return ctx.Err()
 }
 func bindNativeStartup(ctx context.Context, cfg *RuntimeConfig, paths *RuntimePaths, tx, owner string) error {
+	if p := actionProof(ctx); p != nil && p.owner == "" {
+		p.owner = owner
+	}
 	return bindStartup(ctx, cfg, paths, tx, owner, false)
 }
 
@@ -1932,7 +1935,8 @@ func (c *CLI) installComponentCommand(ctx context.Context, args []string) error 
 		return err
 	}
 	command.Env = append(os.Environ(), "LAZYMIND_RUNTIME_ROOT="+paths.RuntimeRoot, "LAZYMIND_RUNTIME_RESOURCES_ROOT="+paths.ResourcesRoot)
-	command.Stdout = c.out
+	var output boundedUpdateOutput
+	command.Stdout = &output
 	command.Stderr = io.Discard
 	if err := command.Start(); err != nil {
 		input.Close()
@@ -1952,12 +1956,32 @@ func (c *CLI) installComponentCommand(ctx context.Context, args []string) error 
 	err = command.Wait()
 	close(done)
 	input.Close()
+	if err != nil {
+		return err
+	}
+	var result struct{ Status, InstalledRevision string }
+	if err := json.Unmarshal(output.Bytes(), &result); err != nil {
+		return err
+	}
+	if result.Status == "installed" {
+		// cfg predates installation. Apply the same selection rules as the
+		// next desktop start while the current services are still running.
+		catalog, err := loadPythonComponentCatalog(paths)
+		if err != nil || catalog == nil || catalog.Components["rag"].Revision != result.InstalledRevision ||
+			installedPythonComponentPath(paths, catalog.Components["rag"]) == "" {
+			return json.NewEncoder(c.out).Encode(map[string]string{"status": "blocked", "reason": "component_state_unknown"})
+		}
+	}
+	_, err = c.out.Write(output.Bytes())
 	return err
 }
 
 // Resolve from the single fixed intent when native relaunch dropped the old
 // custom-runtime argument. Only a matching packaged trust/installation may use it.
 func nativeRuntimeOptions(ctx context.Context, options RuntimeConfigOptions) (RuntimeConfigOptions, error) {
+	if p := actionProof(ctx); p != nil && runtime.GOOS == "windows" {
+		p.owner = strings.TrimSpace(firstNonEmpty(options.OwnerToken, os.Getenv(runtimeOwnerTokenEnvVar)))
+	}
 	if options.Profile != "desktop" || options.RuntimeRoot != "" || os.Getenv(runtimeRootEnvVar) != "" {
 		return options, nil
 	}

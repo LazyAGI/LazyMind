@@ -159,7 +159,7 @@ class PerPlatformPublication(unittest.TestCase):
                 self.publish(self.prepare(family + '-B', b, a))
                 self.client_check(a, b)
 
-    def cdc_build(self, version, platform):
+    def cdc_build(self, version, platform, *, guarded=False):
         record = self.build(version, platform, BASE + f'updates/{platform}/policy.json')
         record['componentDescriptor']['id'] = 'rag'
         release = record['release']
@@ -195,6 +195,8 @@ class PerPlatformPublication(unittest.TestCase):
         data = gzip.compress(json.dumps(index).encode())
         (folder / 'cdc-manifest.json.gz').write_bytes(data)
         feed['cdc'] = dict(version=1, **pin(data))
+        if guarded:
+            feed['windowsCDC'] = {'index': feed.pop('cdc'), 'pythonSHA256': 'a' * 64}
         WRITE(folder / 'feed.json', feed)
         release['feed'].update(pin((folder / 'feed.json').read_bytes()))
         WRITE(folder / 'release.json', record)
@@ -215,6 +217,34 @@ class PerPlatformPublication(unittest.TestCase):
                      work / 'plan', fetch=self.fetch, repo='fixture/updates', release_metadata=True, core_forward=True)
         self.sign(work / 'plan', work)
         return work
+
+    def test_windows_guarded_history_preserves_direct_routes_and_signed_blocks(self):
+        history = []
+        for version in ('1.0.2', '1.0.10', '1.0.100'):
+            current, fresh = self.cdc_build(version, 'windows', guarded=bool(history))
+            work = self.plan_cdc('guarded-' + version, current, history)
+            self.publish(work, release_metadata=True)
+            release = current['release']
+            for prior in history:
+                self.client_check(prior, current)
+            url = release['feed']['url']
+            feed = json.loads(self.remote[url])
+            raw = self.remote[url.replace('feed.json', 'cdc-manifest.json.gz')]
+            if history:
+                self.assertNotIn('cdc', feed)
+                self.assertEqual(feed['windowsCDC']['index']['sha256'], hashlib.sha256(raw).hexdigest())
+                self.assertEqual(feed['windowsCDC']['pythonSHA256'], 'a' * 64)
+            index = json.loads(gzip.decompress(raw))
+            if history:
+                shared = fresh['chunks'].keys() & old['chunks'].keys()
+                self.assertTrue(shared)
+                self.assertTrue(fresh['chunks'].keys() - old['chunks'].keys())
+                self.assertTrue(any(fresh['chunks'][k] != old['chunks'][k] for k in shared))
+                for key in shared:
+                    self.assertEqual(index['chunks'][key], old['chunks'][key])
+            old = index
+            record = work / 'plan/records' / release['releaseId'] / 'release.json'
+            history.append(json.loads(record.read_bytes()))
 
     def test_signed_cdc_history_reuses_only_matching_chunks_without_build_flags(self):
         for platform in ('windows', 'darwin'):

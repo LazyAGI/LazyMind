@@ -144,7 +144,13 @@ func carryPartialOutputs(tx *gorm.DB, attempt orm.WorkflowSessionStep, snapshot 
 		row.RestoredFromRevision = &restored
 		row.CreatedAt = time.Now().UTC()
 		row.Selected, row.Validity = true, "effective"
-		if err := tx.Model(&orm.WorkflowSlotRevision{}).Select("COALESCE(MAX(revision),0)+1").Where("session_id = ? AND slot_id = ? AND list_index = ?", row.SessionID, row.SlotID, *row.ListIndex).Scan(&row.Revision).Error; err != nil {
+		revisions := tx.Model(&orm.WorkflowSlotRevision{}).Where("session_id = ? AND slot_id = ?", row.SessionID, row.SlotID)
+		if row.ListIndex == nil {
+			revisions = revisions.Where("list_index IS NULL")
+		} else {
+			revisions = revisions.Where("list_index = ?", *row.ListIndex)
+		}
+		if err := revisions.Select("COALESCE(MAX(revision),0)+1").Scan(&row.Revision).Error; err != nil {
 			return err
 		}
 		if err := tx.Create(&row).Error; err != nil {

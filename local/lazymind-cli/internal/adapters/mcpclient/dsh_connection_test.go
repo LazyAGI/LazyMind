@@ -92,6 +92,20 @@ func TestDSHConnectionUsesOnlyFreshDesktopRuntime(t *testing.T) {
 		t.Fatal(err)
 	}
 	assertState("unavailable", "mcp_unavailable", true)
+	liveTools, err := workflowhost.ReadRuntimeStatus(a.home, desktop)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, code := range []string{"dsh_tool_api_incompatible", "dsh_tool_registration_failed", "private native message"} {
+		liveTools.ToolIssue = code
+		if err := workflowhost.RecordRuntimeStatus(a.home, desktop, "", false, liveTools.DSHLoad); err != nil {
+			t.Fatal(err)
+		}
+		if code == "private native message" {
+			code = "mcp_unavailable"
+		}
+		assertState("unavailable", code, true)
+	}
 	if err := recordDSHFixtureRuntime(t, a, desktop, "lazymind_unavailable", true); err != nil {
 		t.Fatal(err)
 	}

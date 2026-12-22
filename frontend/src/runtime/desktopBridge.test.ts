@@ -363,6 +363,11 @@ describe("native notification settings bridge", () => {
   Object.defineProperty(window, "lazymindDesktop", { configurable: true, value: { restartRuntime: restart } });
   expect(await restartRuntime({ reload: false })).toEqual({ ok: true });
   expect(restart).toHaveBeenCalledWith({ reload: false });
+  const services = { core: { status: "ready" } };
+  restart.mockResolvedValueOnce({ overallStatus: "ready", config: { algorithm: { RAGDisabled: false }, frontendPort: 9000 }, services });
+  expect(await restartRuntime({ reload: false })).toEqual({
+    ok: true, runtime: { overallStatus: "ready", ragDisabled: false, services },
+  });
   const error = new Error("runtime did not become ready");
   restart.mockRejectedValue(error);
   expect(await restartRuntime({ reload: false })).toEqual({ ok: false, reason: "failed", error });

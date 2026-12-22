@@ -68,7 +68,7 @@ def verify_publication(context: dict, inputs: dict, artifacts: list[dict], works
     try:
         inject_model_config(llm_config)
         raw_evidence = {
-            'artifacts': sources + outputs,
+            'publication': {'inputs': sources, 'outputs': outputs},
             'intent': context.get('user_request') or context.get('launch_request'),
             'criteria': context.get('acceptance_criteria') or [],
         }

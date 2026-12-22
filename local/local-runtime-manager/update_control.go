@@ -138,6 +138,8 @@ func (c *CLI) desktopUpdateCommand(ctx context.Context, manager *RuntimeManager,
 		}
 		// Use the regular supervisor shutdown, without Down's emergency cleanup
 		// fallback. A failed stop cannot authorize native installation.
+		// Electron parses the entire stdout stream as one JSON reply.
+		manager.SetOutput(c.errOut, c.errOut)
 		stopCtx, cancel := context.WithTimeout(ctx, 75*time.Second)
 		defer cancel()
 		if err := manager.processCompose.Down(stopCtx, cfg, paths, io.Discard, io.Discard); err != nil {
@@ -148,7 +150,11 @@ func (c *CLI) desktopUpdateCommand(ctx context.Context, manager *RuntimeManager,
 			if err != nil {
 				return updateStateFailure("runtime_stop_failed")
 			}
-			if len(records) == 0 && !manager.probeAPI(cfg.ProcessComposePort, 500*time.Millisecond) {
+			if len(records) == 0 {
+				// Use the active instance's port, including any startup reassignment.
+				if err := manager.waitForRuntimeStopped(stopCtx, cfg, paths, true); err != nil {
+					return updateStateFailure("runtime_stop_failed")
+				}
 				break
 			}
 			select {
