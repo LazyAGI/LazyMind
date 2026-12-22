@@ -36,6 +36,44 @@ func Path(home string) string {
 
 func targetPath(launcher string) string { return filepath.Join(filepath.Dir(launcher), "target.json") }
 
+// Checks is shared only by the sequential inspections in one status request.
+// A nil map always reads fresh files, including before and after a connection.
+type Checks map[string]error
+
+func (checks Checks) Check(home string) error {
+	if err, ok := checks[home]; ok {
+		return err
+	}
+	err := checkFiles(home)
+	if checks != nil {
+		checks[home] = err
+	}
+	return err
+}
+
+func checkFiles(home string) error {
+	launcher := Path(home)
+	info, err := os.Lstat(launcher)
+	if err != nil {
+		return fmt.Errorf("read fixed LazyMind launcher: %w", err)
+	}
+	if !info.Mode().IsRegular() {
+		return errors.New("the fixed launcher path is not owned by LazyMind")
+	}
+	record, err := readTargetFileUnlocked(launcher)
+	if err != nil {
+		return err
+	}
+	info, err = os.Stat(record.Executable)
+	if err != nil {
+		return fmt.Errorf("read LazyMind launcher executable: %w", err)
+	}
+	if !info.Mode().IsRegular() {
+		return errors.New("LazyMind launcher target is not a regular file")
+	}
+	return nil
+}
+
 // Ensure does not replace an existing live target: an older process inspecting
 // its settings must not undo the target published by a newer installation.
 func Ensure(ctx context.Context, home, self string) (string, error) {
@@ -140,7 +178,8 @@ func readTargetFile(launcher string) (target, error) {
 	return readTargetFileUnlocked(launcher)
 }
 
-// On Windows the caller must hold the publication lock, including during setup.
+// Publication and forwarding require the Windows lock. Diagnostic callers can
+// report an unreadable record directly without acquiring or creating a lock.
 func readTargetFileUnlocked(launcher string) (target, error) {
 	var record target
 	body, err := os.ReadFile(targetPath(launcher))

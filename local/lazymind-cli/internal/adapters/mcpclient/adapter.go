@@ -39,6 +39,8 @@ const (
 )
 
 type Adapter struct {
+	LauncherChecks connectorlauncher.Checks
+
 	dshTarget    string // Set only on a profile-scoped copy of the adapter.
 	dshCLI       string
 	dshMCPReady  bool
@@ -88,13 +90,7 @@ func New(kind Kind, self string, bridge *mcpbridge.Bridge) (*Adapter, error) {
 	if err != nil {
 		return nil, fmt.Errorf("resolve LazyMind Agent Host identity: %w", err)
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-	launcher, err := connectorlauncher.Ensure(ctx, home, resolvedSelf)
-	if err != nil {
-		return nil, fmt.Errorf("prepare LazyMind connector launcher: %w", err)
-	}
-	return &Adapter{kind: kind, self: launcher, actualSelf: resolvedSelf, bridge: bridge, home: home, hostID: hostID}, nil
+	return &Adapter{kind: kind, self: connectorlauncher.Path(home), actualSelf: resolvedSelf, bridge: bridge, home: home, hostID: hostID}, nil
 }
 
 func (a *Adapter) diagnosticExecutable() string {

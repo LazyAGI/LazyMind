@@ -616,7 +616,7 @@ exit 1
 	t.Setenv("LAZYMIND_CURSOR_AGENT_BIN", binary)
 	server := newTestServer(t, filepath.Join(home, "lazymind"))
 
-	statuses, err := ExecutorStatuses(server.policy)
+	statuses, err := ExecutorStatusesWithBridge(t.Context(), server.policy, stubBridgeProber{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -646,6 +646,24 @@ exit 1
 	}
 	if details["cursor"].CLIPath != "" || details["cursor"].CLISource != "" {
 		t.Fatalf("unexpected Cursor runtime details=%+v", details["cursor"])
+	}
+	// A filtered response alone cannot prove that Codex was skipped.
+	marker := filepath.Join(home, "codex-probed")
+	t.Setenv("LAZYMIND_CODEX_BIN", marker+".sh")
+	if err := os.WriteFile(marker+".sh", []byte("#!/bin/sh\ntouch \""+marker+"\"\n"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	server.executorProbe = stubBridgeProber{}
+	response := httptest.NewRecorder()
+	server.routes().ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/v1/executors?provider=cursor", nil))
+	var result struct {
+		Executors map[string]executorpolicy.Status
+	}
+	if err := json.Unmarshal(response.Body.Bytes(), &result); err != nil || len(result.Executors) != 1 || result.Executors["cursor"].Installed == nil {
+		t.Fatalf("unexpected Cursor inspection: %s", response.Body.String())
+	}
+	if _, err := os.Stat(marker); !os.IsNotExist(err) {
+		t.Fatal("Cursor inspection invoked Codex")
 	}
 }
 

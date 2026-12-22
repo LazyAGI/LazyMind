@@ -39,8 +39,6 @@ const ownerProcessPollInterval = time.Second
 
 const maxInternalSessionBytes = 1 << 20
 
-var invalidateDesktopApplications = agentexec.InvalidateDesktopApplications
-
 func main() {
 	if handled, code, err := connectorlauncher.Forward(os.Args[1:]); handled {
 		if err != nil {
@@ -122,11 +120,8 @@ func runInternal(ctx context.Context, args []string, stdout, stderr io.Writer) e
 		return errors.New("unexpected internal command arguments")
 	}
 	if *refreshInstallations || action == "connect" {
-		if err := invalidateDesktopApplications(ctx); err != nil {
-			if ctx.Err() != nil {
-				return ctx.Err()
-			}
-			fmt.Fprintf(stderr, "Desktop discovery cache refresh: %v\n", err)
+		if err := assistantbridge.RefreshDesktopApplications(ctx, agent, stderr); err != nil {
+			return err
 		}
 	}
 	store, err := credentials.NewStore("", "")
@@ -328,27 +323,34 @@ func runInternalExecutor(ctx context.Context, args []string, stdout io.Writer) e
 	if len(args) != 2 {
 		return errors.New("invalid internal executor command")
 	}
-	provider := strings.ToLower(args[0])
+	provider := strings.ToLower(strings.TrimSpace(args[0]))
 	action := strings.ToLower(args[1])
 	policy, err := newExecutorPolicy()
 	if err != nil {
 		return err
 	}
-	if provider == "all" {
-		if action != "status" {
-			return fmt.Errorf("unsupported all executor action %q", action)
-		}
-		store, storeErr := credentials.NewStore("", "")
-		if storeErr != nil {
-			return storeErr
+	if provider == "all" && action != "status" {
+		return fmt.Errorf("unsupported all executor action %q", action)
+	}
+	store, err := credentials.NewStore("", "")
+	if err != nil {
+		return err
+	}
+	if action == "status" {
+		var selected []string
+		if provider != "all" {
+			selected = []string{provider}
 		}
 		bridge, bridgeErr := mcpbridge.New(store)
 		if bridgeErr != nil {
 			return bridgeErr
 		}
-		statuses, err := assistantbridge.ExecutorStatusesWithBridge(ctx, policy, bridge)
+		statuses, err := assistantbridge.ExecutorStatusesWithBridge(ctx, policy, bridge, selected...)
 		if err != nil {
 			return err
+		}
+		if provider != "all" {
+			return printJSON(stdout, statuses[provider])
 		}
 		return printJSON(stdout, map[string]any{"executors": statuses})
 	}
@@ -358,18 +360,8 @@ func runInternalExecutor(ctx context.Context, args []string, stdout io.Writer) e
 		enabled = true
 	case "disable":
 		enabled = false
-	case "status":
-		enabled, err = policy.Enabled(provider)
-		if err != nil {
-			return err
-		}
-		return printJSON(stdout, executorpolicy.Status{Provider: provider, Enabled: enabled})
 	default:
 		return fmt.Errorf("unsupported %s executor action %q", provider, action)
-	}
-	store, err := credentials.NewStore("", "")
-	if err != nil {
-		return err
 	}
 	status, err := assistantbridge.SetExecutorEnabled(ctx, policy, store, provider, enabled)
 	if err != nil {
@@ -711,12 +703,12 @@ func newAgentRunner(ctx context.Context, provider, binary string) (chatagent.Run
 func runAgentHosts(ctx context.Context, api *coreapi.Client, policy *executorpolicy.Store, providers []string, binary string, stderr io.Writer) error {
 	// This runs once per desktop/Assistant startup, rather than in a provider's
 	// retry loop. A still-running older process must not republish its location.
-	reconcileErr := assistantbridge.ReconcileInstallations(ctx)
+	publishErr := assistantbridge.PublishLauncher(ctx)
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	if reconcileErr != nil {
-		_, _ = fmt.Fprintln(stderr, "LazyMind Agent installation migration:", reconcileErr)
+	if publishErr != nil {
+		_, _ = fmt.Fprintln(stderr, "Publish LazyMind launcher:", publishErr)
 	}
 	runCtx, cancel := context.WithCancel(ctx)
 	defer cancel()

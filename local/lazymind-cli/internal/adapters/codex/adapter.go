@@ -35,6 +35,8 @@ var waitCodexReady = codexhost.WaitReady
 var cleanupCodexPresentation = codexhost.CleanupPresentation
 
 type Adapter struct {
+	LauncherChecks connectorlauncher.Checks
+
 	binary         string
 	configured     string
 	discoveryError error
@@ -45,21 +47,9 @@ type Adapter struct {
 }
 
 type mcpConfig struct {
-	Enabled   bool
-	Transport transport
-}
-
-type transport struct {
-	Command string
-	Args    []string
-	Env     map[string]string
-}
-
-type tomlMCPConfig struct {
 	Command string            `toml:"command"`
 	Args    []string          `toml:"args"`
 	Env     map[string]string `toml:"env"`
-	Enabled *bool             `toml:"enabled"`
 }
 
 func New(binary, self string, bridge *mcpbridge.Bridge) (*Adapter, error) {
@@ -93,9 +83,6 @@ func NewWithContext(ctx context.Context, binary, self string, bridge *mcpbridge.
 	if err != nil {
 		return nil, fmt.Errorf("resolve LazyMind Agent Host identity: %w", err)
 	}
-	if _, err := connectorlauncher.Ensure(ctx, home, resolvedSelf); err != nil {
-		return nil, fmt.Errorf("prepare LazyMind connector launcher: %w", err)
-	}
 	return &Adapter{
 		binary: resolvedBinary, configured: binary, discoveryError: discoveryError,
 		self: resolvedSelf, bridge: bridge, home: home, hostID: hostID,
@@ -104,34 +91,22 @@ func NewWithContext(ctx context.Context, binary, self string, bridge *mcpbridge.
 
 var startupHealth = codexhost.StartupHealth
 
-func (a *Adapter) Status(ctx context.Context) (status agentintegration.Status) {
-	return a.currentStatusWithRepair(ctx, a.Reconcile(ctx))
-}
-
-func (a *Adapter) currentStatus(ctx context.Context) (status agentintegration.Status) {
-	return a.currentStatusWithRepair(ctx, nil)
-}
-
-func (a *Adapter) currentStatusWithRepair(ctx context.Context, repairErr error) (status agentintegration.Status) {
-	status = a.status(ctx)
-	details := a.inspectConfiguration(&status)
-	defer func() { agentintegration.RecordInspection(a.home, a.self, details, &status) }()
-	if repairErr != nil {
-		if status.Issue == nil || status.Issue.Code == workflowconnector.ConnectionPending {
-			status = agentintegration.FailError(status, repairErr)
-			status.Issue = &agentintegration.Issue{Code: "configuration_failed"}
-		} else {
-			status.DiagnosticReason = agentintegration.ErrorReason(repairErr)
-		}
-		return status
-	}
-	if status.Enabled != nil && *status.Enabled && status.State == agentintegration.Enabled {
+func (a *Adapter) Status(ctx context.Context) agentintegration.Status {
+	status, details := a.savedStatus()
+	if status.State == agentintegration.Enabled {
 		agentintegration.SetRuntimeIssue(&status, startupHealth(ctx, a.home))
 	}
+	agentintegration.RecordInspection(a.home, a.self, details, &status)
 	return status
 }
 
-func (a *Adapter) status(context.Context) agentintegration.Status {
+func (a *Adapter) savedStatus() (agentintegration.Status, []agentintegration.Inspection) {
+	status := a.prerequisites()
+	details := a.inspectConfiguration(&status)
+	return status, details
+}
+
+func (a *Adapter) prerequisites() agentintegration.Status {
 	desktop, err := codexDesktopState()
 	if err != nil {
 		return agentintegration.Fail(agentintegration.Status{Agent: "codex", DisplayName: "Codex"}, err.Error())
@@ -141,34 +116,11 @@ func (a *Adapter) status(context.Context) agentintegration.Status {
 		{ID: "codex_desktop_initialized", Description: "Open Codex in the ChatGPT desktop app at least once.", Satisfied: desktop.Initialized},
 		{ID: "codex_cli", Description: "Locate the Codex CLI bundled with the ChatGPT desktop app.", Satisfied: a.discoveryError == nil},
 	}
-	status := agentintegration.Status{
-		Agent: "codex", DisplayName: "Codex", Requirements: requirements,
+	state := agentintegration.Ready
+	if agentintegration.MissingRequirement(requirements) {
+		state = agentintegration.RequirementsMissing
 	}
-	config, exists, err := a.getConfig()
-	if err != nil {
-		return agentintegration.FailError(status, err)
-	}
-	switch {
-	case exists && !a.isOwned(config):
-		status.State = agentintegration.Conflict
-		status.Message = "Codex already has an MCP server named `lazymind` that is not managed by this LazyMind installation."
-	case !exists && a.pluginEnabled():
-		status.State = agentintegration.Enabled
-		status.Message = "LazyMind Workflow plugin is installed. Open a new Codex task to load its tools."
-
-	case agentintegration.MissingRequirement(requirements):
-		status.State = agentintegration.RequirementsMissing
-	default:
-		status.State = agentintegration.Ready
-		if exists {
-			status.Message = "Reconnect to upgrade the existing MCP entry to the LazyMind Workflow plugin."
-		}
-	}
-	if status.State == agentintegration.Enabled {
-		status.Connection = &agentintegration.ConnectionStatus{MCPConfigured: true, MCPEnabled: true, MCPTrusted: true}
-		a.inspectHostConnection(&status)
-	}
-	return status
+	return agentintegration.Status{Agent: "codex", DisplayName: "Codex", State: state, Requirements: requirements}
 }
 
 func (a *Adapter) inspectHostConnection(status *agentintegration.Status) {
@@ -212,28 +164,24 @@ func (a *Adapter) connectionIssue(current codexhost.Status) string {
 	return current.ConnectionEvidence.Issue(pair.RuntimeRevision, current.CheckedAt, time.Time{})
 }
 
+func (a *Adapter) finishOperation(operation *agentintegration.Operation, action string, result *agentintegration.Status) {
+	if result.State == agentintegration.Failed {
+		result.RetryAction = action
+	}
+	operation.After = a.inspectConfiguration(result)
+	if result.State == agentintegration.Failed {
+		result.RetryAction = action
+		if result.Issue == nil {
+			result.Issue = &agentintegration.Issue{Code: "configuration_failed"}
+		}
+	}
+	operation.Finish(result)
+}
+
 func (a *Adapter) Connect(ctx context.Context) (result agentintegration.Status) {
-	if err := a.Reconcile(ctx); err != nil {
-		return agentintegration.FailError(agentintegration.Status{Agent: "codex", DisplayName: "Codex"}, err)
-	}
-	if _, err := connectorlauncher.Publish(ctx, a.home, a.self); err != nil {
-		return agentintegration.FailError(agentintegration.Status{Agent: "codex", DisplayName: "Codex"}, err)
-	}
 	operation := agentintegration.NewOperation(a.home, "codex", "connect", a.self)
 	operation.Enter("configuration")
-	defer func() {
-		if result.State == agentintegration.Failed {
-			result.RetryAction = "connect"
-		}
-		operation.After = a.inspectConfiguration(&result)
-		if result.State == agentintegration.Failed {
-			result.RetryAction = "connect"
-			if result.Issue == nil {
-				result.Issue = &agentintegration.Issue{Code: "configuration_failed"}
-			}
-		}
-		operation.Finish(&result)
-	}()
+	defer a.finishOperation(operation, "connect", &result)
 	profile, err := codexHome()
 	if err != nil {
 		return agentintegration.FailError(agentintegration.Status{Agent: "codex", DisplayName: "Codex"}, err)
@@ -247,8 +195,8 @@ func (a *Adapter) Connect(ctx context.Context) (result agentintegration.Status) 
 	}
 	defer unlock()
 
-	status := a.currentStatus(ctx)
-	operation.Before = a.inspectConfiguration(&status)
+	status, before := a.savedStatus()
+	operation.Before = before
 	if status.Enabled == nil || !status.CanConnect {
 		return status
 	}
@@ -297,7 +245,12 @@ func (a *Adapter) Connect(ctx context.Context) (result agentintegration.Status) 
 	// Saved registration determines the switch state. Reusing the installation
 	// also requires an enabled pairing for the currently signed-in account.
 	if status.State == agentintegration.Enabled {
-		if record, e := codexplugin.Read(); e == nil && record.BuildID == codexplugin.BuildID() && workflowhost.Configured(a.home, record.ConnectorID, account) {
+		record, e := codexplugin.Read()
+		if e == nil && record.Self == connectorlauncher.Path(a.home) && record.BuildID == codexplugin.BuildID() &&
+			workflowhost.Configured(a.home, record.ConnectorID, account) {
+			if _, err := connectorlauncher.Publish(ctx, a.home, a.self); err != nil {
+				return agentintegration.FailError(status, err)
+			}
 			record, e = codexplugin.RefreshNode(ctx)
 			if e != nil {
 				return agentintegration.FailError(status, e)
@@ -325,7 +278,7 @@ func (a *Adapter) Connect(ctx context.Context) (result agentintegration.Status) 
 	if config, exists, err := a.getConfig(); err != nil {
 		return agentintegration.FailError(status, err)
 	} else if exists {
-		if !a.recognizesLegacy(config, profile) {
+		if !a.isOwned(config) && !a.canSwitchLegacy(config, profile) {
 			return agentintegration.Fail(status, "Preserved an unmanaged Codex MCP entry.")
 		}
 		if _, err := a.run(ctx, "mcp", "remove", serverName); err != nil {
@@ -344,7 +297,7 @@ func (a *Adapter) connectDesktop(ctx context.Context, account string, status age
 		return codexConnectionFailure(status, err)
 	}
 	since := time.Now()
-	current := a.currentStatus(setup)
+	current := a.Status(setup)
 	// A user-disabled plugin cannot produce a heartbeat until the enable step.
 	// Preserve that explicit choice and let the guide explain how to enable it.
 	if current.Connection != nil && current.Connection.MCPConfigured && !current.Connection.MCPEnabled {
@@ -355,18 +308,18 @@ func (a *Adapter) connectDesktop(ctx context.Context, account string, status age
 		return codexConnectionFailure(current, err)
 	}
 	operation.Enter("verify")
-	return a.currentStatus(setup)
+	return a.Status(setup)
 }
 
 // Refresh updates an already enabled, owned plugin without performing desktop
 // lifecycle control. Connect is the explicit install/restart flow; it must not
 // be reused as a harmless refresh while a user is working in Codex.
 func (a *Adapter) Refresh(ctx context.Context) (result agentintegration.Status) {
-	if err := a.Reconcile(ctx); err != nil {
-		return agentintegration.FailError(agentintegration.Status{Agent: "codex", DisplayName: "Codex"}, err)
-	}
 	defer func() {
 		details := a.inspectConfiguration(&result)
+		if result.State == agentintegration.Enabled && result.Connection != nil && result.Connection.MCPEnabled {
+			result.Message = "LazyMind Workflow plugin files were refreshed without restarting Codex. Open a new task to load the updated skills and MCP tools; existing tasks may keep their current tool processes."
+		}
 		agentintegration.RecordInspection(a.home, a.self, details, &result)
 	}()
 	profile, err := codexHome()
@@ -378,7 +331,7 @@ func (a *Adapter) Refresh(ctx context.Context) (result agentintegration.Status) 
 		return agentintegration.FailError(agentintegration.Status{Agent: "codex", DisplayName: "Codex"}, err)
 	}
 	defer unlock()
-	status := a.status(ctx)
+	status := a.prerequisites()
 	record, err := codexplugin.Read()
 	if err != nil || !a.ownsPlugin(record, profile) {
 		return agentintegration.Fail(status, "Refresh requires an existing LazyMind Workflow plugin owned by this installation and Codex profile.")
@@ -425,32 +378,13 @@ func (a *Adapter) Refresh(ctx context.Context) (result agentintegration.Status) 
 			return agentintegration.Fail(status, "Plugin refreshed, but its legacy MCP entry could not be removed: "+err.Error())
 		}
 	}
-	status = a.status(ctx)
-	if status.State == agentintegration.Enabled {
-		status.Message = "LazyMind Workflow plugin files were refreshed without restarting Codex. Open a new task to load the updated skills and MCP tools; existing tasks may keep their current tool processes."
-	}
 	return status
 }
 
 func (a *Adapter) Disconnect(ctx context.Context) (result agentintegration.Status) {
-	if err := a.Reconcile(ctx); err != nil {
-		return agentintegration.FailError(agentintegration.Status{Agent: "codex", DisplayName: "Codex"}, err)
-	}
 	operation := agentintegration.NewOperation(a.home, "codex", "disconnect", a.self)
 	operation.Enter("disconnect")
-	defer func() {
-		if result.State == agentintegration.Failed {
-			result.RetryAction = "disconnect"
-		}
-		operation.After = a.inspectConfiguration(&result)
-		if result.State == agentintegration.Failed {
-			result.RetryAction = "disconnect"
-			if result.Issue == nil {
-				result.Issue = &agentintegration.Issue{Code: "configuration_failed"}
-			}
-		}
-		operation.Finish(&result)
-	}()
+	defer a.finishOperation(operation, "disconnect", &result)
 	profile, err := codexHome()
 	if err != nil {
 		return agentintegration.FailError(agentintegration.Status{Agent: "codex", DisplayName: "Codex"}, err)
@@ -464,8 +398,8 @@ func (a *Adapter) Disconnect(ctx context.Context) (result agentintegration.Statu
 	}
 	defer unlock()
 
-	status := a.currentStatus(ctx)
-	operation.Before = a.inspectConfiguration(&status)
+	status, before := a.savedStatus()
+	operation.Before = before
 	if status.Enabled == nil || status.Issue != nil && status.Issue.Code == "configuration_unreadable" {
 		return status
 	}
@@ -510,7 +444,7 @@ func (a *Adapter) Disconnect(ctx context.Context) (result agentintegration.Statu
 			return agentintegration.Fail(status, "remove Codex MCP configuration: "+err.Error())
 		}
 	}
-	return a.currentStatus(ctx)
+	return a.Status(ctx)
 }
 
 func (a *Adapter) Login(ctx context.Context) agentintegration.Status {
@@ -562,20 +496,13 @@ func (a *Adapter) getConfig() (mcpConfig, bool, error) {
 		return mcpConfig{}, false, fmt.Errorf("read Codex MCP configuration: %w", err)
 	}
 	var document struct {
-		MCPServers map[string]tomlMCPConfig `toml:"mcp_servers"`
+		MCPServers map[string]mcpConfig `toml:"mcp_servers"`
 	}
 	if err := toml.Unmarshal(body, &document); err != nil {
 		return mcpConfig{}, false, fmt.Errorf("decode Codex MCP configuration: %w", err)
 	}
 	configured, exists := document.MCPServers[serverName]
-	if !exists {
-		return mcpConfig{}, false, nil
-	}
-	enabled := configured.Enabled == nil || *configured.Enabled
-	return mcpConfig{
-		Enabled:   enabled,
-		Transport: transport{Command: configured.Command, Args: configured.Args, Env: configured.Env},
-	}, true, nil
+	return configured, exists, nil
 }
 
 func (a *Adapter) run(ctx context.Context, arguments ...string) (string, error) {
@@ -585,20 +512,6 @@ func (a *Adapter) run(ctx context.Context, arguments ...string) (string, error) 
 	runCtx, cancel := context.WithTimeout(ctx, commandTimeout)
 	defer cancel()
 	return agentexec.Run(runCtx, a.binary, arguments...)
-}
-
-func (a *Adapter) isOwned(config mcpConfig) bool {
-	if !a.ownedCommand(config.Transport.Command) || len(config.Transport.Args) != 2 ||
-		config.Transport.Args[0] != "mcp" || config.Transport.Args[1] != "proxy" {
-		return false
-	}
-	env := config.Transport.Env
-	if env[connectorconfig.EnvironmentKey] != "" || env["LAZYMIND_HOME"] != "" ||
-		env["LAZYMIND_AGENT_HOST_ID"] != "" || env["LAZYMIND_AGENT_PROVIDER"] != "" {
-		profile, err := codexHome()
-		return err == nil && a.ownedLegacyConnection(config, profile)
-	}
-	return true
 }
 
 func lockCodexIntegration(ctx context.Context, profile string) (func(), error) {
@@ -616,22 +529,6 @@ func codexHome() (string, error) {
 		return "", err
 	}
 	return filepath.Join(home, ".codex"), nil
-}
-
-func (a *Adapter) pluginEnabled() bool {
-	profile, err := codexHome()
-	if err != nil {
-		return false
-	}
-	record, err := codexplugin.Read()
-	if err != nil || !a.ownsPlugin(record, profile) {
-		return false
-	}
-	enabled, err := codexplugin.Enabled(profile, record.Marketplace)
-	if err != nil || !enabled {
-		return false
-	}
-	return true
 }
 
 func (a *Adapter) ownedCommand(command string) bool {

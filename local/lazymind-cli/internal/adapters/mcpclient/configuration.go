@@ -4,6 +4,7 @@ import (
 	"path/filepath"
 
 	"lazymind/agentconnector/internal/agentintegration"
+	"lazymind/agentconnector/internal/connectorlauncher"
 )
 
 // inspectConfiguration always reads the Agent's files, including foreign entries.
@@ -18,6 +19,9 @@ func (a *Adapter) inspectConfiguration(status *agentintegration.Status) []agenti
 	}
 	configured, unreadable, mismatch := false, false, false
 	otherDeployment, occupied := false, false
+	launcher := connectorlauncher.Path(a.home)
+	var launcherErr error
+	launcherChecked := false
 	details := make([]agentintegration.Inspection, 0, len(paths))
 	for _, path := range paths {
 		state, err := readManagedConfig(a.kind, path, a.self, a.home, a.hostID)
@@ -46,6 +50,14 @@ func (a *Adapter) inspectConfiguration(status *agentintegration.Status) []agenti
 				state.workflowConfigured && state.workflowCommand != "" && !sameManagedPath(state.workflowCommand, a.self) {
 				mismatch = true
 				item.Reason = "connection_mismatch"
+			} else if sameManagedPath(state.command, launcher) || sameManagedPath(state.workflowCommand, launcher) {
+				if !launcherChecked {
+					launcherErr = a.LauncherChecks.Check(a.home)
+					launcherChecked = true
+				}
+				if launcherErr != nil {
+					item.Reason = agentintegration.ErrorReason(launcherErr)
+				}
 			}
 		}
 		details = append(details, item)
@@ -81,6 +93,9 @@ func (a *Adapter) inspectConfiguration(status *agentintegration.Status) []agenti
 		status.State = agentintegration.Conflict
 		status.Issue = &agentintegration.Issue{Code: "environment_mismatch"}
 		status.Message = "Existing configuration points to another LazyMind environment."
+	} else if launcherErr != nil && status.State != agentintegration.ActionRequired && status.RetryAction == "" {
+		*status = agentintegration.FailError(*status, launcherErr)
+		status.Issue = &agentintegration.Issue{Code: "configuration_failed"}
 	}
 	return details
 }

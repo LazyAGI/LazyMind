@@ -28,8 +28,16 @@ func ListChatExecutors(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	app := newExternalChatApplication(store.DB())
+	provider := r.URL.Query().Get("provider")
+	if provider != "" && !isExternalChatProvider(provider) {
+		common.ReplyErr(w, "unsupported external chat provider", http.StatusBadRequest)
+		return
+	}
 	executors := make([]chatExecutorStatus, 0, len(chatExecutorDefinitions))
 	for _, definition := range chatExecutorDefinitions {
+		if provider != "" && definition.ID != provider {
+			continue
+		}
 		status := chatExecutorStatus{ID: definition.ID, DisplayName: definition.DisplayName, Kind: definition.Kind}
 		if definition.Kind == "internal" {
 			status.Installed, status.HostOnline, status.Available = true, true, true

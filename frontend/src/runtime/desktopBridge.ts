@@ -249,9 +249,9 @@ interface LazyMindDesktopBridge {
   openNotificationSettings?: () => Promise<void> | void;
   openBrowserExtensionDir?: () => Promise<void> | void;
   runtimeStatus?: () => Promise<unknown> | unknown;
-  agentIntegrationStatuses?: (refreshInstallations?: boolean) => Promise<unknown> | unknown;
+  agentIntegrationStatuses?: (refreshInstallations?: boolean, agent?: DesktopAgent) => Promise<unknown> | unknown;
   agentIntegrationAction?: (agent: DesktopAgent, action: DesktopAgentIntegrationAction) => Promise<unknown> | unknown;
-  executorIntegrationPolicies?: () => Promise<unknown> | unknown;
+  executorIntegrationPolicies?: (provider?: DesktopExecutorProvider) => Promise<unknown> | unknown;
   executorIntegrationAction?: (provider: DesktopExecutorProvider, action: DesktopExecutorPolicyAction) => Promise<unknown> | unknown;
   ankiIntegrationStatus?: () => Promise<unknown> | unknown;
   openAnki?: () => Promise<unknown> | unknown;
@@ -501,21 +501,27 @@ async function syncCurrentLocalAssistantSession() {
   );
 }
 
-export async function agentIntegrationStatuses(refreshInstallations = false): Promise<DesktopAgentIntegrationStatusesResult> {
+export async function agentIntegrationStatuses(refreshInstallations = false, agent?: DesktopAgent): Promise<DesktopAgentIntegrationStatusesResult> {
   const bridge = getDesktopBridge();
   try {
     await syncCurrentLocalAssistantSession();
     if (bridge?.agentIntegrationStatuses) {
-      const payload = await bridge.agentIntegrationStatuses(refreshInstallations) as {
+      const payload = await bridge.agentIntegrationStatuses(refreshInstallations, ...(agent ? [agent] : [])) as {
         agents?: Partial<Record<DesktopAgent, DesktopAgentIntegrationStatus>>;
         reason?: string;
       };
       if (payload?.reason === "agent_status_timeout") return { ok: false, reason: payload.reason };
       return { ok: true, data: payload?.agents || {} };
     }
+    const query = refreshInstallations ? "?refresh_installations=true" : "";
+    if (agent) {
+      const status = await assistantBridgeJSON<DesktopAgentIntegrationStatus>(
+        `/agents/${agent}${query}`, undefined, AGENT_STATUS_TIMEOUT_MS);
+      return { ok: true, data: { [agent]: status } };
+    }
     const payload = await assistantBridgeJSON<{
       agents?: Partial<Record<DesktopAgent, DesktopAgentIntegrationStatus>>;
-    }>(refreshInstallations ? "/agents?refresh_installations=true" : "/agents", undefined, AGENT_STATUS_TIMEOUT_MS);
+    }>(`/agents${query}`, undefined, AGENT_STATUS_TIMEOUT_MS);
     return { ok: true, data: payload.agents || {} };
   } catch (error) {
     return localBridgeFailure(error);
@@ -523,16 +529,8 @@ export async function agentIntegrationStatuses(refreshInstallations = false): Pr
 }
 
 export async function readAgentIntegrationStatus(agent: DesktopAgent): Promise<DesktopAgentIntegrationStatus | undefined> {
-  if (getDesktopBridge()?.agentIntegrationStatuses) {
-    const result = await agentIntegrationStatuses();
-    return result.ok ? result.data[agent] : undefined;
-  }
-  try {
-    await syncCurrentLocalAssistantSession();
-    return await assistantBridgeJSON<DesktopAgentIntegrationStatus>(`/agents/${agent}`, undefined, AGENT_STATUS_TIMEOUT_MS);
-  } catch {
-    return undefined;
-  }
+  const result = await agentIntegrationStatuses(false, agent);
+  return result.ok ? result.data[agent] : undefined;
 }
 
 export async function agentIntegrationAction(agent: DesktopAgent, action: DesktopAgentIntegrationAction): Promise<DesktopAgentIntegrationResult> {
@@ -555,18 +553,18 @@ export async function agentIntegrationAction(agent: DesktopAgent, action: Deskto
   }
 }
 
-export async function executorIntegrationPolicies(): Promise<DesktopExecutorPoliciesResult> {
+export async function executorIntegrationPolicies(provider?: DesktopExecutorProvider): Promise<DesktopExecutorPoliciesResult> {
   const bridge = getDesktopBridge();
   try {
     if (bridge?.executorIntegrationPolicies) {
-      const payload = await bridge.executorIntegrationPolicies() as {
+      const payload = await bridge.executorIntegrationPolicies(provider) as {
         executors?: Partial<Record<DesktopExecutorProvider, DesktopExecutorPolicy>>;
       };
       return { ok: true, data: payload.executors || {} };
     }
     const payload = await assistantBridgeJSON<{
       executors?: Partial<Record<DesktopExecutorProvider, DesktopExecutorPolicy>>;
-    }>("/executors", undefined, ACTION_TIMEOUT_MS);
+    }>(provider ? `/executors?provider=${provider}` : "/executors", undefined, ACTION_TIMEOUT_MS);
     return { ok: true, data: payload.executors || {} };
   } catch (error) {
     return localBridgeFailure(error);

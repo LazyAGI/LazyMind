@@ -28,6 +28,7 @@ import (
 	"lazymind/agentconnector/internal/agentintegration"
 	"lazymind/agentconnector/internal/codexhost"
 	"lazymind/agentconnector/internal/connectorconfig"
+	"lazymind/agentconnector/internal/connectorlauncher"
 	"lazymind/agentconnector/internal/credentials"
 	"lazymind/agentconnector/internal/executorpolicy"
 	"lazymind/agentconnector/internal/localfile"
@@ -391,7 +392,7 @@ func (s *Server) routes() http.Handler {
 	mux.HandleFunc("POST /v1/workflow-host/actions/{action}/claim", s.handleWorkflowHostClaim)
 	mux.HandleFunc("POST /v1/workflow-host/actions/{action}/settle", s.handleWorkflowHostReceipt)
 	mux.HandleFunc("GET /v1/agents", s.handleAgentStatuses)
-	mux.HandleFunc("GET /v1/agents/{agent}", s.handleAgentStatus)
+	mux.HandleFunc("GET /v1/agents/{agent}", s.handleAgentStatuses)
 	mux.HandleFunc("POST /v1/agents/{agent}/{action}", s.handleAgentAction)
 	mux.HandleFunc("GET /v1/executors", s.handleExecutorPolicies)
 	mux.HandleFunc("POST /v1/executors/{provider}/{action}", s.handleExecutorPolicyAction)
@@ -567,8 +568,13 @@ func (s *Server) executableBindingChanged(target agentexec.BindingTarget) {
 }
 
 func (s *Server) handleExecutorPolicies(writer http.ResponseWriter, request *http.Request) {
-	s.policy.Recheck()
-	statuses, err := ExecutorStatusesWithBridge(request.Context(), s.policy, s.executorProbe)
+	var selected []string
+	if provider := strings.ToLower(strings.TrimSpace(request.URL.Query().Get("provider"))); provider != "" {
+		selected = []string{provider}
+	} else {
+		s.policy.Recheck()
+	}
+	statuses, err := ExecutorStatusesWithBridge(request.Context(), s.policy, s.executorProbe, selected...)
 	if err != nil {
 		writeError(writer, err)
 		return
@@ -584,8 +590,9 @@ func ExecutorStatusesWithBridge(
 	ctx context.Context,
 	policy *executorpolicy.Store,
 	bridge bridgeProber,
+	selected ...string,
 ) (map[string]executorpolicy.Status, error) {
-	statuses, err := ExecutorStatuses(policy)
+	statuses, err := policy.Statuses(selected...)
 	if err != nil {
 		return nil, err
 	}
@@ -600,29 +607,20 @@ func ExecutorStatusesWithBridge(
 	}
 	for provider, status := range statuses {
 		status.BridgeState = state
-		statuses[provider] = status
-	}
-	return statuses, nil
-}
-
-func ExecutorStatuses(policy *executorpolicy.Store) (map[string]executorpolicy.Status, error) {
-	statuses, err := policy.Statuses()
-	if err != nil {
-		return nil, err
-	}
-	codexRuntime := codex.Inspect("")
-	codexStatus := statuses["codex"]
-	codexStatus.Installed, codexStatus.Ready = &codexRuntime.Installed, &codexRuntime.Ready
-	codexStatus.UnavailableReason = codexRuntime.Reason
-	codexStatus.CLIPath, codexStatus.CLISource = codexRuntime.Path, codexRuntime.Source
-	statuses["codex"] = codexStatus
-	probes := map[string]func(string) (bool, bool, string){
-		"cursor": cursoradapter.Probe, "workbuddy": workbuddyadapter.Probe,
-	}
-	for provider, probe := range probes {
-		status := statuses[provider]
-		installed, ready, reason := probe("")
-		status.Installed, status.Ready, status.UnavailableReason = &installed, &ready, reason
+		switch provider {
+		case "codex":
+			info := codex.Inspect("")
+			status.Installed, status.Ready = &info.Installed, &info.Ready
+			status.UnavailableReason = info.Reason
+			status.CLIPath, status.CLISource = info.Path, info.Source
+		case "cursor", "workbuddy":
+			probe := cursoradapter.Probe
+			if provider == "workbuddy" {
+				probe = workbuddyadapter.Probe
+			}
+			installed, ready, reason := probe("")
+			status.Installed, status.Ready, status.UnavailableReason = &installed, &ready, reason
+		}
 		statuses[provider] = status
 	}
 	return statuses, nil
@@ -680,11 +678,21 @@ func (s *Server) handleSession(writer http.ResponseWriter, request *http.Request
 }
 
 func (s *Server) handleAgentStatuses(writer http.ResponseWriter, request *http.Request) {
+	agent := strings.ToLower(strings.TrimSpace(request.PathValue("agent")))
 	if request.URL.Query().Get("refresh_installations") == "true" {
-		if err := refreshDesktopApplications(request.Context()); err != nil {
+		if err := RefreshDesktopApplications(request.Context(), agent, log.Writer()); err != nil {
 			writeError(writer, err)
 			return
 		}
+	}
+	if agent != "" {
+		status, err := inspectAgent(request.Context(), s.bridge, agent, nil)
+		if err != nil {
+			writeError(writer, err)
+			return
+		}
+		writeJSON(writer, http.StatusOK, s.withLoginStatus(status))
+		return
 	}
 	statuses, err := Statuses(request.Context(), s.bridge)
 	if err != nil {
@@ -699,31 +707,21 @@ func (s *Server) handleAgentStatuses(writer http.ResponseWriter, request *http.R
 
 func Statuses(ctx context.Context, bridge *mcpbridge.Bridge) (map[string]agentintegration.Status, error) {
 	statuses := make(map[string]agentintegration.Status, 6)
-	codexAdapter, err := codex.New("", "", bridge)
-	if err != nil {
-		return nil, err
-	}
-	statuses["codex"] = codexAdapter.Status(ctx)
+	checks := make(connectorlauncher.Checks)
 	for _, agent := range []string{
-		string(mcpclient.Cursor), string(mcpclient.WorkBuddy), string(mcpclient.Raccoon),
+		"codex", string(mcpclient.Cursor), string(mcpclient.WorkBuddy), string(mcpclient.Raccoon),
 		string(mcpclient.TRAEWork), string(mcpclient.DeepSeekHarness),
 	} {
-		adapter, err := newMCPClient(agent, bridge)
-		if err != nil {
+		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
-		statuses[agent] = adapter.Status(ctx)
+		status, err := inspectAgent(ctx, bridge, agent, checks)
+		if err != nil {
+			status = agentintegration.FailError(agentintegration.Status{Agent: agent, DisplayName: agent}, err)
+		}
+		statuses[agent] = status
 	}
-	return statuses, nil
-}
-
-func (s *Server) handleAgentStatus(writer http.ResponseWriter, request *http.Request) {
-	status, err := s.agentStatus(request.Context(), request.PathValue("agent"))
-	if err != nil {
-		writeError(writer, err)
-		return
-	}
-	writeJSON(writer, http.StatusOK, status)
+	return statuses, ctx.Err()
 }
 
 func (s *Server) handleAgentAction(writer http.ResponseWriter, request *http.Request) {
@@ -742,26 +740,27 @@ func (s *Server) handleAgentAction(writer http.ResponseWriter, request *http.Req
 	writeJSON(writer, http.StatusOK, status)
 }
 
-func (s *Server) agentStatus(ctx context.Context, agent string) (agentintegration.Status, error) {
-	agent = strings.ToLower(strings.TrimSpace(agent))
+func inspectAgent(ctx context.Context, bridge *mcpbridge.Bridge, agent string, checks connectorlauncher.Checks) (agentintegration.Status, error) {
 	if agent == "codex" {
-		adapter, err := codex.New("", "", s.bridge)
+		adapter, err := codex.NewWithContext(ctx, "", "", bridge)
 		if err != nil {
 			return agentintegration.Status{}, err
 		}
-		return s.withLoginStatus(adapter.Status(ctx)), nil
+		adapter.LauncherChecks = checks
+		return adapter.Status(ctx), nil
 	}
-	adapter, err := s.mcpClient(agent)
+	adapter, err := mcpclient.New(mcpclient.Kind(agent), "", bridge)
 	if err != nil {
 		return agentintegration.Status{}, err
 	}
-	return s.withLoginStatus(adapter.Status(ctx)), nil
+	adapter.LauncherChecks = checks
+	return adapter.Status(ctx), nil
 }
 
 func (s *Server) agentAction(ctx context.Context, agent, action string) (agentintegration.Status, error) {
 	agent = strings.ToLower(strings.TrimSpace(agent))
 	if action == "connect" {
-		if err := refreshDesktopApplications(ctx); err != nil {
+		if err := RefreshDesktopApplications(ctx, agent, log.Writer()); err != nil {
 			return agentintegration.Status{}, err
 		}
 	}
@@ -789,7 +788,7 @@ func (s *Server) agentAction(ctx context.Context, agent, action string) (agentin
 			return agentintegration.Status{}, fmt.Errorf("unsupported Codex action %q", action)
 		}
 	}
-	adapter, err := s.mcpClient(agent)
+	adapter, err := mcpclient.New(mcpclient.Kind(agent), "", s.bridge)
 	if err != nil {
 		return agentintegration.Status{}, err
 	}
@@ -817,16 +816,15 @@ func (s *Server) agentAction(ctx context.Context, agent, action string) (agentin
 
 var invalidateDesktopApplications = agentexec.InvalidateDesktopApplications
 
-// Cache maintenance must not disable explicit bindings or unrelated integrations.
-// Cancellation still stops the caller's operation, unlike a cache-local timeout.
-func refreshDesktopApplications(ctx context.Context) error {
-	if err := invalidateDesktopApplications(ctx); err != nil {
-		if ctx.Err() != nil {
-			return ctx.Err()
+// RefreshDesktopApplications invalidates Windows package discovery only for
+// a full refresh or Codex, the only desktop integration that queries MSIX.
+func RefreshDesktopApplications(ctx context.Context, agent string, stderr io.Writer) error {
+	if agent == "" || agent == "all" || agent == "codex" {
+		if err := invalidateDesktopApplications(ctx); err != nil && ctx.Err() == nil {
+			fmt.Fprintf(stderr, "Desktop discovery cache refresh: %v\n", err)
 		}
-		log.Printf("Desktop discovery cache refresh: %v", err)
 	}
-	return nil
+	return ctx.Err()
 }
 
 func (s *Server) withLoginStatus(status agentintegration.Status) agentintegration.Status {
@@ -885,20 +883,6 @@ func (s *Server) startAgentLogin(agent string, login func(context.Context) error
 		}
 		s.loginMu.Unlock()
 	}()
-}
-
-func (s *Server) mcpClient(agent string) (*mcpclient.Adapter, error) {
-	return newMCPClient(agent, s.bridge)
-}
-
-func newMCPClient(agent string, bridge *mcpbridge.Bridge) (*mcpclient.Adapter, error) {
-	kind := mcpclient.Kind(agent)
-	switch kind {
-	case mcpclient.Cursor, mcpclient.WorkBuddy, mcpclient.Raccoon, mcpclient.TRAEWork, mcpclient.DeepSeekHarness:
-		return mcpclient.New(kind, "", bridge)
-	default:
-		return nil, fmt.Errorf("unsupported Assistant %q", agent)
-	}
 }
 
 func (s *Server) allowLocalBrowser(next http.Handler) http.Handler {

@@ -33,6 +33,23 @@ func readTarget(t *testing.T, launcher string) target {
 	return value
 }
 
+func TestChecksOnlyReuseResultsWithinOneBatch(t *testing.T) {
+	home := t.TempDir()
+	checks := make(Checks)
+	if err := checks.Check(home); err == nil {
+		t.Fatal("expected missing launcher")
+	}
+	if _, err := Publish(t.Context(), home, executableFixture(t, "cli", "binary")); err != nil {
+		t.Fatal(err)
+	}
+	if checks.Check(home) == nil {
+		t.Fatal("batch inspected the same launcher twice")
+	}
+	if err := make(Checks).Check(home); err != nil {
+		t.Fatal("a new request must see the installation", err)
+	}
+}
+
 func TestPublishMovesTargetWithoutReplacingLauncher(t *testing.T) {
 	home := t.TempDir()
 	first := executableFixture(t, "old-lazymind", "old binary")

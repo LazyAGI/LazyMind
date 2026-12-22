@@ -16,6 +16,7 @@ import (
 	"lazymind/agentconnector/internal/codexhost"
 	"lazymind/agentconnector/internal/codexplugin"
 	"lazymind/agentconnector/internal/connectorconfig"
+	"lazymind/agentconnector/internal/connectorlauncher"
 	"lazymind/agentconnector/internal/credentials"
 	"lazymind/agentconnector/internal/localfile"
 	"lazymind/agentconnector/internal/mcpbridge"
@@ -148,6 +149,8 @@ exit 1
 	if status := adapter.Status(context.Background()); status.State != agentintegration.Enabled || status.Connection == nil || !status.Connection.MCPConfigured || status.Connection.ControlReady || status.Issue == nil || status.Issue.Code != "capability_unavailable" {
 		t.Fatalf("installed plugin and native compatibility were conflated: %+v", status)
 	}
+	// A removed CLI must not prevent disconnecting the registered plugin.
+	useRemovedPluginCommand(t, adapter)
 	cleanupError = errors.New("fixture cleanup failed")
 	if status := adapter.Disconnect(context.Background()); status.State != agentintegration.Failed || status.Enabled == nil || *status.Enabled || status.RetryAction != "disconnect" {
 		t.Fatalf("cleanup failure lost the removed configuration: %+v", status)
@@ -213,7 +216,7 @@ exit 1
 	assertFirstStillRegistered := func() {
 		t.Helper()
 		registration, err := codexplugin.Read()
-		if err != nil || registration.Home != adapter.home || !adapter.pluginEnabled() {
+		if err != nil || registration.Home != adapter.home || adapter.Status(t.Context()).State != agentintegration.Enabled {
 			t.Fatalf("lost the original Codex registration: %+v, %v", registration, err)
 		}
 		originalReference := connectorconfig.Path(adapter.home, "codex", profile)
@@ -300,5 +303,52 @@ exit 1
 	adapter.Disconnect(t.Context())
 	if saved, err := os.ReadFile(path); err != nil || string(saved) != string(manualConfig) {
 		t.Fatalf("a connect or stale disconnect changed manual Codex settings: %v", err)
+	}
+}
+
+// Simulate a plugin installed before the shared launcher was introduced.
+func useRemovedPluginCommand(t *testing.T, adapter *Adapter) string {
+	t.Helper()
+	root, _, err := codexplugin.Paths()
+	if err != nil {
+		t.Fatal(err)
+	}
+	removed := filepath.Join(t.TempDir(), "removed", "lazymind")
+	for _, name := range []string{".mcp.json", ".lazymind-installation.json"} {
+		path := filepath.Join(root, name)
+		body, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		legacy := strings.Replace(string(body), connectorlauncher.Path(adapter.home), removed, 1)
+		if err := os.WriteFile(path, []byte(legacy), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return removed
+}
+
+func TestMovedPluginRequiresExplicitReconnect(t *testing.T) {
+	adapter, _, _ := newPluginReconnectTestAdapter(t)
+	removed := useRemovedPluginCommand(t, adapter)
+	status := adapter.Status(t.Context())
+	if status.Enabled == nil || !*status.Enabled || !status.CanDisconnect || !status.CanConnect || status.Issue == nil || status.Issue.Code != "startup_unavailable" {
+		t.Fatalf("lost owned plugin with a removed CLI: %+v", status)
+	}
+	record, err := codexplugin.Read()
+	if err != nil || record.Self != removed {
+		t.Fatalf("inspection rewrote the plugin: %+v %v", record, err)
+	}
+	// Even with a matching home, a different host must not claim the plugin.
+	foreign := *adapter
+	foreign.hostID = "other-host"
+	if other := foreign.Disconnect(t.Context()); other.CanDisconnect || other.CanConnect || other.State != agentintegration.Conflict {
+		t.Fatalf("claimed another host's plugin: %+v", other)
+	}
+	if status := adapter.Connect(t.Context()); status.State != agentintegration.Enabled {
+		t.Fatalf("reconnect: %+v", status)
+	}
+	if updated, err := codexplugin.Read(); err != nil || updated.Self != connectorlauncher.Path(adapter.home) || updated.ConnectorID != record.ConnectorID {
+		t.Fatalf("reconnect lost the existing pairing or failed to update its command: %+v %v", updated, err)
 	}
 }

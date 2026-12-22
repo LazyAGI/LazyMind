@@ -109,9 +109,12 @@ func (s *Store) SetEnabled(provider string, enabled bool) (Status, error) {
 	return Status{Provider: provider, Enabled: true}, nil
 }
 
-func (s *Store) Statuses() (map[string]Status, error) {
-	statuses := make(map[string]Status, len(providers))
-	for _, provider := range providers {
+func (s *Store) Statuses(selected ...string) (map[string]Status, error) {
+	if len(selected) == 0 {
+		selected = providers
+	}
+	statuses := make(map[string]Status, len(selected))
+	for _, provider := range selected {
 		enabled, err := s.Enabled(provider)
 		if err != nil {
 			return nil, err
