@@ -10,8 +10,6 @@ from urllib.parse import urlsplit
 
 import httpx
 
-from lazymind.chat.paratera_image import wanx_task_id
-
 from .contracts import ProbeInput, UnsupportedProbe
 from .profiles import build_plan, normalize_type
 
@@ -151,8 +149,6 @@ def _validate_response(kind: str, payload) -> tuple[str, str]:
         valid = isinstance(rows, list) and bool(rows) and all(
             isinstance(row, dict) and _media_reference(row) for row in rows
         )
-    elif kind == 'wanx':
-        return ('accepted', 'accepted') if wanx_task_id(payload) else ('failed', 'invalid_response')
     elif kind == 'video':
         if payload.get('status') in {'failed', 'cancelled', 'expired'}:
             return 'failed', 'upstream_error'

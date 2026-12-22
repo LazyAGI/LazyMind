@@ -10,9 +10,8 @@ from typing import Any, Dict, List, Optional
 import lazyllm
 import requests
 from lazyllm import AutoModel
-from lazyllm.components.formatter import decode_query_with_filepaths, encode_query_with_filepaths
+from lazyllm.components.formatter import decode_query_with_filepaths
 from lazyllm.tools.agent import ToolExecutionError
-from lazymind.chat.paratera_image import generate_wanx, supports_wanx, wanx_payload
 from lazymind.model_config import get_model_role_runtime_identity
 from lazymind.chat.engine.tools.host_file_resolution import stage_input_file
 
@@ -96,7 +95,7 @@ def _register_generated_image_paths(local_paths: List[str]) -> None:
         register_image_url(citation_state, path)
 
 
-def _download_remote_image_to_upload(url: str, *, allow_redirects: bool = True) -> str:
+def _download_remote_image_to_upload(url: str) -> str:
     """Download an external image into uploads so image_editor can read it locally.
 
     Wikimedia and some CDNs return 403 to bare server requests without User-Agent.
@@ -111,7 +110,7 @@ def _download_remote_image_to_upload(url: str, *, allow_redirects: bool = True) 
         raw,
         headers=headers,
         timeout=60,
-        allow_redirects=allow_redirects,
+        allow_redirects=True,
         stream=True,
     )
     resp.raise_for_status()
@@ -162,23 +161,6 @@ def _resolve_source_image_paths(urls: List[str]) -> List[str]:
     return resolved
 
 
-def _wanx_generator(config: dict):
-    from .web_search_support import validate_public_http_url
-
-    def generate(prompt: str, *, image_size: str, batch_size: int, **kwargs) -> str:
-        payload = wanx_payload(config['model'], prompt, image_size, batch_size)
-        urls = generate_wanx(config['api_key'], payload)
-        try:
-            paths = [_download_remote_image_to_upload(validate_public_http_url(url), allow_redirects=False)
-                     for url in urls]
-        except requests.RequestException:
-            # Signed download URLs must not surface in tool errors.
-            raise ToolExecutionError('Failed to download the generated WanX image.') from None
-        return encode_query_with_filepaths(None, paths)
-
-    return generate
-
-
 def run_image_model(
     role: str,
     prompt: str,
@@ -202,15 +184,8 @@ def run_image_model(
                     'Use 1024x1024 for a square image; resize the generated image separately if needed.',
                     retryable=False, param='size',
                 )
+    model = AutoModel(model=role)
     try:
-        config = (lazyllm.globals.get('lazymind_request_model_config') or {}).get(role) or {}
-        if (role == 'image_generator' and not files and identity['source'] == 'openai'
-                and isinstance(config, dict) and config.get('api_key')
-                and config.get('model') == identity['model']
-                and supports_wanx(config.get('base_url') or '', identity['model'])):
-            model = _wanx_generator(config)
-        else:
-            model = AutoModel(model=role)
         return run_image_model_instance(
             model, prompt, files=files, image_size=image_size, batch_size=batch_size,
         )

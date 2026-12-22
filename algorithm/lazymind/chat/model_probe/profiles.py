@@ -5,8 +5,6 @@ Other native shapes follow the corresponding checked-in LazyLLM supplier adapter
 """
 from urllib.parse import urlsplit
 
-from lazymind.chat.paratera_image import ENDPOINT, supports_wanx, wanx_payload
-
 from .contracts import ProbeInput, ProbePlan, UnsupportedProbe
 from .fixtures import AUDIO, AUDIO_BASE64, IMAGE, IMAGE_DATA_URL
 from .runtime_support import runtime_source, supports_runtime_type
@@ -141,8 +139,6 @@ def build_plan(request: ProbeInput) -> ProbePlan:
             'model': request.model, 'query': 'test', 'documents': ['test'], 'top_n': 1,
         })
     if kind == 'text2image':
-        if source == 'openai' and supports_wanx(request.url, request.model):
-            return ProbePlan(ENDPOINT, 'wanx', json=wanx_payload(request.model, 'A blue square.', '1024x1024', 1))
         if source == 'siliconflow':
             return ProbePlan('images/generations', 'siliconflow_image', json={
                 'model': request.model, 'prompt': 'A blue square.',
