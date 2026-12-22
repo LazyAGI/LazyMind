@@ -1,7 +1,7 @@
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import i18n from '@/i18n';
-import { useWorkflowStore, type SlotRevision } from '@/modules/chat/store/workflowPanel';
+import { useWorkflowStore, type SlotRevision, type WorkflowSession } from '@/modules/chat/store/workflowPanel';
 import { SlotDownloadContext, SlotImage, SlotRenderer } from './SlotComponents';
 
 vi.mock('./FilePreviewDrawer', () => ({ FilePreviewDrawer: () => null }));
@@ -78,4 +78,15 @@ it('keeps the pending placeholder for an image that has not been published', () 
   render(<SlotRenderer slot={slot} readOnly expectedType='image' />);
   expect(screen.getByText('处理中…')).toBeVisible();
   expect(screen.queryByText('图片加载失败')).not.toBeInTheDocument();
+});
+
+it('loads a registered PPT figure from the selected material in the outline editor', async () => {
+  vi.stubGlobal('ResizeObserver', class { observe() {} disconnect() {} });
+  const text = '![虹桥局部](material_02_abcd1234.png)';
+  const outline = { ...slot, slot_id: 'deck_outline', slot: 'deck_outline', content_type: 'text', artifact_value: { text } };
+  const material = { ...slot, slot_id: 'material_images', slot: 'material_images',
+    artifact_value: { filename: 'material_02_abcd1234.png', url: 'https://images.example/stored.png' } };
+  const session = { workflow_id: 'ppt-workflow', slots: [outline, material] } as WorkflowSession;
+  const { container } = render(<SlotRenderer slot={outline} workflowSession={session} sessionId="ppt" />);
+  await waitFor(() => expect(container.querySelector('img')).toHaveAttribute('src', material.artifact_value.url));
 });

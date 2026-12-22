@@ -269,6 +269,16 @@ class BackgroundImageGenerationTest(unittest.TestCase):
                 [entry['page_no'] for entry in manifest['pages']], [1, 2, 3],
             )
 
+    def test_retries_only_rejected_background_size_with_default(self):
+        kwargs = {'prompt': 'approved', 'batch_size': 1, 'image_size': '1280x720'}
+        rejected = {'ok': False, 'http_status': 400, 'param': 'size'}
+        blocked = dict(rejected, param='prompt', value='content policy')
+        with mock.patch.object(TOOLS, 'image_generator', side_effect=[rejected, {'local_path': 'ok'}, blocked]) as generate:
+            self.assertEqual(TOOLS._generate_background_with_retry(kwargs), {'local_path': 'ok'})
+            self.assertEqual(generate.call_args.kwargs, {'prompt': 'approved', 'batch_size': 1})
+            self.assertIs(TOOLS._generate_background_with_retry(kwargs), blocked)
+            self.assertEqual(generate.call_count, 3)
+
     def test_surfaces_image_model_failure_reason(self) -> None:
         with tempfile.TemporaryDirectory() as temp:
             deck = self._deck(Path(temp))

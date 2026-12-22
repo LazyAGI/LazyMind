@@ -6657,13 +6657,23 @@ def _checkpoint_ppt_backgrounds(
 
 def _generate_background_with_retry(kwargs: dict[str, Any]) -> dict:
     try:
-        return image_generator(**kwargs)
+        result = image_generator(**kwargs)
     except Exception as exc:
         # LazyLLM can wrap the HTTP exception and retain only its message.
         status = getattr(getattr(exc, 'response', None), 'status_code', None)
         if status != 429 and not re.search(r'\b429\s+(?:Client Error|Too Many Requests)\b', str(exc)):
             raise
-        _LOG.info('PPT background image provider returned HTTP 429, retrying in 30 seconds')
+    else:
+        if not isinstance(result, dict) or not _tool_failed(result):
+            return result
+        status = result.get('http_status')
+        # The output is normalized separately. Retry only a rejected size hint.
+        if (status in (None, 400) and result.get('param') in ('size', 'image_size')
+                and kwargs.get('image_size') not in (None, '1024x1024')):
+            return image_generator(**{k: v for k, v in kwargs.items() if k != 'image_size'})
+        if status != 429:
+            return result
+    _LOG.info('PPT background image provider returned HTTP 429, retrying in 30 seconds')
     check_cancelled = make_cancel_stop_condition()
     for _ in range(30):
         check_cancelled(None)
@@ -6693,7 +6703,7 @@ def ppt_generate_background_images(
         prompts_json (str): Approved prompt objects with page_no and prompt.
         pages_json (str): Optional page-number array for targeted regeneration.
         replace (bool): Regenerate selected existing backgrounds when true.
-        image_size (str): Optional provider-supported generation-size hint.
+        image_size (str): Omit unless the provider explicitly supports the requested size.
             Saved PPT backgrounds are always center-cropped and resized to the
             exact 16:9 slide canvas (1280x720), even if a provider ignores it.
         insert_before (int): For an incremental whole-slide insertion, the
@@ -6806,8 +6816,7 @@ def ppt_generate_background_images(
             return _tool_error(
                 'ppt_generate_background_images',
                 f'page {page_no} background generation failed: {_tool_fail_reason(result)}',
-                detail=json.dumps(result, ensure_ascii=False, default=str)[:1200],
-                meta={'deck_dir': str(deck), 'page': page_no},
+                meta={'page': page_no},
             )
         generated_path = _generated_image_path(result)
         if not generated_path:
