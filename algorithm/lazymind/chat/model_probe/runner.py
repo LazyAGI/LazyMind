@@ -149,6 +149,12 @@ def _validate_response(kind: str, payload) -> tuple[str, str]:
         valid = isinstance(rows, list) and bool(rows) and all(
             isinstance(row, dict) and _media_reference(row) for row in rows
         )
+    elif kind == 'wanx':
+        output = payload.get('output')
+        if isinstance(output, dict) and _nonempty_string(output.get('task_id')):
+            if output.get('task_status') in ('PENDING', 'RUNNING', 'SUCCEEDED'):
+                return 'accepted', 'accepted'
+        return 'failed', 'invalid_response'
     elif kind == 'video':
         if payload.get('status') in {'failed', 'cancelled', 'expired'}:
             return 'failed', 'upstream_error'

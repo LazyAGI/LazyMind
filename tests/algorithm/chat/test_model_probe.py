@@ -181,6 +181,14 @@ def test_anthropic_uses_messages_and_its_authentication_protocol():
     assert json.loads(request.content)['max_tokens'] > 0
 
 
+def test_paratera_wanx_probe_only_reports_task_acceptance():
+    result, requests = run_probe('text2image', model='WanX2.1-T2I-Turbo', url='https://llmapi.paratera.com/v1/',
+                                 response={'output': {'task_id': 'task-1', 'task_status': 'PENDING'}})
+    assert result['status'] == 'accepted'
+    assert requests[0].url.path == '/v1/p003/text2image'
+    assert json.loads(requests[0].content)['parameters'] == {'size': '1024*1024', 'n': 1}
+
+
 def test_openrouter_uses_its_dedicated_image_endpoint():
     result, requests = run_probe('text2image', 'OpenRouter',
                                  response={'data': [{'url': 'https://result.example/image'}]})

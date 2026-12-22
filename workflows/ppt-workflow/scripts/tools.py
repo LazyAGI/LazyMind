@@ -6813,11 +6813,10 @@ def ppt_generate_background_images(
                 meta={'deck_dir': str(deck), 'page': page_no},
             )
         if _tool_failed(result):
-            return _tool_error(
-                'ppt_generate_background_images',
-                f'page {page_no} background generation failed: {_tool_fail_reason(result)}',
-                meta={'page': page_no},
-            )
+            reason = f'page {page_no} background generation failed: {_tool_fail_reason(result)}'
+            if isinstance(result, dict) and result.get('retryable') is False:
+                return {'ok': False, 'value': reason, 'retryable': False}
+            return _tool_error('ppt_generate_background_images', reason)
         generated_path = _generated_image_path(result)
         if not generated_path:
             return _tool_error(
@@ -6885,6 +6884,8 @@ def ppt_generate_background_images(
             reused_count += int(selected)
         else:
             item = generate_page(page_no, pages_by_no[page_no])
+            if _tool_failed(item):
+                return item
             output[page_no] = item
             generated_count += 1
             _checkpoint_ppt_backgrounds(manifest_path, output)
