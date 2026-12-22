@@ -13,23 +13,14 @@ import (
 
 var providers = []string{"codex", "cursor", "workbuddy", "deepseek-harness"}
 
-type BridgeState string
-
-const (
-	BridgeReady                  BridgeState = "ready"
-	BridgeAuthenticationRequired BridgeState = "authentication_required"
-	BridgeUnavailable            BridgeState = "unavailable"
-)
-
 type Status struct {
-	Provider          string      `json:"provider"`
-	Enabled           bool        `json:"enabled"`
-	Installed         *bool       `json:"installed,omitempty"`
-	Ready             *bool       `json:"ready,omitempty"`
-	UnavailableReason string      `json:"unavailable_reason,omitempty"`
-	CLIPath           string      `json:"cli_path,omitempty"`
-	CLISource         string      `json:"cli_source,omitempty"`
-	BridgeState       BridgeState `json:"bridge_state,omitempty"`
+	Provider          string `json:"provider"`
+	Enabled           bool   `json:"enabled"`
+	Installed         *bool  `json:"installed,omitempty"`
+	Ready             *bool  `json:"ready,omitempty"`
+	UnavailableReason string `json:"unavailable_reason,omitempty"`
+	CLIPath           string `json:"cli_path,omitempty"`
+	CLISource         string `json:"cli_source,omitempty"`
 }
 
 type Store struct {
@@ -48,17 +39,11 @@ func New(home string) (*Store, error) {
 	if err != nil {
 		return nil, err
 	}
-	store := &Store{
+	return &Store{
 		directory:      filepath.Join(absolute, "executor-policy"),
 		changed:        make(chan struct{}),
 		probeRevisions: make(map[string]uint64),
-	}
-	for _, provider := range providers {
-		if err := removeMarker(filepath.Join(store.directory, provider+".disabled")); err != nil {
-			return nil, err
-		}
-	}
-	return store, nil
+	}, nil
 }
 
 func (s *Store) Enabled(provider string) (bool, error) {
@@ -130,13 +115,7 @@ func (s *Store) Changes() <-chan struct{} {
 	return s.changed
 }
 
-// Recheck wakes running Agent hosts without changing the user's execution policy.
-func (s *Store) Recheck() {
-	s.InvalidateProbe("")
-}
-
-// ProbeRevision changes only for the affected provider. A status page
-// refresh wakes all hosts but must not discard their in-flight probes.
+// ProbeRevision changes only for the affected provider.
 func (s *Store) ProbeRevision(provider string) uint64 {
 	s.mu.Lock()
 	defer s.mu.Unlock()

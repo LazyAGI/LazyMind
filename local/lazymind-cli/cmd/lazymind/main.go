@@ -332,20 +332,12 @@ func runInternalExecutor(ctx context.Context, args []string, stdout io.Writer) e
 	if provider == "all" && action != "status" {
 		return fmt.Errorf("unsupported all executor action %q", action)
 	}
-	store, err := credentials.NewStore("", "")
-	if err != nil {
-		return err
-	}
 	if action == "status" {
 		var selected []string
 		if provider != "all" {
 			selected = []string{provider}
 		}
-		bridge, bridgeErr := mcpbridge.New(store)
-		if bridgeErr != nil {
-			return bridgeErr
-		}
-		statuses, err := assistantbridge.ExecutorStatusesWithBridge(ctx, policy, bridge, selected...)
+		statuses, err := assistantbridge.ExecutorStatuses(policy, selected...)
 		if err != nil {
 			return err
 		}
@@ -362,6 +354,10 @@ func runInternalExecutor(ctx context.Context, args []string, stdout io.Writer) e
 		enabled = false
 	default:
 		return fmt.Errorf("unsupported %s executor action %q", provider, action)
+	}
+	store, err := credentials.NewStore("", "")
+	if err != nil {
+		return err
 	}
 	status, err := assistantbridge.SetExecutorEnabled(ctx, policy, store, provider, enabled)
 	if err != nil {
@@ -701,8 +697,7 @@ func newAgentRunner(ctx context.Context, provider, binary string) (chatagent.Run
 }
 
 func runAgentHosts(ctx context.Context, api *coreapi.Client, policy *executorpolicy.Store, providers []string, binary string, stderr io.Writer) error {
-	// This runs once per desktop/Assistant startup, rather than in a provider's
-	// retry loop. A still-running older process must not republish its location.
+	// Publish once when Assistant Bridge or a standalone Agent Host starts.
 	publishErr := assistantbridge.PublishLauncher(ctx)
 	if err := ctx.Err(); err != nil {
 		return err

@@ -39,7 +39,6 @@ import (
 const (
 	DefaultAddress       = "127.0.0.1:19091"
 	agentLoginTimeout    = 2 * time.Minute
-	bridgeProbeTimeout   = 5 * time.Second
 	clientPlatformHeader = "X-LazyMind-Client-Platform"
 	platformMismatchCode = "platform_mismatch"
 )
@@ -51,7 +50,6 @@ type Server struct {
 	workflowLogs        map[string]*pendingWorkflowLog
 	address             string
 	bridge              *mcpbridge.Bridge
-	executorProbe       bridgeProber
 	store               *credentials.Store
 	policy              *executorpolicy.Store
 	mu                  sync.Mutex
@@ -100,7 +98,7 @@ func New(address string, bridge *mcpbridge.Bridge, store *credentials.Store, pol
 		return nil, errors.New("Assistant Bridge must listen on the loopback interface")
 	}
 	return &Server{
-		address: address, bridge: bridge, executorProbe: bridge, store: store, policy: policy,
+		address: address, bridge: bridge, store: store, policy: policy,
 		isolated: os.Getenv("LAZYMIND_BRIDGE_ISOLATED") == "true", scope: developerScope(),
 		logins: make(map[string]agentLogin),
 	}, nil
@@ -571,10 +569,8 @@ func (s *Server) handleExecutorPolicies(writer http.ResponseWriter, request *htt
 	var selected []string
 	if provider := strings.ToLower(strings.TrimSpace(request.URL.Query().Get("provider"))); provider != "" {
 		selected = []string{provider}
-	} else {
-		s.policy.Recheck()
 	}
-	statuses, err := ExecutorStatusesWithBridge(request.Context(), s.policy, s.executorProbe, selected...)
+	statuses, err := ExecutorStatuses(s.policy, selected...)
 	if err != nil {
 		writeError(writer, err)
 		return
@@ -582,31 +578,12 @@ func (s *Server) handleExecutorPolicies(writer http.ResponseWriter, request *htt
 	writeJSON(writer, http.StatusOK, map[string]any{"executors": statuses})
 }
 
-type bridgeProber interface {
-	Probe(context.Context) (mcpbridge.ProbeResult, error)
-}
-
-func ExecutorStatusesWithBridge(
-	ctx context.Context,
-	policy *executorpolicy.Store,
-	bridge bridgeProber,
-	selected ...string,
-) (map[string]executorpolicy.Status, error) {
+func ExecutorStatuses(policy *executorpolicy.Store, selected ...string) (map[string]executorpolicy.Status, error) {
 	statuses, err := policy.Statuses(selected...)
 	if err != nil {
 		return nil, err
 	}
-	probeCtx, cancel := context.WithTimeout(ctx, bridgeProbeTimeout)
-	defer cancel()
-	_, probeErr := bridge.Probe(probeCtx)
-	state := executorpolicy.BridgeReady
-	if credentials.IsAuthenticationRequired(probeErr) {
-		state = executorpolicy.BridgeAuthenticationRequired
-	} else if probeErr != nil {
-		state = executorpolicy.BridgeUnavailable
-	}
 	for provider, status := range statuses {
-		status.BridgeState = state
 		switch provider {
 		case "codex":
 			info := codex.Inspect("")

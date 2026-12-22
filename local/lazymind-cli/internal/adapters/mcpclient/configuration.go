@@ -3,29 +3,54 @@ package mcpclient
 import (
 	"path/filepath"
 
+	"gopkg.in/yaml.v3"
+
 	"lazymind/agentconnector/internal/agentintegration"
 	"lazymind/agentconnector/internal/connectorlauncher"
 )
 
-// inspectConfiguration always reads the Agent's files, including foreign entries.
-func (a *Adapter) inspectConfiguration(status *agentintegration.Status) []agentintegration.Inspection {
+type configInspection struct {
+	path        string
+	state       managedConfigState
+	err         error
+	dshDocument *yaml.Node
+}
+
+func (a *Adapter) readConfiguration() []configInspection {
 	paths := []string{configPath(a.kind)}
-	if a.desktopDSHMode() {
-		paths = nil
-		paths = append(paths, filepath.Join(dshHome(), "cordis.patch.yml"))
+	desktop := a.desktopDSHMode()
+	if desktop {
+		paths = []string{filepath.Join(dshHome(), "cordis.patch.yml")}
 		for _, profile := range dshDesktopProfiles {
 			paths = append(paths, a.forDSHProfile(profile, "").dshConfigPath())
 		}
 	}
+	configurations := make([]configInspection, 0, len(paths))
+	for _, path := range paths {
+		config := configInspection{path: path}
+		if desktop {
+			config.dshDocument, config.err = readYAMLDocument(path)
+			if config.err == nil {
+				config.state = dshConfigState(config.dshDocument, filepath.Dir(path), a.self, a.home, a.hostID)
+			}
+		} else {
+			config.state, config.err = readManagedConfig(a.kind, path, a.self, a.home, a.hostID)
+		}
+		configurations = append(configurations, config)
+	}
+	return configurations
+}
+
+func (a *Adapter) inspectConfiguration(status *agentintegration.Status, configurations []configInspection) []agentintegration.Inspection {
 	configured, unreadable, mismatch := false, false, false
 	otherDeployment, occupied := false, false
 	launcher := connectorlauncher.Path(a.home)
 	var launcherErr error
 	launcherChecked := false
-	details := make([]agentintegration.Inspection, 0, len(paths))
-	for _, path := range paths {
-		state, err := readManagedConfig(a.kind, path, a.self, a.home, a.hostID)
-		item := agentintegration.Inspection{Path: path, Command: state.command, Reference: state.reference}
+	details := make([]agentintegration.Inspection, 0, len(configurations))
+	for _, config := range configurations {
+		state, err := config.state, config.err
+		item := agentintegration.Inspection{Path: config.path, Command: state.command, Reference: state.reference}
 		if item.Reference == "" {
 			item.Reference = state.workflowReference
 			if item.Command == "" {
@@ -77,13 +102,13 @@ func (a *Adapter) inspectConfiguration(status *agentintegration.Status) []agenti
 		status.Enabled = &disabled
 		status.CanDisconnect = status.CanDisconnect && !otherDeployment && !occupied
 		status.CanConnect = status.CanConnect && !occupied
-		if a.kind == WorkBuddy {
-			status.CanConnect = status.CanConnect && len(status.Requirements) > 0
-		}
 		status.Connection = nil
 	}
-	if a.kind == WorkBuddy && status.Issue != nil && (status.State == agentintegration.Failed || status.State == agentintegration.ActionRequired) {
-		return details
+	if a.kind == WorkBuddy {
+		status.CanConnect = status.CanConnect && status.Enabled != nil && len(status.Requirements) > 0
+		if status.Issue != nil && (status.State == agentintegration.Failed || status.State == agentintegration.ActionRequired) {
+			return details
+		}
 	}
 	if unreadable {
 		status.State = agentintegration.Failed

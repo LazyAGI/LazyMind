@@ -339,23 +339,14 @@ func SameExecutable(left, right string) bool {
 }
 
 func ConnectorRuntime() (string, string, error) {
-	self, err := os.Executable()
-	if err != nil {
-		return "", "", fmt.Errorf("resolve LazyMind executable: %w", err)
-	}
-	self, err = ResolveExecutable(self)
-	if err != nil {
-		return "", "", fmt.Errorf("resolve LazyMind executable: %w", err)
-	}
 	home, err := lazyMindHome()
 	if err != nil {
 		return "", "", err
 	}
-	launcher, err := connectorlauncher.Ensure(context.Background(), home, self)
-	if err != nil {
+	if err := connectorlauncher.Check(home); err != nil {
 		return "", "", err
 	}
-	return launcher, home, nil
+	return connectorlauncher.Path(home), home, nil
 }
 
 func LazyMindHome() (string, error) { return lazyMindHome() }

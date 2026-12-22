@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -13,11 +14,15 @@ import (
 
 	"lazymind/agentconnector/internal/agentexec"
 	"lazymind/agentconnector/internal/agentintegration"
+	"lazymind/agentconnector/internal/credentials"
 )
 
-type discoveryOfflineTransport struct{}
+type discoveryOfflineTransport struct{ t *testing.T }
 
-func (discoveryOfflineTransport) RoundTrip(*http.Request) (*http.Response, error) {
+func (transport discoveryOfflineTransport) RoundTrip(request *http.Request) (*http.Response, error) {
+	if transport.t != nil {
+		transport.t.Errorf("unexpected request %s %s", request.Method, request.URL.Path)
+	}
 	return nil, errors.New("fixture Core unavailable")
 }
 
@@ -81,5 +86,38 @@ func TestInternalAgentCacheRefreshPreservesCancellation(t *testing.T) {
 	err := runInternal(ctx, []string{"agent", "cursor", "connect"}, &output, &output)
 	if !errors.Is(err, context.Canceled) || output.Len() != 0 {
 		t.Fatalf("canceled operation continued: output=%s err=%v", &output, err)
+	}
+}
+
+func TestInternalExecutorStatusStaysLocal(t *testing.T) {
+	transport := http.DefaultTransport
+	http.DefaultTransport = discoveryOfflineTransport{t: t}
+	t.Cleanup(func() { http.DefaultTransport = transport })
+	home := t.TempDir()
+	t.Setenv("LAZYMIND_HOME", home)
+	t.Setenv("LAZYMIND_CONNECTOR_CONFIG", "")
+	t.Setenv("LAZYMIND_RUNTIME_PROFILE", "")
+	t.Setenv("LAZYMIND_MCP_URL", "")
+	missingCLI := filepath.Join(home, "missing-cli")
+	t.Setenv("LAZYMIND_CODEX_BIN", missingCLI)
+	t.Setenv("LAZYMIND_CURSOR_AGENT_BIN", missingCLI)
+	t.Setenv("LAZYMIND_WORKBUDDY_AGENT_BIN", missingCLI)
+	store, err := credentials.NewStore(home, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Save(credentials.Credentials{
+		ServerURL: "http://core.invalid", AccessToken: "test", RefreshToken: "test-refresh", ExpiresIn: 3600,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := os.MkdirAll(filepath.Join(home, "executor-policy", "codex.disabled", "keep"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	for _, provider := range []string{"cursor", "all"} {
+		if err := runInternalExecutor(t.Context(), []string{provider, "status"}, io.Discard); err != nil {
+			t.Fatalf("%s status: %v", provider, err)
+		}
 	}
 }

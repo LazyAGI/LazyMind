@@ -103,16 +103,13 @@ func (a *Adapter) diagnosticExecutable() string {
 var workBuddyStartupHealth = workbuddyhost.StartupHealth
 var workBuddyAuthentication = workbuddyadapter.AuthenticationStatus
 
-func (a *Adapter) Status(ctx context.Context) (status agentintegration.Status) {
-	status = a.status(ctx)
-	details := a.inspectConfiguration(&status)
+func (a *Adapter) Status(ctx context.Context) agentintegration.Status {
+	status, details := a.savedStatus(ctx, a.readConfiguration())
 	if a.kind == DeepSeekHarness {
 		a.inspectDSHPendingDisconnect(ctx, &status)
 		a.inspectDSHConnection(ctx, &status)
 	}
-	defer func() { agentintegration.RecordInspection(a.home, a.diagnosticExecutable(), details, &status) }()
 	if a.kind == WorkBuddy {
-		status.CanConnect = status.CanConnect && status.Enabled != nil && len(status.Requirements) > 0
 		if status.Enabled != nil && *status.Enabled && status.State == agentintegration.Enabled {
 			store, err := credentials.NewStore(a.home, "")
 			if err == nil {
@@ -126,44 +123,58 @@ func (a *Adapter) Status(ctx context.Context) (status agentintegration.Status) {
 			}
 		}
 	}
+	agentintegration.RecordInspection(a.home, a.diagnosticExecutable(), details, &status)
 	return status
+}
+
+func (a *Adapter) savedStatus(ctx context.Context, configurations []configInspection) (agentintegration.Status, []agentintegration.Inspection) {
+	if a.desktopDSHMode() {
+		return a.dshDesktopStatusWithRuntime(a.inspectDSHDesktop(ctx), configurations)
+	}
+	status := a.status(configurations[0])
+	details := a.inspectConfiguration(&status, configurations)
+	return status, details
+}
+
+func (a *Adapter) verifyStatus(ctx context.Context, operation *agentintegration.Operation) agentintegration.Status {
+	status, details := a.savedStatus(ctx, a.readConfiguration())
+	operation.After = details
+	return status
+}
+
+func (a *Adapter) finishOperation(ctx context.Context, operation *agentintegration.Operation, action string, result *agentintegration.Status) {
+	if result.State == agentintegration.Failed {
+		result.RetryAction = action
+	}
+	if operation.After == nil {
+		operation.After = a.inspectConfiguration(result, a.readConfiguration())
+	}
+	if a.kind == DeepSeekHarness && action == "connect" {
+		a.inspectDSHConnection(ctx, result)
+	}
+	if result.State == agentintegration.Failed {
+		result.RetryAction = action
+		if result.Issue == nil {
+			result.Issue = &agentintegration.Issue{Code: "configuration_failed"}
+		}
+	}
+	operation.Finish(result)
 }
 
 func (a *Adapter) Connect(ctx context.Context) (result agentintegration.Status) {
 	operation := agentintegration.NewOperation(a.home, string(a.kind), "connect", a.diagnosticExecutable())
 	operation.Enter("inspect")
-	defer func() {
-		if result.State == agentintegration.Failed {
-			result.RetryAction = "connect"
-		}
-		operation.After = a.inspectConfiguration(&result)
-		if a.kind == DeepSeekHarness {
-			a.inspectDSHConnection(ctx, &result)
-		}
-		if result.State == agentintegration.Failed {
-			result.RetryAction = "connect"
-			if result.Issue == nil {
-				result.Issue = &agentintegration.Issue{Code: "configuration_failed"}
-			}
-		}
-		operation.Finish(&result)
-	}()
+	defer a.finishOperation(ctx, operation, "connect", &result)
 	if a.kind == WorkBuddy {
 		return a.connectWorkBuddy(ctx, operation)
 	}
-	if a.actualSelf != "" {
-		if _, err := connectorlauncher.Publish(ctx, a.home, a.actualSelf); err != nil {
-			return agentintegration.FailError(agentintegration.Status{Agent: string(a.kind)}, err)
-		}
-	}
 	if a.desktopDSHMode() {
-		snapshot := agentintegration.Status{Agent: string(a.kind)}
-		operation.Before = a.inspectConfiguration(&snapshot)
-		return a.connectDSHDesktop(ctx)
+		return a.changeDSHDesktop(ctx, true, operation)
 	}
-	status := a.Status(ctx)
-	operation.Before = a.inspectConfiguration(&status)
+	status, before := a.savedStatus(ctx, a.readConfiguration())
+	operation.Before = before
 	if status.Enabled == nil || !status.CanConnect {
+		operation.After = before
 		return status
 	}
 	status.Issue = nil
@@ -171,6 +182,11 @@ func (a *Adapter) Connect(ctx context.Context) (result agentintegration.Status) 
 	operation.Enter("probe")
 	if _, err := a.bridge.Probe(ctx); err != nil {
 		return agentintegration.Fail(status, "LazyMind MCP is unavailable: "+err.Error())
+	}
+	if a.actualSelf != "" {
+		if _, err := connectorlauncher.Publish(ctx, a.home, a.actualSelf); err != nil {
+			return agentintegration.FailError(status, err)
+		}
 	}
 	if a.kind == Cursor {
 		installURL, err := a.cursorInstallURL()
@@ -192,53 +208,35 @@ func (a *Adapter) Connect(ctx context.Context) (result agentintegration.Status) 
 		if err := a.changeDSHProfile(ctx, &source); err != nil {
 			return dshFailure(status, err)
 		}
-		return a.status(ctx)
+		return a.verifyStatus(ctx, operation)
 	}
 	operation.Enter("configuration")
 	if err := writeManagedConfig(a.kind, configPath(a.kind), a.self, a.home, a.hostID, false); err != nil {
 		return agentintegration.FailError(status, err)
 	}
 	operation.Enter("verify")
-	return a.status(ctx)
+	return a.verifyStatus(ctx, operation)
 }
 
 func (a *Adapter) Disconnect(ctx context.Context) (result agentintegration.Status) {
 	operation := agentintegration.NewOperation(a.home, string(a.kind), "disconnect", a.diagnosticExecutable())
 	operation.Enter("disconnect")
-	defer func() {
-		if result.State == agentintegration.Failed {
-			result.RetryAction = "disconnect"
-		}
-		operation.After = a.inspectConfiguration(&result)
-		if result.State == agentintegration.Failed {
-			result.RetryAction = "disconnect"
-			if result.Issue == nil {
-				result.Issue = &agentintegration.Issue{Code: "configuration_failed"}
-			}
-		}
-		operation.Finish(&result)
-	}()
+	defer a.finishOperation(ctx, operation, "disconnect", &result)
+	if a.desktopDSHMode() {
+		return a.changeDSHDesktop(ctx, false, operation)
+	}
 	if a.kind == WorkBuddy {
 		unlock, err := lockWorkBuddyOperation(ctx)
 		if err != nil {
 			return workBuddyFailure(agentintegration.Status{Agent: "workbuddy", DisplayName: "WorkBuddy"}, workBuddyLockError(err))
 		}
 		defer unlock()
-		state, err := readManagedConfig(WorkBuddy, configPath(WorkBuddy), a.self, a.home, a.hostID)
-		if err != nil || !state.owned {
-			status := a.status(ctx)
-			a.inspectConfiguration(&status)
-			return status
-		}
 	}
-	if a.desktopDSHMode() {
-		snapshot := agentintegration.Status{Agent: string(a.kind)}
-		operation.Before = a.inspectConfiguration(&snapshot)
-		return a.disconnectDSHDesktop(ctx)
-	}
-	status := a.Status(ctx)
-	operation.Before = a.inspectConfiguration(&status)
-	if status.Enabled == nil || !status.CanDisconnect {
+	configurations := a.readConfiguration()
+	status, before := a.savedStatus(ctx, configurations)
+	operation.Before = before
+	if status.Enabled == nil || !status.CanDisconnect || a.kind == WorkBuddy && !configurations[0].state.owned {
+		operation.After = before
 		return status
 	}
 	status.Issue = nil
@@ -247,7 +245,7 @@ func (a *Adapter) Disconnect(ctx context.Context) (result agentintegration.Statu
 		if err := a.changeDSHProfile(ctx, nil); err != nil {
 			return agentintegration.FailError(status, err)
 		}
-		return a.status(ctx)
+		return a.verifyStatus(ctx, operation)
 	}
 	if a.kind == WorkBuddy {
 		// Keep ownership until the local pairing and startup state are cleaned up.
@@ -258,7 +256,7 @@ func (a *Adapter) Disconnect(ctx context.Context) (result agentintegration.Statu
 	if err := removeManagedConfig(a.kind, configPath(a.kind), a.home, a.hostID); err != nil {
 		return agentintegration.FailError(status, err)
 	}
-	return a.status(ctx)
+	return a.verifyStatus(ctx, operation)
 }
 
 func (a *Adapter) workBuddyConnectionStatus(status *agentintegration.Status) bool {
@@ -313,10 +311,7 @@ func (a *Adapter) workBuddyConnectionStatus(status *agentintegration.Status) boo
 	return false
 }
 
-func (a *Adapter) status(ctx context.Context) agentintegration.Status {
-	if a.desktopDSHMode() {
-		return a.dshDesktopStatus(ctx)
-	}
+func (a *Adapter) status(config configInspection) agentintegration.Status {
 	name, _ := displayName(a.kind)
 	status := agentintegration.Status{
 		Agent: string(a.kind), DisplayName: name,
@@ -326,12 +321,9 @@ func (a *Adapter) status(ctx context.Context) agentintegration.Status {
 		return agentintegration.FailError(status, err)
 	}
 	status.Requirements = requirements
-	state, err := readManagedConfig(a.kind, configPath(a.kind), a.self, a.home, a.hostID)
+	state, err := config.state, config.err
 	if err != nil {
 		return agentintegration.FailError(status, err)
-	}
-	if a.kind == WorkBuddy {
-		status.CanDisconnect = state.owned
 	}
 	if a.kind == DeepSeekHarness && state.configured && state.owned && state.current {
 		if !a.dshWorkflowInstalled() {
@@ -344,7 +336,7 @@ func (a *Adapter) status(ctx context.Context) agentintegration.Status {
 	if a.kind == WorkBuddy && state.configured && state.owned && state.current {
 		state.current = false
 		status.Connection = &agentintegration.ConnectionStatus{MCPConfigured: true, PresentationStatus: "host-offline"}
-		status.Connection.MCPTrusted, status.Connection.MCPEnabled, err = workbuddySetup(configPath(a.kind))
+		status.Connection.MCPTrusted, status.Connection.MCPEnabled, err = workbuddySetup(config.path, state.raw)
 		if err != nil {
 			status.Issue = &agentintegration.Issue{Code: "configuration_unreadable"}
 			return agentintegration.Fail(status, "Unable to read WorkBuddy trust configuration.")

@@ -150,7 +150,7 @@ exit 1
 		t.Fatalf("installed plugin and native compatibility were conflated: %+v", status)
 	}
 	// A removed CLI must not prevent disconnecting the registered plugin.
-	useRemovedPluginCommand(t, adapter)
+	useLegacyPluginCommand(t, adapter, "v0.5.0", filepath.Join(t.TempDir(), "removed", "lazymind"))
 	cleanupError = errors.New("fixture cleanup failed")
 	if status := adapter.Disconnect(context.Background()); status.State != agentintegration.Failed || status.Enabled == nil || *status.Enabled || status.RetryAction != "disconnect" {
 		t.Fatalf("cleanup failure lost the removed configuration: %+v", status)
@@ -306,49 +306,97 @@ exit 1
 	}
 }
 
-// Simulate a plugin installed before the shared launcher was introduced.
-func useRemovedPluginCommand(t *testing.T, adapter *Adapter) string {
+// Both releases saved the CLI path in the marker and MCP entry. v0.4.0 used
+// inline settings and v0.5.0 used a connector configuration reference.
+func useLegacyPluginCommand(t *testing.T, adapter *Adapter, version, command string) codexplugin.Installation {
 	t.Helper()
 	root, _, err := codexplugin.Paths()
 	if err != nil {
 		t.Fatal(err)
 	}
-	removed := filepath.Join(t.TempDir(), "removed", "lazymind")
-	for _, name := range []string{".mcp.json", ".lazymind-installation.json"} {
-		path := filepath.Join(root, name)
-		body, err := os.ReadFile(path)
+	record, err := codexplugin.Read()
+	if err != nil {
+		t.Fatal(err)
+	}
+	record.Self = command
+	record.BuildID = "legacy-build"
+	env := connectorconfig.Environment(connectorconfig.Path(adapter.home, "codex", record.Profile))
+	if version == "v0.4.0" {
+		env = map[string]string{
+			"LAZYMIND_HOME": adapter.home, "LAZYMIND_AGENT_HOST_ID": adapter.hostID, "LAZYMIND_AGENT_PROVIDER": "codex",
+			"LAZYMIND_WORKFLOW_HOST_CONTROL": "1", "LAZYMIND_WORKFLOW_PAIRING_FILE": record.PairingFile,
+			"LAZYMIND_CODEX_BIN": record.Binary, "LAZYMIND_NODE_BIN": record.Node, "CODEX_HOME": record.Profile,
+		}
+	}
+	for name, value := range map[string]any{
+		".lazymind-installation.json": record,
+		".mcp.json": map[string]any{"mcpServers": map[string]any{"lazymind": map[string]any{
+			"command": command, "args": []string{"mcp", "codex-workflow"}, "env": env,
+		}}},
+	} {
+		body, err := json.Marshal(value)
 		if err != nil {
 			t.Fatal(err)
 		}
-		legacy := strings.Replace(string(body), connectorlauncher.Path(adapter.home), removed, 1)
-		if err := os.WriteFile(path, []byte(legacy), 0600); err != nil {
+		if err := os.WriteFile(filepath.Join(root, name), body, 0600); err != nil {
 			t.Fatal(err)
 		}
 	}
-	return removed
+	return record
 }
 
-func TestMovedPluginRequiresExplicitReconnect(t *testing.T) {
-	adapter, _, _ := newPluginReconnectTestAdapter(t)
-	removed := useRemovedPluginCommand(t, adapter)
-	status := adapter.Status(t.Context())
-	if status.Enabled == nil || !*status.Enabled || !status.CanDisconnect || !status.CanConnect || status.Issue == nil || status.Issue.Code != "startup_unavailable" {
-		t.Fatalf("lost owned plugin with a removed CLI: %+v", status)
-	}
-	record, err := codexplugin.Read()
-	if err != nil || record.Self != removed {
-		t.Fatalf("inspection rewrote the plugin: %+v %v", record, err)
-	}
-	// Even with a matching home, a different host must not claim the plugin.
-	foreign := *adapter
-	foreign.hostID = "other-host"
-	if other := foreign.Disconnect(t.Context()); other.CanDisconnect || other.CanConnect || other.State != agentintegration.Conflict {
-		t.Fatalf("claimed another host's plugin: %+v", other)
-	}
-	if status := adapter.Connect(t.Context()); status.State != agentintegration.Enabled {
-		t.Fatalf("reconnect: %+v", status)
-	}
-	if updated, err := codexplugin.Read(); err != nil || updated.Self != connectorlauncher.Path(adapter.home) || updated.ConnectorID != record.ConnectorID {
-		t.Fatalf("reconnect lost the existing pairing or failed to update its command: %+v %v", updated, err)
+func TestLegacyPluginUpgradeAndDisconnect(t *testing.T) {
+	for _, version := range []string{"v0.4.0", "v0.5.0"} {
+		for _, scenario := range []string{"in_place", "old_cli_present", "old_cli_removed"} {
+			t.Run(version+"/"+scenario, func(t *testing.T) {
+				adapter, _, _ := newPluginReconnectTestAdapter(t)
+				command := adapter.self
+				if scenario != "in_place" {
+					command = writeExecutable(t, t.TempDir(), "lazymind", "#!/bin/sh\nexit 0\n")
+					if scenario == "old_cli_removed" {
+						if err := os.Remove(command); err != nil {
+							t.Fatal(err)
+						}
+					}
+				}
+				record := useLegacyPluginCommand(t, adapter, version, command)
+				status := adapter.Status(t.Context())
+				if status.Enabled == nil || !*status.Enabled || !status.CanDisconnect || !status.CanConnect {
+					t.Fatalf("lost plugin ownership: %+v", status)
+				}
+				if scenario != "in_place" && (status.Issue == nil || status.Issue.Code != "startup_unavailable") {
+					t.Fatalf("stale command reported as current: %+v", status)
+				}
+				if unchanged, err := codexplugin.Read(); err != nil || unchanged != record {
+					t.Fatalf("inspection rewrote the plugin: %+v %v", unchanged, err)
+				}
+				foreign := *adapter
+				foreign.hostID = "other-host"
+				if other := foreign.Disconnect(t.Context()); other.CanDisconnect || other.CanConnect || other.State != agentintegration.Conflict {
+					t.Fatalf("claimed another host's plugin: %+v", other)
+				}
+				if version == "v0.4.0" {
+					foreign.hostID = ""
+					useLegacyPluginCommand(t, &foreign, version, command)
+					if other := foreign.Disconnect(t.Context()); other.CanDisconnect || other.CanConnect || other.State != agentintegration.Conflict {
+						t.Fatalf("claimed an unidentified plugin: %+v", other)
+					}
+					useLegacyPluginCommand(t, adapter, version, command)
+				}
+				if status := adapter.Connect(t.Context()); status.State != agentintegration.Enabled {
+					t.Fatalf("reconnect: %+v", status)
+				}
+				if updated, err := codexplugin.Read(); err != nil || updated.Self != connectorlauncher.Path(adapter.home) || updated.ConnectorID != record.ConnectorID {
+					t.Fatalf("reconnect changed the pairing or failed to update the command: %+v %v", updated, err)
+				}
+				useLegacyPluginCommand(t, adapter, version, command)
+				if err := os.WriteFile(filepath.Join(record.Profile, "allow-remove"), nil, 0600); err != nil {
+					t.Fatal(err)
+				}
+				if status := adapter.Disconnect(t.Context()); status.State != agentintegration.Ready || status.Enabled == nil || *status.Enabled {
+					t.Fatalf("disconnect: %+v", status)
+				}
+			})
+		}
 	}
 }

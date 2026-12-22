@@ -596,23 +596,6 @@ func TestConversationSourcesScopesExternalBindings(t *testing.T) {
 	}
 }
 
-func TestChatExecutorRefreshFiltersOneProvider(t *testing.T) {
-	_, db := newExternalChatTestApplication(t)
-	store.Init(db, nil, nil)
-	t.Cleanup(func() { store.Init(nil, nil, nil) })
-	request := httptest.NewRequest(http.MethodGet, "/chat/executors?provider=codex", nil)
-	request.Header.Set("X-User-Id", "owner")
-	response := httptest.NewRecorder()
-	ListChatExecutors(response, request)
-	var result struct {
-		Data struct{ Executors []chatExecutorStatus }
-	}
-	if response.Code != http.StatusOK || json.Unmarshal(response.Body.Bytes(), &result) != nil ||
-		len(result.Data.Executors) != 1 || result.Data.Executors[0].ID != ChatExecutorCodex {
-		t.Fatalf("expected just Codex: %s", response.Body.String())
-	}
-}
-
 func TestSourceFilterDiscoversManagedHistoryWithoutNativeImports(t *testing.T) {
 	for _, provider := range []string{ChatExecutorCodex, ChatExecutorDSH} {
 		t.Run(provider, func(t *testing.T) {

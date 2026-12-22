@@ -179,7 +179,6 @@ export interface DesktopExecutorPolicy {
   installed?: boolean;
   ready?: boolean;
   unavailable_reason?: string;
-  bridge_state?: "ready" | "authentication_required" | "unavailable";
   cli_path?: string;
   cli_source?: "explicit" | "desktop" | "path";
 }

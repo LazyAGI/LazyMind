@@ -404,6 +404,12 @@
     grid-template-columns: minmax(0, 1fr) auto 28px;
   }
 
+  .agent-integration-compact {
+    display: grid;
+    min-width: 0;
+    gap: 5px;
+  }
+
   .agent-integration-compact-detection {
     display: flex;
     align-items: center;
@@ -893,14 +899,9 @@
       grid-template-columns: minmax(0, 1fr) auto 28px;
     }
 
-    .agent-integration-compact-detection,
-    .agent-integration-compact-controls {
+    .agent-integration-compact {
       grid-column: 1 / -1;
       grid-row: 2;
-    }
-
-    .agent-integration-compact-controls {
-      display: grid;
     }
 
     .agent-integration-install-tag.ant-tag {

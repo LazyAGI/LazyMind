@@ -66,20 +66,14 @@ func TestPublishMovesTargetWithoutReplacingLauncher(t *testing.T) {
 	if !bytes.Equal(before, after) || !samePath(readTarget(t, launcher).Executable, second) {
 		t.Fatal("publishing an upgrade must only change the current target")
 	}
-	if _, err := Ensure(t.Context(), home, first); err != nil {
+	if err := os.Remove(launcher); err != nil {
 		t.Fatal(err)
 	}
-	if !samePath(readTarget(t, launcher).Executable, second) {
-		t.Fatal("old process rolled the launcher back")
-	}
-	if err := os.Remove(second); err != nil {
+	if _, err := Publish(t.Context(), home, second); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := Ensure(t.Context(), home, first); err != nil {
-		t.Fatal(err)
-	}
-	if !samePath(readTarget(t, launcher).Executable, first) {
-		t.Fatal("missing target was not recovered")
+	if err := Check(home); err != nil {
+		t.Fatal("publication did not restore the missing launcher", err)
 	}
 }
 
@@ -117,7 +111,7 @@ func TestLauncherKeepsHomesSeparateAndRejectsLoops(t *testing.T) {
 	}
 }
 
-func TestEnsureDoesNotOverwriteForeignOrCorruptFiles(t *testing.T) {
+func TestPublishDoesNotOverwriteForeignOrCorruptFiles(t *testing.T) {
 	self := executableFixture(t, "lazymind", "fixture")
 	for _, scenario := range []string{"foreign_executable", "invalid_target", "foreign_home"} {
 		t.Run(scenario, func(t *testing.T) {
@@ -136,7 +130,7 @@ func TestEnsureDoesNotOverwriteForeignOrCorruptFiles(t *testing.T) {
 				body, _ := json.Marshal(target{Version: 1, Home: t.TempDir(), Executable: self})
 				_ = os.WriteFile(targetPath(launcher), body, 0600)
 			}
-			if _, err := Ensure(t.Context(), home, self); err == nil {
+			if _, err := Publish(t.Context(), home, self); err == nil {
 				t.Fatal("overwrote unowned launcher")
 			}
 			body, _ := os.ReadFile(launcher)
@@ -147,7 +141,7 @@ func TestEnsureDoesNotOverwriteForeignOrCorruptFiles(t *testing.T) {
 	}
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
-	if _, err := Ensure(ctx, t.TempDir(), self); err == nil {
+	if _, err := Publish(ctx, t.TempDir(), self); err == nil {
 		t.Fatal("ignored cancellation")
 	}
 }

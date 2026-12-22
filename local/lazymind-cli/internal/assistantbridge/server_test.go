@@ -23,12 +23,6 @@ import (
 	"lazymind/agentconnector/internal/mcpbridge"
 )
 
-type stubBridgeProber struct{ err error }
-
-func (p stubBridgeProber) Probe(context.Context) (mcpbridge.ProbeResult, error) {
-	return mcpbridge.ProbeResult{}, p.err
-}
-
 func newTestServer(t *testing.T, home string) *Server {
 	t.Helper()
 	t.Setenv("LAZYMIND_HOME", home)
@@ -48,7 +42,6 @@ func newTestServer(t *testing.T, home string) *Server {
 	if err != nil {
 		t.Fatal(err)
 	}
-	server.executorProbe = stubBridgeProber{}
 	return server
 }
 
@@ -583,11 +576,18 @@ func TestExecutorPolicyCanBeDisabledAndEnabled(t *testing.T) {
 		t.Fatalf("disable status=%d body=%s", response.Code, response.Body.String())
 	}
 
+	changed := server.policy.Changes()
 	request = httptest.NewRequest(http.MethodGet, "/v1/executors", nil)
 	response = httptest.NewRecorder()
 	handler.ServeHTTP(response, request)
 	if response.Code != http.StatusOK || !bytes.Contains(response.Body.Bytes(), []byte(`"codex":{"provider":"codex","enabled":false`)) {
 		t.Fatalf("statuses status=%d body=%s", response.Code, response.Body.String())
+	}
+
+	select {
+	case <-changed:
+		t.Fatal("listing executor policy notified Agent Hosts")
+	default:
 	}
 
 	request = httptest.NewRequest(http.MethodPost, "/v1/executors/codex/enable", nil)
@@ -616,7 +616,7 @@ exit 1
 	t.Setenv("LAZYMIND_CURSOR_AGENT_BIN", binary)
 	server := newTestServer(t, filepath.Join(home, "lazymind"))
 
-	statuses, err := ExecutorStatusesWithBridge(t.Context(), server.policy, stubBridgeProber{})
+	statuses, err := ExecutorStatuses(server.policy)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -653,7 +653,6 @@ exit 1
 	if err := os.WriteFile(marker+".sh", []byte("#!/bin/sh\ntouch \""+marker+"\"\n"), 0700); err != nil {
 		t.Fatal(err)
 	}
-	server.executorProbe = stubBridgeProber{}
 	response := httptest.NewRecorder()
 	server.routes().ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/v1/executors?provider=cursor", nil))
 	var result struct {
@@ -664,32 +663,5 @@ exit 1
 	}
 	if _, err := os.Stat(marker); !os.IsNotExist(err) {
 		t.Fatal("Cursor inspection invoked Codex")
-	}
-}
-
-func TestExecutorStatusesExposeAssistantBridgeState(t *testing.T) {
-	server := newTestServer(t, t.TempDir())
-	for _, test := range []struct {
-		name  string
-		err   error
-		state executorpolicy.BridgeState
-	}{
-		{name: "ready", state: executorpolicy.BridgeReady},
-		{name: "authentication", err: credentials.ErrAuthenticationRequired, state: executorpolicy.BridgeAuthenticationRequired},
-		{name: "unavailable", err: errors.New("connection failed"), state: executorpolicy.BridgeUnavailable},
-	} {
-		t.Run(test.name, func(t *testing.T) {
-			statuses, err := ExecutorStatusesWithBridge(
-				context.Background(), server.policy, stubBridgeProber{err: test.err},
-			)
-			if err != nil {
-				t.Fatal(err)
-			}
-			for provider, status := range statuses {
-				if status.BridgeState != test.state {
-					t.Errorf("%s bridge state=%q want %q", provider, status.BridgeState, test.state)
-				}
-			}
-		})
 	}
 }

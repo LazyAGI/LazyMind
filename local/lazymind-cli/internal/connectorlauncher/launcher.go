@@ -44,14 +44,15 @@ func (checks Checks) Check(home string) error {
 	if err, ok := checks[home]; ok {
 		return err
 	}
-	err := checkFiles(home)
+	err := Check(home)
 	if checks != nil {
 		checks[home] = err
 	}
 	return err
 }
 
-func checkFiles(home string) error {
+// Check verifies the launcher and target without writing any files.
+func Check(home string) error {
 	launcher := Path(home)
 	info, err := os.Lstat(launcher)
 	if err != nil {
@@ -74,19 +75,9 @@ func checkFiles(home string) error {
 	return nil
 }
 
-// Ensure does not replace an existing live target: an older process inspecting
-// its settings must not undo the target published by a newer installation.
-func Ensure(ctx context.Context, home, self string) (string, error) {
-	return ensure(ctx, home, self, false)
-}
-
-// Publish is called by an explicit installation lifecycle (startup/connect),
-// never by periodic status or recovery checks.
+// Publish maintains the launcher and its target when starting a service or
+// connecting an Agent.
 func Publish(ctx context.Context, home, self string) (string, error) {
-	return ensure(ctx, home, self, true)
-}
-
-func ensure(ctx context.Context, home, self string, publish bool) (string, error) {
 	if !filepath.IsAbs(home) || !filepath.IsAbs(self) {
 		return "", errors.New("launcher home and executable must be absolute")
 	}
@@ -141,14 +132,9 @@ func ensure(ctx context.Context, home, self string, publish bool) (string, error
 	}
 
 	current := target{Version: 1, Home: filepath.Clean(home), Executable: resolved}
-	writeTarget := recordErr != nil
-	if recordErr == nil {
-		_, targetErr := os.Stat(previous.Executable)
-		writeTarget = (publish || errors.Is(targetErr, os.ErrNotExist)) && !samePath(previous.Executable, resolved)
-	}
 	// Writing the ownership record before the first copy makes an interrupted
 	// first installation retryable without overwriting an unrelated executable.
-	if writeTarget {
+	if recordErr != nil || !samePath(previous.Executable, resolved) {
 		body, _ := json.MarshalIndent(current, "", "  ")
 		if err := localfile.Write(targetPath(launcher), append(body, '\n'), 0600); err != nil {
 			return "", err

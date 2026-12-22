@@ -19,17 +19,13 @@ import (
 // therefore not a setup failure. Read the user's persisted enable/trust choices
 // instead. Relocation may preserve an existing approval, but never grants new
 // authorization or infers trust from our own managed config.
-func workbuddySetup(path string) (trusted, enabled bool, err error) {
-	_, servers, err := readJSONConfig(path)
-	if err != nil {
-		return false, false, err
-	}
+func workbuddySetup(path string, raw json.RawMessage) (trusted, enabled bool, err error) {
 	var entry struct {
 		stdioMCPDefinition
 		Disabled bool   `json:"disabled"`
 		Cwd      string `json:"cwd"`
 	}
-	if json.Unmarshal(servers[serverName], &entry) != nil || entry.Command == "" || (entry.Type != "" && entry.Type != "stdio") {
+	if json.Unmarshal(raw, &entry) != nil || entry.Command == "" || (entry.Type != "" && entry.Type != "stdio") {
 		return false, false, errors.New("invalid WorkBuddy MCP configuration")
 	}
 	enabled = !entry.Disabled

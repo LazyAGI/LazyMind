@@ -2,11 +2,14 @@ package agentexec
 
 import (
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"runtime"
 	"strings"
 	"testing"
+
+	"lazymind/agentconnector/internal/connectorlauncher"
 )
 
 func TestEnsureConversationWorkspaceStaysInsideAgentRoot(t *testing.T) {
@@ -28,6 +31,36 @@ func TestEnsureConversationWorkspaceStaysInsideAgentRoot(t *testing.T) {
 	for _, invalid := range []string{"", ".", "..", filepath.Join("parent", "conversation-1")} {
 		if _, err := EnsureConversationWorkspace(invalid); err == nil {
 			t.Fatalf("conversation ID %q unexpectedly produced a workspace", invalid)
+		}
+	}
+}
+
+func TestConnectorRuntimeChecksPublishedLauncherWithoutRepairingIt(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("LAZYMIND_HOME", home)
+	launcher := connectorlauncher.Path(home)
+	if _, _, err := ConnectorRuntime(); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("missing launcher error = %v", err)
+	}
+	if _, err := os.Stat(filepath.Dir(launcher)); !os.IsNotExist(err) {
+		t.Fatalf("looking up a launcher wrote to its directory: %v", err)
+	}
+	target := filepath.Join(t.TempDir(), "new-lazymind")
+	if err := os.WriteFile(target, []byte("new binary"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := connectorlauncher.Publish(t.Context(), home, target); err != nil {
+		t.Fatal(err)
+	}
+	if path, _, err := ConnectorRuntime(); err != nil || path != launcher {
+		t.Fatalf("launcher=%q want %q, err=%v", path, launcher, err)
+	}
+	if err := os.Remove(target); err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		if _, _, err := ConnectorRuntime(); err == nil {
+			t.Fatal("retry recovered the unavailable target")
 		}
 	}
 }

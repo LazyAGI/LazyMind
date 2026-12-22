@@ -14,11 +14,43 @@ import (
 	"lazymind/agentconnector/internal/connectorlauncher"
 )
 
-func (a *Adapter) inspectConfiguration(status *agentintegration.Status) []agentintegration.Inspection {
-	profile, err := codexHome()
+type configuration struct {
+	profile         string
+	document        codexplugin.Configuration
+	record          codexplugin.Installation
+	unreadable      bool
+	ownsPlugin      bool
+	ownsLegacy      bool
+	canSwitchPlugin bool
+}
+
+func (a *Adapter) readConfiguration(profile string) configuration {
+	snapshot := configuration{profile: profile}
+	if profile == "" {
+		snapshot.unreadable = true
+		return snapshot
+	}
+	var err error
+	snapshot.document, err = codexplugin.ReadConfiguration(profile)
+	record, recordErr := codexplugin.Read()
+	snapshot.unreadable = err != nil || recordErr != nil && !errors.Is(recordErr, os.ErrNotExist)
+	if legacy, exists := snapshot.document.MCPServers[serverName]; exists {
+		snapshot.ownsLegacy = a.isOwned(legacy, profile)
+	}
+	if recordErr == nil {
+		snapshot.record = record
+		if host := pluginHost(record); host != "" && record.Profile == profile {
+			snapshot.ownsPlugin = record.Home == a.home && host == a.hostID
+			snapshot.canSwitchPlugin = record.Home != a.home
+		}
+	}
+	return snapshot
+}
+
+func (a *Adapter) inspectConfiguration(status *agentintegration.Status, snapshot configuration) []agentintegration.Inspection {
+	profile, record := snapshot.profile, snapshot.record
 	item := agentintegration.Inspection{Path: filepath.Join(profile, "config.toml")}
-	config, exists, readErr := a.getConfig()
-	unreadable := err != nil || readErr != nil
+	config, exists := snapshot.document.MCPServers[serverName]
 	owned, mismatch, occupied := false, false, false
 	var launcherErr error
 	usesLauncher := false
@@ -32,7 +64,7 @@ func (a *Adapter) inspectConfiguration(status *agentintegration.Status) []agenti
 	if exists {
 		item.Command = config.Command
 		item.Reference = config.Env[connectorconfig.EnvironmentKey]
-		owned = a.isOwned(config)
+		owned = snapshot.ownsLegacy
 		mismatch = !owned
 		occupied = !owned && !a.canSwitchLegacy(config, profile)
 		if owned {
@@ -42,45 +74,35 @@ func (a *Adapter) inspectConfiguration(status *agentintegration.Status) []agenti
 			}
 		}
 	}
-	record, recordErr := codexplugin.Read()
-	if recordErr == nil {
-		installed, nativeEnabled, e := codexplugin.Registration(profile, record.Marketplace)
-		if e != nil {
-			unreadable = true
+	if installed, nativeEnabled := snapshot.document.Registration(record.Marketplace); record.Marketplace != "" && installed {
+		if snapshot.ownsPlugin {
+			checkCommand(record.Self)
+		} else if !snapshot.canSwitchPlugin {
+			occupied = true
 		}
-		if installed {
-			ownsPlugin := a.ownsPlugin(record, profile)
-			if ownsPlugin {
-				checkCommand(record.Self)
-			} else if record.Home == a.home && record.Profile == profile {
-				occupied = true
+		if snapshot.ownsPlugin && !exists && (status.State == agentintegration.Ready || status.State == agentintegration.RequirementsMissing) {
+			status.State = agentintegration.Enabled
+			status.Message = "LazyMind Workflow plugin is installed. Open a new Codex task to load its tools."
+			status.Connection = &agentintegration.ConnectionStatus{MCPConfigured: true, MCPEnabled: nativeEnabled, MCPTrusted: true}
+			a.inspectHostConnection(status)
+			if !nativeEnabled {
+				status.Issue = &agentintegration.Issue{Code: "mcp_enable_required"}
+				status.Message = "Enable the installed plugin in Codex."
 			}
-			if ownsPlugin && !exists && (status.State == agentintegration.Ready || status.State == agentintegration.RequirementsMissing) {
-				status.State = agentintegration.Enabled
-				status.Message = "LazyMind Workflow plugin is installed. Open a new Codex task to load its tools."
-				status.Connection = &agentintegration.ConnectionStatus{MCPConfigured: true, MCPEnabled: nativeEnabled, MCPTrusted: true}
-				a.inspectHostConnection(status)
-				if !nativeEnabled {
-					status.Issue = &agentintegration.Issue{Code: "mcp_enable_required"}
-					status.Message = "Enable the installed plugin in Codex."
-				}
-			}
-			exists = true
-			item.Command = record.Self
-			item.Reference = connectorconfig.Path(record.Home, "codex", record.Profile)
-			owned = owned || ownsPlugin
-			mismatch = mismatch || !ownsPlugin
 		}
-	} else if !errors.Is(recordErr, os.ErrNotExist) {
-		unreadable = true
+		exists = true
+		item.Command = record.Self
+		item.Reference = connectorconfig.Path(record.Home, "codex", record.Profile)
+		owned = owned || snapshot.ownsPlugin
+		mismatch = mismatch || !snapshot.ownsPlugin
 	}
 	if usesLauncher && launcherErr == nil {
 		launcherErr = a.LauncherChecks.Check(a.home)
 	}
 	status.Enabled = &owned
 	status.CanDisconnect = owned
-	status.CanConnect = !unreadable && !occupied && !agentintegration.MissingRequirement(status.Requirements)
-	if unreadable {
+	status.CanConnect = !snapshot.unreadable && !occupied && !agentintegration.MissingRequirement(status.Requirements)
+	if snapshot.unreadable {
 		if !exists {
 			status.Enabled = nil
 		}
@@ -109,40 +131,45 @@ func (a *Adapter) inspectConfiguration(status *agentintegration.Status) []agenti
 	return []agentintegration.Inspection{item}
 }
 
-func (a *Adapter) ownsPlugin(record codexplugin.Installation, profile string) bool {
-	if record.Home != a.home || record.Profile != profile {
-		return false
-	}
-	if a.ownedCommand(record.Self) {
-		return true
-	}
-	// Old plugins could point directly at a removed CLI. Match the plugin,
-	// its MCP entry and its pairing before allowing removal or reinstallation.
-	if !missingCommand(record.Self) || record.ConnectorID == "" ||
-		record.PairingFile != filepath.Join(a.home, "workflow-hosts", record.ConnectorID+".json") {
-		return false
+// pluginHost identifies a managed registration without consulting the old CLI.
+func pluginHost(record codexplugin.Installation) string {
+	if !filepath.IsAbs(record.Self) || !filepath.IsAbs(record.Home) || !filepath.IsAbs(record.Profile) || record.ConnectorID == "" ||
+		record.PairingFile != filepath.Join(record.Home, "workflow-hosts", record.ConnectorID+".json") {
+		return ""
 	}
 	root, _, err := codexplugin.Paths()
 	if err != nil {
-		return false
+		return ""
 	}
 	for _, name := range []string{"", ".lazymind-installation.json", ".mcp.json"} {
 		info, err := os.Lstat(filepath.Join(root, name))
 		if err != nil || (name == "" && !info.IsDir()) || (name != "" && !info.Mode().IsRegular()) {
-			return false
+			return ""
 		}
 	}
 	body, err := os.ReadFile(filepath.Join(root, ".mcp.json"))
-	var plugin struct{ MCPServers map[string]mcpConfig }
+	var plugin struct {
+		MCPServers map[string]codexplugin.MCPEntry
+	}
 	if err != nil || json.Unmarshal(body, &plugin) != nil {
-		return false
+		return ""
 	}
 	entry := plugin.MCPServers[serverName]
-	if (entry.Command != record.Self && entry.Command != connectorlauncher.Path(a.home)) ||
+	if (entry.Command != record.Self && entry.Command != connectorlauncher.Path(record.Home)) ||
 		!slices.Equal(entry.Args, []string{"mcp", "codex-workflow"}) {
-		return false
+		return ""
 	}
-	return a.ownsConnection(entry.Env[connectorconfig.EnvironmentKey], profile, record.PairingFile)
+	if reference := entry.Env[connectorconfig.EnvironmentKey]; reference != "" {
+		connection, err := connectorconfig.Load(reference)
+		if err == nil && connection.Home == record.Home && connection.Profile == record.Profile &&
+			connection.Provider == "codex" && connection.PairingFile == record.PairingFile {
+			return connection.HostID
+		}
+	} else if entry.Env["LAZYMIND_HOME"] == record.Home && entry.Env["CODEX_HOME"] == record.Profile &&
+		entry.Env["LAZYMIND_AGENT_PROVIDER"] == "codex" && entry.Env["LAZYMIND_WORKFLOW_PAIRING_FILE"] == record.PairingFile {
+		return entry.Env["LAZYMIND_AGENT_HOST_ID"]
+	}
+	return ""
 }
 
 func missingCommand(command string) bool {
@@ -153,13 +180,7 @@ func missingCommand(command string) bool {
 	return errors.Is(err, os.ErrNotExist)
 }
 
-func (a *Adapter) ownsConnection(reference, profile, pairing string) bool {
-	c, err := connectorconfig.Load(reference)
-	return err == nil && c.Home == a.home && c.HostID == a.hostID && c.Provider == "codex" &&
-		c.Profile == profile && (pairing == "" || c.PairingFile == pairing)
-}
-
-func (a *Adapter) isOwned(entry mcpConfig) bool {
+func (a *Adapter) isOwned(entry codexplugin.MCPEntry, profile string) bool {
 	if !slices.Equal(entry.Args, []string{"mcp", "proxy"}) {
 		return false
 	}
@@ -168,12 +189,13 @@ func (a *Adapter) isOwned(entry mcpConfig) bool {
 		env["LAZYMIND_AGENT_HOST_ID"] == "" && env["LAZYMIND_AGENT_PROVIDER"] == "" {
 		return a.ownedCommand(entry.Command)
 	}
-	profile, err := codexHome()
-	if err != nil || !a.ownedCommand(entry.Command) && !missingCommand(entry.Command) {
+	if a.hostID == "" || !a.ownedCommand(entry.Command) && !missingCommand(entry.Command) {
 		return false
 	}
 	if reference := env[connectorconfig.EnvironmentKey]; reference != "" {
-		return a.ownsConnection(reference, profile, "")
+		connection, err := connectorconfig.Load(reference)
+		return err == nil && connection.Home == a.home && connection.HostID == a.hostID &&
+			connection.Provider == "codex" && connection.Profile == profile
 	}
 	return filepath.IsAbs(env["LAZYMIND_HOME"]) && filepath.Clean(env["LAZYMIND_HOME"]) == a.home &&
 		env["LAZYMIND_AGENT_HOST_ID"] == a.hostID && env["LAZYMIND_AGENT_PROVIDER"] == "codex" &&
@@ -182,7 +204,7 @@ func (a *Adapter) isOwned(entry mcpConfig) bool {
 
 // A recognized registration from a different deployment can be switched
 // explicitly, but cannot be disabled or refreshed by this deployment.
-func (a *Adapter) canSwitchLegacy(config mcpConfig, profile string) bool {
+func (a *Adapter) canSwitchLegacy(config codexplugin.MCPEntry, profile string) bool {
 	if !filepath.IsAbs(config.Command) || !slices.Equal(config.Args, []string{"mcp", "proxy"}) {
 		return false
 	}

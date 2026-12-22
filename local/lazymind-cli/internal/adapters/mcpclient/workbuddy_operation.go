@@ -78,13 +78,14 @@ func (a *Adapter) connectWorkBuddy(ctx context.Context, operation *agentintegrat
 	defer unlock()
 
 	path := configPath(WorkBuddy)
-	status = a.status(ctx)
-	operation.Before = a.inspectConfiguration(&status)
-	_, servers, err := readJSONConfig(path)
-	if err != nil {
+	configurations := a.readConfiguration()
+	status, operation.Before = a.savedStatus(ctx, configurations)
+	if status.Enabled == nil || status.Issue != nil && status.Issue.Code == "configuration_unreadable" ||
+		len(status.Requirements) == 0 || agentintegration.MissingRequirement(status.Requirements) {
+		operation.After = operation.Before
 		return status
 	}
-	before := servers[serverName]
+	before := configurations[0].state.raw
 	var current stdioMCPDefinition
 	var previousHome string
 	var previousPort int
@@ -102,10 +103,6 @@ func (a *Adapter) connectWorkBuddy(ctx context.Context, operation *agentintegrat
 			previousHome = home
 		}
 		previousPort = workBuddyStartupControlPort(ctx)
-	}
-	if status.Enabled == nil || status.Issue != nil && status.Issue.Code == "configuration_unreadable" ||
-		len(status.Requirements) == 0 || agentintegration.MissingRequirement(status.Requirements) {
-		return status
 	}
 	status.State, status.Issue = agentintegration.Ready, nil
 	operation.Enter("probe")
@@ -245,7 +242,7 @@ func (a *Adapter) connectWorkBuddy(ctx context.Context, operation *agentintegrat
 		return workBuddyFailure(status, err)
 	}
 	operation.Enter("verify")
-	status = a.status(ctx)
+	status = a.verifyStatus(ctx, operation)
 	if status.State != agentintegration.Enabled && status.Issue == nil {
 		return workBuddyFailure(status, fmt.Errorf("WorkBuddy registration did not become active after restart"))
 	}

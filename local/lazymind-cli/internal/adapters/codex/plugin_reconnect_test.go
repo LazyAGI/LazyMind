@@ -58,6 +58,10 @@ if [ "$1" = "plugin" ] && [ "$2" = "add" ]; then
  exit 0
 fi
 if [ "$1" = "plugin" ] && [ "$2" = "remove" ]; then
+ if [ -f "$CODEX_HOME/allow-remove" ]; then
+  : > "$CODEX_HOME/config.toml"
+  exit 0
+ fi
  echo fixture-remove-failed >&2
  exit 1
 fi
