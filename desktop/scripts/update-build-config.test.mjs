@@ -106,7 +106,7 @@ test("both installer tracks select distinct public update histories", () => {
   assert.throws(() => selectInstallerUpdateConfig("false", config("tag"), alias), /directories/);
 });
 
-test("existing installer templates resolve shared branches without new settings", () => {
+test("existing templates retain branch history and create an independent protected tag history", () => {
   const repo = "fixture/updates", base = `https://modelscope.cn/datasets/${repo}/resolve/master/updates/`;
   const shared = { publicKeys: { existing: Buffer.alloc(32, 4).toString("base64") }, updaterProtocol: 2,
     allowedOrigins: ["https://modelscope.cn"], releaseId: "stale-build", version: "0.0.1" };
@@ -121,11 +121,48 @@ test("existing installer templates resolve shared branches without new settings"
     const config = selectInstallerUpdateConfig("false", "", "", ...args);
     assert.equal(config.mode, mode);
     assert.equal(config.policyURL, new URL("in-place/branch/policy.json", seed.policyURL).href);
-    assert.notEqual(config.trustDomain, seed.trustDomain);
+    assert.equal(config.trustDomain, platform === "macos" ? "inplace-branch-old-mac" : "branch-old-win");
+    assert.equal(config.audience, seed.audience);
+    assert.equal(config.channel, platform === "macos" ? "personal-test" : "stable");
     assert.deepEqual(config.publicKeys, shared.publicKeys);
     assert.equal(config.releaseId, undefined);
     assert.equal(config.version, undefined);
-    assert.throws(() => selectInstallerUpdateConfig("true", "", "", ...args), /Missing/);
+    assert.throws(() => selectInstallerUpdateConfig("true", "", "", ...args), /Missing|protected/);
+    const release = { releaseTag: "v1.2.3", officialMac: true, teamId: "ABCDEFGHIJ" };
+    const tag = selectInstallerUpdateConfig("true", "", "", ...args, release);
+    const mac = platform === "macos";
+    assert.equal(tag.mode, mac ? "official" : "windows-policy");
+    assert.equal(tag.signingIdentity, mac ? release.teamId : seed.signingIdentity);
+    assert.equal(tag.audience, "official");
+    assert.equal(tag.channel, "tag");
+    assert.equal(tag.policyURL, new URL(mac ? "in-place/tag/unified/policy.json" : "in-place/tag/policy.json", seed.policyURL).href);
+    assert.notEqual(tag.trustDomain, config.trustDomain);
+    assert.deepEqual(tag.publicKeys, config.publicKeys);
+    assert.ok(prepareUpdateBuildConfig({ configuration: tag, packageVersion: "1.2.3", arch: mac ? "arm64" : "amd64",
+      platform: mac ? "darwin" : "windows", signingMode: mac ? "developer-id" : "none" }));
+    assert.throws(() => selectInstallerUpdateConfig("true", "", JSON.stringify(tag), ...args, release), /distinct/);
+    assert.throws(() => selectInstallerUpdateConfig("true", "", "", args[0], platform, "other/repo", release), /template/);
+    const explicit = { ...tag, trustDomain: "dedicated", policyURL: base + "dedicated/policy.json" };
+    assert.deepEqual(selectInstallerUpdateConfig("true", JSON.stringify(explicit), "", ...args, release), explicit);
+    for (const channel of mac ? ["stable", "canary", "beta"] : ["stable"]) {
+      const stale = JSON.stringify({ ...explicit, channel });
+      assert.throws(() => selectInstallerUpdateConfig("true", stale, "", ...args, release), /channel|tag/i);
+    }
+    if (mac) {
+      assert.throws(() => selectInstallerUpdateConfig("true", "", "", ...args, { ...release, teamId: "" }), /team/i);
+      const fork = selectInstallerUpdateConfig("true", "", "", ...args, { releaseTag: "v1.2.3", officialMac: false });
+      assert.equal(fork.signingIdentity, "adhoc");
+      assert.ok(prepareUpdateBuildConfig({ configuration: fork, packageVersion: "1.2.3", arch: "arm64",
+        platform: "darwin", signingMode: "adhoc", isolatedTestBuild: true }));
+    }
+    for (const [releaseTag, packageVersion] of [["v1.2.3a1", "1.2.3-alpha.1"], ["v1.2.3-beta.2", "1.2.3-beta.2"], ["v1.2.3-rc.1", "1.2.3-rc.1"]]) {
+      const pre = selectInstallerUpdateConfig("true", "", "", ...args, { ...release, releaseTag });
+      assert.deepEqual(pre, tag);
+      const build = { configuration: pre, arch: mac ? "arm64" : "amd64", platform: mac ? "darwin" : "windows",
+        signingMode: mac ? "developer-id" : "none", packageVersion };
+      assert.ok(prepareUpdateBuildConfig(build));
+      assert.throws(() => prepareUpdateBuildConfig({ ...build, packageVersion: "1.2.3-preview.1" }));
+    }
     assert.throws(() => selectInstallerUpdateConfig("false", "", "", JSON.stringify(seed), platform, "other/repo"), /template/);
   }
 });

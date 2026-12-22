@@ -12,6 +12,7 @@ import { taskStepProgress, workflowPlannedSteps } from '@/modules/taskCenter/use
 import { SlotEditingContext, WorkflowPanelTabActiveContext, type SlotEditingContextValue } from './slotEditingContext';
 import { AcademicSummaryContext } from '@/modules/knowledge/components/PaperTasks/academicSummaryContext';
 import { WorkflowPanel } from './index';
+import './PaperExpansionArtifactView.scss';
 import { controlActions, externalPanelAction, externalContinuationStep, type WorkflowActionIntent, type WorkflowPanelActionIntent, type WorkflowControlView } from '@/modules/chat/utils/workflowControl';
 import { loadWorkflowRunSnapshot } from '@/modules/chat/utils/loadWorkflowRun';
 import { applyWorkflowApprovalSettings } from '@/modules/chat/utils/workflowApprovalSettings';
@@ -184,6 +185,7 @@ describe('shared workflow compact layout', () => {
   it('keeps a single-step automatic expansion inline and replaces the empty body with its result summary', async () => {
     fixture.ui = { source_type: 'builtin', tabs: [fixture.ui.tabs![1]] };
     fixture.session.workflow_id = 'paper_expansion';
+    fixture.session.slots = [];
     fixture.session.status = 'active';
     fixture.session.projection!.display!.status = 'running';
     const page = (completed: boolean) => <AcademicSummaryContext.Provider value={{
@@ -201,6 +203,22 @@ describe('shared workflow compact layout', () => {
     expect(screen.getByText(i18n.t('paperTasks.availableCount', { count: 2 }))).toBeVisible();
     expect(screen.queryByRole('group', { name: '回退到步骤：' })).toBeNull();
     expect(view.container.querySelector('.workflow-panel__body')).toBeNull();
+  });
+
+  it('keeps a saved paper list accessible next to the completed single-step summary', async () => {
+    fixture.ui = { source_type: 'builtin', tabs: [{ id: 'write_document', step_id: 'write_document',
+      label: '筛选与补充', layout: 'list', slots: [{ id: 'screened_candidates', type: 'text', label: '论文清单', widget: { widgetType: 'json-block' } }] }] };
+    fixture.session.workflow_id = 'paper_expansion';
+    fixture.session.slots = [{ ...fixture.session.slots![0], slot_id: 'screened_candidates', slot: 'screened_candidates' }];
+    render(<AcademicSummaryContext.Provider value={{
+      kind: 'expansion', dataset_id: 'papers', status: 'completed', version: 1, paper_count: 10, ready_count: 9,
+    }}><WorkflowPanel conversationId='layout-test' /></AcademicSummaryContext.Provider>);
+    const paper = await screen.findByText('正文 screened_candidates');
+    expect(paper).toBeVisible();
+    // A non-growing document wrapper reduces the inner result to zero height.
+    const card = paper.closest('.workflow-panel__document-item')!;
+    expect(getComputedStyle(card).flexGrow).toBe('1');
+    expect(screen.getByText(i18n.t('paperTasks.paperCount', { count: 10 }))).toBeVisible();
   });
 
   it.each(['tabs', 'auto-grid'] as const)('preserves the body flex sizing chain for %s in compact and expanded modes', async layout => {
@@ -1082,6 +1100,77 @@ describe('shared workflow compact layout', () => {
     expect(within(dialog).getByText(visible, { normalizer: text => text })).toBeInTheDocument();
   });
 
+  it('shows the PPT brief once and translates confirmed options without rendering execution text', async () => {
+    const brief = '生成四页 赛博朋克风格的 ppt 介绍英雄联盟这款游戏';
+    const answers = { slide_count: '4', presentation_output_format: 'html', generate_background_images: 'enabled' };
+    const text = brief + '\n\nClarification answers:\n想要哪种格式？: HTML｜交互预览，可导出 PPTX\n是否使用 AI 底图？每页生成独立底图。: 启用｜为每页生成独立 AI 底图'
+      + '\n\nConfirmed workflow parameters:\n' + JSON.stringify(answers)
+      + '\n\nConfirmed workflow parameters:\n' + JSON.stringify(answers, Object.keys(answers).sort());
+    fixture.session.workflow_id = 'ppt-workflow';
+    fixture.session.intent_context = JSON.stringify({ text, clarification_values: answers });
+    fixture.session.steps![0].intent_context = JSON.stringify({ text: brief });
+    fixture.session.steps![1].intent_context = JSON.stringify({ text: '补充英雄定位\n\nClarification answers:\n需要图片？: 是' });
+    render(<WorkflowPanel conversationId='layout-test' />);
+    fireEvent.click(screen.getByRole('button', { name: '工作流操作' }));
+    fireEvent.click(await screen.findByRole('menuitem', { name: /用户意图/ }));
+    const dialog = screen.getByRole('dialog', { name: '用户意图' });
+    expect(within(dialog).getAllByText(brief)).toHaveLength(1);
+    expect(dialog).toHaveTextContent('补充英雄定位');
+    expect(dialog).toHaveTextContent('HTML 交互预览，可导出 PPTX');
+    expect(dialog).toHaveTextContent('每页生成独立 AI 底图');
+    expect(dialog).not.toHaveTextContent(/Clarification answers|Confirmed workflow parameters|slide_count|？:|。:|｜/);
+  });
+
+  it.each(['ppt-workflow', 'writer-workflow'])('limits the PPT settings and brief cleanup to PPT (%s)', async workflowId => {
+    const text = '请制作演示\n\nClarification answers:\n选择格式？: 原生 PPTX｜直接生成文件';
+    fixture.session.workflow_id = workflowId;
+    fixture.session.intent_context = JSON.stringify({
+      text, clarification_values: { presentation_output_format: 'native_pptx', generate_background_images: 'disabled' },
+    });
+    render(<WorkflowPanel conversationId='layout-test' />);
+    fireEvent.click(screen.getByRole('button', { name: '工作流操作' }));
+    fireEvent.click(await screen.findByRole('menuitem', { name: /用户意图/ }));
+    const dialog = screen.getByRole('dialog', { name: '用户意图' });
+    if (workflowId === 'ppt-workflow') {
+      expect(dialog).toHaveTextContent('直接生成原生 PPTX 文件');
+      expect(dialog).toHaveTextContent('未启用');
+      expect(dialog).not.toHaveTextContent('Clarification answers');
+    } else {
+      expect(within(dialog).getByText(text, { normalizer: value => value })).toBeInTheDocument();
+      expect(dialog).not.toHaveTextContent('已确认的配置');
+    }
+  });
+
+  it('preserves user-provided parameter examples that differ from the confirmed PPT settings', async () => {
+    const brief = '按下面的配置示例制作 PPT\n\nConfirmed workflow parameters:\n{"slide_count":"8"}';
+    const answers = { slide_count: '4', presentation_output_format: 'html' };
+    fixture.session.workflow_id = 'ppt-workflow';
+    fixture.session.intent_context = JSON.stringify({
+      text: brief + '\n\nConfirmed workflow parameters:\n' + JSON.stringify(answers),
+      clarification_values: answers,
+    });
+    render(<WorkflowPanel conversationId='layout-test' />);
+    fireEvent.click(screen.getByRole('button', { name: '工作流操作' }));
+    fireEvent.click(await screen.findByRole('menuitem', { name: /用户意图/ }));
+    const dialog = screen.getByRole('dialog', { name: '用户意图' });
+    expect(within(dialog).getByText(brief, { normalizer: text => text })).toBeInTheDocument();
+    expect(dialog).not.toHaveTextContent('"slide_count":"4"');
+    expect(dialog).toHaveTextContent('HTML 交互预览，可导出 PPTX');
+  });
+
+  it('keeps user punctuation and JSON in a PPT summary while hiding the appended questionnaire', async () => {
+    const brief = '主题 A｜B 怎么选？\n{"caption":"示例"}';
+    fixture.session.workflow_id = 'ppt-workflow';
+    fixture.session.slots![0].slot = 'user_intent_summary';
+    fixture.session.slots![0].artifact_value = { text: brief + '\n\nClarification answers:\n输出格式？: 原生 PPTX｜直接生成文件' };
+    render(<WorkflowPanel conversationId='layout-test' />);
+    fireEvent.click(screen.getByRole('button', { name: '工作流操作' }));
+    fireEvent.click(await screen.findByRole('menuitem', { name: /用户意图/ }));
+    const dialog = screen.getByRole('dialog', { name: '用户意图' });
+    expect(within(dialog).getByText(brief, { normalizer: text => text })).toBeInTheDocument();
+    expect(dialog).not.toHaveTextContent(/已确认的配置|Clarification answers/);
+  });
+
   it('opens user intent from the menu and returns focus when dismissed with Escape', async () => {
     fixture.session.intent_context = JSON.stringify({ text: '保留原文和图片' });
     render(<WorkflowPanel conversationId='layout-test' />);
@@ -1089,6 +1178,10 @@ describe('shared workflow compact layout', () => {
     fireEvent.click(trigger);
     const intentItem = await screen.findByRole('menuitem', { name: /用户意图/ });
     const exportItem = screen.getByRole('menuitem', { name: /导出日志$/ });
+    const conversationExport = screen.getByRole('menuitem', { name: /导出日志（含对话内容）/ });
+    for (const item of [exportItem, conversationExport]) {
+      expect(within(item).getByRole('img', { name: 'download' })).toBeInTheDocument();
+    }
     expect(exportItem.compareDocumentPosition(intentItem) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     expect(screen.queryByRole('button', { name: '导出日志' })).not.toBeInTheDocument();
     fireEvent.click(intentItem);

@@ -28,7 +28,18 @@ func channelAllows(channel, version string) bool {
 	}
 }
 
+func isPrerelease(version string) bool {
+	core, _, _ := strings.Cut(version, "+")
+	return strings.Contains(core, "-")
+}
+
+// Publication proofs and recovery of an already committed transaction check
+// signed routes independently of the account now using the desktop.
 func decide(p Policy, c Config, state LocalState) Decision {
+	return decideRoute(p, c, state, false)
+}
+
+func decideRoute(p Policy, c Config, state LocalState, interactive bool) Decision {
 	result := func(status, reason string) Decision { return Decision{Status: status, Reason: reason} }
 	if p.MinUpdaterProtocol > c.UpdaterProtocol {
 		return result("manual_required", "updater_protocol")
@@ -71,6 +82,9 @@ func decide(p Policy, c Config, state LocalState) Decision {
 			return result("blocked", "version_conflict")
 		}
 		if order <= 0 || r.SigningIdentity != c.SigningIdentity {
+			continue
+		}
+		if interactive && isPrerelease(r.Version) && (!state.DeveloperMode || !channelAllows("tag", r.Version)) {
 			continue
 		}
 		osOrder, _ := releaseversion.Compare(state.SystemVersion, r.MinimumSystemVersion)
@@ -175,17 +189,58 @@ func decide(p Policy, c Config, state LocalState) Decision {
 			path := append(append([]string{}, node.route...), e.TargetID)
 			discovered := routeState{id: e.TargetID, profile: e.TargetDataProfile, protocol: next.UpdaterProtocol, route: path, first: first}
 			visited[e.TargetID] = discovered
-			queue = append(queue, discovered)
+			// A preview is only ever an explicit destination. A client already
+			// running a preview can still start a route to a stable release.
+			if !interactive || !isPrerelease(next.Version) {
+				queue = append(queue, discovered)
+			}
 		}
 	}
+	var best *Release
+	var stable, previews []ReleaseChoice
 	for _, target := range candidates {
-		if route, ok := visited[target.ID]; ok {
-			status := "direct"
-			if len(route.route) > 1 {
-				status = "bridge"
-			}
-			return Decision{Status: status, Reason: "compatible", Route: route.route, Next: releases[route.route[0]], Source: source, Edge: route.first, TargetVersion: target.Version}
+		path, ok := visited[target.ID]
+		if !ok || (interactive && isPrerelease(target.Version) && len(path.route) != 1) {
+			continue
 		}
+		if best == nil {
+			best = target
+		}
+		if !interactive || !state.DeveloperMode {
+			break
+		}
+		if len(path.route) != 1 {
+			continue
+		}
+		if isPrerelease(target.Version) {
+			previews = append(previews, ReleaseChoice{target.ID, target.Version})
+		} else {
+			stable = append(stable, ReleaseChoice{target.ID, target.Version})
+		}
+	}
+	choices := append(stable, previews...)
+	if interactive && state.SelectedReleaseID != "" {
+		if !state.DeveloperMode {
+			return result("blocked", "offer_changed")
+		}
+		selected, ok := visited[state.SelectedReleaseID]
+		if !ok || len(selected.route) != 1 {
+			return result("blocked", "offer_changed")
+		}
+		best = releases[selected.id]
+		choices = nil
+	} else if len(previews) > 0 || len(stable) > 1 {
+		best = releases[choices[0].ID]
+	} else {
+		choices = nil
+	}
+	if best != nil {
+		route := visited[best.ID]
+		status := "direct"
+		if len(route.route) > 1 {
+			status = "bridge"
+		}
+		return Decision{Status: status, Reason: "compatible", Route: route.route, Next: releases[route.route[0]], Source: source, Edge: route.first, TargetVersion: best.Version, Choices: choices}
 	}
 	if componentBlocked {
 		return result("blocked", "component_mismatch")

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"os"
+	"path/filepath"
 	"reflect"
 	"runtime"
 
@@ -12,19 +13,20 @@ import (
 
 type bootstrapProofKey struct{}
 
-// Only the synchronous startup action owns these handles. A second process,
-// including the Up worker, starts with no proof. The service peer has its own
-// separately authenticated lifetime.
+// Each command, including the Up worker, must acquire its own handles before
+// it can use a live launcher's verification of the same installation.
 type bootstrapActionProof struct {
-	root    string
-	record  *desktopupdate.NativeRecord
-	retired bool
-	config  desktopupdate.Config
-	unpin   func()
+	owner       string
+	root        string
+	record      *desktopupdate.NativeRecord
+	retired     bool
+	config      desktopupdate.Config
+	unpin       func()
+	checkBundle func(context.Context) error
 }
 
 func withBootstrapActionProof(ctx context.Context) (context.Context, func()) {
-	if runtime.GOOS != "windows" {
+	if runtime.GOOS != "windows" && runtime.GOOS != "darwin" {
 		return ctx, func() {}
 	}
 	p := &bootstrapActionProof{}
@@ -36,6 +38,7 @@ func (p *bootstrapActionProof) close() {
 		return
 	}
 	p.retired = true
+	p.checkBundle = nil
 	if p.unpin != nil {
 		p.unpin()
 		p.unpin = nil
@@ -77,7 +80,11 @@ func readBootstrapRecordIdentity(ctx context.Context, root string, paths Runtime
 	if p.record != nil && (p.root != root || !reflect.DeepEqual(p.record, r)) {
 		return empty, updateStateFailure("update_transaction_conflict")
 	}
-	if r == nil || r.Mode != "windows-policy" || !r.WindowsInstallVerified || !sameRuntimePath(r.InstallationRoot, paths.ResourcesRoot) ||
+	app := filepath.Dir(filepath.Dir(filepath.Dir(paths.ResourcesRoot)))
+	mac := runtime.GOOS == "darwin" && r != nil && r.Platform == "darwin" && filepath.Ext(app) == ".app" &&
+		paths.ResourcesRoot == filepath.Join(app, "Contents", "Resources", "runtime")
+	win := runtime.GOOS == "windows" && r != nil && r.Mode == "windows-policy" && r.WindowsInstallVerified
+	if (!mac && !win) || !sameRuntimePath(r.InstallationRoot, paths.ResourcesRoot) ||
 		(paths.RuntimeRoot != "" && !sameRuntimePath(r.RuntimeRoot, paths.RuntimeRoot)) {
 		return readInstalledUpdateConfiguration(ctx, paths, "verify-identity")
 	}
@@ -88,11 +95,29 @@ func readBootstrapRecordIdentity(ctx context.Context, root string, paths Runtime
 	if err != nil {
 		return empty, err
 	}
+	if p.checkBundle != nil {
+		if err := p.checkBundle(ctx); err != nil {
+			return empty, updateStateFailure("build_identity_mismatch")
+		}
+		return p.config, nil
+	}
 	if p.unpin != nil {
 		return p.config, nil
 	}
-	expected := startupManifestDigest(r)
-	release, err := pinStartupManifest(ctx, paths, expected)
+	var release func()
+	var check func(context.Context) error
+	var arguments []string
+	if mac {
+		check, err = desktopupdate.RememberMacFiles(ctx, app)
+		if err != nil {
+			// An aliased or unreadable tree has no reusable snapshot.
+			return readInstalledUpdateConfiguration(ctx, paths, "verify-identity")
+		}
+	} else {
+		expected := startupManifestDigest(r)
+		arguments = []string{expected}
+		release, err = pinStartupManifest(ctx, paths, expected)
+	}
 	if err != nil && !errors.Is(err, os.ErrPermission) && !startupManifestBusy(err) {
 		if ctx.Err() != nil {
 			return empty, ctx.Err()
@@ -108,7 +133,12 @@ func readBootstrapRecordIdentity(ctx context.Context, root string, paths Runtime
 			release()
 		}
 	}()
-	cfg, err := readInstalledUpdateConfiguration(ctx, paths, "verify-identity", expected)
+	var cfg desktopupdate.Config
+	if win && release != nil {
+		cfg, err = readPinnedWindowsIdentity(ctx, paths, r, p.owner)
+	} else {
+		cfg, err = readInstalledUpdateConfiguration(ctx, paths, "verify-identity", arguments...)
+	}
 	if err != nil {
 		return empty, err
 	}
@@ -116,6 +146,10 @@ func readBootstrapRecordIdentity(ctx context.Context, root string, paths Runtime
 	if paths.RuntimeRoot == "" {
 		paths.RuntimeRoot = r.RuntimeRoot
 	} // nativeRuntimeOptions is resolving this root.
+	if mac && (cfg.ReleaseID != id || cfg.Version != version) {
+		// A source or manual repair may open the shell. Do not cache its identity.
+		return cfg, nil
+	}
 	if cfg.ReleaseID != id || cfg.Version != version || cfg.UpdaterProtocol != 2 ||
 		!nativeIdentityMatches(r, cfg, paths) {
 		return empty, updateStateFailure("update_transaction_conflict")
@@ -123,7 +157,10 @@ func readBootstrapRecordIdentity(ctx context.Context, root string, paths Runtime
 	if _, err := checkBootstrapRecord(ctx, root, r); err != nil {
 		return empty, err
 	}
-	p.root, p.record, p.config, p.unpin = root, current, cfg, release
+	if check != nil && check(ctx) != nil {
+		return empty, updateStateFailure("build_identity_mismatch")
+	}
+	p.root, p.record, p.config, p.unpin, p.checkBundle = root, current, cfg, release, check
 	keep = true
 	return cfg, nil
 }

@@ -147,6 +147,9 @@ func guardNativeMutation(ctx context.Context, cfg RuntimeConfig, paths RuntimePa
 	return ctx.Err()
 }
 func bindNativeStartup(ctx context.Context, cfg *RuntimeConfig, paths *RuntimePaths, tx, owner string) error {
+	if p := actionProof(ctx); p != nil && p.owner == "" {
+		p.owner = owner
+	}
 	return bindStartup(ctx, cfg, paths, tx, owner, false)
 }
 
@@ -374,7 +377,7 @@ func windowsDeltaSourceState(ctx context.Context, root, executable, tx string) (
 		return empty, err
 	}
 	if r == nil || r.Mode != "windows-policy" || r.TransactionID != tx ||
-		(r.Phase != "installing" && r.Phase != "repair") || !(strings.HasSuffix(r.PackagePath, ".delta.zip") || strings.HasSuffix(r.PackagePath, ".guarded.exe")) ||
+		(r.Phase != "installing" && r.Phase != "repair") || !(desktopupdate.IsWindowsFileSwitch(r.PackagePath) || strings.HasSuffix(r.PackagePath, ".guarded.exe")) ||
 		r.SourceActor == nil || r.RepairTarget != nil || r.TargetActor != nil || r.WindowsInstallVerified || len(r.Activation) != 0 ||
 		!sameRuntimePath(executable, filepath.Join(r.InstallationRoot, "bin", "local-runtime-manager.exe")) {
 		return empty, updateStateFailure("update_transaction_conflict")
@@ -692,10 +695,26 @@ func verifyPreparedInstalledManifest(ctx context.Context, root string, identity 
 	return desktopupdate.VerifyArtifact(ctx, path, *artifact)
 }
 
-func (c *CLI) prepareNativeComponents(ctx context.Context, cfg RuntimeConfig, paths RuntimePaths, identity desktopupdate.Config, root, releaseID, packagePath, componentsPath string, installedManifestPaths ...string) (*desktopupdate.NativeRecord, error) {
-	var manifestPath string
-	if len(installedManifestPaths) != 0 {
-		manifestPath = installedManifestPaths[0]
+type nativePreparation struct {
+	manifestPath, selectedID string
+}
+
+// Electron checks the current account before each admission. Only the exact
+// selection crosses the process boundary, never a token or a saved preference.
+func checkNativeSelection(ctx context.Context, envelope []byte, identity desktopupdate.Config, local desktopupdate.LocalState, root, target, selected string) (desktopupdate.Decision, error) {
+	if selected != "" {
+		if selected != target || identity.UpdaterProtocol != 2 || identity.Audience != "official" {
+			return desktopupdate.Decision{}, updateStateFailure("offer_changed")
+		}
+		local.DeveloperMode, local.SelectedReleaseID = true, selected
+	}
+	return desktopupdate.Check(ctx, envelope, identity, local, root, true, time.Now().UTC())
+}
+
+func (c *CLI) prepareNativeComponents(ctx context.Context, cfg RuntimeConfig, paths RuntimePaths, identity desktopupdate.Config, root, releaseID, packagePath, componentsPath string, options ...nativePreparation) (*desktopupdate.NativeRecord, error) {
+	var manifestPath, selected string
+	if len(options) != 0 {
+		manifestPath, selected = options[0].manifestPath, options[0].selectedID
 	}
 	if manifestPath != "" && identity.Mode != "windows-policy" {
 		return nil, updateStateFailure("update_request_invalid")
@@ -761,7 +780,7 @@ func (c *CLI) prepareNativeComponents(ctx context.Context, cfg RuntimeConfig, pa
 	if err != nil {
 		return nil, err
 	}
-	decision, err := desktopupdate.Check(ctx, envelope, identity, local, root, true, time.Now().UTC())
+	decision, err := checkNativeSelection(ctx, envelope, identity, local, root, releaseID, selected)
 	if err != nil {
 		return nil, err
 	}
@@ -908,6 +927,7 @@ func (c *CLI) updateBootstrapCommand(ctx context.Context, manager *RuntimeManage
 	action := flags.String("action", "inspect", "")
 	tx := flags.String("transaction-id", "", "")
 	releaseID := flags.String("release-id", "", "")
+	selectedID := flags.String("selected-release-id", "", "")
 	packagePath := flags.String("package", "", "")
 	componentsPath := flags.String("components", "", "")
 	manifestPath := flags.String("installed-manifest", "", "")
@@ -982,6 +1002,20 @@ func (c *CLI) updateBootstrapCommand(ctx context.Context, manager *RuntimeManage
 	if err := checkActionRecord(ctx); err != nil {
 		return blocked(err)
 	}
+	if *action == "cleanup-committed" && runtime.GOOS == "darwin" && desktopupdate.UnsignedTestBuild {
+		// Only a durable post-release receipt authorizes deferred cleanup. The
+		// remover rechecks the absence of a live intent under the native lock.
+		state, err := readRuntimeState(paths.StateFile)
+		if err != nil || record != nil || cfg.Profile != "desktop" || state.Profile != cfg.Profile ||
+			cfg.OwnerToken == "" || state.OwnerToken != cfg.OwnerToken || state.Config.UpdateBootstrap != nil ||
+			len(*tx) != 32 || !componentDigestPattern.MatchString(*tx+*tx) ||
+			state.Config.NativeCommittedTx != *tx || state.Config.NativeCommittedReleaseID == "" ||
+			!sameRuntimePath(state.RuntimeRoot, paths.RuntimeRoot) || !sameRuntimePath(state.ResourcesRoot, paths.ResourcesRoot) {
+			return blocked(updateStateFailure("update_transaction_conflict"))
+		}
+		desktopupdate.ReleaseCompletedUnsignedInstall(ctx, root, *tx)
+		return emit(map[string]string{"status": "accepted", "transactionId": *tx})
+	}
 	if *action == "inspect" || *action == "inspect-store" {
 		if record == nil {
 			if err := recoverCommittedBootstrap(ctx, manager, &cfg, &paths); err != nil {
@@ -1026,7 +1060,7 @@ func (c *CLI) updateBootstrapCommand(ctx context.Context, manager *RuntimeManage
 		if record != nil && *tx != "" && *tx != record.TransactionID {
 			return blocked(updateStateFailure("update_transaction_conflict"))
 		}
-		prepared, err := c.prepareNativeComponents(ctx, cfg, paths, identity, root, *releaseID, *packagePath, *componentsPath, *manifestPath)
+		prepared, err := c.prepareNativeComponents(ctx, cfg, paths, identity, root, *releaseID, *packagePath, *componentsPath, nativePreparation{*manifestPath, *selectedID})
 		if err != nil {
 			return blocked(err)
 		}
@@ -1054,7 +1088,7 @@ func (c *CLI) updateBootstrapCommand(ctx context.Context, manager *RuntimeManage
 		if err != nil {
 			return blocked(err)
 		}
-		decision, err := desktopupdate.Check(ctx, envelope, identity, local, root, true, time.Now().UTC())
+		decision, err := checkNativeSelection(ctx, envelope, identity, local, root, record.TargetReleaseID, *selectedID)
 		if err != nil {
 			return blocked(err)
 		}
@@ -1226,8 +1260,13 @@ func (c *CLI) updateBootstrapCommand(ctx context.Context, manager *RuntimeManage
 		if err := writeRuntimeState(paths.StateFile, state); err != nil {
 			return blocked(err)
 		}
-		desktopupdate.ReleaseCompletedUnsignedInstall(ctx, root, *tx)
-		return emit(map[string]any{"status": "completed", "transactionId": *tx, "owner": cfg.OwnerToken, "peersReleased": released})
+		result := map[string]any{"status": "completed", "transactionId": *tx, "owner": cfg.OwnerToken, "peersReleased": released}
+		if desktopupdate.UnsignedTestBuild && identity.Mode == "unsigned-test" && strings.HasSuffix(record.PackagePath, ".mac.zip") {
+			result["cleanupPending"] = true
+		} else {
+			desktopupdate.ReleaseCompletedUnsignedInstall(ctx, root, *tx)
+		}
+		return emit(result)
 	case "cancel":
 		if identity.ReleaseID != record.SourceReleaseID {
 			return blocked(updateStateFailure("update_incomplete"))
@@ -1896,7 +1935,8 @@ func (c *CLI) installComponentCommand(ctx context.Context, args []string) error 
 		return err
 	}
 	command.Env = append(os.Environ(), "LAZYMIND_RUNTIME_ROOT="+paths.RuntimeRoot, "LAZYMIND_RUNTIME_RESOURCES_ROOT="+paths.ResourcesRoot)
-	command.Stdout = c.out
+	var output boundedUpdateOutput
+	command.Stdout = &output
 	command.Stderr = io.Discard
 	if err := command.Start(); err != nil {
 		input.Close()
@@ -1916,12 +1956,32 @@ func (c *CLI) installComponentCommand(ctx context.Context, args []string) error 
 	err = command.Wait()
 	close(done)
 	input.Close()
+	if err != nil {
+		return err
+	}
+	var result struct{ Status, InstalledRevision string }
+	if err := json.Unmarshal(output.Bytes(), &result); err != nil {
+		return err
+	}
+	if result.Status == "installed" {
+		// cfg predates installation. Apply the same selection rules as the
+		// next desktop start while the current services are still running.
+		catalog, err := loadPythonComponentCatalog(paths)
+		if err != nil || catalog == nil || catalog.Components["rag"].Revision != result.InstalledRevision ||
+			installedPythonComponentPath(paths, catalog.Components["rag"]) == "" {
+			return json.NewEncoder(c.out).Encode(map[string]string{"status": "blocked", "reason": "component_state_unknown"})
+		}
+	}
+	_, err = c.out.Write(output.Bytes())
 	return err
 }
 
 // Resolve from the single fixed intent when native relaunch dropped the old
 // custom-runtime argument. Only a matching packaged trust/installation may use it.
 func nativeRuntimeOptions(ctx context.Context, options RuntimeConfigOptions) (RuntimeConfigOptions, error) {
+	if p := actionProof(ctx); p != nil && runtime.GOOS == "windows" {
+		p.owner = strings.TrimSpace(firstNonEmpty(options.OwnerToken, os.Getenv(runtimeOwnerTokenEnvVar)))
+	}
 	if options.Profile != "desktop" || options.RuntimeRoot != "" || os.Getenv(runtimeRootEnvVar) != "" {
 		return options, nil
 	}

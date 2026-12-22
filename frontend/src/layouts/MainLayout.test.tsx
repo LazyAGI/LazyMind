@@ -358,6 +358,8 @@ describe("MainLayout resizable navigation", () => {
         <MainLayout />
         <LocationProbe />
         <Link to="/memory-management/workflows/draft-1">Open workflow</Link>
+        <Link to="/lib/knowledge/list">Library list</Link>
+        <Link to="/lib/knowledge/detail/regular">Open documents</Link>
         <Link to="/lib/knowledge/detail/papers">Open papers</Link>
         <Link to="/lib/knowledge/knowledge/papers/paper-1">Read paper</Link>
         <Link to="/task-center">Open tasks</Link>
@@ -412,9 +414,9 @@ describe("MainLayout resizable navigation", () => {
     await waitFor(() => expect(resizeHandle()).toHaveAttribute("aria-valuenow", "72"));
   });
 
-  it("preserves the normal sidebar width outside paper libraries", async () => {
+  it("preserves the normal sidebar width outside libraries", async () => {
     localStorage.setItem("lazymind.paper-library.ids", JSON.stringify(["papers"]));
-    renderLayout("/lib/knowledge/detail/regular");
+    renderLayout("/lib/knowledge/list");
     expect(resizeHandle()).toHaveAttribute("aria-valuenow", "272");
     fireEvent.keyDown(resizeHandle(), { key: "ArrowLeft" });
     fireEvent.click(screen.getByRole("link", { name: "Open papers" }));
@@ -422,6 +424,15 @@ describe("MainLayout resizable navigation", () => {
     fireEvent.click(screen.getByRole("button", { name: "layout.expandMenu" }));
     fireEvent.click(screen.getByRole("link", { name: "Open tasks" }));
     expect(resizeHandle()).toHaveAttribute("aria-valuenow", "256");
+  });
+
+  it.each(["Open documents", "Open papers"])("collapses for %s and expands on return even from a collapsed list", async (link) => {
+    renderLayout("/lib/knowledge/list");
+    fireEvent.click(screen.getByRole("button", { name: "layout.collapseMenu" }));
+    fireEvent.click(screen.getByRole("link", { name: link }));
+    await waitFor(() => expect(resizeHandle()).toHaveAttribute("aria-valuenow", "72"));
+    fireEvent.click(screen.getByRole("link", { name: "Library list" }));
+    expect(resizeHandle()).toHaveAttribute("aria-valuenow", "272");
   });
 
   it("keeps the sidebar collapsed when opening a paper and returning to its library", async () => {
@@ -454,18 +465,18 @@ describe("MainLayout resizable navigation", () => {
     await waitFor(() => expect(resizeHandle()).toHaveAttribute("aria-valuenow", "72"));
   });
 
-  it.each(["/lib/knowledge/detail/papers", "/lib/knowledge/knowledge/papers/paper-1"])("uses an explicit server document kind over a stale paper marker on %s", (path) => {
+  it.each(["/lib/knowledge/detail/papers", "/lib/knowledge/knowledge/papers/paper-1"])("also collapses for a regular dataset with a stale paper marker on %s", (path) => {
     localStorage.setItem("lazymind.paper-library.ids", JSON.stringify(["papers"]));
     useDatasetPermissionStore.getState().setCurrentDataset({ dataset_id: "papers", scene: "general", type: "DATASET_TYPE_TEXT" });
     renderLayout(path);
-    expect(resizeHandle()).toHaveAttribute("aria-valuenow", "272");
+    expect(resizeHandle()).toHaveAttribute("aria-valuenow", "72");
   });
 
   it("does not apply a different dataset's server kind to the current route", async () => {
     useDatasetPermissionStore.getState().setCurrentDataset({ dataset_id: "papers", scene: "academic_papers", type: "DATASET_TYPE_TEXT" });
     renderLayout("/lib/knowledge/detail/regular", false);
     expect(screen.queryByRole("separator", { name: "layout.resizeSidebar" })).not.toBeInTheDocument();
-    await waitFor(() => expect(resizeHandle()).toHaveAttribute("aria-valuenow", "272"));
+    await waitFor(() => expect(resizeHandle()).toHaveAttribute("aria-valuenow", "72"));
   });
 
   it("offers a retry when the knowledge base cannot load and shows the correct initial width after retry", async () => {

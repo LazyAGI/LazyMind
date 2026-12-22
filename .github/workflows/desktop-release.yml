@@ -56,9 +56,13 @@ jobs:
     with:
       update_track: tag
       platform: macos
+      macos_build_attempt: ${{ needs.macos.outputs.build_attempt }}
+      macos_evidence_attempt: ${{ needs.macos.outputs.evidence_attempt }}
+      tag_config_sha256: ${{ needs.macos.outputs.tag_config_sha256 }}
       unsigned_update_test: ${{ needs.macos && needs.macos.outputs && needs.macos.outputs.official_release == 'false' || false }}
 
     secrets:
+      LAZYMIND_UPDATE_POLICY_PRIVATE_KEY: ${{ secrets.LAZYMIND_UPDATE_POLICY_PRIVATE_KEY }}
       MODELSCOPE_UPDATE_TOKEN: ${{ secrets.MODELSCOPE_UPDATE_TOKEN || secrets.MODELSCOPE_API_TOKEN }}
 
   publish_windows_update:
@@ -74,7 +78,8 @@ jobs:
       platform: windows
     secrets:
       MODELSCOPE_UPDATE_TOKEN: ${{ secrets.MODELSCOPE_UPDATE_TOKEN || secrets.MODELSCOPE_API_TOKEN }}
-      WINDOWS_POLICY_UPDATE_PRIVATE_KEY: ${{ github.ref_protected && secrets.WINDOWS_POLICY_UPDATE_PRIVATE_KEY || '' }}
+      WINDOWS_POLICY_UPDATE_PRIVATE_KEY: ${{ github.ref_protected && vars.LAZYMIND_WINDOWS_UPDATE_CONFIG_JSON && secrets.WINDOWS_POLICY_UPDATE_PRIVATE_KEY || '' }}
+      WINDOWS_TEST_UPDATE_POLICY_PRIVATE_KEY: ${{ github.ref_protected && !vars.LAZYMIND_WINDOWS_UPDATE_CONFIG_JSON && vars.LAZYMIND_WINDOWS_TEST_UPDATE_CONFIG_JSON && secrets.WINDOWS_TEST_UPDATE_POLICY_PRIVATE_KEY || '' }}
 
   release:
     name: Create draft desktop release

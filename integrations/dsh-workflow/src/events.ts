@@ -23,8 +23,12 @@ export function presentationRun(meta: unknown, webUrl: string): RunLink | null {
   }
 }
 
+export function workflowToolPrefix(serverName: string): string {
+  return `mcp__${serverName}__workflow_`
+}
+
 export function workflowOperation(name: string, serverName: string): string | null {
-  const prefix = `mcp__${serverName}__workflow_`
+  const prefix = workflowToolPrefix(serverName)
   if (!name.startsWith(prefix)) return null
   // DSH appends a 12-hex identity hash whenever dots are normalized.
   const operation = name.slice(prefix.length).replace(/_[0-9a-f]{12}$/, '')

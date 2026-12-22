@@ -30,7 +30,7 @@ Release history samples remain separate ModelScope ZIP assets, described by `des
 
 To verify a slim Python environment and its downloaded RAG bundle without building an installer, run `scripts/verify-python-components.py` with the staged algorithm Python. It checks base imports, ZIP integrity, overlay imports, and Milvus persistence across a restart using temporary data. See [Mac component verification](INSTALL.zh-CN.md#4-上传前验证本地组件) and [Windows build and verification](INSTALL.zh-CN.md#windows-本地构建与复测) for commands.
 
-Release RAG publication uses ModelScope tag catalogs: Mac Developer ID builds sign native components with the bundled Python's Team ID before creating the ZIP. CI requires `MODELSCOPE_API_TOKEN` (dataset write access); `LAZYMIND_MS_COMPONENT_REPO` defaults to `CarlosShaoting/lazymind-cst`. ZIP and checksums upload before the online JSON, followed by a real download verification. Clients resolve the tag catalog at installation time and retain SHA/size/compatibility checks and offline restart receipts. See [RAG release instructions](INSTALL.zh-CN.md#actions-自动发布-rag).
+Release RAG publication uses ModelScope tag catalogs. Mac Developer ID builds sign native components with the bundled Python's Team ID before creating the ZIP. CI requires write access to the dataset selected by `LAZYMIND_MS_COMPONENT_REPO` (default `CarlosShaoting/lazymind-cst`). ZIP and checksums upload before the online JSON, followed by a real download verification. Clients resolve the tag catalog at installation time and retain SHA/size/compatibility checks and offline restart receipts. See [RAG release instructions](INSTALL.zh-CN.md#actions-自动发布-rag).
 
 Installer GitHub Artifacts become downloadable before independent MS/HF mirror jobs. Only installers go into `Realease/` (intentional spelling); existing RAG paths are unchanged. Configure `HF_TOKEN` and optionally `LAZYMIND_HF_COMPONENT_REPO` (default `LazyAGI/LazyMind`) for the HF installer mirror. Installation tests use paired build artifacts, not pending cloud uploads; first-time online RAG installation still requires successful RAG publication.
 
@@ -93,8 +93,10 @@ replaces them. Keep private signing keys and upload tokens out of this JSON and 
 ### Desktop CI update channels
 
 Run the existing macOS or Windows installer workflow to build one platform. Leave
-`git_ref` empty to build the selected ref. Pushing a release tag still builds both
-installers and prepares the eligible GitHub draft. Choose `artifact_only` on either
+`git_ref` empty to build the selected ref. Desktop Release builds both installers on
+a protected `v*` tag push. To publish the tested builds and prepare an eligible
+GitHub draft, run Desktop Release on the protected tag with `publish` enabled.
+Choose `artifact_only` on either
 manual workflow to build and test the installer, keep the GitHub artifact and the
 configured installer mirrors (including ModelScope's `Realease/`), and publish RAG
 components as usual. The installer name includes `-artifact-only` to protect the
@@ -113,16 +115,35 @@ patch component. Tags use their normalized release version.
 The branch and tag histories start independently. Old test installations can be
 replaced with a newly built installer.
 
-An existing fork can use its current CI configuration without creating the overrides
-below. The macOS installer derives branch trust and the minimum OS version from
-its existing unsigned-update template. Windows uses the existing test template's
-public Ed25519 key for the branch policy. Both builders and the publisher derive
-the same fixed branch URL, independently of the build artifact.
+When a track has no explicit build configuration, both the installer and publisher
+derive it from `LAZYMIND_MAC_UNSIGNED_UPDATE_TEST_CONFIG_JSON` or
+`LAZYMIND_WINDOWS_TEST_UPDATE_CONFIG_JSON` in `LAZYMIND_UPDATE_MODELSCOPE_REPO`.
+Each platform keeps its branch history at `in-place/branch/policy.json` and starts
+a distinct trust domain and history at `in-place/tag/policy.json` relative to its
+template. Official macOS prereleases use `in-place/tag/canary/` for alpha or
+`in-place/tag/beta/` for beta and RC. macOS can reuse
+`LAZYMIND_MAC_UNSIGNED_UPDATE_TEST_MINIMUM_SYSTEM_VERSION` when the regular minimum
+is unset. The publisher checks the public configuration against the macOS build
+digest before signing. Apple signing and notarization credentials stay in `mac_dev`.
 
-In that setup the CI uses the original test environment for its signer and
-ModelScope upload token. Windows keeps the existing fork, source SHA and owner
-restrictions on those credentials. Repository secrets named `MODELSCOPE_UPDATE_TOKEN`
-or `MODELSCOPE_API_TOKEN` are passed explicitly to the reusable publisher.
+The shared setup uses `desktop_updates_test` for both tracks. Keep the macOS
+`LAZYMIND_UPDATE_POLICY_PRIVATE_KEY` and `LAZYMIND_UPDATE_POLICY_KEY_ID` there,
+alongside `WINDOWS_TEST_UPDATE_POLICY_PRIVATE_KEY` and
+`LAZYMIND_WINDOWS_TEST_UPDATE_POLICY_KEY_ID` for the Windows manifest and policy.
+Each key ID must match the platform template's public key. A compromised platform
+key affects both tracks on that platform.
+
+Set `MODELSCOPE_UPDATE_TOKEN` in the same environment for updates, installer mirrors
+and RAG. Set `LAZYMIND_MS_COMPONENT_REPO` to the same dataset. Installer and RAG
+uploads use the shared environment for the dispatched branch commit (including
+`artifact_only`) and protected tag releases using the template. A tag with an
+explicit platform config uses `desktop_updates`. These uploads fall back to
+`MODELSCOPE_API_TOKEN` if the preferred token is empty. Alternate sources and
+Hugging Face mirrors do not gain access to the update environments.
+
+The Windows manifest signer and both policy signers accept multiline Ed25519
+PKCS#8 PEM or PEM with literal `\n` or `\r\n` line endings.
+
 The settings below continue to support installations with dedicated identities.
 
 | Configure once | Value |
@@ -137,7 +158,8 @@ The settings below continue to support installations with dedicated identities.
 For Windows use `mode: "windows-policy"`, `audience: "official"`, Ed25519 keys
 and protocol 2. Configure `channel: "stable"` for numeric branch versions. The
 `"tag"` channel also accepts the alpha, beta and rc versions produced by the
-tag resolver. Production Windows tag signing runs on a protected tag push. Manual tag builds and unprotected tags produce the ordinary EXE and skip policy signing.
+tag resolver. Protected tag pushes and manual Desktop Release builds on the same
+protected tag sign the Windows manifest. Publishing requires a manual run.
 
 macOS `signing_mode=auto` uses Developer ID for canonical LazyAGI release tags
 and ad-hoc signing for branches and fork tags, as on main. For an ad-hoc track
@@ -164,9 +186,14 @@ already on ModelScope, CI verifies the public policy, downloads that release's
 package and component catalog and checks their hashes before extending its history.
 A public 404 permits the first channel publication. A transport or signature error
 stops the publication.
-CI checks every eligible historical source for direct upgrades. It builds file deltas for
-the five highest source versions on each platform and architecture. An older source
-with an authorized direct upgrade downloads the target's full installer.
+CI checks every eligible historical source for direct upgrades. The standard
+Windows and macOS v2 update build creates the full package, a target CDC manifest
+and self-contained content packs in one run. No CDC flags or history are needed.
+Missing packaging evidence or a failed CDC build stops staging. Before signing,
+the existing publication job reuses matching blocks from the latest compatible
+signed release and repacks only the new blocks from mixed packs. It verifies the
+referenced packs before publishing the policy. Clients reuse local content and
+fetch missing chunks directly for the target release.
 
 The Windows trial-1 branch verifies new upgrade paths from 0.0.61 onwards, retaining
 already published paths from older versions.

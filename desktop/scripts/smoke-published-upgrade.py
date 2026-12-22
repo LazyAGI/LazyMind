@@ -10,6 +10,7 @@ and websockets>=15.
 import argparse
 from contextlib import contextmanager
 from datetime import datetime
+import gzip
 import hashlib
 import json
 import os
@@ -27,6 +28,9 @@ import time
 from urllib.error import URLError
 from urllib.parse import quote, urlsplit
 from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener
+
+
+delta_feed = runpy.run_path(str(Path(__file__).with_name('desktop_delta_feed.py')))
 
 
 def require(ok, message):
@@ -242,7 +246,7 @@ def pinned_feed(path, release):
     with path.open('rb') as stream:
         raw = stream.read(descriptor['size'] + 1)
     require(len(raw) == descriptor['size'] and hashlib.sha256(raw).hexdigest() == descriptor['sha256'], 'Published feed size or SHA-256 mismatch')
-    return json.loads(raw) if raw.lstrip().startswith(b'{') else None
+    return delta_feed['read_feed'](raw) if raw.lstrip().startswith(b'{') else None
 
 
 @contextmanager
@@ -276,8 +280,7 @@ def capture_handoffs(active_file, observations=None):
 
 
 def verified_downloads(cache, feed, source, target, windows_capability):
-    # A fallback may leave its transport patch in the cache alongside the full
-    # installer. Verify candidates now; the committing handoff selects one below.
+    # Verify cache candidates, then identify the one used by the native transaction.
     require(cache.is_dir() and cache.resolve() == cache, 'Unexpected download cache location')
     full = target['package']
     windows = target['platform'] == 'windows'
@@ -302,27 +305,51 @@ def verified_downloads(cache, feed, source, target, windows_capability):
             candidates[path] = {'deliveryKind': kind, 'downloadSha256': transport['sha256'], 'transportArtifactBytes': transport['size'],
                                 'deliverySha256': delivery['sha256'], 'deliveryBytes': delivery['size'], 'targetPackageSha256': full['sha256']}
 
-    if not (windows and windows_capability.get('windowsGuardedFull') == 1):
+    if windows and windows_capability.get('windowsCDCGuard') == 1:
+        require(isinstance(feed, dict) and feed, 'Missing verified target feed for Windows handoff')
+    feed = feed or {}
+    require('fileDelta' not in feed, 'Unsupported pair delta feed')
+    try:
+        pin = delta_feed['cdc_index'](feed, target['platform'])
+    except ValueError as error:
+        raise RuntimeError('Invalid CDC delivery') from error
+    guarded_cdc = 'windowsCDC' in feed and windows_capability.get('windowsCDCGuard') == 1
+    if guarded_cdc:
+        require(windows_capability.get('windowsCDC') == 1 and windows_capability.get('windowsGuardedFull') == 1,
+                'Inconsistent Windows handoff capability')
+    elif not (windows and windows_capability.get('windowsGuardedFull') == 1):
         add(cached(full, '.exe' if windows else '.zip'), 'full', full, full)
-    if windows and windows_capability.get('windowsFileDelta') == 1:
+    else:
         add(cached(full, '.guarded.exe'), 'guarded-full', full, full)
 
-    index = (feed or {}).get('fileDelta')
-    if index is not None:
-        require(type(index.get('version')) is int and index['version'] == 1 and index.get('targetReleaseId') == target['releaseId']
-                and index.get('targetPackageSHA256') == full['sha256'], 'Foreign target delta index')
-        delta = index['sources'].get(source['releaseId'])
-        if delta is not None:
-            require(delta.get('sourcePackageSHA256') == source['package']['sha256'] and
-                    type(delta.get('size')) is int and 0 < delta['size'] < full['size'], 'Delta does not bind the published source')
-            patch = cached(delta, '.delta.zip')
-            if (windows and windows_capability.get('windowsFileDelta') == 1
-                    and type(index.get('windowsFileDelta')) is int and index['windowsFileDelta'] == 1):
-                add(patch, 'windows-delta', delta, delta)
-            elif not windows and patch and delta.get('macPackage'):
-                mac = delta['macPackage']
-                require(type(mac.get('size')) is int and mac['size'] <= full['unpackedBytes'] + (128 << 20), 'Invalid Mac prepared size')
-                add(cached(mac, '.mac.zip'), 'mac-prepared', delta, mac)
+    def read_metadata(pin, suffix):
+        require(isinstance(pin, dict) and type(pin.get('size')) is int and 0 < pin['size'] <= 32 << 20,
+                'Invalid CDC metadata size')
+        path = cached(pin, suffix)
+        require(path is not None, 'Missing CDC metadata')
+        with gzip.open(path, 'rb') as stream:
+            raw = stream.read((128 << 20) + 1)
+        require(len(raw) <= 128 << 20, 'CDC metadata exceeds size limit')
+        return path, json.loads(raw)
+
+    if guarded_cdc or ('cdc' in feed and (not windows or windows_capability.get('windowsCDC') == 1)):
+        path, manifest = read_metadata(pin, '.cdc-manifest.json.gz')
+        require(pin.get('version') == 1 and manifest.get('version') == 1
+                and manifest.get('targetReleaseId') == target['releaseId']
+                and manifest.get('targetPackageSHA256') == full['sha256']
+                and all(manifest.get(k) == target[k] for k in ('platform', 'arch')), 'Foreign CDC target')
+        delivery = pin
+        if not windows:
+            _, delivery = read_metadata(feed.get('macInstall'), '.cdc-mac-install.json.gz')
+            require(type(delivery.get('size')) is int and delivery['size'] <= full['unpackedBytes'] + (128 << 20),
+                    'Invalid Mac prepared size')
+            path = cached(delivery, '.mac.zip')
+        if path is not None:
+            # The manifest size does not measure traffic for missing chunks.
+            candidates[path] = {'deliveryKind': 'windows-cdc' if windows else 'mac-cdc',
+                                'manifestSha256': pin['sha256'], 'manifestBytes': pin['size'],
+                                'deliverySha256': delivery['sha256'], 'deliveryBytes': delivery['size'],
+                                'targetPackageSha256': full['sha256']}
     require(candidates, 'A did not download an authorized fresh payload for B')
     return candidates
 
@@ -457,15 +484,16 @@ def run(args):
     windows_capability = {}
     if ca['mode'] == 'windows-policy':
         source_feed = pinned_feed(args.source / 'feed.json', a['release']) or {}
-        advertised = (source_feed.get('fileDelta') or {}).get('windowsFileDelta') == 1
-        capability = subprocess.run([str(helper), 'file-delta-capability'], capture_output=True, timeout=30)
+        advertised = 'cdc' in source_feed or 'windowsCDC' in source_feed
+        capability = subprocess.run([str(helper), 'cdc-capability'], capture_output=True, timeout=30)
         result = json.loads(capability.stdout)
         if capability.returncode == 0:
-            # Historical delta-aware sources still legitimately use ordinary
-            # full installers when no usable delta was offered.
             guard = result.get('windowsGuardedFull', 0)
-            require(result.get('releaseId') == ca['releaseId'] and type(result.get('windowsFileDelta')) is int
-                    and result['windowsFileDelta'] == 1 and type(guard) is int and guard in (0, 1),
+            cdc_guard = result.get('windowsCDCGuard', 0)
+            require(result.get('releaseId') == ca['releaseId'] and type(result.get('windowsCDC')) is int
+                    and result['windowsCDC'] == 1 and type(guard) is int and guard in (0, 1)
+                    and type(cdc_guard) is int and cdc_guard in (0, 1) and cdc_guard <= guard
+                    and ('windowsCDC' not in source_feed or cdc_guard == 1),
                     'Unexpected installed Windows source capability')
             windows_capability = result
         else:

@@ -13,10 +13,7 @@ import platform
 import plistlib
 import posixpath
 import re
-import runpy
-import shutil
 import site
-import sqlite3
 import stat
 import subprocess
 import sys
@@ -32,7 +29,6 @@ EXPECTED_ID = 2
 PARTITION = '_default'
 SHA256 = re.compile(r'[a-f0-9]{64}\Z')
 MAX_METADATA = 1024 * 1024
-CORE_MIGRATIONS = 'app/backend/core/migrations/'
 FORMAT_RECIPE = 'config/update-format-v2.json'
 
 
@@ -412,7 +408,10 @@ def materialized_app(package, release, directory, unsigned_test, *, mode='offici
 
 
 def format_profile(runtime):
-    recipe = load_json(read_plain_file(runtime, FORMAT_RECIPE))
+    return recipe_profile(load_json(read_plain_file(runtime, FORMAT_RECIPE)))
+
+
+def recipe_profile(recipe):
     normalized = {
         'version': recipe['version'],
         'families': dict(sorted(recipe['families'].items())),
@@ -428,46 +427,6 @@ def core_recipe(runtime):
     fingerprint = recipe['families'].pop('core')
     require(isinstance(fingerprint, str) and SHA256.fullmatch(fingerprint), 'Invalid Core fingerprint')
     return fingerprint, recipe
-
-
-def source_core_inputs(runtime):
-    files = [FORMAT_RECIPE]
-    files.extend(sorted(path.relative_to(runtime).as_posix()
-                        for path in (runtime / CORE_MIGRATIONS).rglob('*.sql')))
-    require(len(files) > 1, 'Packaged Core migration files are missing')
-    inputs = []
-    for name in files:
-        with read_plain_file(runtime, name).open('rb') as stream:
-            inputs.append((name, hashlib.file_digest(stream, 'sha256').hexdigest()))
-    return tuple(inputs)
-
-
-def build_core_fixture_producer(directory):
-    executable = directory / ('core-fixture.exe' if sys.platform == 'win32' else 'core-fixture')
-    core = Path(__file__).resolve().parents[2] / 'backend' / 'core'
-    subprocess.run(['go', 'build', '-o', str(executable), './testdata/update-format-producer'],
-                   cwd=core, check=True, timeout=600)
-    return executable
-
-
-def run_core_fixture(runtime, database, producer, *, source):
-    require((not database.exists()) if source else database.is_file(), 'Core fixture is outside the expected migration stage')
-    subprocess.run([str(producer), str(database)], cwd=runtime / 'app' / 'backend' / 'core',
-                   check=True, timeout=180)
-    shape_hash = runpy.run_path(str(Path(__file__).with_name('generate-update-format.py')))['shape_hash']
-    marker = ('update-fixture-dataset', 'old document collection', 'fixture-user', 'fixture')
-    with closing(sqlite3.connect(database)) as db:
-        require(db.execute('PRAGMA quick_check').fetchall() == [('ok',)], 'Core fixture failed SQLite integrity verification')
-        require(shape_hash(db, core=True)[0] == core_recipe(runtime)[0], 'Core fixture does not match the packaged fingerprint')
-        if source:
-            db.execute('INSERT INTO default_datasets '
-                       '(dataset_id, dataset_name, create_user_id, create_user_name, created_at, updated_at) '
-                       'VALUES (?, ?, ?, ?, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)', marker)
-            db.commit()
-        else:
-            saved = db.execute('SELECT dataset_id, dataset_name, create_user_id, create_user_name '
-                               'FROM default_datasets WHERE dataset_id = ?', marker[:1]).fetchall()
-            require(saved == [marker], 'Core fixture migration did not retain the original row')
 
 
 def inspect_runtime(resources, release, catalog_file, descriptor, expected=None, *, mode=None):
@@ -560,7 +519,7 @@ def download_source_artifact(publisher, opener, path, artifact):
         except HTTPError as error:
             if path.name == 'feed.json' and error.code == 404:
                 error.close()
-                return  # A missing optional delta baseline still allows a full upgrade.
+                return  # A missing optional metadata feed still allows a full upgrade.
             raise
         created = False
         try:
@@ -637,55 +596,6 @@ def windows_manifest_inventory(directory, release):
     return body['files']
 
 
-def build_windows_pair_delta(output_dir, source_dir, old, new, resources, target_dir):
-    delta = load_script('desktop-update-delta.py')
-    if not (source_dir / 'feed.json').exists():
-        return
-    old_bytes = verified_file(source_dir, 'feed.json', old['feed']).read_bytes()
-    if not old_bytes.lstrip().startswith(b'{'):
-        return
-    index = json.loads(old_bytes).get('fileDelta')
-    proof_path = target_dir / 'delta-build.json'
-    if not index or 'emptyDirectories' not in index or not proof_path.is_file():
-        return  # This Windows baseline predates sealed empty-directory evidence.
-    require(index['version'] == 1 and index['targetReleaseId'] == old['releaseId']
-            and index['targetPackageSHA256'] == old['package']['sha256'], 'Foreign historical delta index')
-    proof = load_json(proof_path)
-    delta.check_proof(proof, new)
-    before = delta.windows_tree(windows_manifest_inventory(source_dir, old), old, index['emptyDirectories'])
-    after = delta.windows_tree(windows_manifest_inventory(resources, new), new, proof['emptyDirectories'])
-
-    def open_file(name):
-        return read_plain_file(resources.parent, name).open('rb')
-
-    require(delta.semver(old['version']) < delta.semver(new['version']), 'Invalid delta upgrade order')
-    output_dir.mkdir(parents=True, exist_ok=True)
-    delta.write_delta(output_dir / (old['releaseId'] + '.zip'), old, new, before, after, open_file, {}, {}, None, None)
-
-
-def build_pair_delta(output_dir, old_package, source, new_package, target, resources, target_dir):
-    """Both complete packages have been opened by the native evidence runner."""
-    old, new = source['release'], target['release']
-    if new['platform'] == 'windows':
-        return build_windows_pair_delta(output_dir, old_package.parent, old, new, resources, target_dir)
-
-    delta = load_script('desktop-update-delta.py')
-    with zipfile.ZipFile(old_package) as old_zip, zipfile.ZipFile(new_package) as new_zip:
-        before, before_meta, _, _ = delta.mac_tree(old_zip, old)
-        after, after_meta, root_mode, members = delta.mac_tree(new_zip, new)
-
-        def open_file(name):
-            return new_zip.open(members['LazyMind.app/' + name])
-
-        def open_metadata(name):
-            return new_zip.open(members[name])
-
-        require(delta.semver(old['version']) < delta.semver(new['version']), 'Invalid delta upgrade order')
-        output_dir.mkdir(parents=True, exist_ok=True)
-        delta.write_delta(output_dir / (old['releaseId'] + '.zip'), old, new, before, after,
-                          open_file, before_meta, after_meta, open_metadata, root_mode)
-
-
 def generate_evidence(args):
     require(not args.output.exists(), 'Format evidence output already exists')
     if args.source_record_output:
@@ -694,8 +604,7 @@ def generate_evidence(args):
     target, new_package, new_catalog, new_components = probe('target.validate-artifacts', release_inputs, args.target, args.unsigned_test)
     core_forward = getattr(args, 'core_forward', False)
     if core_forward:
-        require(args.published_source, 'Core migration verification requires a published source')
-    core_proof_cache = getattr(args, 'core_proof_cache', {})
+        require(args.published_source, 'Forward updates require a published source')
     mode = {'mode': 'windows-policy'} if target['config']['mode'] == 'windows-policy' else {}
     tools = load_script('verify-python-components.py')
     scratch = os.environ.get('RUNNER_TEMP') if sys.platform == 'win32' else None
@@ -703,15 +612,13 @@ def generate_evidence(args):
         staging = Path(temp).resolve()
         fixture = staging / 'old-index'
         before = None
-        core_key = producer = None
-        delta_output = getattr(args, 'delta_output', None)
+        source_other = None
         with ExitStack() as old_app:
             if args.source:
                 source, old_package, old_catalog, old_components = probe('source.validate-artifacts', release_inputs, args.source, args.unsigned_test)
             else:
                 release = load_json(args.published_source)
-                old_package, old_catalog = probe('source.download', download_source, release, target, staging,
-                                                 **({'include_feed': True} if delta_output and mode else {}))
+                old_package, old_catalog = probe('source.download', download_source, release, target, staging)
                 old_components, descriptor = release_catalog(old_catalog, release)
                 resources = old_app.enter_context(materialized_app(old_package, release, staging / 'source-app', args.unsigned_test, **mode))
                 source, runtime, python = probe('source.inspect-runtime', inspect_runtime, resources, release, old_catalog, descriptor, **mode)
@@ -722,10 +629,6 @@ def generate_evidence(args):
                     runtime, python = probe('source.inspect-runtime', verify_runtime, resources, source, old_catalog)
                 if core_forward and source['formatProfile'] != target['formatProfile']:
                     source_fingerprint, source_other = core_recipe(runtime)
-                    core_key = (source_core_inputs(runtime), target['release']['package']['sha256'])
-                    if core_key not in core_proof_cache:
-                        producer = probe('core.build-fixture', build_core_fixture_producer, staging)
-                        probe('source.create-core', run_core_fixture, runtime, staging / 'core.db', producer, source=True)
                 entry = old_components['rag']
                 overlay = probe('source.extract-rag', extract_overlay, entry, staging / 'source-rag', args.source_components_dir, python, source['config'], tools)
                 require(probe('source.create-index', index_worker, python, 'create-index', fixture, overlay, runtime, entry['pythonAbi']),
@@ -737,13 +640,10 @@ def generate_evidence(args):
             with materialized_app(new_package, target['release'], staging / 'target-app', args.unsigned_test, **mode) as resources:
                 runtime, python = probe('target.inspect-runtime', verify_runtime, resources, target, new_catalog)
                 if not reason:
-                    if core_key is not None:
+                    if source_other is not None:
                         target_fingerprint, target_other = core_recipe(runtime)
                         require(source_other == target_other and source_fingerprint != target_fingerprint,
-                                'Only Core may change in a verified Core migration')
-                        if producer is not None:
-                            probe('target.migrate-core', run_core_fixture, runtime, staging / 'core.db', producer, source=False)
-                            core_proof_cache[core_key] = True
+                                'Only Core may change in a forward update')
                     entry = new_components['rag']
                     overlay = probe('target.extract-rag', extract_overlay, entry, staging / 'target-rag', args.target_components_dir, python, target['config'], tools)
                     if not probe('target.read-index', index_worker, python, 'read-index', fixture, overlay, runtime, entry['pythonAbi']):
@@ -753,18 +653,8 @@ def generate_evidence(args):
                                                   python, target['config'], tools)
                         probe('target.cluster-worker', output, [str(python), '-I', '-B', '-X', 'utf8', str(Path(__file__).with_name('verify-python-components.py')),
                                 '--worker', 'cluster', '--overlay', str(cluster), '--runtime', str(runtime)], timeout=180)
-                    if not reason and delta_output:
-                        probe('target.build-file-delta', build_pair_delta, staging / 'delta', old_package, source,
-                              new_package, target, resources, args.target)
         if before is not None and fixture_fingerprint(fixture) != before:
             reason = 'index_incompatible'
-
-        if delta_output and not reason:
-            candidate = staging / 'delta' / (source['release']['releaseId'] + '.zip')
-            if candidate.exists() and candidate.stat().st_size < target['release']['package']['size']:
-                delta_output.mkdir(parents=True, exist_ok=True)
-                with candidate.open('rb') as src, (delta_output / candidate.name).open('xb') as dst:
-                    shutil.copyfileobj(src, dst)
 
     evidence = {'sourceReleaseId': source['config']['releaseId'], 'targetReleaseId': target['config']['releaseId']}
     if reason:
@@ -777,8 +667,8 @@ def generate_evidence(args):
         evidence['sourceDataProfile'] = source['formatProfile']
         evidence.update(dataProfile=target['formatProfile'], targetComponentsSHA256=target['release']['components']['sha256'],
                         fixtureSHA256=before, sourceClasses=[source_class], passed=True, readOnly=True)
-        if core_key is not None:
-            evidence['coreMigration'] = {
+        if source_other is not None:
+            evidence['packagePair'] = {
                 'sourcePackageSHA256': source['release']['package']['sha256'],
                 'targetPackageSHA256': target['release']['package']['sha256'],
             }
@@ -803,7 +693,6 @@ def main():
     parser.add_argument('--output', type=Path, help='New, immutable format evidence JSON')
     parser.add_argument('--source-components-dir', type=Path, help='Local source component bundle directory')
     parser.add_argument('--target-components-dir', type=Path, help='Local target component bundle directory')
-    parser.add_argument('--delta-output', type=Path, help='Stage a delta for a compatible native pair')
     parser.add_argument('--unsigned-test', action='store_true', help='Verify ad-hoc macOS in-place test packages')
     args = parser.parse_args()
     if args.worker:

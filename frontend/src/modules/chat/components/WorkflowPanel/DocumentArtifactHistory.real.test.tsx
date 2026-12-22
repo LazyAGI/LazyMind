@@ -158,7 +158,7 @@ it.each([false, true])('normalizes historical paper headings only in the paper w
 });
 
 
-it('opens the resolved paper outline image directly from the editor', async () => {
+it('previews paper images and keeps download and delete without image settings', async () => {
   // jsdom does not load image resources; let the real editor finish its image preload.
   vi.stubGlobal('Image', class {
     onload?: () => void;
@@ -170,12 +170,17 @@ it('opens the resolved paper outline image directly from the editor', async () =
   const slot = { artifact_id: 'paper-outline', slot_id: 'write_outline_document', revision: 1, draft_version: 1,
     selected: true, artifact_value: { data: '# Outline\n\n![Observed scores](media-placeholder://means)' },
     document: { representation: 'markdown', editable: true, capabilities: ['save'] } } as SlotRevision;
-  render(<SlotRenderer slot={slot} sessionId='paper-preview' workflowSession={{ workflow_id: 'paper-writing',
+  const view = render(<SlotRenderer slot={slot} sessionId='paper-preview' workflowSession={{ workflow_id: 'paper-writing',
     slots: [{ slot_id: 'analysis_chart', slot: 'analysis_chart', selected: true, revision: 1,
       created_at: '', artifact_value: { filename: 'means.svg', url: signed } }],
   } as never} />);
+  enterMarkdownEditMode(view.container);
   const image = await screen.findByRole('img', { name: 'Observed scores' });
   await waitFor(() => expect(image.getAttribute('src')).toContain('/api/core/static-files/means.svg?'));
+  const actions = within(screen.getByRole('button', { name: '下载原图' }).closest<HTMLElement>('.image-action-toolbar')!);
+  expect(actions.getByTitle('Delete image')).toBeInTheDocument();
+  expect(actions.queryByTitle('Edit image')).not.toBeInTheDocument();
+  expect(actions.getAllByRole('button')).toHaveLength(2);
   fireEvent.click(image);
   const dialog = await screen.findByRole('dialog');
   const preview = await within(dialog).findByRole('img', { name: 'Observed scores' });

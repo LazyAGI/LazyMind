@@ -196,6 +196,10 @@ func Models() []any {
 	return []any{&Preparation{}, &Event{}, &Command{}, &InputResource{}, &InputBinding{}}
 }
 
+func InputContentHash(content []byte) string {
+	return "sha256:" + controlstore.Hash(content)
+}
+
 func (r *Repository) ImportInputResource(ctx context.Context, owner, name, mime, hash string, content []byte) (InputResource, bool, error) {
 	var existing InputResource
 	err := r.db.WithContext(ctx).Where("owner_user_id = ? AND content_hash = ?", owner, hash).First(&existing).Error

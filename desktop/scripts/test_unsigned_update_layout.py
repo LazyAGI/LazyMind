@@ -54,9 +54,8 @@ def signed_app(root, version, name='LazyMind.app', bundle_id='ai.lazymind.deskto
                    capture_output=True)
     archive = root / 'package.zip'
     with zipfile.ZipFile(archive, 'w') as zipped:
-        for file in sorted(app.rglob('*')):
-            if file.is_file():
-                zipped.write(file, file.relative_to(root))
+        for file in [app, *sorted(app.rglob('*'))]:
+            zipped.write(file, file.relative_to(root))
     release = dict(platform='darwin', signingIdentity='adhoc', package={'unpackedBytes': archive.stat().st_size})
     return resources, archive, release
 
@@ -116,14 +115,23 @@ class InPlaceUpdatePackages(unittest.TestCase):
             scripts = stage / 'desktop/scripts'
             scripts.mkdir(parents=True)
             for name in ['prepare-update-release.mjs', 'unsigned-update-build.cjs',
-                         'windows-policy-release.mjs', 'prepare-update-build-config.mjs']:
+                         'windows-policy-release.mjs', 'prepare-update-build-config.mjs',
+                         'desktop-update-delta.py', 'desktop_delta_feed.py']:
                 shutil.copyfile(HERE / name, scripts / name)
+            (stage / 'local').symlink_to(ROOT / 'local', target_is_directory=True)
             write_json(scripts / '.unsigned-update-test.local.json', CONFIG)
             resources, archive, _ = signed_app(root, '0.5.301')
             subprocess.run(['node', str(scripts / 'prepare-update-release.mjs'), '--resources', str(resources),
                             '--package', str(archive), '--minimum-system-version', '13.0.0',
                             '--base-url', BASE, '--output', str(root / 'release')], check=True)
             record = json.loads((root / 'release/darwin-arm64-0.5.301/release.json').read_text())
+            folder = root / 'release' / record['release']['releaseId']
+            feed = json.loads((folder / 'feed.json').read_bytes())
+            self.assertEqual(feed['cdc']['version'], 1)
+            self.assertEqual((folder / 'package.zip').read_bytes(), archive.read_bytes())
+            self.assertTrue((folder / 'cdc-manifest.json.gz').is_file())
+            self.assertTrue((folder / 'cdc-mac-install.json.gz').is_file())
+            self.assertTrue(list((folder / 'packs').glob('*.pack')))
             self.assertEqual(record['config']['policyURL'], CONFIG['policyURL'])
             self.assertEqual(record['release']['package']['url'], BASE + 'releases/darwin-arm64-0.5.301/package.zip')
 

@@ -466,14 +466,16 @@ function Pack-SealedWindowsInstaller([string]$Prepackaged) {
         throw 'Expected a sealed Windows release identity'
     }
     # An older prepackaged helper can still produce an ordinary full installer.
-    $supportsFileDelta = $false
-    $capabilityRaw = & (Join-Path $Prepackaged 'resources\runtime\bin\lazymind-update-helper.exe') file-delta-capability
+    $publishingUpdates = $env:LAZYMIND_WINDOWS_UPDATE_ENABLED -eq 'true'
+    $capabilityRaw = & (Join-Path $Prepackaged 'resources\runtime\bin\lazymind-update-helper.exe') cdc-capability
     if ($LASTEXITCODE -eq 0) {
         $capability = $capabilityRaw | ConvertFrom-Json
-        if ($capability.releaseId -cne $identity.config.releaseId -or $capability.windowsFileDelta -ne 1) {
-            throw 'File-delta capability differs from the sealed Windows release'
+        if ($capability.releaseId -cne $identity.config.releaseId -or $capability.windowsCDC -ne 1 -or $capability.windowsGuardedFull -ne 1 -or
+            ($publishingUpdates -and $capability.windowsCDCGuard -ne 1)) {
+            throw 'CDC capability differs from the sealed Windows release'
         }
-        $supportsFileDelta = $true
+    } elseif ($publishingUpdates) {
+        throw 'The Windows update helper could not confirm its CDC handoff capability'
     }
     $emptyDirectories = @(
         foreach ($dir in [IO.Directory]::EnumerateDirectories($expected, '*', [IO.SearchOption]::AllDirectories)) {
@@ -513,7 +515,6 @@ function Pack-SealedWindowsInstaller([string]$Prepackaged) {
                 sha256 = (Get-FileHash -LiteralPath $uninstaller.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
             }
         }
-        if ($supportsFileDelta) { $proof['windowsFileDelta'] = 1 }
         $proof | ConvertTo-Json -Compress | Set-Content -LiteralPath "$installer.build.json" -Encoding utf8
         $finalPath = Join-Path $distRoot (New-WindowsInstallerFileName)
         # The EXE appears in dist only after the matching receipt is in place.

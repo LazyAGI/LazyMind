@@ -4,8 +4,13 @@ package desktopupdate
 
 import (
 	"context"
+	"os"
 	"time"
 )
+
+func WindowsUpdateApp(string, string) (string, bool, error) {
+	return "", false, failure("native_install_unavailable", nil)
+}
 
 func verifyWindowsDeltaResult(context.Context, string, Config, *NativeRecord, []byte, time.Time) error {
 	return failure("native_install_unavailable", nil)
@@ -27,4 +32,12 @@ func pinRegisteredWindowsUninstaller(string, string) (func(), error) {
 
 func pinnedWindowsPythonOwnership(ctx context.Context, app string, entry installedManifestEntry) (windowsDeltaTree, error) {
 	return windowsPythonOwnership(ctx, app, entry)
+}
+
+func pinPythonDirectory(dir string) (func(), error) {
+	info, err := os.Lstat(dir)
+	if err != nil || !info.IsDir() {
+		return nil, failure("path_invalid", err)
+	}
+	return func() {}, nil
 }

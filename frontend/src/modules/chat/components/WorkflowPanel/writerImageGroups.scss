@@ -89,14 +89,14 @@
   margin: 0;
 }
 
-.writer-image-group [data-editor-block-type='image']:has(.writer-markdown-editor__image-toolbar) {
+.writer-image-group [data-editor-block-type='image']:has(.image-action-toolbar) {
   display: flex;
   flex-direction: column;
   align-items: center;
   width: max-content;
   max-width: 100%;
 
-  > .writer-markdown-editor__image-toolbar {
+  > .image-action-toolbar {
     position: static;
     order: -1;
     align-self: flex-end;

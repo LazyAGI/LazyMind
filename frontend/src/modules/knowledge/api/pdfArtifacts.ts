@@ -1,4 +1,5 @@
 import { axiosInstance, BASE_URL } from "@/components/request";
+import { v4 as uuidv4 } from "uuid";
 import type { PdfIRState } from "./pdfIR";
 
 interface Envelope<T> { data: T }
@@ -119,18 +120,27 @@ export async function getDocumentParseStatus(datasetId: string, documentId: stri
   return response.data.data || response.data as unknown as DocumentParseResult;
 }
 export async function ensureDocumentParsed(datasetId: string, documentId: string): Promise<DocumentParseResult> {
-  const response = await axiosInstance.post<Envelope<DocumentParseResult>>(`${documentBase(datasetId, documentId)}:ensure-parsed`, {}, { silentError: true } as never);
-  return response.data.data || response.data as unknown as DocumentParseResult;
+  try {
+    const response = await axiosInstance.post<Envelope<DocumentParseResult>>(`${documentBase(datasetId, documentId)}:ensure-parsed`, {}, { silentError: true } as never);
+    return response.data.data || response.data as unknown as DocumentParseResult;
+  } catch (error) {
+    const response = (error as { response?: { status?: number; data?: DocumentParseResult & Partial<Envelope<DocumentParseResult>> } })?.response;
+    const result = response?.data?.data ?? response?.data;
+    if ((response?.status === 422 || response?.status === 502) && result?.status === "failed" && typeof result.error?.message === "string") {
+      return result;
+    }
+    throw error;
+  }
 }
 export async function retryDocumentParsed(datasetId: string, documentId: string): Promise<DocumentParseResult | undefined> {
-  const response = await axiosInstance.post(`${documentBase(datasetId, documentId)}:reparse`, {}, { headers: { "Idempotency-Key": crypto.randomUUID() } });
+  const response = await axiosInstance.post(`${documentBase(datasetId, documentId)}:reparse`, {}, { headers: { "Idempotency-Key": uuidv4() }, silentError: true } as never);
   const result = response.data.data || response.data;
   const item = result.items?.[0];
   if (item?.resource_status === "failed" || item?.processing_status === "failed") {
     return { status: "failed", task_id: item.task_id, error: item.processing_error ?? item.error };
   }
   if (!item || item.resource_status === "unconfirmed") {
-    throw new Error(item?.error?.message || "解析重试未提交，请刷新文档状态后核对。");
+    return { status: "unknown", task_id: item?.task_id, error: item?.processing_error ?? item?.error };
   }
 }
 

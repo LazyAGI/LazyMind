@@ -181,20 +181,20 @@ function squirrelFixture(t, full = false) {
   writeFileSync(path.join(directory, "app-update.yml"), JSON.stringify(native));
   const fullSHA = hash(Buffer.from("published full ZIP"));
   f.release.package = { sha256: fullSHA, size: 1024, unpackedBytes: 2048 };
-  const deltaSHA = hash(Buffer.from("transport patch"));
-  f.receipt.fileDelta = {
+  f.release.feed = { sha256: hash("feed"), size: 4 };
+  f.receipt.feedPath = path.join(f.directory, f.release.feed.sha256 + ".feed.json");
+  f.receipt.cdc = {
     sourceReleaseId: f.configuration.releaseId, targetPackageSHA256: fullSHA,
-    path: path.join(directory, deltaSHA + ".delta.zip"), artifact: { sha256: deltaSHA },
-    macPackage: { sha256: hash(bytes), size: bytes.length },
+    manifest: { sha256: hash("index"), size: 5 }, macPackage: { sha256: hash(bytes), size: bytes.length },
   };
   f.receipt.packagePath = path.join(directory, hash(bytes) + ".mac.zip");
   writeFileSync(f.receipt.packagePath, bytes);
   if (full) {
-    delete f.receipt.fileDelta;
+    delete f.receipt.cdc;
     f.receipt.packagePath = f.packagePath;
     f.release.package = { sha256: hash(bytes), size: bytes.length, unpackedBytes: 2048 };
   }
-  assert.equal(f.installer.capability(f.configuration).fileDelta, true);
+  assert.equal(f.installer.capability(f.configuration).cdc, true);
   let feed;
   let checking;
   const checked = new Promise(resolve => { checking = resolve; });
@@ -246,4 +246,45 @@ test("a prepared snapshot can be discarded before authorizing Squirrel", async t
   await Promise.all([stage.dispose(), stage.dispose()]);
   await assert.rejects(stage.install(), { code: "native_install_unavailable" });
   assert.deepEqual(f.calls, []);
+});
+
+for (const mode of ["install", "cancel", "corrupt", "foreign", "mixed", "retired"]) test("Squirrel CDC snapshot / " + mode, async t => {
+  const { f, checked } = squirrelFixture(t);
+  if (mode === "mixed" || mode === "retired") {
+    const { sourceReleaseId, targetPackageSHA256, macPackage } = f.receipt.cdc;
+    const sha256 = hash(Buffer.from("transport patch"));
+    f.receipt.fileDelta = { sourceReleaseId, targetPackageSHA256, macPackage, path: path.join(f.directory, sha256 + ".delta.zip"), artifact: { sha256 } };
+    if (mode === "retired") delete f.receipt.cdc;
+  }
+  if (mode === "foreign") f.receipt.cdc.sourceReleaseId = "other";
+  if (mode === "corrupt") writeFileSync(f.receipt.packagePath, Buffer.alloc(bytes.length));
+  if (!["install", "cancel"].includes(mode)) {
+    await assert.rejects(f.installer.prepare(f), { code: mode === "corrupt" ? "native_package_changed" : "native_identity_mismatch" });
+    assert.deepEqual(f.calls, []);
+    return;
+  }
+  const stage = await f.installer.prepare(f);
+  let started = false;
+  checked.then(() => { started = true; });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(started, false, "cancellable preparation must not arm Squirrel");
+  if (mode === "cancel") {
+    await stage.dispose();
+    await assert.rejects(stage.install(), { code: "native_install_unavailable" });
+    assert.equal(started, false);
+    assert.ok(!readdirSync(f.directory).some(name => name.startsWith(".mac-handoff-")));
+    return;
+  }
+  writeFileSync(f.receipt.packagePath, Buffer.alloc(bytes.length));
+  const handoff = stage.install();
+  const feed = await checked;
+  assert.equal((await fetch(feed.url)).status, 401);
+  const { url } = await (await fetch(feed.url, { headers: feed.headers })).json();
+  assert.deepEqual(Buffer.from(await (await fetch(url)).arrayBuffer()), bytes);
+  f.native.emit("update-downloaded", {}, "", "", new Date(), "http://127.0.0.1/stale.zip");
+  assert.deepEqual(f.calls, []);
+  f.native.emit("update-downloaded", {}, "", "", new Date(), url);
+  assert.deepEqual(await handoff, { handoff: true });
+  assert.deepEqual(f.calls, ["squirrel-install"]);
+  await assert.rejects(fetch(url));
 });

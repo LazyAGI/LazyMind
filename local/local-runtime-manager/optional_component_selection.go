@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"reflect"
 	"runtime"
 	"slices"
 	"strings"
@@ -16,9 +17,7 @@ import (
 // A manual first launch has no native transaction. Read local evidence only
 // to establish intent: executable targets always come from the newly verified
 // installed app. A stale directory or a version marker alone is insufficient.
-func migrateManualComponentSelection(paths RuntimePaths, identity desktopupdate.Config) error {
-	state, err := readRuntimeState(paths.StateFile)
-	known := err == nil && state.Profile == "desktop" && sameRuntimePath(state.RuntimeRoot, paths.RuntimeRoot) && sameRuntimePath(state.ResourcesRoot, paths.ResourcesRoot)
+func migrateManualComponentSelection(paths RuntimePaths, identity desktopupdate.Config, previous *desktopupdate.SelectedComponents) error {
 	raw, err := os.ReadFile(filepath.Join(paths.ResourcesRoot, "config", "python-components.json"))
 	if err != nil {
 		return nil
@@ -32,9 +31,41 @@ func migrateManualComponentSelection(paths RuntimePaths, identity desktopupdate.
 		return nil // An explicit install/uninstall owns this decision.
 	}
 	defer desktopupdate.ReleaseNativeLock(lock)
-	if prior, e := desktopupdate.ReadSelectedComponents(paths.RuntimeRoot); e != nil || prior != nil {
+	prior, err := desktopupdate.ReadSelectedComponents(paths.RuntimeRoot)
+	if err != nil || !reflect.DeepEqual(prior, previous) {
+		return nil // A concurrent user choice supersedes the startup snapshot.
+	}
+	if prior == nil {
+		prior = legacyManualSelection(paths, catalog)
+		if prior == nil {
+			return nil
+		}
+	} else if prior.ReleaseID == identity.ReleaseID || packagedComponentRelease(paths) != identity.ReleaseID {
 		return nil
 	}
+	// Keep old revisions for Core's post-cutover cleanup. Only its probe of
+	// the new release can authorize loading a component, even at the same pin.
+	for id, revision := range prior.VerifiedComponents {
+		if revision != prior.SourceRevisions[id] && !slices.Contains(prior.RetiredRevisions[id], revision) {
+			if prior.RetiredRevisions == nil {
+				prior.RetiredRevisions = map[string][]string{}
+			}
+			prior.RetiredRevisions[id] = append(prior.RetiredRevisions[id], revision)
+		}
+	}
+	tx, err := randomHexToken()
+	if err != nil {
+		return err
+	}
+	digest := sha256.Sum256(raw)
+	prior.ReleaseID, prior.ComponentsSHA256 = identity.ReleaseID, hex.EncodeToString(digest[:])
+	prior.TransactionID, prior.VerifiedComponents = tx[:32], nil
+	return desktopupdate.SaveSelectedComponents(paths.RuntimeRoot, *prior)
+}
+
+func legacyManualSelection(paths RuntimePaths, catalog *pythonComponentCatalog) *desktopupdate.SelectedComponents {
+	state, err := readRuntimeState(paths.StateFile)
+	known := err == nil && state.Profile == "desktop" && sameRuntimePath(state.RuntimeRoot, paths.RuntimeRoot) && sameRuntimePath(state.ResourcesRoot, paths.ResourcesRoot)
 	var wanted []string
 	revisions := map[string]string{}
 	needsReplacement := false
@@ -58,12 +89,7 @@ func migrateManualComponentSelection(paths RuntimePaths, identity desktopupdate.
 	if !needsReplacement {
 		return nil
 	}
-	tx, e := randomHexToken()
-	if e != nil {
-		return e
-	}
-	digest := sha256.Sum256(raw)
-	return desktopupdate.SaveSelectedComponents(paths.RuntimeRoot, desktopupdate.SelectedComponents{ReleaseID: identity.ReleaseID, ComponentsSHA256: hex.EncodeToString(digest[:]), TransactionID: tx[:32], Wanted: wanted, SourceRevisions: revisions})
+	return &desktopupdate.SelectedComponents{Wanted: wanted, SourceRevisions: revisions}
 }
 
 func previousComponentRevision(paths RuntimePaths, id string) string {

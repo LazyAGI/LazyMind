@@ -33,6 +33,7 @@ const EMPTY_ARTIFACTS: ConversationArtifact[] = [];
 interface Props {
   sessionId: string;
   overview?: boolean;
+  repliesOnly?: boolean;
   messageDeliveries?: MessageDelivery[];
   onClose?: () => void;
 }
@@ -59,15 +60,16 @@ function fileMeta(file: ArtifactFile, t: (key: string) => string): string {
 export default function ArtifactPanel({
   sessionId,
   overview = false,
+  repliesOnly = false,
   messageDeliveries,
   onClose,
 }: Props) {
   const { t } = useTranslation();
   const artifacts = useTaskCenterStore(
-    (state) => state.artifactsByConversation[sessionId] ?? EMPTY_ARTIFACTS,
+    (state) => repliesOnly ? EMPTY_ARTIFACTS : state.artifactsByConversation[sessionId] ?? EMPTY_ARTIFACTS,
   );
   const deliveryReceipts = useTaskCenterStore(
-    (state) => state.deliveriesByConversation?.[sessionId] ?? EMPTY_ARTIFACTS,
+    (state) => repliesOnly ? EMPTY_ARTIFACTS : state.deliveriesByConversation?.[sessionId] ?? EMPTY_ARTIFACTS,
   );
   const loadConversationArtifacts = useTaskCenterStore(
     (state) => state.loadConversationArtifacts,
@@ -105,8 +107,8 @@ export default function ArtifactPanel({
   const [view, setView] = useState<'detail' | 'versions'>('detail');
 
   useEffect(() => {
-    void loadConversationArtifacts(sessionId);
-  }, [loadConversationArtifacts, sessionId]);
+    if (!repliesOnly) void loadConversationArtifacts(sessionId);
+  }, [loadConversationArtifacts, sessionId, repliesOnly]);
 
   useEffect(() => {
     if (selectedId && !files.some((file) => file.id === selectedId)) {
@@ -186,12 +188,12 @@ export default function ArtifactPanel({
       ) : (
         <div className="artifact-panel__content">
           {!overview && <p className="artifact-panel__intro">{t('chat.artifactPanelVisibleHint')}</p>}
-          <ArtifactGroup
+          {!repliesOnly && <ArtifactGroup
             collapsible={overview}
             title={t(overview ? 'chat.sidebar.attachments' : 'chat.artifactPanelUploads')}
             items={uploads.map(listItem)}
             onSelect={selectFile}
-          />
+          />}
           <ArtifactGroup
             collapsible={overview}
             title={t(overview ? 'chat.sidebar.artifacts' : 'chat.artifactPanelPublished')}

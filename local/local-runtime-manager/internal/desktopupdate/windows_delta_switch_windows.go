@@ -1,7 +1,6 @@
 package desktopupdate
 
 import (
-	"archive/zip"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -11,10 +10,12 @@ import (
 	"path/filepath"
 	"reflect"
 	"strings"
+	"sync"
 	"time"
 	"unsafe"
 
 	"github.com/mesotron7x/LazyMind/local/local-runtime-manager/internal/storagepath"
+	"github.com/mesotron7x/LazyMind/local/local-runtime-manager/internal/winprocess"
 	"golang.org/x/sys/windows"
 )
 
@@ -110,7 +111,7 @@ func ApplyWindowsDelta(ctx context.Context, root string, c Config, expected *Nat
 			releaseWindowsDeltaStage(context.WithoutCancel(ctx), root, expected)
 		}
 	}()
-	if expected != nil && strings.HasSuffix(expected.PackagePath, ".delta.zip") {
+	if expected != nil && IsWindowsFileSwitch(expected.PackagePath) {
 		releaseNSIS, err := reserveWindowsInstallerSlot()
 		if err != nil {
 			return err
@@ -185,6 +186,7 @@ func ApplyWindowsDelta(ctx context.Context, root string, c Config, expected *Nat
 	}
 	defer appPin()
 	guarded := strings.HasSuffix(r.PackagePath, ".guarded.exe")
+	cdc := strings.HasSuffix(r.PackagePath, cdcManifestSuffix)
 	markerPath := windowsDeltaSwitchPath(root)
 	prepared := r.TransactionID + " prepared"
 	newSwitch := windowsDeltaPrepared(ctx, root, r)
@@ -206,7 +208,7 @@ func ApplyWindowsDelta(ctx context.Context, root string, c Config, expected *Nat
 		}
 		reason := ErrorCode(conflict)
 		if reason != windowsUnownedContent {
-			if !guarded {
+			if !guarded && !cdc {
 				return conflict
 			}
 			reason = windowsPreflightFailed
@@ -249,14 +251,6 @@ func ApplyWindowsDelta(ctx context.Context, root string, c Config, expected *Nat
 		}
 		return errors.Join(stopped, preflight)
 	}
-	hold, err := PinWindowsUpdatePath(r.PackagePath, false)
-	if err != nil {
-		return stopBeforeMutation(err)
-	}
-	defer hold()
-	if err := VerifyDelivery(ctx, root, c, d, r.PackagePath); err != nil {
-		return stopBeforeMutation(err)
-	}
 	stage := windowsDeliveryStage(r.PackagePath, r.InstallationRoot)
 	stagePin, err := PinWindowsUpdatePath(stage, true)
 	if err != nil {
@@ -268,6 +262,14 @@ func ApplyWindowsDelta(ctx context.Context, root string, c Config, expected *Nat
 		if startInstaller == nil {
 			return stopBeforeMutation(failure("native_install_unavailable", nil))
 		}
+		hold, err := PinWindowsUpdatePath(r.PackagePath, false)
+		if err != nil {
+			return stopBeforeMutation(err)
+		}
+		defer hold()
+		if err := VerifyDelivery(ctx, root, c, d, r.PackagePath); err != nil {
+			return stopBeforeMutation(err)
+		}
 		plan, err = windowsFullSourcePlan(ctx, c, d, cache, stage, "source.json")
 		if err != nil {
 			return stopBeforeMutation(err)
@@ -276,14 +278,14 @@ func ApplyWindowsDelta(ctx context.Context, root string, c Config, expected *Nat
 			plan.storageMarker = storagepath.AppMarker
 		}
 	} else {
-		var archive *zip.ReadCloser
-		plan, archive, err = loadWindowsDelta(ctx, c, d, cache, r.PackagePath, stage, "source.json")
+		var hold windowsDeliveryPin
+		plan, hold, err = loadWindowsDelta(ctx, c, d, cache, r.PackagePath, stage, "source.json")
 		if err != nil {
-			return err
+			return stopBeforeMutation(err)
 		}
-		defer archive.Close()
+		defer hold.Close()
 	}
-	// The in-place file delta renames staged files into App. A guarded full
+	// The CDC switch renames staged files into App. A guarded full
 	// delivery delegates program staging to the native installer.
 	if !guarded && !strings.EqualFold(filepath.VolumeName(stage), filepath.VolumeName(app)) {
 		return failure("native_install_location_mismatch", nil)
@@ -333,6 +335,9 @@ func ApplyWindowsDelta(ctx context.Context, root string, c Config, expected *Nat
 		return plan.startGuardedWindowsInstaller(ctx, app, stopBeforeMutation, mark, start)
 	}
 	var legacyProgram *legacyProgramTransition
+	if err := plan.ensureTargetPython(ctx, stage, app); err != nil {
+		return stopBeforeMutation(err)
+	}
 	if !installedStorage && !plan.requiresFull {
 		legacyProgram, err = plan.prepareLegacyProgramInventory(ctx, app, stage, !newSwitch)
 		if err != nil {
@@ -362,7 +367,7 @@ func ApplyWindowsDelta(ctx context.Context, root string, c Config, expected *Nat
 	if err := plan.installWindowsFiles(ctx, app, stage, !newSwitch, &mutated); err != nil {
 		// A name can be claimed between preflight and our first operation.
 		// Only this live worker can attest that every attempted write failed.
-		if newSwitch && !mutated && ErrorCode(err) == windowsUnownedContent {
+		if newSwitch && !mutated && (cdc || ErrorCode(err) == windowsUnownedContent) {
 			if err := atomicWrite(markerPath, []byte(prepared)); err != nil {
 				return failure("update_record_write", err)
 			}
@@ -379,7 +384,146 @@ func ApplyWindowsDelta(ctx context.Context, root string, c Config, expected *Nat
 	return registration()
 }
 
+const windowsManagerName = "resources/runtime/bin/local-runtime-manager.exe"
+
+// The resident guard can outlive Electron. Never signal it or wait for
+// another installation's manager. Reuse the dispatcher's identity-bound wait.
+func waitWindowsManagerExit(ctx context.Context, manager string) error {
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	processes, err := winprocess.Snapshot(ctx)
+	if err != nil {
+		return err
+	}
+	for _, process := range processes {
+		image := winprocess.Text(process.ExecutablePath)
+		if !strings.EqualFold(filepath.Base(image), filepath.Base(manager)) {
+			continue
+		}
+		// Toolhelp may only have obtained a basename. An unqueryable
+		// live manager is not evidence that it belongs to another install.
+		if !filepath.IsAbs(image) || process.StartID == 0 {
+			image, process.StartID = winprocess.ImageIdentity(process.ProcessID)
+			if !filepath.IsAbs(image) || process.StartID == 0 {
+				if stamp, err := processStamp(int(process.ProcessID)); err == nil && stamp == 0 {
+					continue
+				}
+				return failure("process_identity", nil)
+			}
+		}
+		if !strings.EqualFold(image, manager) {
+			continue
+		}
+		actor := ProcessIdentity{PID: int(process.ProcessID), StartID: process.StartID}
+		handle, err := OpenWindowsHandoffProcess(actor, image)
+		if err != nil {
+			// The guard can finish between the snapshot and opening its handle.
+			if alive, checkErr := SameProcess(actor); checkErr == nil && !alive {
+				continue
+			}
+			return err
+		}
+		err = WaitWindowsHandoffProcess(ctx, handle)
+		_ = windows.CloseHandle(handle)
+		if err != nil {
+			return err
+		}
+	}
+	return ctx.Err()
+}
+
 func (p *windowsDeltaPlan) installWindowsFiles(ctx context.Context, app, stage string, replay bool, mutated *bool) error {
+	// Open every replacement before the first live write. The same handles
+	// deny writes and deletion until their checked bytes have been renamed.
+	var completed map[string]bool
+	if replay {
+		completed = make(map[string]bool)
+	}
+	if err := p.ensureTargetPython(ctx, stage, app); err != nil {
+		return err
+	}
+	pinned := make(map[string]*os.File, len(p.write))
+	defer func() {
+		for _, f := range pinned {
+			f.Close()
+		}
+	}()
+	for i, name := range p.write {
+		// The switching marker can precede the very first move. Only a
+		// verified, pinned target proves that a stage file is dispensable.
+		if replay {
+			dst := filepath.Join(app, filepath.FromSlash(name))
+			old, hadSource := p.before.files[name]
+			hold, err := PinWindowsUpdatePath(dst, false)
+			if err == nil {
+				target := p.after.files[name]
+				if VerifyArtifact(ctx, dst, Artifact{Size: target.Size, SHA256: target.SHA256}) == nil {
+					defer hold()
+					completed[name] = true
+					continue
+				}
+				if !hadSource || VerifyArtifact(ctx, dst, Artifact{Size: old.Size, SHA256: old.SHA256}) != nil {
+					hold()
+					return windowsFileError(failure(windowsUnownedContent, nil), "verify_replay", name, i+1)
+				}
+				hold()
+			} else if hadSource || !errors.Is(err, os.ErrNotExist) {
+				return windowsFileError(err, "pin_replay", name, i+1)
+			}
+		}
+		f, err := openWindowsDeltaFile(stagedWindowsFile(stage, "new-", name))
+		if err != nil {
+			return windowsFileError(err, "open_stage", name, i+1)
+		}
+		pinned[name] = f
+		if err := checkWindowsDeltaHandle(ctx, f, p.after.files[name]); err != nil {
+			return windowsFileError(err, "verify_stage", name, i+1)
+		}
+	}
+	// Even an unchanged manager may still be running cleanup. Check before
+	// the Python switch and on replay, not just at the manager's write slot.
+	var releaseManager func()
+	if p.cdc {
+		name := windowsManagerName
+		if actual := p.before.names[strings.ToUpper(name)]; actual != "" {
+			name = actual
+		}
+		manager := filepath.Join(app, name)
+		if err := waitWindowsManagerExit(ctx, manager); err != nil {
+			return windowsFileError(err, "wait_exit", name, 0)
+		}
+		if pinned[name] != nil {
+			release, err := PinWindowsUpdatePath(filepath.Dir(manager), true)
+			if err != nil {
+				return windowsFileError(err, "pin_parent", name, 0)
+			}
+			defer release()
+			parent, err := openWindowsRenameParent(manager)
+			if err != nil {
+				return windowsFileError(err, "open_rename_parent", name, 0)
+			}
+			defer windows.CloseHandle(parent)
+			// Replacing a destination requires all readers to close, including
+			// those that share delete access. Reserve it until its write slot.
+			current, err := openWindowsDeltaFileWithShare(manager, 0)
+			if err != nil {
+				return windowsFileError(err, "open_for_replace", name, 0)
+			}
+			releaseManager = sync.OnceFunc(func() { _ = current.Close() })
+			defer releaseManager()
+			if err := checkWindowsDeltaHandle(ctx, current, p.before.files[name]); err != nil {
+				return windowsFileError(err, "verify_source", name, 0)
+			}
+		}
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if p.pythonChanged() {
+		if err := p.switchCDCPython(ctx, app, stage, replay, mutated); err != nil {
+			return err
+		}
+	}
 	for _, name := range p.mkdir {
 		dst := filepath.Join(app, filepath.FromSlash(name))
 		pin, err := PinWindowsUpdatePath(filepath.Dir(dst), true)
@@ -403,9 +547,15 @@ func (p *windowsDeltaPlan) installWindowsFiles(ctx context.Context, app, stage s
 		}
 		pin()
 	}
-	for _, name := range append(append([]string{}, p.write...), p.unlink...) {
+	for i, name := range append(append([]string{}, p.write...), p.unlink...) {
 		if err := ctx.Err(); err != nil {
 			return err
+		}
+		if completed[name] {
+			continue
+		}
+		if releaseManager != nil && strings.EqualFold(name, windowsManagerName) {
+			releaseManager()
 		}
 		dst := filepath.Join(app, filepath.FromSlash(name))
 		newEntry, hasTarget := p.after.files[name]
@@ -464,34 +614,9 @@ func (p *windowsDeltaPlan) installWindowsFiles(ctx context.Context, app, stage s
 				}
 				return err
 			}
-			ready := stagedWindowsFile(stage, "new-", name)
-			file, err := openWindowsDeltaFile(ready)
-			if errors.Is(err, os.ErrNotExist) && p.members[name] != nil {
-				// Restore a missing ready file from the pinned archive when the
-				// original still needs to be switched after an interruption.
-				if err := windowsDeltaSpace(stage, uint64(newEntry.Size)); err != nil {
-					return err
-				}
-				body, readErr := p.members[name].Open()
-				if readErr != nil {
-					return readErr
-				}
-				readErr = writeWindowsDeltaFile(ctx, body, ready, newEntry)
-				body.Close()
-				if readErr != nil {
-					return readErr
-				}
-				file, err = openWindowsDeltaFile(ready)
-				if err != nil {
-					return err
-				}
-			}
-			if err != nil {
-				return err
-			}
-			defer file.Close()
-			if err := checkWindowsDeltaHandle(ctx, file, newEntry); err != nil {
-				return err
+			file := pinned[name]
+			if file == nil {
+				return failure("installed_manifest_file", nil)
 			}
 			// The public launcher waits for Electron and may still be exiting.
 			deadline := time.Now().Add(5 * time.Second)
@@ -499,13 +624,15 @@ func (p *windowsDeltaPlan) installWindowsFiles(ctx context.Context, app, stage s
 				err := renameWindowsDeltaHandle(file, dst, hadSource)
 				if err == nil {
 					*mutated = true
+					file.Close()
+					delete(pinned, name)
 					return nil
 				}
 				if !hadSource && (errors.Is(err, windows.ERROR_FILE_EXISTS) || errors.Is(err, windows.ERROR_ALREADY_EXISTS)) {
 					return failure(windowsUnownedContent, err)
 				}
 				if name != "LazyMind.exe" || !(errors.Is(err, windows.ERROR_SHARING_VIOLATION) || errors.Is(err, windows.ERROR_ACCESS_DENIED)) || time.Now().After(deadline) {
-					return err
+					return windowsFileError(err, "rename", name, i+1)
 				}
 				if err := waitForRetry(ctx, 100*time.Millisecond); err != nil {
 					return err
@@ -513,7 +640,7 @@ func (p *windowsDeltaPlan) installWindowsFiles(ctx context.Context, app, stage s
 			}
 		}()
 		if err != nil {
-			return err
+			return windowsFileError(err, "switch", name, i+1)
 		}
 	}
 	for _, name := range p.rmdir {
@@ -545,17 +672,24 @@ func (p *windowsDeltaPlan) installWindowsFiles(ctx context.Context, app, stage s
 			return err
 		}
 	}
+	if p.pythonChanged() {
+		return finishCDCPython(ctx, app, stage, mutated)
+	}
 	return nil
 }
 
 // Hold an exclusive rename right on the exact regular file whose bytes were
 // verified. NtSetInformationFile renames this handle, never a reopened path.
 func openWindowsDeltaFile(path string) (*os.File, error) {
+	return openWindowsDeltaFileWithShare(path, windows.FILE_SHARE_READ)
+}
+
+func openWindowsDeltaFileWithShare(path string, share uint32) (*os.File, error) {
 	name, err := windows.UTF16PtrFromString(path)
 	if err != nil {
 		return nil, err
 	}
-	handle, err := windows.CreateFile(name, windows.GENERIC_READ|windows.DELETE, windows.FILE_SHARE_READ, nil, windows.OPEN_EXISTING, windows.FILE_FLAG_OPEN_REPARSE_POINT, 0)
+	handle, err := windows.CreateFile(name, windows.GENERIC_READ|windows.DELETE, share, nil, windows.OPEN_EXISTING, windows.FILE_FLAG_OPEN_REPARSE_POINT, 0)
 	if err != nil {
 		return nil, err
 	}
@@ -564,6 +698,10 @@ func openWindowsDeltaFile(path string) (*os.File, error) {
 	if err != nil || info.NumberOfLinks != 1 || info.FileAttributes&(windows.FILE_ATTRIBUTE_DIRECTORY|windows.FILE_ATTRIBUTE_REPARSE_POINT) != 0 {
 		windows.CloseHandle(handle)
 		return nil, failure("path_invalid", err)
+	}
+	if share == 0 && info.FileAttributes&windows.FILE_ATTRIBUTE_READONLY != 0 {
+		windows.CloseHandle(handle)
+		return nil, windows.ERROR_ACCESS_DENIED
 	}
 	return os.NewFile(uintptr(handle), path), nil
 }
@@ -577,12 +715,16 @@ func checkWindowsDeltaHandle(ctx context.Context, file *os.File, e installedMani
 	return nil
 }
 
-func renameWindowsDeltaHandle(file *os.File, dst string, replace bool) error {
+func openWindowsRenameParent(dst string) (windows.Handle, error) {
 	dir, err := windows.UTF16PtrFromString(filepath.Dir(dst))
 	if err != nil {
-		return err
+		return 0, err
 	}
-	parent, err := windows.CreateFile(dir, windows.FILE_WRITE_DATA|windows.FILE_TRAVERSE|windows.FILE_READ_ATTRIBUTES, windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE, nil, windows.OPEN_EXISTING, windows.FILE_FLAG_OPEN_REPARSE_POINT|windows.FILE_FLAG_BACKUP_SEMANTICS, 0)
+	return windows.CreateFile(dir, windows.FILE_WRITE_DATA|windows.FILE_TRAVERSE|windows.FILE_READ_ATTRIBUTES, windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE, nil, windows.OPEN_EXISTING, windows.FILE_FLAG_OPEN_REPARSE_POINT|windows.FILE_FLAG_BACKUP_SEMANTICS, 0)
+}
+
+func renameWindowsDeltaHandle(file *os.File, dst string, replace bool) error {
+	parent, err := openWindowsRenameParent(dst)
 	if err != nil {
 		return err
 	}
@@ -609,7 +751,7 @@ func renameWindowsDeltaHandle(file *os.File, dst string, replace bool) error {
 	var status windows.IO_STATUS_BLOCK
 	err = windows.NtSetInformationFile(windows.Handle(file.Fd()), &status, &buf[0], uint32(len(buf)), windows.FileRenameInformation)
 	if code, ok := err.(windows.NTStatus); ok {
-		return code.Errno()
+		return windowsRenameStatus{error: code.Errno(), status: uint32(code)}
 	}
 	return err
 }
@@ -623,20 +765,20 @@ func verifyWindowsDeltaResult(ctx context.Context, root string, c Config, r *Nat
 	if err != nil {
 		return err
 	}
-	hold, err := PinWindowsUpdatePath(r.PackagePath, false)
-	if err != nil {
-		return err
-	}
-	defer hold()
-	if err := VerifyDelivery(ctx, root, c, d, r.PackagePath); err != nil {
-		return err
-	}
 	stage := windowsDeliveryStage(r.PackagePath, r.InstallationRoot)
-	p, z, err := loadWindowsDelta(ctx, c, d, DownloadCacheDirectory(root, c), r.PackagePath, stage, "source.json")
+	p, hold, err := loadWindowsDelta(ctx, c, d, DownloadCacheDirectory(root, c), r.PackagePath, stage, "source.json")
 	if err != nil {
 		return err
 	}
-	defer z.Close()
+	defer hold.Close()
+	if p.pythonChanged() {
+		if err := p.ensureTargetPython(ctx, stage, app); err != nil {
+			return err
+		}
+		if err := p.verifyCDCPython(ctx, filepath.Join(app, pythonRuntimePrefix)); err != nil {
+			return err
+		}
+	}
 	for dir := range p.after.dirs {
 		pin, err := PinWindowsUpdatePath(filepath.Join(app, filepath.FromSlash(dir)), true)
 		if err != nil {

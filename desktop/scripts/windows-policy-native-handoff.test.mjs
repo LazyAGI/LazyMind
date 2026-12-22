@@ -103,6 +103,19 @@ test("Windows policy eligibility is limited to packaged Windows x64 official sta
   assert.deepEqual(valid.spawns, []);
 });
 
+test("Windows refuses a retired handoff even if the patch and transaction IDs match", async t => {
+  const f = nativeFixture(t);
+  const { configuration, receipt, release } = f.input;
+  const sha256 = hash("retired");
+  receipt.packagePath = path.join(path.dirname(receipt.packagePath), sha256 + ".delta.zip");
+  writeFileSync(receipt.packagePath, "retired");
+  receipt.fileDelta = { sourceReleaseId: configuration.releaseId, targetPackageSHA256: release.package.sha256,
+    artifact: { sha256, size: 7 }, path: receipt.packagePath };
+  await assert.rejects(f.installer.prepare(f.input), { code: "native_identity_mismatch" });
+  assert.deepEqual(f.spawns, []);
+  assert.deepEqual(f.quits, []);
+});
+
 test("Windows policy starts only the bound helper and quits A after the matching full acknowledgment", async t => {
   const f = nativeFixture(t);
   rmSync(f.metadataPath);
@@ -239,4 +252,34 @@ test("installation flow forwards the prepared transaction and waits for actual r
   await waitFor(() => handoffStarted, "handoff did not start after runtime stop");
   assert.equal(stopCompleted, true);
   assert.equal(nativeInput.transactionId, transactionId);
+});
+
+for (const scenario of ["valid", "unbound", "path", "source", "target"]) test("Windows CDC handoff / " + scenario, async t => {
+  const f = nativeFixture(t);
+  const { configuration, receipt, release } = f.input;
+  const cache = path.dirname(receipt.packagePath);
+  release.feed = { size: 4, sha256: hash("feed") };
+  receipt.feedPath = path.join(cache, release.feed.sha256 + ".feed.json");
+  receipt.cdc = { sourceReleaseId: configuration.releaseId, targetPackageSHA256: release.package.sha256,
+    manifest: { size: 5, sha256: hash("index") } };
+  receipt.packagePath = path.join(cache, receipt.cdc.manifest.sha256 + ".cdc-manifest.json.gz");
+  writeFileSync(receipt.packagePath, "index");
+  if (scenario === "unbound") delete f.input.transactionId;
+  if (scenario === "path") receipt.packagePath = path.join(cache, release.package.sha256 + ".guarded.exe");
+  if (scenario === "source") receipt.cdc.sourceReleaseId = "other";
+  if (scenario === "target") receipt.cdc.targetPackageSHA256 = hash("other");
+  if (scenario !== "valid") {
+    await assert.rejects(f.installer.prepare(f.input), { code: "native_identity_mismatch" });
+    assert.deepEqual(f.spawns, []);
+    return;
+  }
+  const stage = await f.installer.prepare(f.input);
+  assert.deepEqual(f.spawns, []);
+  const handoff = await startHandoff(f, stage);
+  assert.equal(f.spawns[0].file, f.helperPath);
+  assert.deepEqual(f.spawns[0].args, ["windows-handoff", transactionId]);
+  assert.deepEqual(f.quits, []);
+  acknowledge(f.child);
+  assert.deepEqual(await handoff.outcome, { value: { handoff: true } });
+  assert.deepEqual(f.quits, ["quit"]);
 });

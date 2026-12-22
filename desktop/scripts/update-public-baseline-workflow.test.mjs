@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import fs from "node:fs";
+import { spawnSync } from "node:child_process";
 import { createRequire } from "node:module";
 import test from "node:test";
 import vm from "node:vm";
@@ -56,7 +57,7 @@ test("publication consumes metadata from the platform build and signs into a dis
   assert.ok(downloads.every(step => step.with["digest-mismatch"] === "error"));
   for (const platform of ["macos", "windows"]) {
     for (const attempt of [1, 2]) {
-      const context = { inputs: { platform }, github: { run_id: 154, run_attempt: attempt },
+      const context = { inputs: { platform, macos_build_attempt: String(attempt), macos_evidence_attempt: String(attempt) }, github: { run_id: 154, run_attempt: attempt },
         format: (template, value) => template.replace("{0}", value) };
       const expand = value => value.replace(/\$\{\{\s*(.+?)\s*\}\}/g, (_, expression) => String(vm.runInNewContext(expression, context)));
       const run = platform === "macos" ? `154-${attempt}` : "154";
@@ -64,5 +65,20 @@ test("publication consumes metadata from the platform build and signs into a dis
         [`desktop-update-${platform}-${run}`, `desktop-format-evidence-${platform}-${run}`]);
       assert.equal(expand(save.with.name), `desktop-update-policy-${platform}-${run}`);
     }
+  }
+});
+
+test("missing or inconsistent macOS producer attempts stop publication before download", { skip: process.platform === "win32" }, () => {
+  const guard = publish.steps.find(step => step.env?.BUILD_ATTEMPT && step.env?.EVIDENCE_ATTEMPT);
+  assert.ok(guard && publish.steps.indexOf(guard) < publish.steps.findIndex(s => s.uses?.startsWith("actions/download-artifact@")));
+  const expand = (expr, inputs) => vm.runInNewContext(expr.replace(/^\$\{\{|\}\}$/g, ""), { inputs });
+  assert.ok(expand(guard.if, { platform: "macos" }));
+  assert.ok(!expand(guard.if, { platform: "windows" }));
+  for (const [build, proof, valid] of [["1", "1", true], ["1", "2", true], ["2", "2", true], ["", "1"], ["1", ""], ["1", "3"],
+    ["2", "1"], ["0", "1"], ["-1", "1"], ["1/other", "2"]]) {
+    const inputs = { macos_build_attempt: build, macos_evidence_attempt: proof };
+    const result = spawnSync("bash", ["-euc", guard.run], { env: { GITHUB_RUN_ATTEMPT: "2",
+      BUILD_ATTEMPT: expand(guard.env.BUILD_ATTEMPT, inputs), EVIDENCE_ATTEMPT: expand(guard.env.EVIDENCE_ATTEMPT, inputs) } });
+    assert.equal(result.status === 0, !!valid, JSON.stringify(inputs));
   }
 });

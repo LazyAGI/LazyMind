@@ -184,7 +184,7 @@ func TestRetainedWindowsUninstallerRequiresCachedFeedAndAuthorizedAncestry(t *te
 	baseline := releases[0].(map[string]any)
 	feed := baseline["feed"].(map[string]any)
 	packageHash := baseline["package"].(map[string]any)["sha256"]
-	data, err := json.Marshal(map[string]any{"fileDelta": map[string]any{"version": 1, "targetReleaseId": "r1", "targetPackageSHA256": packageHash, "emptyDirectories": []string{}}, "windowsUninstaller": map[string]any{"size": actual.Size, "sha256": actual.SHA256}})
+	data, err := json.Marshal(map[string]any{"windowsInventory": map[string]any{"version": 1, "targetReleaseId": "r1", "targetPackageSHA256": packageHash, "emptyDirectories": []string{}}, "windowsUninstaller": map[string]any{"size": actual.Size, "sha256": actual.SHA256}})
 	if err != nil {
 		t.Fatal(err)
 	}

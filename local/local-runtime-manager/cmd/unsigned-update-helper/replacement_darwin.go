@@ -12,6 +12,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	update "github.com/mesotron7x/LazyMind/local/local-runtime-manager/internal/desktopupdate"
@@ -96,6 +97,32 @@ func sourceSeal(ctx context.Context, app string, cfg update.Config) (string, err
 	return "", errors.New("unsigned_test_source_identity")
 }
 
+func isMacCDC(r *update.NativeRecord) bool { return strings.HasSuffix(r.PackagePath, ".mac.zip") }
+
+func backupPath(p update.UnsignedTestPaths, r *update.NativeRecord) string {
+	return filepath.Join(stagePath(p, r), "previous", update.TestAppName+".app")
+}
+
+// Diagnostic failures must neither block an update nor redirect writes to a
+// linked file. Do not write paths, command output or user data to this log.
+func recordTiming(p update.UnsignedTestPaths, r *update.NativeRecord, step string, start time.Time) {
+	if !isMacCDC(r) {
+		return
+	}
+	name := filepath.Join(p.Updater, "mac-install-timing.jsonl")
+	fd, err := unix.Open(name, unix.O_WRONLY|unix.O_NONBLOCK|unix.O_APPEND|unix.O_CREAT|unix.O_CLOEXEC|unix.O_NOFOLLOW, 0600)
+	if err != nil {
+		return
+	}
+	f := os.NewFile(uintptr(fd), name)
+	defer f.Close()
+	var st unix.Stat_t
+	if unix.Fstat(fd, &st) != nil || st.Mode&unix.S_IFMT != unix.S_IFREG || st.Nlink != 1 || st.Uid != uint32(os.Getuid()) {
+		return
+	}
+	_ = json.NewEncoder(f).Encode(map[string]any{"transactionId": r.TransactionID, "step": step, "elapsedMs": time.Since(start).Milliseconds(), "time": time.Now().UTC()})
+}
+
 func saveSourceBackup(ctx context.Context, p update.UnsignedTestPaths, cfg update.Config, r *update.NativeRecord, seal string) error {
 	stage := stagePath(p, r)
 	previous := filepath.Join(stage, "previous")
@@ -123,8 +150,12 @@ func saveSourceBackup(ctx context.Context, p update.UnsignedTestPaths, cfg updat
 		return err
 	}
 	defer os.RemoveAll(temp)
-	if err := exec.CommandContext(ctx, "/usr/bin/ditto", p.Application, filepath.Join(temp, update.TestAppName+".app")).Run(); err != nil {
-		return err
+	dest := filepath.Join(temp, update.TestAppName+".app")
+	// Prefer an APFS clone. Other volumes still get a verified private copy.
+	if !isMacCDC(r) || unix.Clonefile(p.Application, dest, unix.CLONE_NOFOLLOW) != nil {
+		if err := exec.CommandContext(ctx, "/usr/bin/ditto", p.Application, dest).Run(); err != nil {
+			return err
+		}
 	}
 	if err := verify(temp); err != nil {
 		return err
@@ -138,39 +169,108 @@ func saveSourceBackup(ctx context.Context, p update.UnsignedTestPaths, cfg updat
 type localReplacement struct {
 	workspace  *update.UnsignedWorkspace
 	swap       bool
-	sourceSeal string
 	source     os.FileInfo
+	checkFiles func(context.Context) error
 }
 
 func (r *localReplacement) close() { r.workspace.Close() }
 
+func (plan *localReplacement) checkedCandidate(ctx context.Context, p update.UnsignedTestPaths, cfg update.Config, r *update.NativeRecord, beforeClaim bool) (string, error) {
+	dir := filepath.Join(plan.workspace.Directory, "target")
+	var app string
+	if !isMacCDC(r) && !beforeClaim {
+		// Preserve the full-package order: finish extraction before checking
+		// the identities of the original app and its backup one last time.
+		var err error
+		if app, err = candidate(ctx, p, cfg, r, dir); err != nil {
+			return "", err
+		}
+	}
+	info, err := os.Lstat(p.Application)
+	if err != nil || !os.SameFile(plan.source, info) {
+		return "", errors.New("unsigned_test_source_changed")
+	}
+	backup := backupPath(p, r)
+	if !isMacCDC(r) {
+		seal, err := sourceSeal(ctx, p.Application, cfg)
+		if err != nil {
+			return "", err
+		}
+		if err := plan.workspace.BindSource(seal, info); err != nil {
+			return "", err
+		}
+		if beforeClaim {
+			app, err := candidate(ctx, p, cfg, r, dir)
+			if err != nil {
+				return "", err
+			}
+			return app, saveSourceBackup(ctx, p, cfg, r, seal)
+		}
+		saved, err := sourceSeal(ctx, backup, cfg)
+		if err != nil {
+			return "", err
+		}
+		if saved != seal {
+			return "", errors.New("unsigned_test_source_changed")
+		}
+		return app, nil
+	}
+	if err := plan.workspace.CheckPrepared(backup, false); err != nil {
+		return "", err
+	}
+	artifact, err := packageArtifact(ctx, p, cfg, r)
+	if err != nil {
+		return "", err
+	}
+	archive := filepath.Join(stagePath(p, r), "package.zip")
+	app = filepath.Join(dir, update.TestAppName+".app")
+	if beforeClaim {
+		plan.checkFiles, err = update.RememberMacFiles(ctx, p.Application, backup, archive, app)
+		if err != nil {
+			return "", err
+		}
+	}
+	// Source, backup and staged app are independent read-only inputs. Wait for
+	// all three before releasing the workspace lock, even on a failed check.
+	var group sync.WaitGroup
+	var source, saved string
+	var sourceErr, backupErr error
+	group.Go(func() { source, sourceErr = sourceSeal(ctx, p.Application, cfg) })
+	group.Go(func() { saved, backupErr = sourceSeal(ctx, backup, cfg) })
+	err = update.VerifyPreparedMacCDC(ctx, archive, dir, artifact, r.PackageUnpackedBytes+update.MacArchiveMetadataAllowance)
+	if err == nil {
+		err = verifyTarget(ctx, app, cfg, r)
+	}
+	group.Wait()
+	if err := errors.Join(err, sourceErr, backupErr); err != nil {
+		return "", err
+	}
+	if saved != source {
+		return "", errors.New("unsigned_test_source_changed")
+	}
+	if err := plan.workspace.BindSource(source, info); err != nil {
+		return "", err
+	}
+	return app, plan.workspace.CheckPrepared(backup, false)
+}
+
 func prepareInstall(ctx context.Context, p update.UnsignedTestPaths, cfg update.Config, r *update.NativeRecord) (*localReplacement, error) {
+	start := time.Now()
 	w, swap, err := localInstallDirectory(p, r.TransactionID)
 	if err != nil {
 		return nil, err
 	}
-	seal, err := sourceSeal(ctx, p.Application, cfg)
+	info, err := os.Lstat(p.Application)
 	if err != nil {
 		w.Close()
 		return nil, err
 	}
-	info, err := os.Stat(p.Application)
-	if err != nil {
-		w.Close()
-		return nil, err
-	}
-	if err := w.BindSource(seal, info); err != nil {
-		w.Close()
-		return nil, err
-	}
-	plan := &localReplacement{workspace: w, swap: swap, sourceSeal: seal, source: info}
-	if _, err = candidate(ctx, p, cfg, r, filepath.Join(w.Directory, "target")); err == nil {
-		err = saveSourceBackup(ctx, p, cfg, r, seal)
-	}
-	if err != nil {
+	plan := &localReplacement{workspace: w, swap: swap, source: info}
+	if _, err := plan.checkedCandidate(ctx, p, cfg, r, true); err != nil {
 		plan.close()
 		return nil, err
 	}
+	recordTiming(p, r, "preflight", start)
 	return plan, nil
 }
 
@@ -187,6 +287,12 @@ func (plan *localReplacement) dispatch(ctx context.Context, p update.UnsignedTes
 	if err := writableInstallTarget(p.Application); err != nil {
 		return err
 	}
+	if plan.checkFiles != nil {
+		if err := plan.checkFiles(ctx); err != nil {
+			return err
+		}
+	}
+	start := time.Now()
 	if err := json.NewEncoder(out).Encode(map[string]string{"status": "accepted"}); err != nil {
 		return err
 	}
@@ -204,34 +310,13 @@ func (plan *localReplacement) dispatch(ctx context.Context, p update.UnsignedTes
 		case <-time.After(50 * time.Millisecond):
 		}
 	}
-	// Re-extract the signed bytes after source exit. Never install mutable
-	// pre-ACK staging. The final swap is on the app volume, including when
-	// recovery data and the already verified backup live on another volume.
-	app, err := candidate(ctx, p, cfg, r, filepath.Join(plan.workspace.Directory, "target"))
+	recordTiming(p, r, "wait-exit", start)
+	start = time.Now()
+	// Source exit can be delayed. Authenticate the prepared bytes again under
+	// the same workspace lock immediately before the final policy check.
+	app, err := plan.checkedCandidate(ctx, p, cfg, r, false)
 	if err != nil {
 		return err
-	}
-	info, err := os.Stat(p.Application)
-	if err != nil {
-		return err
-	}
-	if !os.SameFile(plan.source, info) {
-		return errors.New("unsigned_test_source_changed")
-	}
-	seal, err := sourceSeal(ctx, p.Application, cfg)
-	if err != nil {
-		return err
-	}
-	if seal != plan.sourceSeal {
-		return errors.New("unsigned_test_source_changed")
-	}
-	backup := filepath.Join(stagePath(p, r), "previous", update.TestAppName+".app")
-	saved, err := sourceSeal(ctx, backup, cfg)
-	if err != nil {
-		return err
-	}
-	if saved != seal {
-		return errors.New("unsigned_test_source_changed")
 	}
 	if revalidate != nil {
 		if err := revalidate(); err != nil {
@@ -241,6 +326,19 @@ func (plan *localReplacement) dispatch(ctx context.Context, p update.UnsignedTes
 	if err := writableInstallTarget(p.Application); err != nil {
 		return err
 	}
+	if isMacCDC(r) {
+		if err := plan.checkFiles(ctx); err != nil {
+			return err
+		}
+		if err := plan.workspace.CheckPrepared(backupPath(p, r), false); err != nil {
+			return err
+		}
+		if current, e := os.Lstat(p.Application); e != nil || !os.SameFile(plan.source, current) {
+			return errors.New("unsigned_test_source_changed")
+		}
+	}
+	recordTiming(p, r, "revalidate", start)
+	start = time.Now()
 	if plan.swap {
 		if err := unix.RenamexNp(app, p.Application, unix.RENAME_SWAP); err != nil {
 			return err
@@ -282,7 +380,9 @@ func (plan *localReplacement) dispatch(ctx context.Context, p update.UnsignedTes
 			return errors.Join(err, update.RestoreUnsignedWorkspaceSource(plan.workspace, p.Application))
 		}
 	}
-	return syncInstallDirectory(filepath.Dir(p.Application))
+	err = syncInstallDirectory(filepath.Dir(p.Application))
+	recordTiming(p, r, "switch", start)
+	return err
 }
 
 func watchInterruptedReplacement(tx string) (func(bool), error) {

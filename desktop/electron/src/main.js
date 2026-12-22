@@ -17,7 +17,7 @@ const {
   screen,
 } = require("electron");
 const { spawn, execFile, execFileSync } = require("node:child_process");
-const { createHmac, randomBytes, randomUUID } = require("node:crypto");
+const { createHash, createHmac, randomBytes, randomUUID } = require("node:crypto");
 const fs = require("node:fs");
 const path = require("node:path");
 const { installScreenCapture } = require("./screen-capture");
@@ -346,6 +346,7 @@ const readResidentNotificationRuntime = createNotificationRuntimeReader({
 
 const desktopNotifications = createDesktopNotifications({
   Notification,
+  onSessionChange: () => desktopUpdater.eligibilityChanged(),
   statePath: path.join(app.getPath("userData"), "native-notifications.json"),
   icon: windowsDesktopIconPath(),
   renewSession: (session, userID, stillCurrent) => {
@@ -1719,19 +1720,32 @@ function restartRuntimeAfterFolderAccessChange({ reload = true } = {}) {
 function scheduleComponentRefresh(status) {
   if (!isPackaged || isInstallerWarmup || checkingComponentRefresh || !status.ownerMatched || !status.runtimeRoot) return;
   const selection = path.join(status.runtimeRoot, "deps", "python-components", "selected-update.json");
-  if (!fs.existsSync(selection)) return;
+  const clusterRequest = path.join(status.runtimeRoot, "state", "cluster-install");
+  if (!fs.existsSync(clusterRequest) && !fs.existsSync(selection)) return;
   checkingComponentRefresh = true;
-  let identity;
+  let release;
   const updating = () => { const state = desktopUpdater.getState(); return state.pendingUpdate || state.updating; };
   async function check() {
     let finished = false;
     try {
       if (componentRefreshLease) { await updateRuntime.resume(componentRefreshLease); componentRefreshLease = undefined; }
       if (isQuitting || runtimeStopping || runtimeRestartPromise || !desktopUpdateAdmission || updating()) return;
+      // On first launch Core creates the selection after the desktop is ready.
+      const awaitingCluster = fs.existsSync(clusterRequest);
+      if (awaitingCluster && !fs.existsSync(selection)) return;
       const record = JSON.parse(await fs.promises.readFile(selection, "utf8"));
-      if (!Array.isArray(record.wanted) || !record.wanted.length) { finished = true; return; }
-      identity ??= await invokeUpdateHelper("config");
-      if (identity.status !== "enabled" || identity.config.releaseId !== record.releaseId) { finished = true; return; }
+      if (!Array.isArray(record.wanted) || !record.wanted.length) { finished = !awaitingCluster; return; }
+      if (!release) {
+        const identity = await invokeUpdateHelper("config");
+        if (identity.status === "enabled") release = identity.config.releaseId;
+        else if (identity.status === "disabled" && identity.reason === "not_configured" &&
+            !fs.lstatSync(path.join(runtimeResourcesRoot, "config", "update-format-v2.json"), { throwIfNoEntry: false }) &&
+            !fs.lstatSync(path.join(runtimeResourcesRoot, "..", "app-update.yml"), { throwIfNoEntry: false })) {
+          const catalog = await fs.promises.readFile(path.join(runtimeResourcesRoot, "config", "python-components.json"));
+          release = "artifact-" + createHash("sha256").update(currentVersion + "\n").update(catalog).digest("hex");
+        }
+      }
+      if (!release || release !== record.releaseId) { finished = true; return; }
       const port = Number(currentStatus?.config?.localProxy?.Port ?? currentStatus?.config?.localProxy?.port);
       if (!Number.isInteger(port) || port < 1 || port > 65535) return;
       const gateway = `http://127.0.0.1:${port}`;
@@ -1747,9 +1761,10 @@ function scheduleComponentRefresh(status) {
       const { data } = await response.json();
       if (!Array.isArray(data)) return;
       const selected = data.filter(row => record.wanted.includes(row.id));
-      if (selected.every(row => row.active)) { finished = true; return; }
+      if (selected.every(row => row.active)) { finished = !awaitingCluster; return; }
       if (!selected.some(row => row.installed && row.restartRequired && row.installedRevision && row.installedRevision === record.verifiedComponents?.[row.id])) return;
-      if ((await updateRuntime.status()).active || updating() || !desktopUpdateAdmission) return;
+      if (isQuitting || runtimeStopping || runtimeRestartPromise ||
+          (await updateRuntime.status()).active || updating() || !desktopUpdateAdmission) return;
       componentRefreshLease = updateRuntime.nextEpoch();
       if (!(await updateRuntime.pause(componentRefreshLease)).active && !isQuitting && !updating()) {
         await restartRuntimeAfterFolderAccessChange({ reload: false });
@@ -2980,17 +2995,20 @@ const updateRuntime = createUpdateRuntimeClient({
   },
 });
 const desktopUpdater = createDesktopUpdater({
+  deferInstallIntent: isPackaged,
   currentVersion: app.getVersion(),
   downloadIntent: createDownloadIntentStore(path.join(app.getPath("userData"), "update-download-intent.json")),
   installIntent: isPackaged ? createCLIInstallIntentStore(path.join(app.getPath("userData"), "update-install-intent.json"), {
     invokeSync: (action, tx) => require("node:child_process").execFileSync(sidecarPath,
       sidecarArgs("update-bootstrap", ["--action", action, ...(tx ? ["--transaction-id", tx] : [])]),
       { env: sidecarEnv(), encoding: "utf8", timeout: 180_000, maxBuffer: 1024 * 1024, windowsHide: isWindows }),
-    invoke: (action, tx, epoch) => runSidecar("update-bootstrap",
-      ["--action", action, "--transaction-id", tx, ...(epoch ? ["--epoch", String(epoch)] : [])], { timeout: 180_000 }),
+    invoke: (action, tx, epoch, selected) => runSidecar("update-bootstrap",
+      ["--action", action, "--transaction-id", tx, ...(epoch ? ["--epoch", String(epoch)] : []),
+        ...(selected ? ["--selected-release-id", selected] : [])], { timeout: 180_000 }),
   }) : createInstallIntentStore(path.join(app.getPath("userData"), "update-install-intent.json")),
   nativeInstaller: nativeUpdateInstaller, runtime: updateRuntime,
   invokeHelper: invokeUpdateHelper,
+  readDeveloperScope: () => desktopNotifications.updateDeveloperScope(),
   readLocalState: () => readRuntimeUpdateState(runSidecar, process.getSystemVersion()),
   revealPackage: (file) => shell.showItemInFolder(file),
   report: (reason) => appendStartupLog("update", reason),
@@ -3101,16 +3119,18 @@ ipcMain.handle("lazymind:assistantSessionSet", async (event, value) => {
   }
   value = notificationSession.restore(value) || value;
   const recoveryIdentity = JSON.stringify([value?.server_url, value?.username, value?.tenant_id]);
-  if (recoverySessionIdentity !== undefined && recoveryIdentity !== recoverySessionIdentity) await agentRecovery.stop();
+  const switching = recoverySessionIdentity !== undefined && recoveryIdentity !== recoverySessionIdentity;
   recoverySessionIdentity = recoveryIdentity;
   notificationRenewalCandidate = undefined;
   notificationSession.remember(value);
   const revision = ++notificationSessionRevision;
-  desktopNotifications.suspendSession(value);
+  desktopNotifications.suspendSession(switching ? undefined : value);
   let result;
   try {
-    result = await (sessionWrites = sessionWrites.catch(() => {}).then(() =>
-      runConnectorJSON(["internal", "session", "set"], agentConnectorActionTimeoutMs, value, { useRuntimeRoot: true })));
+    result = await (sessionWrites = sessionWrites.catch(() => {}).then(async () => {
+      if (switching) await agentRecovery.stop();
+      return runConnectorJSON(["internal", "session", "set"], agentConnectorActionTimeoutMs, value, { useRuntimeRoot: true });
+    }));
   } catch (error) {
     if (revision === notificationSessionRevision) {
       notificationSession.clear();
@@ -3136,6 +3156,7 @@ ipcMain.handle("lazymind:assistantSessionClear", async (event, request) => {
   const remembered = notificationSession.restore(expected);
   const matches = remembered && (request.allow_renewed || remembered.access_token === expected.access_token && remembered.refresh_token === expected.refresh_token);
   const revision = matches ? ++notificationSessionRevision : notificationSessionRevision;
+  if (matches && desktopNotifications.hasSession) desktopNotifications.suspendSession();
   const stopping = matches ? agentRecovery.stop() : Promise.resolve();
   const result = await (sessionWrites = sessionWrites.catch(() => {}).then(() =>
     runConnectorJSON(["internal", "session", "clear-if-current"], agentConnectorActionTimeoutMs, request)));
@@ -3746,6 +3767,7 @@ if (!hasSingleInstanceLock) {
   app.whenReady().then(async () => {
     let updatePreparationWindow;
     const startupParameters = { isPackaged, currentVersion, currentReleaseId, ownerToken, invoke: runSidecar,
+      onInspection: record => desktopUpdater.restoreInstallIntent(record),
       onRecovery: event => recordUpdateStartup(() => app.getPath("logs"), event),
       onBootstrapStep(action) {
         if (isInstallerWarmup) return;

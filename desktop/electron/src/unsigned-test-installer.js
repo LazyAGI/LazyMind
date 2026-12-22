@@ -1,3 +1,4 @@
+const { startCDCPreflight } = require("./cdc-preflight");
 const { execFile, spawn } = require("node:child_process");
 const { createHash } = require("node:crypto");
 const fs = require("node:fs");
@@ -28,13 +29,13 @@ function createUnsignedTestInstaller({ profile, currentVersion, resourcesPath, s
       const { lazymind, updaterCacheDirName } = JSON.parse(fs.readFileSync(metadata, "utf8"));
       if (lazymind?.protocol !== 2 || updaterCacheDirName !== `LazyMind-${config.trustDomain}-${config.audience}-${config.channel}` ||
         ["mode", "version", "releaseId", "platform", "arch", "signingIdentity"].some(key => lazymind[key] !== config[key])) throw new Error();
-      return { supported: true, fileDelta: true };
+      return { supported: true, cdc: true };
     } catch { return { supported: false, reason: "native_install_unavailable" }; }
   };
   return {
     capability,
     async prepare({ configuration, release, receipt }) {
-      if (!capability(configuration).supported || receipt?.releaseId !== release?.releaseId) throw failure("native_install_unavailable");
+      if (!capability(configuration).supported || !receipt || receipt.releaseId !== release?.releaseId || Object.hasOwn(receipt, "fileDelta")) throw failure("native_install_unavailable");
       const bytes = fs.readFileSync(source), sha = hash(bytes);
       const helper = path.join(profile.updater, "helpers", sha, "unsigned-update-helper");
       assertTestPaths({ helper });
@@ -51,7 +52,10 @@ function createUnsignedTestInstaller({ profile, currentVersion, resourcesPath, s
         throw failure("native_prepare_failed");
       }
       let pending;
-      return { install() {
+      return { preflight: receipt.cdc ? transactionId => {
+        if (disposed || transactionId !== prepared.id) throw failure("native_prepare_failed");
+        return startCDCPreflight({ spawn, helper, transactionId, timeout: helperTimeoutMs, setQuitting, quit });
+      } : undefined, install() {
         if (disposed) return Promise.reject(failure("native_install_unavailable"));
         if (!pending) pending = new Promise((resolve, reject) => {
           let text = "", settled = false;

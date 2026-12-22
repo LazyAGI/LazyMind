@@ -46,8 +46,16 @@ describe("copying an Agent repair request", () => {
       action: { kind: "open_url", url: "https://example.test/?token=private" },
     };
     const view = render(<I18nextProvider i18n={i18n}><RepairRequestCopy agent="codex" status={status} /></I18nextProvider>);
-    fireEvent.click(screen.getByRole("button", { name: labels.copyHint }));
+    const button = screen.getByRole("button", { name: i18n.t("agentIntegration.setupFeedback.copyRepairRequest", { agent: "Codex" }) });
+    expect(button).toHaveTextContent("Codex");
+    expect(view.container.textContent?.trim()).toBe(button.textContent?.trim());
+    fireEvent.click(button);
     await waitFor(() => expect(copied).toContain(AGENT_REPAIR_DOCS_URL));
+    expect(button).toHaveTextContent(i18n.t("agentIntegration.repairRequest.copied", { agent: "Codex" }));
+    expect(button).toHaveTextContent(language === "zh-CN" ? /Codex 对话.*粘贴并发送/ : /Paste and send.*Codex chat/);
+    expect(view.container.textContent?.trim()).toBe(button.textContent?.trim());
+    expect(copied.split("\n")[0]).toMatch(language === "zh-CN" ? /Codex.*会话控制/ : /Codex.*Session control/);
+    expect(copied.indexOf("latest-check")).toBeLessThan(copied.indexOf(AGENT_REPAIR_DOCS_URL));
     expect(copied).toContain(`${labels.diagnosticID}: latest-check`);
     expect(copied).toContain(`${labels.mcpTrusted}: false`);
     expect(copied).toContain(`${labels.mcpConfigured}: true`);
@@ -77,6 +85,7 @@ describe("copying an Agent repair request", () => {
     view.rerender(<I18nextProvider i18n={i18n}><RepairRequestCopy agent="codex" stage="notReady" error="Check failed" /></I18nextProvider>);
     fireEvent.click(screen.getByRole("button"));
     await waitFor(() => expect(copied).toContain(`${labels.error}: Check failed`));
+    expect(copied.split("\n")[0]).toBe(i18n.t("agentIntegration.repairRequest.intro", { agent: "Codex" }));
     expect(copied).toContain(`${labels.mcpConfigured}: ${labels.unknown}`);
     expect(copied).toContain(`${labels.diagnosticID}: ${labels.unknown}`);
     expect(copied).toContain(`${labels.stage}: notReady`);
@@ -92,7 +101,7 @@ describe("copying an Agent repair request", () => {
     const previous: DesktopAgentIntegrationStatus = {
       agent: "codex", display_name: "Codex", state: "enabled", enabled: true,
       inspection_unavailable: true, diagnostic_id: "previous-check", diagnostic_log: "~/logs/agent-setup.log",
-      issue: { code: "host_unavailable", operation_id: "previous-operation" },
+      issue: { code: "capability_unavailable", operation_id: "previous-operation" },
       diagnostic_context: { action: "inspect", stage: "inspect", current_cli: "/installed/lazymind",
         environment: { LAZYMIND_HOME: "~/installed-home", LAZYMIND_CONNECTOR_CONFIG: "" },
         configuration: [{ config_path: "~/old-config", reason: "installation_mismatch" }],
@@ -101,7 +110,7 @@ describe("copying an Agent repair request", () => {
         presentation_status: "host-offline", runtime_state: "unavailable" },
     };
     render(<I18nextProvider i18n={i18n}><RepairRequestCopy agent="codex" status={previous} /></I18nextProvider>);
-    fireEvent.click(screen.getByRole("button", { name: labels.copyHint }));
+    fireEvent.click(screen.getByRole("button", { name: i18n.t("agentIntegration.setupFeedback.copyRepairRequest", { agent: "Codex" }) }));
     await waitFor(() => expect(copied).toContain(labels.inspectionUnavailable));
     for (const key of ["configuration", "state", "code", "operation", "stage", "mcpConfigured", "mcpEnabled", "mcpTrusted", "control", "runtime", "diagnosticID"] as const) {
       expect(copied).toContain(`${labels[key]}: ${labels.unknown}`);
@@ -110,7 +119,8 @@ describe("copying an Agent repair request", () => {
     expect(copied).toContain("/installed/lazymind");
     expect(copied).toContain('"LAZYMIND_HOME": "~/installed-home"');
     expect(copied).toContain("~/logs/agent-setup.log");
-    expect(copied).not.toMatch(/previous-check|previous-operation|host_unavailable|host-offline|old-config|installation_mismatch|old-entry.mjs|old-module.mjs|workflow-connectors reload/);
+    expect(copied.split("\n")[0]).toBe(i18n.t("agentIntegration.repairRequest.intro", { agent: "Codex" }));
+    expect(copied).not.toMatch(/previous-check|previous-operation|capability_unavailable|host-offline|old-config|installation_mismatch|old-entry.mjs|old-module.mjs|workflow-connectors reload/);
   });
 
   it.each(["zh-CN", "en-US"])("reports a missing WorkBuddy module without suggesting reload (%s)", async language => {
@@ -122,8 +132,9 @@ describe("copying an Agent repair request", () => {
       diagnostic_context: { action: "inspect",
         connector: { state: "missing", loaded: false, entry_path: "~/active/main.mjs", failure_path: "~/active/missing-module.mjs" } } };
     render(<I18nextProvider i18n={i18n}><RepairRequestCopy agent="workbuddy" status={status} /></I18nextProvider>);
-    fireEvent.click(screen.getByRole("button", { name: labels.copyHint }));
+    fireEvent.click(screen.getByRole("button", { name: i18n.t("agentIntegration.setupFeedback.copyRepairRequest", { agent: "WorkBuddy" }) }));
     await waitFor(() => expect(copied).toContain(`${labels.connectorState}: missing`));
+    expect(copied.split("\n")[0]).toContain("WorkBuddy");
     expect(copied).toContain(`${labels.connectorLoaded}: false`);
     expect(copied).toContain(`${labels.connectorEntry}: ~/active/main.mjs`);
     expect(copied).toContain(`${labels.connectorFailurePath}: ~/active/missing-module.mjs`);
@@ -139,7 +150,7 @@ describe("copying an Agent repair request", () => {
       connection: { mcp_configured: true, mcp_enabled: true, mcp_trusted: true, control_ready: false,
         presentation_status: "mounted", page_status: "frontend-unavailable" } };
     render(<I18nextProvider i18n={i18n}><RepairRequestCopy agent="workbuddy" status={status} /></I18nextProvider>);
-    fireEvent.click(screen.getByRole("button", { name: labels.copyHint }));
+    fireEvent.click(screen.getByRole("button", { name: i18n.t("agentIntegration.setupFeedback.copyRepairRequest", { agent: "WorkBuddy" }) }));
     await waitFor(() => expect(copied.split("\n")).toContain(
       `${labels.affectedCapabilities}: ${labels.capabilities.sessionControl}, ${labels.capabilities.panelPage}`));
     expect(copied).toContain(`${labels.reloadArguments}: internal workflow-connectors reload workbuddy`);
@@ -175,8 +186,9 @@ describe("copying an Agent repair request", () => {
         resources: { "zh-CN": { translation: zhCN }, "en-US": { translation: enUS } } });
       const labels = (language === "zh-CN" ? zhCN : enUS).agentIntegration.repairRequest;
       render(<I18nextProvider i18n={i18n}><RepairRequestCopy agent="deepseek-harness" status={status} /></I18nextProvider>);
-      fireEvent.click(screen.getByRole("button", { name: labels.copyHint }));
+      fireEvent.click(screen.getByRole("button", { name: i18n.t("agentIntegration.setupFeedback.copyRepairRequest", { agent: "DeepSeek Harness" }) }));
       await waitFor(() => expect(copied).toContain(`${labels.configuration}: ${labels[configuration]}`));
+      expect(copied.split("\n")[0]).toContain("DeepSeek Harness");
       expect(copied).toContain(`${labels.firstAction}: ${labels.hints[hint]}`);
       expect(copied).toContain(`${labels.state}: ${status.state} (${labels.states[status.state]})`);
       expect(copied).toContain(`${labels.checkArguments}: internal agent deepseek-harness status`);

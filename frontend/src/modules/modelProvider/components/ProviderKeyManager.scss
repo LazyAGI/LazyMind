@@ -18,7 +18,8 @@
   .ant-input { min-height: 38px; font-size: 12px; }
   > p { margin: 5px 0 0; color: var(--ant-color-error, #bd3e45); font-size: 12px; }
 }
-.provider-key-inline-create .provider-key-confirm.ant-btn {
+.provider-key-inline-create .provider-key-confirm.ant-btn,
+.provider-key-inline-create .provider-key-cancel.ant-btn {
   padding-inline: 8px;
   min-width: 44px;
   font-size: 10px;
@@ -26,7 +27,8 @@
   border: 0;
   background: transparent;
   box-shadow: none;
-  &:not(:disabled) { color: var(--provider-green, #168057); }
+  &.provider-key-confirm:not(:disabled) { color: var(--provider-green, #168057); }
+  &.provider-key-cancel:not(:disabled) { color: var(--provider-muted, #697586); }
   &:not(:disabled):hover { text-decoration: underline; }
 }
 .provider-key-row {

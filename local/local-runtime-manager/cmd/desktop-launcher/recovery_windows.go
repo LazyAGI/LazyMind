@@ -87,7 +87,7 @@ func checkWindowsDesktopStartup(launcher string) error {
 }
 
 func recoverWindowsStartup(r *desktopupdate.NativeRecord, release string, verifyPrepared func() error, resume func() (bool, error), verifyFull func() error) error {
-	plainDelta := strings.HasSuffix(r.PackagePath, ".delta.zip")
+	plainDelta := desktopupdate.IsWindowsFileSwitch(r.PackagePath)
 	if (plainDelta || strings.HasSuffix(r.PackagePath, ".guarded.exe")) && r.TargetActor == nil &&
 		len(r.Activation) == 0 && r.RepairTarget == nil && (release == r.SourceReleaseID || release == r.TargetReleaseID) {
 		if plainDelta && release == r.TargetReleaseID && verifyPrepared() == nil {

@@ -138,7 +138,7 @@ func reconcileSelectedComponents(ctx context.Context, runtimeRoot, resources str
 		return errors.New("invalid component updater directory")
 	}
 	env := componentEnvironment(runtimeRoot, resources, root)
-	if err := env.VerifyInstalledRelease(ctx); err != nil {
+	if err := env.ResolveComponentRelease(ctx); err != nil {
 		return err
 	}
 	return env.ReconcileSelectedPythonComponents(ctx, 30*time.Second)

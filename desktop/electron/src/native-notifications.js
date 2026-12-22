@@ -3,6 +3,7 @@ const path = require("node:path");
 const { createHash, randomUUID } = require("node:crypto");
 
 const FEED = "/api/core/task-center/desktop-notifications";
+const PREFERENCES = "/api/core/user/ui-preferences";
 const MAX_STATE_BYTES = 2 * 1024 * 1024;
 const MAX_ENTRIES = 5000;
 const hash = (value) => createHash("sha256").update(value).digest("hex");
@@ -28,7 +29,7 @@ function isTrustedNotificationSender(event, window, frontendOrigin) {
 }
 
 function createDesktopNotifications({ Notification, fetch = globalThis.fetch, getRuntime, openPath,
-  statePath, icon, renewSession, isTargetVisible = () => false, report = () => {}, clock = { setTimeout, clearTimeout } }) {
+  statePath, icon, renewSession, onSessionChange, isTargetVisible = () => false, report = () => {}, clock = { setTimeout, clearTimeout } }) {
   let generation = 0;
   let current = null;
   let timer;
@@ -46,6 +47,11 @@ function createDesktopNotifications({ Notification, fetch = globalThis.fetch, ge
   };
   const alive = (context) => current === context && context.generation === generation;
   const activeRequest = (context, revision) => alive(context) && context.revision === revision;
+  const setVerified = (context, verified) => {
+    if (Boolean(context.verified) === verified) return;
+    context.verified = verified;
+    onSessionChange?.();
+  };
 
   try {
     const info = fs.lstatSync(statePath);
@@ -98,9 +104,9 @@ function createDesktopNotifications({ Notification, fetch = globalThis.fetch, ge
       });
       if (!activeRequest(context, revision) || context.session.access_token !== accessToken || controller.signal.aborted) throw new Error("STALE_SESSION");
       if (!response.ok) {
-        if (response.status === 401 || response.status === 403) {
+        if (route !== PREFERENCES && (response.status === 401 || response.status === 403)) {
           context.paused = true;
-          context.verified = false;
+          setVerified(context, false);
           if (response.status === 401 && context.user && renewSession) {
             context.needsRenewal = true;
           } else if (route === "/api/authservice/auth/me") clearSession();
@@ -215,6 +221,7 @@ function createDesktopNotifications({ Notification, fetch = globalThis.fetch, ge
         || ![apiOrigin, frontendOrigin].includes(localOrigin(context.session.server_url))) {
         reportOnce("DESKTOP_NOTIFICATION_RUNTIME_BINDING_INVALID");
         context.paused = true;
+        setVerified(context, false);
         return;
       }
       if (context.runtime && (context.runtime.instanceId !== runtime.instanceId
@@ -251,7 +258,7 @@ function createDesktopNotifications({ Notification, fetch = globalThis.fetch, ge
       }
       context.user = identity.user_id;
       context.scope = hash(JSON.stringify([runtime.instanceId, apiOrigin, context.user]));
-      context.verified = true;
+      setVerified(context, true);
       reportOnce("DESKTOP_NOTIFICATION_SESSION_VERIFIED");
       context.rebinding = false;
       for (const [key, entry] of Object.entries(journal.entries)) {
@@ -300,7 +307,7 @@ function createDesktopNotifications({ Notification, fetch = globalThis.fetch, ge
     if (current) {
       current.revision += 1;
       current.suspended = true;
-      current.verified = false;
+      setVerified(current, false);
       current.paused = true;
     }
     clock.clearTimeout(timer);
@@ -341,7 +348,24 @@ function createDesktopNotifications({ Notification, fetch = globalThis.fetch, ge
     return context.started;
   }
 
-  return { setSession, suspendSession, clearSession, stop: clearSession };
+  // Use the same verified, runtime-bound session as notifications. Never
+  // return a credential or accept a renderer's cached developer preference.
+  async function updateDeveloperScope() {
+    const context = current;
+    if (!context?.verified || context.paused || context.suspended) return;
+    const { revision, scope } = context;
+    try {
+      const runtime = await getRuntime();
+      if (!activeRequest(context, revision) || !runtime?.ready || runtime.instanceId !== context.runtime.instanceId
+        || localOrigin(runtime.apiOrigin) !== context.runtime.apiOrigin) return;
+      const result = await request(context, PREFERENCES);
+      if (activeRequest(context, revision) && context.verified && !context.paused && !context.suspended
+        && result?.code === 0 && result.data?.developer_mode_active === true) return scope;
+    } catch { /* An unavailable preference only permits stable updates. */ }
+  }
+
+  return { setSession, suspendSession, clearSession, stop: clearSession, updateDeveloperScope,
+    get hasSession() { return Boolean(current && !current.suspended); } };
 }
 
 module.exports = { createDesktopNotifications, isTrustedNotificationSender };

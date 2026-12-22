@@ -416,3 +416,19 @@ func TestGuideObservationReusesOnlyCurrentAuthorizedMaterial(t *testing.T) {
 		t.Fatal("changed PDF reused an old projection")
 	}
 }
+
+func TestGuideObservationKeepsPDFIdentityButDoesNotCacheInvalidEvidence(t *testing.T) {
+	scope := paperguide.Scope{OwnerID: "owner", DatasetID: "dataset", DocumentID: "document"}
+	source := filepath.Join(t.TempDir(), "paper.pdf")
+	hash := pdfir.Digest("source")
+	calls := 0
+	for i := 0; i < 2; i++ {
+		state, err := observedGuideMaterial(scope, source, hash, nil, func() (guideObservation, error) {
+			calls++
+			return guideObservation{state: paperguide.SourceState{Hash: hash}}, paperguide.ErrEvidence
+		})
+		if !errors.Is(err, paperguide.ErrEvidence) || state.Hash != hash || state.Snapshot != nil || calls != i+1 {
+			t.Fatalf("lost identity or cached invalid snapshot on attempt %d: %+v %v", i, state, err)
+		}
+	}
+}

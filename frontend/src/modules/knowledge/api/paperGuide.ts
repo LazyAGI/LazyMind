@@ -17,6 +17,9 @@ const path = (t: GuideTarget) =>
 const config = (t: GuideTarget, signal?: AbortSignal) => ({
   params: { language: t.language },
   signal,
+  // The workspace renders the diagnosis and recovery actions. Background
+  // checks must not interrupt a reader who is viewing only the original.
+  silentError: true,
 });
 export const paperGuideApi = {
   async status(
@@ -65,6 +68,7 @@ export const paperGuideApi = {
       await axiosInstance.post<{ data: PaperGuideRevisionView }>(
         `${path(t)}:generate`,
         body,
+        { silentError: true } as never,
       )
     ).data.data;
   },

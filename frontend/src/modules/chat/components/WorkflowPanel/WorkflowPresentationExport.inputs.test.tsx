@@ -38,14 +38,8 @@ async function exportAs(format = 'editable-pptx') {
   fireEvent.click(await screen.findByText(`chat.workflowExportMode${suffix}`));
   await waitFor(() => expect(screen.getByText('chat.workflowExportPptx')).toBeEnabled());
 }
-const pendingTimers: number[] = [];
 beforeEach(() => {
-  const setTimeout = window.setTimeout.bind(window);
-  vi.spyOn(window, 'setTimeout').mockImplementation((handler, timeout, ...args) => {
-    const timer = setTimeout(handler, timeout, ...args);
-    pendingTimers.push(timer);
-    return timer;
-  });
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'], shouldAdvanceTime: true });
   vi.spyOn(message, 'warning');
   mocks.post.mockResolvedValue({ data: new Blob(['pptx']), headers: { 'x-lazymind-pptx-quality': 'passed' } });
   mocks.raster.mockResolvedValue(new Blob(['raster-pptx']));
@@ -55,10 +49,18 @@ beforeEach(() => {
   vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {});
 });
 afterEach(() => {
-  cleanup();
-  message.destroy();
-  pendingTimers.splice(0).forEach(timer => window.clearTimeout(timer));
-  vi.unstubAllGlobals(); vi.restoreAllMocks(); vi.resetAllMocks();
+  try {
+    cleanup();
+    message.destroy();
+    // Downloads revoke their object URLs on a timer. Keep the URL mock alive until then.
+    vi.runOnlyPendingTimers();
+    expect(URL.revokeObjectURL).toHaveBeenCalledTimes(vi.mocked(URL.createObjectURL).mock.calls.length);
+  } finally {
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
+    vi.resetAllMocks();
+  }
 });
 
 it.each(['editable-pptx', 'raster-pptx', 'pdf'])('exports revised UTF-8 HTML and notes in visible order as %s', async format => {

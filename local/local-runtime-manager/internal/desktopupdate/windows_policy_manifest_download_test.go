@@ -133,10 +133,11 @@ func TestWindowsPolicyManifestDownloadRejectsUnverifiedBytes(t *testing.T) {
 	}
 }
 
-func TestWindowsFileDeltaMissingSourceInventoryStopsBeforeFallback(t *testing.T) {
+func TestWindowsCDCMissingSourceInventoryStopsBeforeFallback(t *testing.T) {
 	f := newWindowsManifestDownloadFixture(t)
 	delete(f.files, "/r1/feed")
-	setDeltaOffer(t, f, "selected")
+	index := cdcFixtureIndex(t, f, map[string][]byte{"app.exe": []byte("payload")})
+	cdcFixtureFeed(t, f, 1, index, cdcWindowsFeed(f, 1))
 	_, err := DownloadForDesktop(t.Context(), f.config, f.state, f.root, "r2", f.server.Client(), policyTime, nil, true, t.TempDir())
 	if ErrorCode(err) != "windows_source_inventory_unknown" || f.packageRequests.Load() != 0 {
 		t.Fatalf("unproven ownership selected a full package or staged files: %v; requests=%d", err, f.packageRequests.Load())
@@ -144,21 +145,10 @@ func TestWindowsFileDeltaMissingSourceInventoryStopsBeforeFallback(t *testing.T)
 }
 
 func TestWindowsDesktopFullDownloadAlwaysStagesGuardBeforeFetchingInstaller(t *testing.T) {
-	for _, scenario := range []string{"target feed 404", "bridge without target feed", "no matching source", "patch 404", "no delta index", "delta disabled", "no source evidence", "source conflict", "stager returns plain path", "corrupt target delta"} {
+	for _, scenario := range []string{"target feed 404", "bridge without target feed", "no CDC index", "CDC disabled", "no source evidence", "source conflict", "stager returns plain path", "retired feed"} {
 		t.Run(scenario, func(t *testing.T) {
 			f := newWindowsManifestDownloadFixture(t)
 			resources := t.TempDir()
-			offer := "selected"
-			if scenario == "no matching source" {
-				offer = "different source"
-			}
-			if scenario == "patch 404" {
-				offer = "missing"
-			}
-			if scenario == "corrupt target delta" {
-				offer = "corrupt bytes"
-			}
-			setDeltaOffer(t, f, offer)
 			wantStatus := "direct"
 			if scenario == "bridge without target feed" {
 				wantStatus = "bridge"
@@ -175,8 +165,11 @@ func TestWindowsDesktopFullDownloadAlwaysStagesGuardBeforeFetchingInstaller(t *t
 			}
 			target := f.policy["releases"].([]any)[1].(map[string]any)
 			feedPath := "/releases/r2/feed.json"
-			if scenario == "no delta index" {
+			if scenario == "no CDC index" || scenario == "retired feed" {
 				raw := []byte(`{"version":"2"}`)
+				if scenario == "retired feed" {
+					raw = []byte(`{"fileDelta":{"version":1,"targetReleaseId":"r2","targetPackageSHA256":"` + target["package"].(map[string]any)["sha256"].(string) + `","sources":{}}}`)
+				}
 				sum := sha256.Sum256(raw)
 				f.files[feedPath] = raw
 				target["feed"] = map[string]any{"url": f.server.URL + feedPath, "sha256": hex.EncodeToString(sum[:]), "size": len(raw)}
@@ -191,7 +184,7 @@ func TestWindowsDesktopFullDownloadAlwaysStagesGuardBeforeFetchingInstaller(t *t
 			calls := 0
 			prepare := func(ctx context.Context, c Config, d Decision, cache, resources string, r DownloadReceipt) (string, error) {
 				calls++
-				if r.FileDelta != nil || d.Status != wantStatus || d.Source.ID != "r1" || d.Next.ID != "r2" || f.packageRequests.Load() != 0 {
+				if r.CDC != nil || d.Status != wantStatus || d.Source.ID != "r1" || d.Next.ID != "r2" || f.packageRequests.Load() != 0 {
 					t.Fatalf("unsafe or wrong-hop preparation: %+v requests=%v", r, f.packageRequests.Load())
 				}
 				if _, err := os.Stat(filepath.Join(cache, d.Source.Feed.SHA256+".feed.json")); err != nil {
@@ -210,10 +203,10 @@ func TestWindowsDesktopFullDownloadAlwaysStagesGuardBeforeFetchingInstaller(t *t
 				}
 				return guard, nil
 			}
-			receipt, err := downloadWithStage(t.Context(), f.config, f.state, f.root, "r2", f.server.Client(), policyTime, nil, scenario != "delta disabled", resources, prepare)
+			receipt, err := downloadWithStage(t.Context(), f.config, f.state, f.root, "r2", f.server.Client(), policyTime, nil, scenario != "CDC disabled", resources, prepare)
 			switch scenario {
-			case "corrupt target delta":
-				if ErrorCode(err) != "artifact_hash" || calls != 0 || f.packageRequests.Load() != 0 {
+			case "retired feed":
+				if ErrorCode(err) != "delta_index_invalid" || calls != 0 || f.packageRequests.Load() != 0 {
 					t.Fatalf("corruption bypassed validation: %v", err)
 				}
 			case "no source evidence":
@@ -225,7 +218,7 @@ func TestWindowsDesktopFullDownloadAlwaysStagesGuardBeforeFetchingInstaller(t *t
 					t.Fatalf("unprotected fallback: %+v %v", receipt, err)
 				}
 			default:
-				if err != nil || calls != 1 || f.packageRequests.Load() != 1 || receipt.FileDelta != nil || !strings.HasSuffix(receipt.PackagePath, ".guarded.exe") {
+				if err != nil || calls != 1 || f.packageRequests.Load() != 1 || receipt.CDC != nil || !strings.HasSuffix(receipt.PackagePath, ".guarded.exe") {
 					t.Fatalf("wrong receipt or request count: %+v %v %d", receipt, err, calls)
 				}
 			}
@@ -233,42 +226,96 @@ func TestWindowsDesktopFullDownloadAlwaysStagesGuardBeforeFetchingInstaller(t *t
 	}
 }
 
-func TestWindowsDesktopCrossVolumeDownloadSelectsSignedDelta(t *testing.T) {
+func TestWindowsDesktopDownloadSelectsSignedCDC(t *testing.T) {
 	if runtime.GOOS != "windows" {
 		t.Skip("requires Windows volume path semantics")
 	}
-	for _, scenario := range []string{"selected", "corrupt bytes"} {
+	for _, scenario := range []string{"selected", "corrupt bytes", "guarded CDC", "guarded corrupt bytes"} {
 		t.Run(scenario, func(t *testing.T) {
 			f := newWindowsManifestDownloadFixture(t)
-			_, patch, _ := setDeltaOffer(t, f, scenario)
-			// Only transport and selection are under test. The synthetic path
-			// does not need to exist and the stager never writes to it.
-			resources := `Z:\LazyMind\App\resources\runtime`
-			if strings.EqualFold(filepath.VolumeName(f.root), "Z:") {
-				resources = `Y:\LazyMind\App\resources\runtime`
+			index := cdcFixtureIndex(t, f, map[string][]byte{"app.exe": []byte("new payload")})
+			cdcFixtureFeed(t, f, 0, []byte("absent previous index"), cdcWindowsFeed(f, 0))
+			if strings.HasPrefix(scenario, "guarded") {
+				fields := cdcWindowsFeed(f, 1)
+				fields["windowsCDC"] = map[string]any{"index": map[string]any{"version": 1, "size": len(index), "sha256": cdcID(index)}}
+				raw, err := json.Marshal(fields)
+				cdcOK(t, err)
+				const path = "/releases/r2/feed.json"
+				f.files[path] = raw
+				f.policy["releases"].([]any)[1].(map[string]any)["feed"] = map[string]any{"url": f.server.URL + path, "size": len(raw), "sha256": cdcID(raw)}
+			} else {
+				cdcFixtureFeed(t, f, 1, index, cdcWindowsFeed(f, 1))
 			}
+			if strings.HasSuffix(scenario, "corrupt bytes") {
+				f.files["/releases/r2/cdc-manifest.json.gz"] = bytes.Repeat([]byte("!"), len(index))
+			}
+			base := t.TempDir()
+			f.root = filepath.Join(base, "LazyMind")
+			resources := filepath.Join(base, "Programs", "LazyMind", "resources", "runtime")
+			cdcOK(t, os.MkdirAll(f.root, 0700))
+			cdcOK(t, os.MkdirAll(resources, 0700))
 			staged := false
 			prepare := func(_ context.Context, _ Config, d Decision, cache, _ string, receipt DownloadReceipt) (string, error) {
-				if receipt.FileDelta == nil {
+				if receipt.CDC == nil {
 					return filepath.Join(cache, d.Next.Package.SHA256+".guarded.exe"), nil
 				}
 				staged = true
-				got, err := os.ReadFile(receipt.FileDelta.Path)
-				if err != nil || !bytes.Equal(got, patch) {
-					t.Fatalf("staged delta does not match the signed offer: %v", err)
+				got, err := os.ReadFile(receipt.cdcManifestPath)
+				if err != nil || !bytes.Equal(got, index) {
+					t.Fatalf("staged index does not match the signed offer: %v", err)
 				}
-				return receipt.FileDelta.Path, nil
+				return receipt.cdcManifestPath, nil
 			}
 			receipt, err := downloadWithStage(t.Context(), f.config, f.state, f.root, "r2", f.server.Client(), policyTime, nil, true, resources, prepare)
-			if scenario == "corrupt bytes" {
+			if strings.HasSuffix(scenario, "corrupt bytes") {
 				if ErrorCode(err) != "artifact_hash" || staged || f.packageRequests.Load() != 0 {
-					t.Fatalf("corrupt delta reached installation or triggered a full download: %v", err)
+					t.Fatalf("corrupt index reached installation or triggered a full download: %v", err)
 				}
 				return
 			}
-			if err != nil || !staged || receipt.FileDelta == nil || receipt.PackagePath != receipt.FileDelta.Path || f.packageRequests.Load() != 0 {
-				t.Fatalf("cross-volume installation did not select the signed delta: %+v, full requests=%d, error=%v", receipt, f.packageRequests.Load(), err)
+			if err != nil || !staged || receipt.CDC == nil || receipt.PackagePath != receipt.cdcManifestPath || f.packageRequests.Load() != 0 {
+				t.Fatalf("installation did not select the signed CDC manifest: %+v, full requests=%d, error=%v", receipt, f.packageRequests.Load(), err)
 			}
 		})
 	}
+}
+
+func TestWindowsRetiredCacheCannotAuthorizeHandoff(t *testing.T) {
+	f := newWindowsManifestDownloadFixture(t)
+	target := f.policy["releases"].([]any)[1].(map[string]any)
+	full := bytes.Repeat([]byte("full installer"), 1000)
+	f.files["/r2/package"] = full
+	pkg := target["package"].(map[string]any)
+	pkg["size"], pkg["sha256"] = len(full), cdcID(full)
+	sourceSHA := cdcID(f.files["/r1/package"])
+	header, err := json.Marshal(map[string]any{"schemaVersion": 1, "platform": "windows", "arch": "amd64", "sourceReleaseId": "r1", "targetReleaseId": "r2", "sourcePackageSHA256": sourceSHA, "targetPackageSHA256": cdcID(full)})
+	cdcOK(t, err)
+	patch := cdcZIP(t, []string{"delta.json"}, map[string][]byte{"delta.json": header})
+	entry := map[string]any{"sourcePackageSHA256": sourceSHA, "size": len(patch), "sha256": cdcID(patch)}
+	index := map[string]any{"version": 1, "windowsFileDelta": 1, "targetReleaseId": "r2", "targetPackageSHA256": cdcID(full), "emptyDirectories": []string{}, "sources": map[string]any{"r1": entry}}
+	raw, err := json.Marshal(map[string]any{"fileDelta": index})
+	cdcOK(t, err)
+	target["feed"] = map[string]any{"url": f.server.URL + "/releases/r2/feed.json", "size": len(raw), "sha256": cdcID(raw)}
+	d, err := Discover(t.Context(), f.config, f.state, f.root, f.server.Client(), policyTime)
+	cdcOK(t, err)
+	if d.Status != "direct" || d.Source.ID != "r1" || d.Source.Package.SHA256 != sourceSHA || d.Next.ID != "r2" || d.Next.Feed.SHA256 != cdcID(raw) || d.Next.Package.SHA256 != cdcID(full) {
+		t.Fatal("invalid fixture", d)
+	}
+	cache := DownloadCacheDirectory(f.root, f.config)
+	cdcOK(t, os.MkdirAll(cache, 0700))
+	feed := filepath.Join(cache, cdcID(raw)+".feed.json")
+	path := filepath.Join(cache, cdcID(patch)+".delta.zip")
+	cdcPut(t, feed, raw)
+	cdcPut(t, path, patch)
+	cdcOK(t, VerifyArtifact(t.Context(), feed, d.Next.Feed))
+	cdcOK(t, VerifyArtifact(t.Context(), path, Artifact{Size: int64(len(patch)), SHA256: cdcID(patch)}))
+	if _, err := DeliveryArtifact(f.root, f.config, d, path); err == nil {
+		t.Error("authorized retired patch from a signed Windows feed")
+	}
+	if IsWindowsFileSwitch(path) {
+		t.Error("retired patch can still resume a file switch")
+	}
+	guard := filepath.Join(cache, d.Next.Package.SHA256+".guarded.exe")
+	cdcPut(t, guard, full)
+	cdcOK(t, VerifyDelivery(t.Context(), f.root, f.config, d, guard))
 }

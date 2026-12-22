@@ -1,7 +1,6 @@
 package desktopupdate
 
 import (
-	"archive/zip"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -22,9 +21,10 @@ const windowsPythonArchive = "resources/runtime/python-runtime.zip"
 const windowsHelperName = "resources/runtime/bin/lazymind-update-helper.exe"
 
 type windowsDeltaTree struct {
-	files map[string]installedManifestEntry
-	dirs  map[string]bool
-	names map[string]string // case-folded key to the manifest spelling
+	requiredPython map[string]installedManifestEntry
+	files          map[string]installedManifestEntry
+	dirs           map[string]bool
+	names          map[string]string // case-folded key to the manifest spelling
 }
 
 func windowsDeltaTreeFor(files []installedManifestEntry, manifest Artifact, emptyDirs []string) (windowsDeltaTree, error) {
@@ -77,123 +77,23 @@ func windowsDeltaTreeFor(files []installedManifestEntry, manifest Artifact, empt
 }
 
 type windowsDeltaPlan struct {
-	before, after               windowsDeltaTree
-	write, unlink, mkdir, rmdir []string
-	members                     map[string]*zip.File
-	requiresFull                bool
-	replaced                    map[string]string // target path to its authenticated source predecessor
-	uninstaller                 *installedManifestEntry
-	storageMarker               string
-	sourceVersion               string
-	registeredUninstaller       func(string, string) (func(), error)
-	historicalUninstaller       func(context.Context, installedManifestEntry) (bool, error)
+	sourcePythonPin, targetPythonPin string
+	sourcePython                     *cdcPythonTree
+	cdc                              bool
+	python                           *cdcPythonTree
+	before, after                    windowsDeltaTree
+	write, unlink, mkdir, rmdir      []string
+	requiresFull                     bool
+	replaced                         map[string]string // target path to its authenticated source predecessor
+	uninstaller                      *installedManifestEntry
+	storageMarker                    string
+	sourceVersion                    string
+	registeredUninstaller            func(string, string) (func(), error)
+	historicalUninstaller            func(context.Context, installedManifestEntry) (bool, error)
 }
 
-func readWindowsDeltaPlan(ctx context.Context, archive *zip.ReadCloser, before, after windowsDeltaTree) (*windowsDeltaPlan, error) {
-	p := &windowsDeltaPlan{before: before, after: after, members: map[string]*zip.File{}}
-	invalid := failure("delta_archive_invalid", nil)
-	var header *zip.File
-	for _, member := range archive.File {
-		if err := ctx.Err(); err != nil {
-			return nil, err
-		}
-		if !member.Mode().IsRegular() {
-			return nil, invalid
-		}
-		if member.Name == "delta.json" && header == nil {
-			header = member
-			continue
-		}
-		name, ok := strings.CutPrefix(member.Name, "files/")
-		target, allowed := after.files[name]
-		if !ok || !allowed || p.members[name] != nil || target == before.files[name] || member.UncompressedSize64 != uint64(target.Size) {
-			return nil, invalid
-		}
-		p.members[name] = member
-	}
-	if header == nil || header.UncompressedSize64 > 32<<20 {
-		return nil, invalid
-	}
-	f, err := header.Open()
-	if err != nil {
-		return nil, err
-	}
-	defer f.Close()
-	raw, err := io.ReadAll(io.LimitReader(contextReader{ctx, f}, int64(header.UncompressedSize64)+1))
-	if err != nil || len(raw) != int(header.UncompressedSize64) {
-		return nil, failure("delta_archive_invalid", err)
-	}
-	var h struct {
-		SchemaVersion                                                                              int
-		Platform, Arch, SourceReleaseID, SourcePackageSHA256, TargetReleaseID, TargetPackageSHA256 string
-		Entries                                                                                    []struct{ Path, Type, SHA256 string }
-		Remove                                                                                     []string
-	}
-	if err := decodeStrict(raw, &h); err != nil {
-		return nil, failure("delta_archive_invalid", err)
-	}
-	seen := map[string]bool{}
-	for _, e := range h.Entries {
-		if seen[e.Path] {
-			return nil, invalid
-		}
-		seen[e.Path] = true
-		switch e.Type {
-		case "file":
-			t, ok := after.files[e.Path]
-			if !ok || e.SHA256 != t.SHA256 || p.members[e.Path] == nil {
-				return nil, invalid
-			}
-			p.write = append(p.write, e.Path)
-		case "directory":
-			if !after.dirs[e.Path] || before.dirs[e.Path] || e.SHA256 != "" {
-				return nil, invalid
-			}
-			p.mkdir = append(p.mkdir, e.Path)
-		default:
-			return nil, invalid
-		}
-	}
-	for name, t := range after.files {
-		if t != before.files[name] && !seen[name] {
-			return nil, invalid
-		}
-	}
-	for name := range after.dirs {
-		if !before.dirs[name] && !seen[name] {
-			return nil, invalid
-		}
-	}
-	for _, name := range h.Remove {
-		if !fs.ValidPath(name) || name == "." || strings.ContainsAny(name, "\\:<>\"|?*\x00") {
-			return nil, invalid
-		}
-		if _, err := filepath.Localize(name); err != nil {
-			return nil, invalid
-		}
-		if seen[name] || after.dirs[name] || after.files[name].Path != "" {
-			return nil, invalid
-		}
-		seen[name] = true
-		if _, ok := before.files[name]; ok {
-			p.unlink = append(p.unlink, name)
-		} else if before.dirs[name] {
-			p.rmdir = append(p.rmdir, name)
-		} else {
-			// The historical file manifest cannot authorize this removal.
-			return nil, failure(windowsUnownedContent, nil)
-		}
-	}
-	for name := range before.files {
-		if after.files[name].Path == "" && !seen[name] {
-			return nil, invalid
-		}
-	}
-	for name := range before.dirs {
-		if !after.dirs[name] && !seen[name] {
-			return nil, invalid
-		}
-	}
+func (p *windowsDeltaPlan) classifySwitch() {
+	before, after := p.before, p.after
 	// A case-only rename or a file/directory type change needs NSIS. On a
 	// case-insensitive filesystem two logical operations could hit the same path.
 	p.replaced = map[string]string{}
@@ -210,7 +110,7 @@ func readWindowsDeltaPlan(ctx context.Context, archive *zip.ReadCloser, before, 
 	for name := range after.dirs {
 		recordReplacement(name, true)
 	}
-	if old, ok := before.files[windowsPythonArchive]; !ok || old != after.files[windowsPythonArchive] {
+	if old, ok := before.files[windowsPythonArchive]; (!ok || old != after.files[windowsPythonArchive]) && !p.cdc {
 		p.requiresFull = true
 	}
 	for _, names := range [][]string{p.write, p.unlink, p.mkdir, p.rmdir} {
@@ -223,7 +123,6 @@ func readWindowsDeltaPlan(ctx context.Context, archive *zip.ReadCloser, before, 
 	}
 	sort.Strings(p.mkdir)
 	sort.Sort(sort.Reverse(sort.StringSlice(p.rmdir)))
-	return p, nil
 }
 
 func windowsDeltaStage(path string) string { return path + ".stage" }
@@ -233,8 +132,7 @@ func stagedWindowsFile(stage, prefix, name string) string {
 	return filepath.Join(stage, prefix+hex.EncodeToString(digest[:]))
 }
 
-// The complete-package proof fixes the transaction edge and target descriptors;
-// the delta feed additionally binds the exact source package to this payload.
+// Recover only the original signed source-to-target edge for CDC or guarded NSIS.
 func windowsDeltaDecision(envelope []byte, c Config, r *NativeRecord, now time.Time) (Decision, error) {
 	return windowsDeltaDecisionForSystem(envelope, c, r, now, windowsDeltaSystemVersion())
 }
@@ -267,6 +165,7 @@ func windowsDeltaDecisionForSystem(envelope []byte, c Config, r *NativeRecord, n
 }
 
 type windowsDeltaInventory struct {
+	pythonPin   string
 	directories []string
 	uninstaller *installedManifestEntry
 }
@@ -286,7 +185,8 @@ func signedWindowsDeltaInventory(ctx context.Context, cache string, release *Rel
 		return inventory, failure("artifact_hash", nil)
 	}
 	var content struct {
-		FileDelta          fileDeltaIndex
+		deliveryFeed
+		WindowsInventory   json.RawMessage
 		WindowsUninstaller *struct {
 			Size   int64
 			SHA256 string
@@ -295,10 +195,26 @@ func signedWindowsDeltaInventory(ctx context.Context, cache string, release *Rel
 	if err := json.Unmarshal(raw, &content); err != nil {
 		return inventory, failure("delta_index_invalid", err)
 	}
-	if content.FileDelta.Version != 1 || content.FileDelta.TargetReleaseID != release.ID || content.FileDelta.TargetPackageSHA256 != release.Package.SHA256 || content.FileDelta.EmptyDirectories == nil {
+	if release.Platform != "windows" || release.UpdaterProtocol != 2 {
+		return inventory, failure("delta_index_invalid", nil)
+	}
+	inventory.pythonPin, err = content.normalize(release.Platform)
+	if err != nil {
+		return inventory, err
+	}
+	var index struct {
+		Version             int      `json:"version"`
+		TargetReleaseID     string   `json:"targetReleaseId"`
+		TargetPackageSHA256 string   `json:"targetPackageSHA256"`
+		EmptyDirectories    []string `json:"emptyDirectories"`
+	}
+	if err := decodeStrict(content.WindowsInventory, &index); err != nil {
+		return inventory, failure("delta_index_invalid", err)
+	}
+	if index.Version != 1 || index.TargetReleaseID != release.ID || index.TargetPackageSHA256 != release.Package.SHA256 || index.EmptyDirectories == nil {
 		return inventory, failure("delta_index_invalid", errors.New("missing or mismatched packaged directory proof"))
 	}
-	inventory.directories = content.FileDelta.EmptyDirectories
+	inventory.directories = index.EmptyDirectories
 	if un := content.WindowsUninstaller; un != nil {
 		if un.Size <= 0 || !digestPattern.MatchString(un.SHA256) {
 			return inventory, failure("delta_index_invalid", nil)
@@ -320,9 +236,7 @@ func (p *windowsDeltaPlan) checkRemovedDirectories(ctx context.Context, app stri
 }
 
 // Inspect each disappearing directory, including the root of a directory→file
-// replacement. The archive lists its descendants' removals but represents the
-// root itself as a target entry. A foreign sibling anywhere below it must stop
-// the fallback before NSIS can remove it.
+// replacement. A foreign sibling anywhere below it must stop the installer.
 func (p *windowsDeltaPlan) checkDisplacedSources(ctx context.Context, root *os.Root) error {
 	dirs := map[string]bool{}
 	for _, dir := range p.rmdir {
@@ -507,7 +421,7 @@ func (p *windowsDeltaPlan) checkWindowsDestinations(ctx context.Context, app str
 }
 
 // Called under the transaction, policy and cache locks after the exact full
-// installer and its signed delta have been verified. Record the NSIS boundary
+// installer and signed source inventory have been verified. Record the NSIS boundary
 // before process creation: its children can survive a worker crash.
 func (p *windowsDeltaPlan) startGuardedWindowsInstaller(ctx context.Context, app string, stop func(error) error, mark, start func() error) error {
 	if !p.requiresFull || start == nil {
@@ -537,4 +451,27 @@ func verifyWindowsDeltaSourceBuild(raw []byte, c Config, source *Release) error 
 		return failure("windows_source_inventory_unknown", nil)
 	}
 	return nil
+}
+
+func writeWindowsDeltaFile(ctx context.Context, from io.Reader, to string, e installedManifestEntry) error {
+	temp, err := os.CreateTemp(filepath.Dir(to), ".delta-*.part")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(temp.Name())
+	h := sha256.New()
+	n, err := io.Copy(io.MultiWriter(temp, h), io.LimitReader(contextReader{ctx, from}, e.Size+1))
+	if err == nil && (n != e.Size || hex.EncodeToString(h.Sum(nil)) != e.SHA256) {
+		err = failure("artifact_hash", nil)
+	}
+	if err == nil {
+		err = temp.Sync()
+	}
+	if closeErr := temp.Close(); err == nil {
+		err = closeErr
+	}
+	if err != nil {
+		return err
+	}
+	return replaceFile(temp.Name(), to)
 }

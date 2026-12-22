@@ -34,71 +34,28 @@ func TestWindowsDeltaPlanUsesBothSignedTrees(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, tc := range []struct {
-		name, extraMember, remove string
-		skip                      bool
-		want                      string
-	}{
-		{name: "replace", remove: old.Path}, {name: "outside installation", remove: "../user", want: "delta_archive_invalid"},
-		{name: "unexpected body", remove: old.Path, extraMember: "files/user-file", want: "delta_archive_invalid"},
-		{name: "unsigned historical empty directory", remove: "legacy-empty", want: windowsUnownedContent},
-		{name: "missing changed file", remove: old.Path, skip: true, want: "delta_archive_invalid"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			file := filepath.Join(t.TempDir(), "delta.zip")
-			f, err := os.Create(file)
-			if err != nil {
-				t.Fatal(err)
-			}
-			z := zip.NewWriter(f)
-			write := func(name string, body []byte) {
-				w, err := z.Create(name)
-				if err != nil {
-					t.Fatal(err)
-				}
-				if _, err := w.Write(body); err != nil {
-					t.Fatal(err)
-				}
-			}
-			entries := []map[string]string{{"type": "directory", "path": "empty"}}
-			if !tc.skip {
-				entries = append(entries, map[string]string{"type": "file", "path": current.Path, "sha256": current.SHA256})
-				write("files/"+current.Path, []byte("current"))
-			}
-			header, err := json.Marshal(map[string]any{"entries": entries, "remove": []string{tc.remove}})
-			if err != nil {
-				t.Fatal(err)
-			}
-			write("delta.json", header)
-			if tc.extraMember != "" {
-				write(tc.extraMember, []byte("x"))
-			}
-			if err := z.Close(); err != nil {
-				t.Fatal(err)
-			}
-			if err := f.Close(); err != nil {
-				t.Fatal(err)
-			}
-			archive, err := zip.OpenReader(file)
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer archive.Close()
-			p, err := readWindowsDeltaPlan(t.Context(), archive, before, after)
-			if tc.want != "" {
-				if ErrorCode(err) != tc.want {
-					t.Fatalf("got %v, want %s", err, tc.want)
-				}
-				return
-			}
-			if err != nil {
-				t.Fatal(err)
-			}
-			if !slices.Equal(p.write, []string{current.Path}) || !slices.Equal(p.unlink, []string{old.Path}) || !slices.Equal(p.mkdir, []string{"empty"}) {
-				t.Fatalf("unexpected plan: %+v", p)
-			}
-		})
+	p, err := planWindowsCDC(before, after, switchManifest(after))
+	if err != nil {
+		t.Fatal(err)
 	}
+	if !slices.Equal(p.write, []string{current.Path}) || !slices.Equal(p.unlink, []string{old.Path}) || !slices.Equal(p.mkdir, []string{"empty"}) {
+		t.Fatalf("unexpected plan: %+v", p)
+	}
+	for _, bad := range []string{"../user", "user-file", "legacy-empty"} {
+		m := switchManifest(after)
+		m.Files[0].Path = bad
+		if _, err := planWindowsCDC(before, after, m); ErrorCode(err) != "delta_index_invalid" {
+			t.Fatal("unknown file", bad, err)
+		}
+	}
+}
+
+func switchManifest(tree windowsDeltaTree) *CDCManifest {
+	m := &CDCManifest{Platform: "windows"}
+	for _, e := range tree.files {
+		m.Files = append(m.Files, CDCFile{Path: e.Path, Size: e.Size, SHA256: e.SHA256})
+	}
+	return m
 }
 
 func TestWindowsDeltaDirectoryPreflightRejectsUnownedContent(t *testing.T) {
@@ -184,14 +141,14 @@ func TestWindowsDeltaTargetOnlyNamesRemainUntouched(t *testing.T) {
 
 func TestWindowsDeltaAdmitsOnlySourceOwnedShapeChanges(t *testing.T) {
 	for _, tc := range []struct {
-		name, oldFile, newFile       string
-		createDirs, remove, oldEmpty []string
-		foreign                      string
+		name, oldFile, newFile string
+		oldEmpty               []string
+		foreign                string
 	}{
-		{"file becomes directory", "slot", "slot/sub/item", []string{"slot", "slot/sub"}, nil, nil, ""},
-		{"directory becomes file", "slot/nested/item", "slot", nil, []string{"slot/nested/item", "slot/nested", "slot/empty"}, []string{"slot/empty"}, "slot/local.db"},
-		{"directory spelling changes", "Old/nested/item", "old/nested/item", []string{"old", "old/nested"}, []string{"Old/nested/item", "Old/nested", "Old"}, nil, "Old/nested/local.db"},
-		{"file spelling changes", "Former.bin", "former.bin", nil, []string{"Former.bin"}, nil, ""},
+		{"file becomes directory", "slot", "slot/sub/item", nil, ""},
+		{"directory becomes file", "slot/nested/item", "slot", []string{"slot/empty"}, "slot/local.db"},
+		{"directory spelling changes", "Old/nested/item", "old/nested/item", nil, "Old/nested/local.db"},
+		{"file spelling changes", "Former.bin", "former.bin", nil, ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := t.TempDir()
@@ -207,15 +164,23 @@ func TestWindowsDeltaAdmitsOnlySourceOwnedShapeChanges(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			var entries []map[string]string
-			for _, d := range tc.createDirs {
-				entries = append(entries, map[string]string{"type": "directory", "path": d})
+			if _, err := planWindowsCDC(before, after, switchManifest(after)); ErrorCode(err) != "native_install_unavailable" {
+				t.Fatal("unsafe shape admitted by CDC", err)
 			}
-			entries = append(entries, map[string]string{"type": "file", "path": newEntry.Path, "sha256": newEntry.SHA256})
-			archive := windowsDeltaFixtureZIP(t, entries, tc.remove, map[string]string{newEntry.Path: "target"})
-			p, err := readWindowsDeltaPlan(t.Context(), archive, before, after)
-			if err != nil || !p.requiresFull {
-				t.Fatalf("expected a full-install shape change: %v %+v", err, p)
+			p := &windowsDeltaPlan{before: before, after: after, write: []string{newEntry.Path}}
+			for dir := range before.dirs {
+				if !after.dirs[dir] {
+					p.rmdir = append(p.rmdir, dir)
+				}
+			}
+			for dir := range after.dirs {
+				if !before.dirs[dir] {
+					p.mkdir = append(p.mkdir, dir)
+				}
+			}
+			p.classifySwitch()
+			if !p.requiresFull {
+				t.Fatal("shape change requires guarded full install")
 			}
 			for name := range before.dirs {
 				if err := os.MkdirAll(filepath.Join(app, filepath.FromSlash(name)), 0700); err != nil {
@@ -284,51 +249,13 @@ func TestWindowsDeltaAdmitsOnlySourceOwnedShapeChanges(t *testing.T) {
 	}
 }
 
-func windowsDeltaFixtureZIP(t *testing.T, entries []map[string]string, remove []string, bodies map[string]string) *zip.ReadCloser {
-	t.Helper()
-	name := filepath.Join(t.TempDir(), "changes.zip")
-	file, err := os.Create(name)
-	if err != nil {
-		t.Fatal(err)
-	}
-	z := zip.NewWriter(file)
-	header, err := z.Create("delta.json")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := json.NewEncoder(header).Encode(map[string]any{"entries": entries, "remove": remove}); err != nil {
-		t.Fatal(err)
-	}
-	for member, body := range bodies {
-		f, err := z.Create("files/" + member)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if _, err := io.WriteString(f, body); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if err := z.Close(); err != nil {
-		t.Fatal(err)
-	}
-	if err := file.Close(); err != nil {
-		t.Fatal(err)
-	}
-	reader, err := zip.OpenReader(name)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { reader.Close() })
-	return reader
-}
-
 func TestWindowsDeltaEmptyDirectoryRemovalNeedsBoundHistoricalFeed(t *testing.T) {
 	cache := t.TempDir()
 	app := t.TempDir()
-	source := Release{ID: "source", Package: Artifact{SHA256: strings.Repeat("a", 64)}}
+	source := Release{Platform: "windows", UpdaterProtocol: 2, ID: "source", Package: Artifact{SHA256: strings.Repeat("a", 64)}}
 	save := func(id, digest string, empty any) {
 		t.Helper()
-		raw, err := json.Marshal(map[string]any{"fileDelta": map[string]any{"version": 1, "targetReleaseId": id, "targetPackageSHA256": digest, "emptyDirectories": empty}})
+		raw, err := json.Marshal(map[string]any{"windowsInventory": map[string]any{"version": 1, "targetReleaseId": id, "targetPackageSHA256": digest, "emptyDirectories": empty}})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -362,7 +289,7 @@ func TestWindowsDeltaEmptyDirectoryRemovalNeedsBoundHistoricalFeed(t *testing.T)
 	if err != nil {
 		t.Fatal(err)
 	}
-	p, err := readWindowsDeltaPlan(t.Context(), windowsDeltaFixtureZIP(t, nil, []string{"old-empty"}, nil), before, after)
+	p, err := planWindowsCDC(before, after, switchManifest(after))
 	if err != nil || p.requiresFull || !slices.Equal(p.rmdir, []string{"old-empty"}) {
 		t.Fatalf("authorized empty directory not admitted: %v %+v", err, p)
 	}
@@ -408,10 +335,10 @@ func TestGuardedWindowsFullTreeProtectsUnchangedDirectory(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	z := windowsDeltaFixtureZIP(t, []map[string]string{{"type": "directory", "path": "slot"}, {"type": "file", "path": newSlot.Path, "sha256": newSlot.SHA256}}, nil, map[string]string{newSlot.Path: "new slot"})
-	p, err := readWindowsDeltaPlan(t.Context(), z, before, after)
-	if err != nil || !p.requiresFull {
-		t.Fatal(p, err)
+	p := &windowsDeltaPlan{before: before, after: after}
+	p.classifySwitch()
+	if !p.requiresFull {
+		t.Fatal("unsafe shape")
 	}
 	p.sourceVersion = "1.0.0"
 	uninstaller := deltaTestEntry(windowsUninstallerName, "sealed NSIS tool")

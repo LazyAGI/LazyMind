@@ -305,6 +305,7 @@ func TestDSHHeartbeatKeepsLocalReadinessDuringCoreAuthorizationBackoff(t *testin
 	setLock(identity)
 	routes := server.routes()
 	started := strconv.FormatInt(time.Now().Add(-time.Minute).UnixMilli(), 10)
+	toolIssue := ""
 	request := func(method, path string, identity workflowhost.DSHRuntimeIdentity) int {
 		r := httptest.NewRequest(method, "/v1/workflow-host/"+path, nil)
 		r.Header.Set("Authorization", "Bearer "+pair.Token)
@@ -318,7 +319,12 @@ func TestDSHHeartbeatKeepsLocalReadinessDuringCoreAuthorizationBackoff(t *testin
 		r.Header.Set("X-LazyMind-DSH-Client-Build", "0.1.6+0000000000000002")
 		r.Header.Set("X-LazyMind-DSH-Panel", "bound")
 		if method == http.MethodPost {
-			r.Header.Set("X-LazyMind-MCP-Ready", "1")
+			if toolIssue != "" {
+				r.Header.Set("X-LazyMind-DSH-Tool-Issue", toolIssue)
+				r.Header.Set("X-LazyMind-MCP-Ready", "0")
+			} else {
+				r.Header.Set("X-LazyMind-MCP-Ready", "1")
+			}
 		}
 		w := httptest.NewRecorder()
 		routes.ServeHTTP(w, r)
@@ -364,6 +370,16 @@ func TestDSHHeartbeatKeepsLocalReadinessDuringCoreAuthorizationBackoff(t *testin
 	unlock()
 	unlock = nil
 	read(workflowconnector.ConnectionPending)
+	toolIssue = "dsh_tool_registration_failed"
+	expect(http.MethodPost, "heartbeat", identity, http.StatusOK)
+	if status, err := workflowhost.ReadRuntimeStatus(home, pair); err != nil || status.MCPReady || status.ToolIssue != toolIssue {
+		t.Fatalf("failed tools were not reported: %+v %v", status, err)
+	}
+	toolIssue = ""
+	expect(http.MethodPost, "heartbeat", identity, http.StatusOK)
+	if read(workflowconnector.ConnectionPending).ToolIssue != "" {
+		t.Fatal("tool failure persisted after recovery")
+	}
 	expect(http.MethodGet, "actions", identity, http.StatusUnauthorized)
 	observed := read("lazymind_auth_required")
 	upstreamCount := calls.Load()

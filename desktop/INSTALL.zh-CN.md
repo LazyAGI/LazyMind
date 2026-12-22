@@ -5,7 +5,7 @@
 Developer ID 构建始终使用本次签名后的原生依赖重新生成 RAG ZIP，不能复用历史固定 ZIP。
 构建时检查 ZIP 内每个 Mach-O 的有效签名和 TeamIdentifier，要求与运行验证的 Python 一致；
 保留 Hardened Runtime、Library Validation 和 ZIP SHA-256 校验。
-正式 RAG 发布必须配置 `MODELSCOPE_API_TOKEN`；HF 镜像按需配置 `HF_TOKEN`。DMG 安装测试使用安装后的 Python，从清单 URL 下载组件，
+正式 RAG 发布需要 ModelScope 数据集写入权限，HF 镜像按需配置 `HF_TOKEN`。DMG 安装测试使用安装后的 Python，从清单 URL 下载组件，
 再次检查 SHA、Team ID、RAG 导入及 Milvus 写入、重启和检索；报告保存为
 `macos-installed-rag-verification` artifact。该测试使用临时数据，不修改用户知识库，
 也不替代界面“安装组件”及服务重启的交互测试。
@@ -13,12 +13,13 @@ Developer ID 构建始终使用本次签名后的原生依赖重新生成 RAG ZI
 
 ## Actions 自动发布 RAG
 
-macOS / Windows Actions 都生成与当前安装包配套的 RAG ZIP。在 GitHub 仓库
-`Settings → Secrets and variables → Actions` 中配置对应数据集的写权限：
+macOS / Windows Actions 都生成与当前安装包配套的 RAG ZIP。安装包镜像与 RAG 使用相同的上传凭据选择规则。
 
-- ModelScope 主源使用 secret `MODELSCOPE_API_TOKEN`，repository variable `LAZYMIND_MS_COMPONENT_REPO` 默认 `CarlosShaoting/lazymind-cst`。
+- 同源分支（含 `artifact_only`）和复用现有模板的受保护 tag 共用 `desktop_updates_test` 下的 `MODELSCOPE_UPDATE_TOKEN`。已单独配置对应平台 tag 的仓库仍从 `desktop_updates` 取令牌。安装包和 RAG 上传仅在首选令牌为空时回退到任务可见的 `MODELSCOPE_API_TOKEN`。另选其他来源的任务不获取这两个环境的凭据。
+- 共用配置时，`LAZYMIND_UPDATE_MODELSCOPE_REPO` 和 `LAZYMIND_MS_COMPONENT_REPO` 指向同一数据集。每个平台使用自己的更新签名密钥，分支与 tag 分别读取模板目录下 `in-place/branch/` 和 `in-place/tag/` 中的策略。主仓 macOS 正式签名和公证继续使用 `mac_dev`。Desktop Release 仅为受保护的 `v*` 标签打包，正式发布需手动勾选 `publish`。
+- ModelScope 目标由仓库变量 `LAZYMIND_MS_COMPONENT_REPO` 指定，默认 `CarlosShaoting/lazymind-cst`。发布后可在 RAG 任务日志中核对回读校验通过的目录及安装包镜像任务中的下载链接。
 - Hugging Face 镜像使用 secret `HF_TOKEN`，repository variable `LAZYMIND_HF_COMPONENT_REPO` 默认 `LazyAGI/LazyMind`。
-- Mac Developer ID 正式构建和 Windows release tag 构建缺少 MS 主源 token 时发布失败；开发构建缺少对应 token 时跳过该源。HF 镜像缺少 token 时跳过。
+- 正式 tag 和要求发布配套组件的分支缺少 ModelScope 凭据时，RAG 发布失败。HF 镜像缺少 `HF_TOKEN` 时跳过。
 
 两个源由独立 job 发布到各自的 `RAG/tags/<tag>/`：先上传原始 ZIP 和 `SHA256SUMS`，再上传 `python-components.json`，最后从公开 URL 下载回验。Mac 的宿主 Python 和组件内 Mach-O 使用同一个 Developer ID 签名，签名完成后才计算 ZIP 的 SHA 和 revision。
 

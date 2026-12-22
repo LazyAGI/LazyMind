@@ -35,7 +35,11 @@ export function prepareUpdateBuildConfig({ configuration, packageVersion, platfo
     if (configuration.audience !== "official") throw new Error("Official update audience must be official");
     if (signingMode !== "developer-id") throw new Error("Official updates require developer-id signing");
     const prerelease = packageVersion.split("+")[0].split("-")[1];
-    if (!["stable", "beta", "canary"].includes(configuration.channel)
+    if (configuration.channel === "tag") {
+      if (configuration.updaterProtocol !== 2 || !require("../electron/src/windows-policy-version.js")("tag", packageVersion)) {
+        throw new Error("Package version does not match the official tag channel");
+      }
+    } else if (!["stable", "beta", "canary"].includes(configuration.channel)
       || (configuration.channel === "stable" && prerelease)
       || (configuration.channel === "beta" && prerelease && !/^(beta|rc)(\.|$)/.test(prerelease))) throw new Error("Package version does not match its update channel");
   } else if (configuration.mode === "windows-policy") {

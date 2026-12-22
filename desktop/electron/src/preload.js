@@ -170,6 +170,10 @@ if (process.type === "renderer") {
   restoreNotificationSession(window, ipcRenderer);
   const bridge = installDesktopBridge(contextBridge, ipcRenderer, webUtils);
   installNotificationSessionSync(window, bridge);
+  // Only invalidate. The main process reads the preference from Core.
+  window.addEventListener("lazymind:developer-active-change", () => {
+    void ipcRenderer.invoke("lazymind:update:eligibility").catch(() => {});
+  });
 }
 
 module.exports = { createDesktopBridge, installDesktopBridge, installNotificationSessionSync, restoreNotificationSession };

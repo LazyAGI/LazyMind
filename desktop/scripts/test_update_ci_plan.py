@@ -238,7 +238,7 @@ class HistoricalReleasePlanTests(unittest.TestCase):
         with self.assertRaisesRegex(ci_plan.PlanError, 'Source release record does not match published policy'):
             publish(self.root / 'tampered')
 
-    def test_windows_branch_requires_migration_evidence_for_all_changed_formats(self):
+    def test_windows_unknown_formats_cannot_bypass_package_and_index_binding(self):
         lane = 'updates/windows-test/trial-1/in-place/branch/'
         a, same, b, c = self.seed_windows_policy(('0.5.405', '0.5.406', '0.5.407', '0.5.408'), lane)
         c['formatProfile'] = same['formatProfile'] = 'format-v2-' + 'b' * 64
@@ -251,23 +251,23 @@ class HistoricalReleasePlanTests(unittest.TestCase):
         older = (a['release']['releaseId'], c['release']['releaseId'])
         older_packages = {**packages, 'sourcePackageSHA256': a['release']['package']['sha256'],
                           'proofSourcePackageSHA256': b['release']['package']['sha256']}
-        self.report(a, **report, coreMigration=older_packages)
+        self.report(a, **report, packagePair=older_packages)
 
         for name, proof in [('index-only', {}), ('different-package', {
-                'coreMigration': {**packages, 'sourcePackageSHA256': '0' * 64}})]:
+                'packagePair': {**packages, 'sourcePackageSHA256': '0' * 64}})]:
             with self.subTest(name=name):
                 self.report(b, **report, **proof)
-                with self.assertRaisesRegex(ci_plan.PlanError, 'Core migration evidence'):
+                with self.assertRaisesRegex(ci_plan.PlanError, 'package pair'):
                     self.prepare(output_name=name, release_metadata=True, core_forward=True)
                 self.assertFalse((self.root / name / 'plan.json').exists())
 
-        self.report(b, **report, coreMigration=packages)
+        self.report(b, **report, packagePair=packages)
         older_report = self.root / 'evidence' / f'{older[0]}.json'
         older_report.unlink()
-        with self.assertRaisesRegex(ci_plan.PlanError, 'Core migration evidence'):
+        with self.assertRaisesRegex(ci_plan.PlanError, 'package pair'):
             self.prepare(output_name='missing-older-proof', release_metadata=True, core_forward=True)
 
-        self.report(a, **report, coreMigration=older_packages)
+        self.report(a, **report, packagePair=older_packages)
         plan = self.prepare(release_metadata=True, core_forward=True)
         self.assertTrue(plan['releaseMetadata'])
         self.assertEqual(plan['windowsTrialMinimumSourceVersion'], ci_plan.WINDOWS_TRIAL_MINIMUM_SOURCE_VERSION)
@@ -276,16 +276,16 @@ class HistoricalReleasePlanTests(unittest.TestCase):
         self.assertIn('formatEvidence', edges[older])
         self.assertNotIn('formatEvidence', edges[(same['release']['releaseId'], c['release']['releaseId'])])
 
-    def test_macos_metadata_accepts_a_verified_cross_format_baseline(self):
+    def test_macos_metadata_accepts_a_bound_index_report_without_trial_migration(self):
         self.c['formatProfile'] = 'format-v2-' + 'b' * 64
         write_json(self.root / 'current' / self.c['release']['releaseId'] / 'release.json', self.c)
         proof = {'sourcePackageSHA256': self.b['release']['package']['sha256'],
                  'targetPackageSHA256': self.c['release']['package']['sha256']}
         report = dict(sourceDataProfile=self.b['formatProfile'], dataProfile=self.c['formatProfile'])
         self.report(self.b, **report)
-        with self.assertRaisesRegex(ci_plan.PlanError, 'Core migration evidence'):
+        with self.assertRaisesRegex(ci_plan.PlanError, 'package pair'):
             self.prepare(output_name='index-only-mac', release_metadata=True, core_forward=True)
-        self.report(self.b, **report, coreMigration=proof)
+        self.report(self.b, **report, packagePair=proof)
         plan = self.prepare(release_metadata=True, core_forward=True)
         self.assertEqual(len(plan['edges']), 1)
         edge, = plan['edges']

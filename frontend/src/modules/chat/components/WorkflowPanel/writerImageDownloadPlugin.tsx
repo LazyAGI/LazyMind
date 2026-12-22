@@ -1,9 +1,9 @@
 import { $isImageNode, Cell, editImageToolbarComponent$, imagePreviewHandler$, realmPlugin, useCellValue, type NodeRef } from '@mdxeditor/editor';
 import { useLexicalComposerContext } from '@lexical/react/LexicalComposerContext';
 import { $getNodeByKey } from 'lexical';
-import { DownloadOutlined, LoadingOutlined } from '@ant-design/icons';
+import { ImageActionToolbar } from './ImageActionToolbar';
 import { message } from 'antd';
-import { useEffect, useRef, useState, type ComponentProps } from 'react';
+import { useEffect, useRef, useState, type ComponentProps, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 import { downloadStream } from '@/modules/chat/utils/download';
 
@@ -11,7 +11,9 @@ type ImageToolbar = typeof editImageToolbarComponent$ extends NodeRef<infer T> ?
 const downloadToolbar$ = Cell<ImageToolbar | null>(null);
 const downloadImage$ = Cell<((source: string) => Promise<void>) | undefined>(undefined);
 
-function ImageDownloadButton({ source: initialSource, preview, nodeKey }: { source: string; preview: string; nodeKey: string }) {
+function EditorImageToolbar({ source: initialSource, preview, nodeKey, children }: {
+  source: string; preview: string; nodeKey: string; children: ReactNode;
+}) {
   const { t } = useTranslation();
   const [editor] = useLexicalComposerContext();
   const resolveImage = useCellValue(imagePreviewHandler$);
@@ -60,20 +62,8 @@ function ImageDownloadButton({ source: initialSource, preview, nodeKey }: { sour
     }
   };
 
-  return <button type='button' className='writer-markdown-editor__image-download' title={t('chat.writerImages.downloadOne')}
-    aria-label={t('chat.writerImages.downloadOne')} aria-busy={busy} disabled={busy}
-    onMouseDown={event => { event.preventDefault(); event.stopPropagation(); }}
-    onClick={event => { event.preventDefault(); event.stopPropagation(); void download(); }}>
-    {busy ? <LoadingOutlined spin aria-hidden /> : <DownloadOutlined aria-hidden />}
-  </button>;
-}
-
-// Extend the editor's own toolbar so its delete/settings behavior stays intact.
-export const writerImageDownloadPlugin = realmPlugin<{ onDownload?: (source: string) => Promise<void> }>({
-  init(realm, params) {
-    realm.pub(downloadImage$, params?.onDownload);
-    const DefaultToolbar = realm.getValue(editImageToolbarComponent$);
-    const Toolbar: ImageToolbar = (props: ComponentProps<ImageToolbar>) => <div className='writer-markdown-editor__image-toolbar'
+  return (
+    <ImageActionToolbar download={{ label: t('chat.writerImages.downloadOne'), busy, run: download }}
       onClick={event => {
         const toolbar = event.currentTarget;
         const root = toolbar.closest<HTMLElement>('[contenteditable="true"]');
@@ -82,9 +72,21 @@ export const writerImageDownloadPlugin = realmPlugin<{ onDownload?: (source: str
           if (!toolbar.isConnected && document.activeElement === document.body) root?.focus({ preventScroll: true });
         });
       }}>
-      <ImageDownloadButton source={props.initialImagePath ?? props.imageSource} preview={props.imageSource} nodeKey={props.nodeKey} />
-      <DefaultToolbar {...props} />
-    </div>;
+      {children}
+    </ImageActionToolbar>
+  );
+}
+
+// Extend the editor's own toolbar so its delete/settings behavior stays intact.
+export const writerImageDownloadPlugin = realmPlugin<{ onDownload?: (source: string) => Promise<void> }>({
+  init(realm, params) {
+    realm.pub(downloadImage$, params?.onDownload);
+    const DefaultToolbar = realm.getValue(editImageToolbarComponent$);
+    const Toolbar: ImageToolbar = (props: ComponentProps<ImageToolbar>) => (
+      <EditorImageToolbar source={props.initialImagePath ?? props.imageSource} preview={props.imageSource} nodeKey={props.nodeKey}>
+        <DefaultToolbar {...props} />
+      </EditorImageToolbar>
+    );
     realm.pub(downloadToolbar$, Toolbar);
     realm.pub(editImageToolbarComponent$, Toolbar);
   },

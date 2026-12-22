@@ -5,7 +5,6 @@ import { createRequire } from "node:module";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import test from "node:test";
-import { runInNewContext } from "node:vm";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
 const electron = createRequire(new URL("../electron/package.json", import.meta.url));
@@ -83,14 +82,6 @@ test("RAG publication uses ModelScope without advertising an unpublished HF mirr
     assert.doesNotMatch(JSON.stringify(rag), /Realease/);
     assert.deepEqual(rag.strategy.matrix.host, ["ms", "hf"]);
     assert.equal(rag.strategy["fail-fast"], false);
-    const [, expression] = upload.env.UPLOAD_TOKEN.match(/^\$\{\{\s*([\s\S]+?)\s*\}\}$/);
-    const tokens = { MODELSCOPE_API_TOKEN: "ms-test", MODELSCOPE_UPDATE_TOKEN: "update-test", HF_TOKEN: "hf-test" };
-    const select = (host, secrets) => runInNewContext(expression, { matrix: { host }, secrets }) || "";
-    assert.equal(select("ms", tokens), "ms-test");
-    assert.equal(select("hf", tokens), "hf-test");
-    assert.equal(select("ms", { HF_TOKEN: "hf-test" }), "");
-    assert.equal(select("hf", { MODELSCOPE_API_TOKEN: "ms-test", MODELSCOPE_UPDATE_TOKEN: "update-test" }), "");
-    if (platform === "windows") assert.equal(select("ms", { MODELSCOPE_UPDATE_TOKEN: "update-test" }), "update-test");
     assert.match(upload.run, /--host "\$\{MIRROR_HOST\}"/);
     if (platform === "macos") {
       assert.equal(rag["runs-on"], "ubuntu-latest");
@@ -140,8 +131,7 @@ test("Installer mirrors and RAG publication cannot block artifact download or in
     const mirror = jobs[`mirror-${platform}-installer`];
     assert.deepEqual(mirror.strategy.matrix.host, ["ms", "hf"]);
     assert.equal(mirror.strategy["fail-fast"], false);
-    const upload = mirror.steps.find(step => step.name === "Upload installer to Realease");
-    assert.match(upload.env.UPLOAD_TOKEN, /secrets\[matrix.host/);
+    assert.ok(mirror.steps.some(step => step.run?.includes("publish-installer-mirror.py")));
     if (platform === "macos") {
       const at = id => build.steps.findIndex(step => step.id === id);
       const cleanup = build.steps.findIndex(step => step.name === "Verify packaged runtime cleanup after artifact upload");

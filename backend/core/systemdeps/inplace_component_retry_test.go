@@ -222,7 +222,7 @@ func TestComponentRetryIsRegisteredInDesktopCore(t *testing.T) {
 	source := filepath.Join(root, "identity.go")
 	writeMaintenanceFile(t, source, []byte(`package main
 import("os";"encoding/json")
-func main(){ if len(os.Args)!=2 || os.Args[1]!="verify-identity" { os.Exit(2) }; json.NewEncoder(os.Stdout).Encode(map[string]any{"status":"enabled","config":map[string]string{"releaseId":"target"}}) }`))
+func main(){ if len(os.Args)!=2 || os.Args[1]!="verify-identity" { os.Exit(2) }; json.NewEncoder(os.Stdout).Encode(map[string]any{"status":"enabled","config":map[string]any{"releaseId":"target","version":"1.1.0","updaterProtocol":2}}) }`))
 	if out, err := exec.CommandContext(t.Context(), filepath.Join(runtime.GOROOT(), "bin", "go"), "build", "-o", helper, source).CombinedOutput(); err != nil {
 		t.Fatalf("build identity fixture: %v %s", err, out)
 	}
@@ -365,4 +365,20 @@ func main(){ if len(os.Args)!=2 || os.Args[1]!="verify-identity" { os.Exit(2) };
 	if status.Installed || status.Active {
 		t.Fatalf("unselected Cluster was made available: %+v", status)
 	}
+
+	// Same app and data, now launched after a manual full install. Only the
+	// explicit installer request should cause Core to add Cluster alongside RAG.
+	base = append(base, "LAZYMIND_RUNTIME_OWNER_TOKEN=desktop-owner")
+	writeMaintenanceFile(t, filepath.Join(f.targetBundle, "config", "update-format-v2.json"), []byte("{}"))
+	writeMaintenanceFile(t, filepath.Join(f.runtimeRoot, "state", "runtime-state.json"), fixtureJSON(t, map[string]string{
+		"profile": "desktop", "ownerToken": "desktop-owner", "runtimeRoot": f.runtimeRoot,
+		"resourcesRoot": f.targetBundle, "overallStatus": "ready"}))
+	writeMaintenanceFile(t, filepath.Join(f.runtimeRoot, "state", "cluster-install"), []byte("1.1.0"))
+	_, stop = start(false)
+	waitFor("first normal Core launch did not install Cluster alongside RAG", func() bool {
+		want, err := readSelectedComponentUpdate(f.runtimeRoot)
+		return err == nil && want.Verified["cluster"] == cluster.Revision && want.Verified["rag"] == f.target.Revision &&
+			readMaintenanceSelection(f.runtimeRoot, cluster) == nil && readMaintenanceSelection(f.runtimeRoot, f.target) == nil
+	})
+	stop()
 }

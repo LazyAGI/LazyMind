@@ -12,15 +12,55 @@ function fixture(present = true) {
   const request = vi.fn().mockResolvedValue({ resources: [] })
   let dispose = () => {}
   const ctx = {
-    tools: { schemas: () => [...names].map(name => ({ name })), get: (name: string) => names.has(name) ? {} : undefined },
+    tools: { schemas: () => [...names].map(name => ({ name })), get: (name: string) => names.has(name) ? { name } : undefined },
     inject: (_names: string[], callback: (value: unknown) => void) => {
       if (present) callback({ mcpResources: { request }, effect: (install: () => () => void) => { dispose = install() } })
     },
   } as unknown as Context
-  return { request, names, ready: mcpReadiness(ctx, 'lazymind'), dispose: () => dispose() }
+  return { request, names, ctx, ready: mcpReadiness(ctx, 'lazymind'), dispose: () => dispose() }
 }
 
 describe('DSH live MCP readiness', () => {
+  it.each(['native', 'ptc'])('checks the live %s tool definitions on DSH 0.3', async mode => {
+    const f = fixture()
+    const definitions = [...f.names].map(name => ({ name }))
+    Object.assign(f.ctx, { tools: {
+      getAll: () => mode === 'native' ? definitions : [{ name: 'run_code' }],
+      selectRoot: () => ({ bindings: () => definitions }),
+    } })
+    expect(await f.ready(new AbortController().signal)).toBe(true)
+    definitions.pop()
+    expect(await f.ready(new AbortController().signal)).toBe(false)
+  })
+
+  it('degrades on missing or throwing tool APIs and rechecks after the live probe', async () => {
+    const f = fixture()
+    const tools = f.ctx.tools
+    const report = vi.fn()
+    const probe = () => f.ready(new AbortController().signal, report)
+    Object.assign(f.ctx, { tools: {} })
+    expect(await probe()).toBe(false)
+    expect(report).toHaveBeenLastCalledWith('dsh_tool_api_incompatible')
+    Object.assign(f.ctx, { tools: { getAll() { throw new Error('registry unloaded') } } })
+    expect(await probe()).toBe(false)
+    expect(report).toHaveBeenLastCalledWith('dsh_tool_registration_failed')
+    expect(f.request).not.toHaveBeenCalled()
+    Object.assign(f.ctx, { tools })
+    f.request.mockImplementationOnce(async () => { Object.assign(f.ctx, { tools: {} }); return {} })
+    expect(await probe()).toBe(false)
+    Object.assign(f.ctx, { tools })
+    expect(await probe()).toBe(true)
+  })
+
+  it('does not look past a PTC root with an unknown binding API', async () => {
+    const f = fixture()
+    const report = vi.fn()
+    Object.assign(f.ctx.tools, { getAll: () => [{ name: 'run_code' }] })
+    expect(await f.ready(new AbortController().signal, report)).toBe(false)
+    expect(report).toHaveBeenCalledWith('dsh_tool_api_incompatible')
+    expect(f.request).not.toHaveBeenCalled()
+  })
+
   it('requires both registered LazyMind tools and a current native MCP connection', async () => {
     const f = fixture()
     expect(await f.ready(new AbortController().signal)).toBe(true)

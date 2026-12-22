@@ -487,6 +487,7 @@ func manualSchemas() map[string]any {
 			prop("next_page_token", strSchema()),
 		),
 		"SearchDocumentsRequest": obj(
+			prop("entry_kind", strSchema()),
 			prop("parent", strSchema()),
 			prop("p_id", strSchema()),
 			prop("dir_path", strSchema()),

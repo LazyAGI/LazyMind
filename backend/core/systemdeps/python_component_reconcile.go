@@ -47,7 +47,7 @@ func (want selectedComponentUpdate) save(root string) error {
 	return componentAtomicWrite(selectionFile(root), raw)
 }
 
-func (env *PythonComponentMaintenanceContext) VerifyInstalledRelease(ctx context.Context) error {
+func (env *PythonComponentMaintenanceContext) componentHelperOutput(ctx context.Context, action string) ([]byte, error) {
 	helperName := "lazymind-update-helper"
 	if runtime.GOOS == "windows" {
 		helperName += ".exe"
@@ -55,13 +55,18 @@ func (env *PythonComponentMaintenanceContext) VerifyInstalledRelease(ctx context
 	// Allow the helper's bounded 60-second signature verification to finish.
 	bounded, cancel := context.WithTimeout(ctx, 75*time.Second)
 	defer cancel()
-	command := exec.CommandContext(bounded, filepath.Join(env.ResourcesRoot, "bin", helperName), "verify-identity")
+	command := exec.CommandContext(bounded, filepath.Join(env.ResourcesRoot, "bin", helperName), action)
 	configureComponentCommand(command)
-	output, err := command.Output()
+	return command.Output()
+}
+
+func (env *PythonComponentMaintenanceContext) VerifyInstalledRelease(ctx context.Context) error {
+	output, err := env.componentHelperOutput(ctx, "verify-identity")
 	var identity struct {
 		Status string
 		Config struct {
 			ReleaseID       string
+			Version         string
 			UpdaterProtocol int
 		}
 	}
@@ -70,7 +75,9 @@ func (env *PythonComponentMaintenanceContext) VerifyInstalledRelease(ctx context
 		return errors.New("installed component runtime identity unavailable")
 	}
 	env.ReleaseID = identity.Config.ReleaseID
+	env.InstalledVersion = identity.Config.Version
 	env.UpdaterProtocol = identity.Config.UpdaterProtocol
+	env.artifactOnly = false
 	return nil
 }
 
@@ -262,6 +269,9 @@ func bindReusedComponent(root string, target PythonComponent) error {
 // This read-only preflight avoids a full app signature check on every boot of
 // a desktop that has already verified all installed optional components.
 func HasPendingSelectedComponentWork(root, resources string) (bool, error) {
+	if clusterInstallVersion(root) != "" {
+		return true, nil
+	}
 	if _, err := os.Lstat(selectionFile(root)); os.IsNotExist(err) {
 		return false, nil
 	}
@@ -287,6 +297,14 @@ func HasPendingSelectedComponentWork(root, resources string) (bool, error) {
 // Run once per selected component so an offline mirror for one component
 // cannot delay another. A subsequent Core process reopens the same record.
 func (env *PythonComponentMaintenanceContext) ReconcileSelectedPythonComponents(ctx context.Context, initialRetry time.Duration) error {
+	if version := clusterInstallVersion(env.RuntimeRoot); version != "" {
+		if err := env.registerClusterInstall(ctx, version); err != nil {
+			return err
+		}
+		if _, err := os.Lstat(selectionFile(env.RuntimeRoot)); os.IsNotExist(err) {
+			return nil
+		}
+	}
 	want, catalog, err := env.selectedCatalog()
 	if err != nil {
 		return err
@@ -620,6 +638,43 @@ func replaceSelectedComponent(runtimeRoot string, root *os.Root, parent string, 
 	return err
 }
 
+var errRAGTargetVerification = errors.New("component_target_verification_failed")
+
+// A failed identity check cannot turn a protocol 2 bundle into a legacy
+// installation. These files only restrict fallback, never authorize a release.
+func legacyRAGInstallationAllowed(resources string) bool {
+	if resources == "" {
+		return true
+	}
+	file := filepath.Join(filepath.Dir(resources), "app-update.yml")
+	if _, err := os.Lstat(file); os.IsNotExist(err) {
+		_, err = os.Lstat(filepath.Join(resources, "config", "update-format-v2.json"))
+		return os.IsNotExist(err) // Unconfigured bundle.
+	}
+	raw, err := componentFileBytes(file, 1024*1024)
+	var metadata struct{ LazyMind struct{ Protocol int } }
+	return err == nil && json.Unmarshal(raw, &metadata) == nil && metadata.LazyMind.Protocol == 1
+}
+
+// Both the first-launch worker and explicit installs hold the component writer
+// lock. Preserve existing choices and proofs when adding a deferred component.
+func (env *PythonComponentMaintenanceContext) selectForInstall(id string, initial bool) (selectedComponentUpdate, maintenanceCatalog, error) {
+	var want selectedComponentUpdate
+	var catalog maintenanceCatalog
+	var err error
+	if initial {
+		want, catalog, err = initialComponentSelection(*env)
+	} else {
+		want, catalog, err = env.selectedCatalog()
+	}
+	if _, ok := catalog.Components[id]; err == nil && ok && !slices.Contains(want.Wanted, id) {
+		want.Wanted = append(want.Wanted, id)
+		slices.Sort(want.Wanted)
+		err = want.save(env.RuntimeRoot)
+	}
+	return want, catalog, err
+}
+
 // The explicit install path already owns the component writer lock. Persist
 // the user's choice before transfer, even if the app has never been upgraded.
 func installRequestedPythonComponent(ctx context.Context, env PythonComponentMaintenanceContext, entry PythonComponent) error {
@@ -627,21 +682,24 @@ func installRequestedPythonComponent(ctx context.Context, env PythonComponentMai
 	if statErr != nil && !os.IsNotExist(statErr) {
 		return statErr
 	}
-	identityErr := env.VerifyInstalledRelease(ctx)
+	// The unconfigured package's first-launch worker can have registered a
+	// selection while the user was opening the manual install dialog.
+	var identityErr error
+	if statErr == nil {
+		identityErr = env.ResolveComponentRelease(ctx)
+	} else {
+		identityErr = env.VerifyInstalledRelease(ctx)
+	}
 	if os.IsNotExist(statErr) && (identityErr != nil || env.UpdaterProtocol != 2) {
+		if entry.ID == "rag" && !legacyRAGInstallationAllowed(env.ResourcesRoot) {
+			return errors.New("component_state_unknown")
+		}
 		return installPythonComponent(ctx, env.RuntimeRoot, entry, entry.URL)
 	}
 	if identityErr != nil {
 		return identityErr
 	}
-	var want selectedComponentUpdate
-	var catalog maintenanceCatalog
-	var err error
-	if os.IsNotExist(statErr) {
-		want, catalog, err = initialComponentSelection(env)
-	} else {
-		want, catalog, err = env.selectedCatalog()
-	}
+	want, catalog, err := env.selectForInstall(entry.ID, os.IsNotExist(statErr))
 	if err != nil {
 		return err
 	}
@@ -649,26 +707,45 @@ func installRequestedPythonComponent(ctx context.Context, env PythonComponentMai
 	if !ok {
 		return errors.New("component_state_unknown")
 	}
-	if !slices.Contains(want.Wanted, entry.ID) {
-		want.Wanted = append(want.Wanted, entry.ID)
-		slices.Sort(want.Wanted)
-		if err := want.save(env.RuntimeRoot); err != nil {
+	// A new RAG payload must pass the full target probe before .ready or
+	// its receipt becomes visible. Reused files are probed in place.
+	var verifiedRevision string
+	verify := func(dir string, target PythonComponent) error {
+		probe := componentProbeInput{Path: filepath.Join(dir, "site-packages"), Descriptor: target}
+		if err := verifyTargetComponents(ctx, map[string]componentProbeInput{target.ID: probe}, catalog.RuntimeBaseFingerprint, env); err != nil {
+			if target.ID == "rag" {
+				return errors.Join(errRAGTargetVerification, err)
+			}
 			return err
 		}
+		verifiedRevision = target.Revision
+		return writeSelectedComponentContent(dir, target)
 	}
-	if err := installPythonComponentWithContentCheck(ctx, env.RuntimeRoot, entry, entry.URL, true); err != nil {
+	prepare := writeSelectedComponentContent
+	if entry.ID == "rag" {
+		prepare = verify
+	}
+	if err := installPythonComponentWithContentCheck(ctx, env.RuntimeRoot, entry, entry.URL, prepare); err != nil {
 		return err
 	}
 	target := installedPythonDescriptor(env.RuntimeRoot, pin)
-	if !reusableSelectedComponent(env.RuntimeRoot, target, true) {
+	if (verifiedRevision != "" && verifiedRevision != target.Revision) || !reusableSelectedComponent(env.RuntimeRoot, target, true) {
 		return errors.New("component_state_unknown")
 	}
-	probe := componentProbeInput{Path: filepath.Join(pythonComponentDir(env.RuntimeRoot, target), "site-packages"), Descriptor: target}
-	if err := verifyTargetComponents(ctx, map[string]componentProbeInput{target.ID: probe}, catalog.RuntimeBaseFingerprint, env); err != nil {
-		return err
+	if verifiedRevision == "" {
+		if err := verify(pythonComponentDir(env.RuntimeRoot, target), target); err != nil {
+			return err
+		}
 	}
-	if err := writeSelectedComponentContent(pythonComponentDir(env.RuntimeRoot, target), target); err != nil {
-		return err
+	// Reusing the packaged overlay skips the download path that writes the
+	// online receipt. Bind it only after both content and imports passed.
+	if target.ID == "rag" && target.CatalogURL != "" && !exactComponentSelection(env.RuntimeRoot, target) {
+		if _, err := os.Lstat(pythonDescriptorPath(env.RuntimeRoot, target)); !os.IsNotExist(err) {
+			return errors.New("component_state_unknown")
+		}
+		if err := savePythonDescriptor(env.RuntimeRoot, target); err != nil {
+			return err
+		}
 	}
 	if want.Verified == nil {
 		want.Verified = map[string]string{}

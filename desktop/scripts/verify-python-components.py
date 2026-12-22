@@ -6,6 +6,7 @@ does not install into the base environment or touch the user's knowledge bases.
 """
 
 import argparse
+from http.client import HTTPException
 import hashlib
 import importlib
 import importlib.metadata
@@ -15,6 +16,7 @@ import os
 from pathlib import Path
 import platform
 import re
+import runpy
 import signal
 import site
 import socket
@@ -23,6 +25,7 @@ import subprocess
 import sys
 import sysconfig
 import tempfile
+import threading
 import time
 from urllib.parse import urlparse
 from urllib.request import HTTPRedirectHandler, build_opener
@@ -297,27 +300,38 @@ def acquire_bundle(entry, directory, bundle_dir):
         if len(addresses) > 1:
             require(Path(parsed.path).name == entry['filename'], 'Mirror filename differs from catalog')
     archive = directory / 'download.zip'
+    read_artifact = runpy.run_path(str(Path(__file__).with_name('artifact_readback.py')))['read_artifact']
     for index, address in enumerate(addresses):
         primary = index == 0 and len(addresses) > 1
         try:
-            size = 0
+            opener = build_opener(HTTPSRedirects())
             window_start = time.monotonic()
             window_bytes = 0
-            with build_opener(HTTPSRedirects()).open(address, timeout=10 if primary else 45) as response:
-                with archive.open('wb') as target:
-                    while chunk := response.read1(64 * 1024):
-                        size += len(chunk)
-                        require(size <= entry['sizeBytes'], 'Download exceeds catalog size')
-                        target.write(chunk)
-                        elapsed = time.monotonic() - window_start
-                        if primary and elapsed >= 15:
-                            require((size - window_bytes) / elapsed >= 64 * 1024,
-                                    'Primary download is slower than 64 KiB/s')
-                            window_start = time.monotonic()
-                            window_bytes = size
+            slow = False
+            lock = threading.Lock()
+
+            def fetch(request):
+                return opener.open(request, timeout=10 if primary else 45)
+
+            def check_speed(count):
+                # Count bytes on arrival, including out-of-order ranges. Once slow,
+                # stop all readers at their next chunk before switching mirrors.
+                nonlocal window_bytes, window_start, slow
+                with lock:
+                    window_bytes += count
+                    now = time.monotonic()
+                    elapsed = now - window_start
+                    if elapsed >= 15:
+                        slow = slow or window_bytes < elapsed * 64 * 1024
+                        window_start, window_bytes = now, 0
+                    require(not slow, 'Primary download is slower than 64 KiB/s')
+
+            with archive.open('wb') as target:
+                for chunk in read_artifact(fetch, address, entry['sizeBytes'], progress=check_speed if primary else None):
+                    target.write(chunk)
             check_archive(archive, entry)
             return archive
-        except (OSError, RuntimeError, ValueError):
+        except (OSError, HTTPException, RuntimeError, ValueError):
             archive.unlink(missing_ok=True)
             if index == len(addresses) - 1:
                 raise

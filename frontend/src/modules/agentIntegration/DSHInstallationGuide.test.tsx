@@ -112,6 +112,16 @@ describe("DeepSeek Harness connection verification", () => {
     expect(connect).not.toHaveBeenCalled();
   });
 
+  it.each(["dsh_tool_api_incompatible", "dsh_tool_registration_failed"] as const)("explains %s without reinstalling", async code => {
+    const status = { ...configured, issue: { code }, connection: { ...connected.connection!, mcp_ready: false, runtime_state: "unavailable" as const } };
+    mocks.statuses.mockResolvedValue({ ok: true, data: { "deepseek-harness": status } });
+    const connect = vi.fn();
+    render(<DSHInstallationGuide status={status} onConnect={connect} onStatus={vi.fn()} onClose={vi.fn()} />);
+    fireEvent.click(screen.getByRole("button", { name: copy.check }));
+    expect(await screen.findByText(zhCN.agentIntegration.dshErrors[code])).toBeInTheDocument();
+    expect(connect).not.toHaveBeenCalled();
+  });
+
   it("shows a safe actionable failure, allows rechecking, and never reinstalls automatically", async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
     const connect = vi.fn();
@@ -136,7 +146,7 @@ describe("DeepSeek Harness connection verification", () => {
     render(<DSHInstallationGuide status={configured} onConnect={vi.fn()} onStatus={update} onClose={vi.fn()} />);
     fireEvent.click(screen.getByRole("button", { name: copy.check }));
     await screen.findByText(copy.checkFailedDescription);
-    expect(screen.getByRole("button", { name: zhCN.agentIntegration.repairRequest.copyHint })).toBeEnabled();
+    expect(screen.getByRole("button", { name: guideI18n.t("agentIntegration.setupFeedback.copyRepairRequest", { agent: "DeepSeek Harness" }) })).toBeEnabled();
     expect(update).not.toHaveBeenCalled();
     expect(screen.getByRole("button", { name: copy.retryCheck })).toBeEnabled();
   });

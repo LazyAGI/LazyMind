@@ -1028,3 +1028,51 @@ func TestSignStaticFilesOmitsForeignTempUploads(t *testing.T) {
 		t.Fatalf("foreign upload was signed: %#v", resp.URLs)
 	}
 }
+
+func TestSearchDocumentsSeparatesFolderNavigation(t *testing.T) {
+	installOriginalSourceTransport(t)
+	db := newDocumentTestDB(t)
+	seedDocumentListDataset(t, db, "dataset-1", "user-1")
+	docs := []orm.Document{
+		{ID: "folder", DatasetID: "dataset-1", DocumentType: "FOLDER", DisplayName: "guide.v1"},
+		{ID: "child", DatasetID: "dataset-1", PID: "folder", DisplayName: "subfolder"},
+		{ID: "file", DatasetID: "dataset-1", DisplayName: "root.md"},
+		{ID: "nested", DatasetID: "dataset-1", PID: "folder", DisplayName: "guide.md"},
+	}
+	if err := db.Create(&docs).Error; err != nil {
+		t.Fatal(err)
+	}
+	search := func(body string) ListDocumentsResponse {
+		t.Helper()
+		req := httptest.NewRequest(http.MethodPost, "/api/core/datasets/dataset-1/documents:search", strings.NewReader(body))
+		req.Header.Set("X-User-Id", "user-1")
+		rec := httptest.NewRecorder()
+		SearchDocuments(rec, mux.SetURLVars(req, map[string]string{"dataset": "dataset-1"}))
+		if rec.Code != http.StatusOK {
+			t.Fatalf("search: %d %s", rec.Code, rec.Body.String())
+		}
+		var result ListDocumentsResponse
+		decodeRecorderJSON(t, rec, &result)
+		return result
+	}
+	if got := search(`{}`); got.TotalSize != 2 || len(got.Documents) != 2 {
+		t.Fatalf("legacy listing should include both root entries: %+v", got)
+	}
+	folders := search(`{"entry_kind":"folder","recursive":true}`)
+	if folders.TotalSize != 2 || len(folders.Documents) != 2 || folders.Documents[0].Type != "FOLDER" || folders.Documents[1].Type != "FOLDER" {
+		t.Fatalf("expected both folders: %+v", folders)
+	}
+	page := search(`{"entry_kind":"file","recursive":true,"page_size":1}`)
+	if page.TotalSize != 2 || len(page.Documents) != 1 || page.Documents[0].Type == "FOLDER" || page.NextPageToken == "" {
+		t.Fatalf("file-only page: %+v", page)
+	}
+	next := search(fmt.Sprintf(`{"entry_kind":"file","recursive":true,"page_size":1,"page_token":%q}`, page.NextPageToken))
+	if len(next.Documents) != 1 || next.Documents[0].Type == "FOLDER" || next.Documents[0].DocumentID == page.Documents[0].DocumentID || next.NextPageToken != "" {
+		t.Fatalf("next file: %+v", next)
+	}
+	for _, body := range []string{`{"entry_kind":"file","p_id":"folder"}`, `{"entry_kind":"file","keyword":"guide"}`} {
+		if got := search(body); got.TotalSize != 1 || len(got.Documents) != 1 || got.Documents[0].DocumentID != "nested" {
+			t.Fatalf("folder or search results: %+v", got)
+		}
+	}
+}

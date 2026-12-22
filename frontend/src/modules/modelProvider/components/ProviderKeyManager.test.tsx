@@ -72,6 +72,47 @@ describe("provider key controls", () => {
     expect(current.onCreate).toHaveBeenCalledWith("new-supplier-key");
   });
 
+  it.each(["cancel", "escape"])("discards an additional key via %s without saving on blur", async action => {
+    const current = { ...props(), onCreate: vi.fn().mockResolvedValue(true) };
+    render(<ProviderKeyManager {...current} />);
+    const add = screen.getByRole("button", { name: "modelProvider.workspace.addKey" });
+    fireEvent.click(add);
+    const input = screen.getByLabelText("modelProvider.apiKeyLabel");
+    fireEvent.change(input, { target: { value: "invalid draft" } });
+    fireEvent.keyDown(input, { key: "Enter" });
+    expect(await screen.findByRole("alert")).toBeVisible();
+    fireEvent.change(input, { target: { value: "discard-this-key" } });
+    if (action === "escape") fireEvent.keyDown(input, { key: "Escape" });
+    else {
+      fireEvent.blur(input);
+      fireEvent.click(screen.getByRole("button", { name: "common.cancel" }));
+    }
+    expect(input).not.toBeInTheDocument();
+    expect(add).toHaveFocus();
+    expect(screen.getByText("****1234")).toBeVisible();
+    fireEvent.click(add);
+    expect(screen.getByLabelText("modelProvider.apiKeyLabel")).toHaveValue("");
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(current.onCreate).not.toHaveBeenCalled();
+  });
+
+  it("clears an explicit first-key draft and its error without triggering blur creation", async () => {
+    const current = { ...props(), keys: [], onCreate: vi.fn().mockRejectedValue(new Error("failed")) };
+    render(<ProviderKeyManager {...current} />);
+    fireEvent.click(screen.getByRole("button", { name: "modelProvider.workspace.addKey" }));
+    const input = screen.getByLabelText("modelProvider.apiKeyLabel");
+    fireEvent.change(input, { target: { value: "draft-key" } });
+    fireEvent.click(screen.getByRole("button", { name: "common.confirm" }));
+    expect(screen.getByRole("button", { name: "common.cancel" })).toBeDisabled();
+    expect(await screen.findByRole("alert")).toBeVisible();
+    fireEvent.click(screen.getByRole("button", { name: "common.cancel" }));
+    expect(input).toHaveValue("");
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(screen.queryByRole("button", { name: "common.confirm" })).toBeNull();
+    fireEvent.blur(input);
+    expect(current.onCreate).toHaveBeenCalledTimes(1);
+  });
+
   it("shows the saved key after inline creation gives an unconfigured supplier its first storage", async () => {
     const create = vi.fn().mockResolvedValue(true);
     function Harness() {

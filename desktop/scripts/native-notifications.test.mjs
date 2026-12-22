@@ -120,6 +120,61 @@ function harness(t, overrides = {}) {
   return h;
 }
 
+test("main process obtains update eligibility from its current session", async () => {
+  const { default: vm } = await import("node:vm");
+  const source = fs.readFileSync(new URL("../electron/src/main.js", import.meta.url), "utf8");
+  const start = source.indexOf("const desktopUpdater = createDesktopUpdater(");
+  const end = source.indexOf("registerUpdateIPC(", start);
+  assert.ok(start >= 0 && end > start);
+  let options, scope;
+  vm.runInNewContext(source.slice(start, end), {
+    createDesktopUpdater(value) { options = value; },
+    desktopNotifications: { updateDeveloperScope: () => scope },
+    app: { getVersion: () => "1.0.0", getPath: () => "/fixture" }, path, isPackaged: true,
+    createDownloadIntentStore() {}, createCLIInstallIntentStore() {}, nativeUpdateInstaller: {}, updateRuntime: {},
+    invokeUpdateHelper() {},
+  });
+  assert.equal(await options.readDeveloperScope(), undefined);
+  scope = "f".repeat(64);
+  assert.equal(await options.readDeveloperScope(), scope);
+});
+
+test("update eligibility belongs only to the live verified session and fresh Core preference", async t => {
+  const h = harness(t);
+  h.items = [];
+  const scope = () => h.bridge.updateDeveloperScope();
+  assert.equal(await scope(), undefined);
+  await h.login();
+  let flag = true;
+  const reads = [];
+  h.request = ({ url, init }) => {
+    reads.push([url.pathname, init.headers.Authorization]);
+    if (url.pathname === ME) return response({ user_id: h.owner, status: "active" });
+    return response({ code: 0, data: { developer_mode_active: flag } });
+  };
+  const alice = await scope();
+  assert.match(alice, /^[a-f0-9]{64}$/);
+  assert.ok(reads.some(([route, token]) => route === "/api/core/user/ui-preferences" && token === "Bearer synthetic-access-alice"));
+  for (flag of [false, "true", undefined]) assert.equal(await scope(), undefined);
+  h.request = () => { throw new Error("offline"); };
+  assert.equal(await scope(), undefined);
+  const pending = deferred(), started = deferred();
+  h.request = () => { started.resolve(); return pending.promise; };
+  const stale = scope();
+  await started.promise;
+  h.bridge.clearSession();
+  h.request = null;
+  h.owner = "user-bob";
+  await h.login(session("bob"));
+  pending.resolve(response({ code: 0, data: { developer_mode_active: true } }));
+  assert.equal(await stale, undefined);
+  h.request = ({ url }) => url.pathname === ME ? response({ user_id: h.owner, status: "active" })
+    : response({ code: 0, data: { developer_mode_active: true } });
+  const bob = await scope();
+  assert.match(bob, /^[a-f0-9]{64}$/);
+  assert.notEqual(bob, alice);
+});
+
 test("shows the actual task result and waits for native show before acknowledging", async (t) => {
   const h = harness(t);
   await h.login();

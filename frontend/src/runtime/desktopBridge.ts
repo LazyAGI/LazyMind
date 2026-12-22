@@ -700,11 +700,19 @@ async function callLocalAssistantBridge(
   }
 }
 
-export async function restartRuntime(options?: { reload?: boolean }): Promise<DesktopBridgeResult> {
+type RestartResult = DesktopBridgeResult & { runtime?: DesktopRuntimeStatus & { ragDisabled: boolean } };
+
+export async function restartRuntime(options?: { reload?: boolean }): Promise<RestartResult> {
   const bridge = getDesktopBridge();
   if (!bridge?.restartRuntime) return { ok: false, reason: "unavailable" };
   try {
-    await bridge.restartRuntime(options);
+    const status = await bridge.restartRuntime(options) as (DesktopRuntimeStatus & {
+      config?: { algorithm?: { RAGDisabled?: boolean } };
+    }) | undefined;
+    const ragDisabled = status?.config?.algorithm?.RAGDisabled;
+    if (options?.reload === false && status && typeof ragDisabled === "boolean") {
+      return { ok: true, runtime: { overallStatus: status.overallStatus, services: status.services, ragDisabled } };
+    }
     return { ok: true };
   } catch (error) {
     return { ok: false, reason: "failed", error };

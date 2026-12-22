@@ -3,14 +3,55 @@ import {codexOperation,nativeExpression,selectCodexTarget} from '../src/native'
 import {workflowTurnEvidence} from '../src/ownership'
 afterEach(()=>{vi.unstubAllGlobals();delete (globalThis as any).__lazymindCodexDiscovery;delete (globalThis as any).__lazymindCodexManager})
 describe('Codex renderer native API mapping',()=>{
+ const signalFixture=(cell:object, kind='signal-family', host='local')=>{
+  const client={node:{familyBindings:new Map([[{kind},new Map([[host,{value:cell}]])]])}}
+  vi.stubGlobal('__codexRoot',{_internalRoot:{current:{memoizedState:{memoizedState:{current:client}}}}})
+  vi.stubGlobal('document',{querySelectorAll:()=>[]});vi.stubGlobal('Node',class {})
+ }
  const rpcFixture=(rpc:any)=>{
   const state={status:'ready',client:{hostId:'local',rpc}}
   const cell={atom:{init:null},store:{get:()=>state},set:vi.fn(),get:vi.fn(()=>{throw Error('must not evaluate cells')})}
-  const client={node:{familyBindings:new Map([[{kind:'signal-family'},new Map([['local',{value:cell}]])]])}}
-  vi.stubGlobal('__codexRoot',{_internalRoot:{current:{memoizedState:{memoizedState:{current:client}}}}})
-  vi.stubGlobal('document',{querySelectorAll:()=>[]});vi.stubGlobal('Node',class {})
+  signalFixture(cell)
   return {state,cell}
  }
+ it('discovers the desktop RPC in a local signal snapshot and continues the original chat',async()=>{
+  const rpc=Object.assign(()=>{},{
+   getHostId:vi.fn().mockResolvedValue('local'),
+   getConversation:vi.fn().mockResolvedValue({id:'thread',resumeState:'resumed',turns:[]}),
+   getStreamRole:vi.fn().mockRejectedValue(new TypeError("'getStreamRole' is not a function.")),
+   hasLocalHistorySubscription:vi.fn().mockResolvedValue(true),
+   startTurn:vi.fn().mockResolvedValue({turnId:'next'}),
+  })
+  const forbidden=vi.fn(()=>{throw Error('must not read or write signals')})
+  const cell=Object.assign(Object.create({get:forbidden,set:forbidden}),{last:{status:'ready',client:{hostId:'local',rpc}}})
+  signalFixture(cell)
+  // A reload can happen while the older connector is still backing off.
+  vi.stubGlobal('__lazymindCodexDiscovery',{version:3,retryAt:Infinity})
+  expect(await (0,eval)(nativeExpression({kind:'probe'}))).toEqual({ready:true})
+  expect(rpc.getHostId).toHaveBeenCalledOnce()
+  expect(rpc.startTurn).not.toHaveBeenCalled()
+  expect(await (0,eval)(nativeExpression({kind:'start',threadId:'thread',clientId:'client',message:'continue'})))
+   .toEqual({accepted:true,turnId:'next'})
+  expect(rpc.hasLocalHistorySubscription).toHaveBeenCalledWith('thread')
+  expect(rpc.startTurn).toHaveBeenCalledOnce()
+  expect(forbidden).not.toHaveBeenCalled()
+ })
+ it.each(['accessor','inherited','read-only','derived','non-local','config-only','foreign RPC'])(
+  'rejects an invalid signal snapshot (%s) without evaluating getters',async scenario=>{
+   const forbidden=vi.fn(()=>{throw Error('unexpected signal read')})
+   const rpc=Object.assign(()=>{},{getHostId:vi.fn().mockResolvedValue(scenario==='foreign RPC'?'remote':'local')})
+   const client={hostId:'local',rpc}
+   const state={status:'ready',client}
+   const cell={get:forbidden,set:scenario==='read-only'?undefined:forbidden}
+   if(scenario==='accessor')Object.defineProperty(cell,'last',{get:forbidden})
+   else if(scenario==='inherited')Object.setPrototypeOf(cell,{last:state})
+   else Object.assign(cell,{last:scenario==='config-only'?client:state})
+   signalFixture(cell,scenario==='derived'?'readable-family':'signal-family',scenario==='non-local'?'remote':'local')
+   expect(await (0,eval)(nativeExpression({kind:'probe'}))).toEqual({ready:false})
+   expect(rpc.getHostId).toHaveBeenCalledTimes(scenario==='foreign RPC'?1:0)
+   expect(forbidden).not.toHaveBeenCalled()
+   expect((globalThis as any).__lazymindCodexManager).toBeUndefined()
+  })
  it('discovers the existing desktop RPC and reads an asynchronous owned conversation',async()=>{
   const disposed=vi.fn(),roleDisposed=vi.fn()
   const rpc=Object.assign(()=>{}, {
