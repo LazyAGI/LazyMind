@@ -247,6 +247,8 @@ PYTHON_DIRS := algorithm backend evo
 # Go dirs to lint
 GO_DIRS := backend/core local/local-proxy local/local-runtime-manager local/lazymind-cli
 GO_MODULE_DIRS := backend/core backend/scan-control-plane backend/file-watcher local/local-proxy local/local-runtime-manager local/lazymind-cli tests/backend/core
+# CI reads this version too: gofmt output can differ between Go releases.
+GOFMT_VERSION ?= 1.25.11
 GOLANGCI_LINT_VERSION ?= v2.12.2
 GOLANGCI_LINT ?= $(shell command -v golangci-lint 2>/dev/null || printf '%s/bin/golangci-lint' "$$($(GO) env GOPATH)")
 
@@ -333,9 +335,11 @@ lint-python: install-flake8
 
 lint-go:
 	@echo "🔷 Linting Go ($(GO_DIRS))..."
-	@FMT=$$(gofmt -l -s $(GO_DIRS) 2>/dev/null); \
+	@set -e; \
+	FMT_ROOT=$$(GOTOOLCHAIN=go$(GOFMT_VERSION) $(GO) env GOROOT); \
+	FMT=$$("$$FMT_ROOT/bin/gofmt" -l -s $(GO_DIRS)); \
 	if [ -n "$$FMT" ]; then \
-		echo "❌ Go files not formatted (run: gofmt -w -s $(GO_DIRS)):"; \
+		echo "❌ Go files not formatted (run: \"$$FMT_ROOT/bin/gofmt\" -w -s $(GO_DIRS)):"; \
 		echo "$$FMT"; \
 		exit 1; \
 	fi

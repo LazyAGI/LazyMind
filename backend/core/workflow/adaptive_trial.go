@@ -34,24 +34,27 @@ type adaptiveSlotCheckpoint struct {
 	Selected bool
 }
 type adaptiveTrial struct {
-	Reuse          *adaptiveReusePlan          `json:"reuse,omitempty"`
-	ContextKey     string                      `json:"contextKey,omitempty"`
-	Experiment     *adaptiveExperiment         `json:"experiment,omitempty"`
-	Execution      *adaptiveExecutionEvidence  `json:"execution,omitempty"`
-	References     []adaptiveReference         `json:"references"`
-	Parent         orm.WorkflowSession         `json:"parent"`
-	BaselineID     string                      `json:"baselineId"`
-	BestID         string                      `json:"bestId"`
-	Feedback       adaptiveFeedback            `json:"feedback"`
-	Targets        []string                    `json:"targets"`
-	Attempts       []adaptiveAttemptCheckpoint `json:"attempts"`
-	Slots          []adaptiveSlotCheckpoint    `json:"slots"`
-	Routes         []orm.WorkflowRouteDecision `json:"routes"`
-	Orders         []orm.WorkflowSlotOrder     `json:"orders"`
-	UserRecoveries int                         `json:"userRecoveries"`
-	UserState      string                      `json:"userState"`
+	InputRepairs    []adaptiveInputRevision           `json:"inputRepairs,omitempty"`
+	RetainedOutputs map[string]*partialOutputSnapshot `json:"retainedOutputs,omitempty"`
+	Reuse           *adaptiveReusePlan                `json:"reuse,omitempty"`
+	ContextKey      string                            `json:"contextKey,omitempty"`
+	Experiment      *adaptiveExperiment               `json:"experiment,omitempty"`
+	Execution       *adaptiveExecutionEvidence        `json:"execution,omitempty"`
+	References      []adaptiveReference               `json:"references"`
+	Parent          orm.WorkflowSession               `json:"parent"`
+	BaselineID      string                            `json:"baselineId"`
+	BestID          string                            `json:"bestId"`
+	Feedback        adaptiveFeedback                  `json:"feedback"`
+	Targets         []string                          `json:"targets"`
+	Attempts        []adaptiveAttemptCheckpoint       `json:"attempts"`
+	Slots           []adaptiveSlotCheckpoint          `json:"slots"`
+	Routes          []orm.WorkflowRouteDecision       `json:"routes"`
+	Orders          []orm.WorkflowSlotOrder           `json:"orders"`
+	UserRecoveries  int                               `json:"userRecoveries"`
+	UserState       string                            `json:"userState"`
 }
 type adaptiveDecision struct {
+	FailureCode    string                     `json:"failureCode,omitempty"`
 	Implementation *adaptiveImplementation    `json:"implementation,omitempty"`
 	AssessmentID   string                     `json:"assessmentId,omitempty"`
 	Execution      *adaptiveExecutionEvidence `json:"execution,omitempty"`
@@ -64,7 +67,7 @@ type adaptiveDecision struct {
 func adaptiveUserState(tx *gorm.DB, s orm.WorkflowSession) (string, error) {
 	var human []string
 	// Host-executed attempts produce ordinary runtime artifacts, not user edits.
-	if err := tx.Model(&orm.WorkflowSlotRevision{}).Where("session_id=? AND change_source<>'ai' AND NOT (change_source='host' AND producer_attempt_id<>'')", s.ID).Order("id").Pluck("id", &human).Error; err != nil {
+	if err := tx.Model(&orm.WorkflowSlotRevision{}).Where("session_id=? AND change_source NOT IN ? AND NOT (change_source='host' AND producer_attempt_id<>'')", s.ID, []string{"ai", "adaptive_repair", "adaptive_input", "reuse"}).Order("id").Pluck("id", &human).Error; err != nil {
 		return "", err
 	}
 	var inputs []orm.WorkflowInputBinding
@@ -200,6 +203,7 @@ func anonymousAdaptiveArtifacts(raw string) (json.RawMessage, error) {
 		return nil, err
 	}
 	type output struct {
+		InputFor  []string         `json:"inputFor,omitempty"`
 		Content   *adaptiveContent `json:"content,omitempty"`
 		SlotID    string           `json:"slotId"`
 		ListIndex *int             `json:"listIndex,omitempty"`
@@ -207,7 +211,7 @@ func anonymousAdaptiveArtifacts(raw string) (json.RawMessage, error) {
 	}
 	out := make([]output, 0, len(artifacts))
 	for _, a := range artifacts {
-		out = append(out, output{a.Content, a.SlotID, a.ListIndex, a.Value})
+		out = append(out, output{a.InputFor, a.Content, a.SlotID, a.ListIndex, a.Value})
 	}
 	return json.Marshal(out)
 }
@@ -418,7 +422,7 @@ func settleAdaptiveTrial(ctx context.Context, db *gorm.DB, expected orm.Workflow
 				run.ReservedStepsJSON = "{}"
 				changed = true
 			}
-			if run.NoImprovement >= run.NoImprovementLimit && run.StopReason == "" {
+			if run.NoImprovement >= run.NoImprovementLimit && run.StopReason == "" && adaptiveFinalRepairPhase(s, run) {
 				run.StopReason = "no_improvement"
 			}
 		}
@@ -511,7 +515,7 @@ func restoreAdaptiveCheckpoint(ctx context.Context, tx *gorm.DB, s *orm.Workflow
 // Comparison is a replacement for a boundary evaluation, not an unbudgeted
 // extra judge call. An unresolved candidate cannot spawn another candidate.
 func optimizeAdaptiveTrialBoundary(ctx context.Context, db *gorm.DB, s orm.WorkflowSession, taskID, stepID string, evaluate func(context.Context, adaptiveEvaluation) (adaptiveProposal, error)) (bool, bool, error) {
-	ctx, cancel := context.WithTimeout(ctx, workflowEvaluationTimeout)
+	ctx, cancel := context.WithTimeout(ctx, adaptiveEvaluationTimeout)
 	defer cancel()
 	db = db.WithContext(ctx)
 	if s.AdaptiveVersionID == "" {
@@ -571,12 +575,16 @@ func optimizeAdaptiveTrialBoundary(ctx context.Context, db *gorm.DB, s orm.Workf
 	}
 	var execution *adaptiveExecutionEvidence
 	var implementation *adaptiveImplementation
-	reject := func(reason string) (bool, bool, error) {
+	reject := func(reason string, failureCode ...string) (bool, bool, error) {
 		// A cancelled assessment still needs to settle its trial. Keep cleanup
 		// bounded and fenced against user edits instead of reusing an expired ctx.
-		cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), workflowEvaluationTimeout)
+		cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), adaptiveEvaluationTimeout)
 		defer cancel()
-		changed, err := settleAdaptiveTrial(cleanup, db.WithContext(cleanup), s, v, a, adaptiveDecision{AssessmentID: a.ID, Execution: execution, Implementation: implementation, Selection: "unverified", Reason: reason})
+		decision := adaptiveDecision{AssessmentID: a.ID, Execution: execution, Implementation: implementation, Selection: "unverified", Reason: reason}
+		if len(failureCode) > 0 {
+			decision.FailureCode = failureCode[0]
+		}
+		changed, err := settleAdaptiveTrial(cleanup, db.WithContext(cleanup), s, v, a, decision)
 		return true, changed, err
 	}
 	if !claimed {
@@ -598,7 +606,7 @@ func optimizeAdaptiveTrialBoundary(ctx context.Context, db *gorm.DB, s orm.Workf
 		return true, false, err
 	}
 	if baseline.Complete && !a.Complete {
-		return reject("候选未恢复完整交付状态，未采用并保留原结果。")
+		return reject("候选未恢复完整交付状态，未采用并保留原结果。", "incomplete_delivery")
 	}
 	optional, err := adaptiveOptionalIntermediates(ctx, db, s.ID, baseline.RevisionID)
 	if err != nil {
@@ -607,7 +615,7 @@ func optimizeAdaptiveTrialBoundary(ctx context.Context, db *gorm.DB, s orm.Workf
 	if complete, err := adaptiveComparableArtifacts(baseline.ArtifactsJSON, a.ArtifactsJSON, optional); err != nil {
 		return true, false, err
 	} else if !complete {
-		return reject("候选缺少原结果中的交付物，已恢复原结果。")
+		return reject("候选缺少原结果中的交付物，已恢复原结果。", "missing_artifacts")
 	}
 	input, side, err := adaptiveComparisonRequest(t, baseline.ArtifactsJSON, a.ArtifactsJSON, execution)
 	if err != nil {
@@ -637,24 +645,9 @@ func optimizeAdaptiveTrialBoundary(ctx context.Context, db *gorm.DB, s orm.Workf
 	if !adopted && c.Preferred == side {
 		reason = "未证明目标差距改善且不退步，已保留原结果。"
 	}
-	candidateVerdict := c.B
-	if side == "a" {
-		candidateVerdict = c.A
-	}
-	var baselineChecks []adaptiveCheck
-	if err := json.Unmarshal([]byte(baseline.ChecksJSON), &baselineChecks); err != nil {
-		return true, false, err
-	}
-	states := map[string]string{}
-	for _, check := range candidateVerdict.Checks {
-		states[check.ID] = check.Status
-	}
-	for _, check := range baselineChecks {
-		if check.Status == "met" && states[check.ID] != "met" {
-			adopted = false
-			reason = "候选未保持已满足的验收要求（" + check.ID + "），已保留原结果。"
-		}
-	}
+	// Regression is checked against the baseline in this same independent
+	// comparison. A historical met verdict and two currently unknown verdicts
+	// establish an evidence limitation, not a candidate-specific regression.
 	proposal = adaptiveProposal{Summary: c.Reason, Assessment: c.B, Comparison: c}
 	if side == "a" {
 		proposal.Assessment = c.A
@@ -712,9 +705,15 @@ func adaptiveComparableArtifacts(baseline, candidate string, optional ...map[str
 	// the independent judge checks the semantic identity/content of its items.
 	available := map[string]int{}
 	for _, a := range after {
+		if len(a.InputFor) > 0 {
+			continue // Detached reader inputs are not additional delivered outputs.
+		}
 		available[key(a)]++
 	}
 	for _, a := range before {
+		if len(a.InputFor) > 0 {
+			continue
+		}
 		if len(optional) > 0 && optional[0][a.SlotID] {
 			continue
 		}

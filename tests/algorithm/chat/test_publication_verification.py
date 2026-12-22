@@ -1,12 +1,49 @@
 import hashlib
 import json
 import threading
+from pathlib import Path
 from unittest.mock import MagicMock
 
 import pytest
 
 from lazymind.chat.workflow.publication_verification import verify_publication
 from lazymind.chat.workflow.remote_executor import RemoteWorkflowExecutor
+
+
+@pytest.mark.parametrize('source_count,output_count', [(8, 1), (8, 8), (9, 1), (1, 9)])
+def test_publication_keeps_old_and_new_image_sets_complete(monkeypatch, tmp_path, source_count, output_count):
+    from PIL import Image
+    from lazymind.chat.workflow.adaptive_evidence import AdaptiveEvidenceUnavailable
+
+    files = []
+    for index in range(source_count + output_count):
+        path = tmp_path / f'{index}.png'
+        Image.new('RGB', (16, 16), (index, 0, 0)).save(path)
+        files.append(str(path))
+    model = MagicMock()
+    model.share.return_value.return_value = json.dumps({
+        'coverage': [{'source': 'Old images', 'output': 'New images', 'status': 'met'}],
+        'omissions': [], 'visual': 'Both complete sets inspected'})
+    monkeypatch.setattr('lazyllm.AutoModel', lambda **_: model)
+    monkeypatch.setattr('lazymind.model_config.inject_model_config', lambda _: None)
+    monkeypatch.setattr('lazymind.vision_model.main_model_supports_vision', lambda: True)
+    outputs = [{'slot': 'page', 'seq': i + 1, 'value': file}
+               for i, file in enumerate(files[source_count:])]
+    context = {'workflow_revision': 'r', 'step_id': 'revise', 'attempt_id': 'a'}
+    if max(source_count, output_count) > 8:
+        with pytest.raises(AdaptiveEvidenceUnavailable, match='图片数量'):
+            verify_publication(context, {'prior': files[:source_count]}, outputs, str(tmp_path), {})
+        model.share.return_value.assert_not_called()
+        return
+    receipt = verify_publication(context, {'prior': files[:source_count]}, outputs, str(tmp_path), {})
+    assert len(receipt['inputs']) == source_count and len(receipt['outputs']) == output_count
+    call = model.share.return_value
+    call.assert_called_once()
+    content = call.call_args.kwargs['llm_chat_history'][0]['content']
+    assert sum(item['type'] == 'image_url' for item in content) == source_count + output_count
+    prompt = call.call_args.args[0]
+    for path in files:
+        assert hashlib.sha256(Path(path).read_bytes()).hexdigest() in prompt
 
 
 @pytest.mark.parametrize('mutate', [False, True])

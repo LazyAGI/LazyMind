@@ -62,6 +62,13 @@ func optimizeAdaptiveBoundary(ctx context.Context, db *gorm.DB, sessionID, taskI
 		if newest.ID != current.AdaptiveVersionID && (newest.Selection == "rejected" || newest.Selection == "unverified") {
 			return changed, nil
 		}
+		if newest.Selection == "trial" && isAdaptiveArtifactRepair(newest) {
+			// Revision edits produce no new step callback. Compare before any
+			// ordinary consumer can see the tentative bundle, including forward
+			// input corrections. Ordinary downstream work is not a repair trial.
+			taskID = uuid.NewSHA1(uuid.NameSpaceOID, []byte("adaptive-repair:"+newest.ID)).String()
+			continue
+		}
 		if current.Status != SessionStatusCompleted {
 			return changed, nil
 		}
@@ -73,7 +80,9 @@ func optimizeAdaptiveBoundary(ctx context.Context, db *gorm.DB, sessionID, taskI
 }
 
 // Only the completed comparison at this callback can reopen planning. Ordinary
-// assessments, uncertain trials, intermediate steps and stale callbacks cannot.
+// assessments, uncertain comparisons, intermediate steps and stale callbacks cannot.
+// Deterministic delivery failures may also refine the plan after rollback: their
+// cause is known, unlike an unavailable evaluator or uncertain quality judgment.
 func adaptiveComparisonRefinement(db *gorm.DB, sessionID, taskID string) (string, error) {
 	var s orm.WorkflowSession
 	if err := db.First(&s, "id=?", sessionID).Error; err != nil {
@@ -93,18 +102,25 @@ func adaptiveComparisonRefinement(db *gorm.DB, sessionID, taskID string) (string
 	if err := db.Where("session_id=?", s.ID).Order("ordinal DESC").First(&v).Error; err != nil {
 		return "", err
 	}
-	if (v.Selection != "adopted" && v.Selection != "rejected") || v.ComparisonJSON == "" {
+	if (v.Selection != "adopted" && v.Selection != "rejected" && v.Selection != "unverified") || v.ComparisonJSON == "" {
 		return "", nil
 	}
 	var decision adaptiveDecision
 	if err := json.Unmarshal([]byte(v.ComparisonJSON), &decision); err != nil {
 		return "", err
 	}
-	if decision.Comparison == nil || decision.AssessmentID == "" {
+	deliveryFailure := v.Selection == "unverified" && (decision.FailureCode == "incomplete_delivery" || decision.FailureCode == "missing_artifacts")
+	if (!deliveryFailure && decision.Comparison == nil) || decision.AssessmentID == "" {
 		return "", nil
 	}
 	var a orm.WorkflowAdaptiveAssessment
-	if err := db.Where("id=? AND task_id=? AND version_id=? AND phase='completed' AND complete=?", decision.AssessmentID, taskID, v.ID, true).Find(&a).Error; err != nil {
+	query := db.Where("id=? AND task_id=? AND version_id=?", decision.AssessmentID, taskID, v.ID)
+	if deliveryFailure {
+		query = query.Where("phase='error'")
+	} else {
+		query = query.Where("phase='completed' AND complete=?", true)
+	}
+	if err := query.Find(&a).Error; err != nil {
 		return "", err
 	}
 	if a.ID == "" {
@@ -117,7 +133,7 @@ func adaptiveComparisonRefinement(db *gorm.DB, sessionID, taskID string) (string
 }
 
 func optimizeAdaptiveOnce(ctx context.Context, db *gorm.DB, sessionID, taskID, stepID, status, summary string, evaluate func(context.Context, adaptiveEvaluation) (adaptiveProposal, error)) (bool, error) {
-	ctx, cancel := context.WithTimeout(ctx, workflowEvaluationTimeout)
+	ctx, cancel := context.WithTimeout(ctx, adaptiveEvaluationTimeout)
 	defer cancel()
 	db = db.WithContext(ctx)
 	var s orm.WorkflowSession
@@ -298,6 +314,9 @@ func optimizeAdaptiveOnce(ctx context.Context, db *gorm.DB, sessionID, taskID, s
 		return false, recordAdaptiveError(db, s, err)
 	}
 	err = commitAdaptiveOptimization(ctx, db, s, current, changed, affected, proposal)
+	if errors.Is(err, errAdaptiveRepairDeferred) {
+		return false, finishAdaptiveAssessment(ctx, db, s, current.ID, outcome, err.Error())
+	}
 	if errors.Is(err, errAdaptiveDisabled) {
 		return false, finishAdaptiveAssessment(ctx, db, s, current.ID, outcome, "")
 	}
@@ -343,7 +362,7 @@ func finishAdaptiveAssessment(ctx context.Context, db *gorm.DB, expected orm.Wor
 // Error persistence has its own bounded cleanup context: an expired model or
 // preparation deadline must not prevent recording an unknown assessment.
 func recordAdaptiveError(db *gorm.DB, s orm.WorkflowSession, cause error) error {
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(db.Statement.Context), workflowEvaluationTimeout)
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(db.Statement.Context), adaptiveEvaluationTimeout)
 	defer cancel()
 	message := "自动优化未完成：" + cause.Error()
 	err := common.TransactionWithSQLiteBusyRetry(ctx, db.WithContext(ctx), func(tx *gorm.DB) error {

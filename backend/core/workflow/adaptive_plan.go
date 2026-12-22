@@ -79,6 +79,10 @@ func reserveAdaptivePlan(ctx context.Context, tx *gorm.DB, s orm.WorkflowSession
 	if run.ExtraExecutions+len(reserved) > run.ExecutionLimit {
 		return adaptiveBudgetError{"execution_budget"}
 	}
+	allowance := adaptiveAvailableRepairs(s, run)
+	if !allowance.FinalPhase && len(reserved) > allowance.ExtraExecutionsRemaining {
+		return errAdaptiveRepairDeferred
+	}
 	raw, err := json.Marshal(reserved)
 	if err != nil {
 		return err

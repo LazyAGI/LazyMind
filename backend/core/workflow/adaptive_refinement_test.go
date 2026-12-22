@@ -152,7 +152,7 @@ func TestAdaptiveRejectedFinalTrialUsesNoImprovementLimit(t *testing.T) {
 				t.Fatal(err)
 			}
 			run := adaptiveResult(t, db, s)
-			if err := db.Model(&run).Update("no_improvement", prior).Error; err != nil {
+			if err := db.Model(&run).Updates(map[string]any{"no_improvement": prior, "final_evaluations": 1}).Error; err != nil {
 				t.Fatal(err)
 			}
 			plans := 0

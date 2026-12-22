@@ -87,12 +87,15 @@ func enqueueCanonicalAttempt(ctx context.Context, db *gorm.DB, request subagent.
 	if err := bindAdaptiveTrialSources(ctx, db, step, &value); err != nil {
 		return err
 	}
-	payload, err := json.Marshal(value)
-	if err != nil {
-		return err
-	}
 	now := time.Now().UTC()
 	return db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		if err := carryAdaptiveRetainedOutputs(tx, step); err != nil {
+			return err
+		}
+		payload, err := json.Marshal(value)
+		if err != nil {
+			return err
+		}
 		updated := tx.Model(&orm.WorkflowSessionStep{}).Where("id = ? AND status IN ?", step.ID, []string{StepStatusPending, "queued"}).
 			Updates(map[string]any{"status": "queued", "updated_at": now})
 		if updated.Error != nil {

@@ -28,13 +28,10 @@ def lineage(tmp_path, monkeypatch, request):
     namespace = functions[names[0]].__globals__
 
     class Module:
-        def __getattr__(self, name):
-            return namespace[name]
-
-        def __setattr__(self, name, value):
-            namespace[name] = value
+        """Expose the loaded namespace for reversible boundary patches."""
 
     module = Module()
+    module.__dict__ = namespace
     papers = [{'paper': {'paper_id': pid, 'title': 'Paper ' + pid}, 'is_seed': pid == 'a',
                'is_important': False} for pid in 'abc']
     body = {'user_instruction': 'investigate original sources and contemporaries',
