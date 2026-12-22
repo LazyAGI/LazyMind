@@ -358,22 +358,18 @@ func PersistentHostID() (string, error) {
 		return "", err
 	}
 	path := filepath.Join(home, "connector-host-id")
-	read := func() (string, error) {
-		body, err := os.ReadFile(path)
-		if err != nil {
-			return "", err
-		}
+	parse := func(body []byte) (string, error) {
 		id := strings.TrimSpace(string(body))
 		if !strings.HasPrefix(id, "host-") || len(id) != 37 {
 			return "", errors.New("stored Agent Host identity is invalid")
 		}
 		return id, nil
 	}
-	if id, err := read(); !errors.Is(err, os.ErrNotExist) {
-		return id, err
+	if body, err := os.ReadFile(path); err == nil {
+		return parse(body)
 	}
 
-	// Providers start concurrently. Serialize creation and publish only a complete ID.
+	// Windows can deny reads during replacement. Recheck under the creator's lock.
 	if err := os.MkdirAll(home, 0o700); err != nil {
 		return "", err
 	}
@@ -382,8 +378,10 @@ func PersistentHostID() (string, error) {
 		return "", err
 	}
 	defer unlock()
-	if id, err := read(); !errors.Is(err, os.ErrNotExist) {
-		return id, err
+	if body, err := os.ReadFile(path); err == nil {
+		return parse(body)
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return "", err
 	}
 	value := make([]byte, 16)
 	if _, err := rand.Read(value); err != nil {
