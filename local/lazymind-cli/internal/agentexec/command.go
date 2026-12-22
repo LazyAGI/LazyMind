@@ -19,6 +19,7 @@ import (
 
 	"lazymind/agentconnector/internal/connectorconfig"
 	"lazymind/agentconnector/internal/connectorlauncher"
+	"lazymind/agentconnector/internal/localfile"
 )
 
 type cappedBuffer struct {
@@ -352,50 +353,44 @@ func ConnectorRuntime() (string, string, error) {
 func LazyMindHome() (string, error) { return lazyMindHome() }
 
 func PersistentHostID() (string, error) {
-	return persistentMachineHostID()
-}
-
-func persistentMachineHostID() (string, error) {
 	home, err := lazyMindHome()
 	if err != nil {
 		return "", err
 	}
 	path := filepath.Join(home, "connector-host-id")
-	if body, err := os.ReadFile(path); err == nil {
-		if value := strings.TrimSpace(string(body)); strings.HasPrefix(value, "host-") && len(value) == 37 {
-			return value, nil
+	read := func() (string, error) {
+		body, err := os.ReadFile(path)
+		if err != nil {
+			return "", err
 		}
-	} else if !errors.Is(err, os.ErrNotExist) {
-		return "", err
+		id := strings.TrimSpace(string(body))
+		if !strings.HasPrefix(id, "host-") || len(id) != 37 {
+			return "", errors.New("stored Agent Host identity is invalid")
+		}
+		return id, nil
 	}
+	if id, err := read(); !errors.Is(err, os.ErrNotExist) {
+		return id, err
+	}
+
+	// Providers start concurrently. Serialize creation and publish only a complete ID.
 	if err := os.MkdirAll(home, 0o700); err != nil {
 		return "", err
+	}
+	unlock, err := localfile.Lock(path + ".lock")
+	if err != nil {
+		return "", err
+	}
+	defer unlock()
+	if id, err := read(); !errors.Is(err, os.ErrNotExist) {
+		return id, err
 	}
 	value := make([]byte, 16)
 	if _, err := rand.Read(value); err != nil {
 		return "", err
 	}
 	id := "host-" + hex.EncodeToString(value)
-	file, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
-	if errors.Is(err, os.ErrExist) {
-		body, readErr := os.ReadFile(path)
-		if readErr != nil {
-			return "", readErr
-		}
-		value := strings.TrimSpace(string(body))
-		if !strings.HasPrefix(value, "host-") || len(value) != 37 {
-			return "", errors.New("stored Agent Host identity is invalid")
-		}
-		return value, nil
-	}
-	if err != nil {
-		return "", err
-	}
-	if _, err := file.WriteString(id + "\n"); err != nil {
-		_ = file.Close()
-		return "", err
-	}
-	if err := file.Close(); err != nil {
+	if err := localfile.Write(path, []byte(id+"\n"), 0o600); err != nil {
 		return "", err
 	}
 	return id, nil

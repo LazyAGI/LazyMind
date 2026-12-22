@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
 	"testing"
 
 	"lazymind/agentconnector/internal/connectorlauncher"
@@ -68,23 +69,36 @@ func TestConnectorRuntimeChecksPublishedLauncherWithoutRepairingIt(t *testing.T)
 func TestPersistentHostIDIsStableForCurrentRuntime(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("LAZYMIND_HOME", home)
-	first, err := PersistentHostID()
+	start := make(chan struct{})
+	var ids [16]string
+	var group sync.WaitGroup
+	for i := range ids {
+		group.Go(func() {
+			<-start
+			id, err := PersistentHostID()
+			if err != nil {
+				t.Error(err)
+			}
+			ids[i] = id
+		})
+	}
+	close(start)
+	group.Wait()
+	stored, err := PersistentHostID()
 	if err != nil {
 		t.Fatal(err)
 	}
-	second, err := PersistentHostID()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if first != second {
-		t.Fatalf("Host ID changed between calls: %q != %q", first, second)
+	for _, id := range ids {
+		if id != stored {
+			t.Fatalf("concurrent Host ID %q differs from persisted ID %q", id, stored)
+		}
 	}
 	body, err := os.ReadFile(filepath.Join(home, "connector-host-id"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if baseID := strings.TrimSpace(string(body)); first != baseID {
-		t.Fatalf("stored Host ID %q differs from returned identity %q", baseID, first)
+	if strings.TrimSpace(string(body)) != stored {
+		t.Fatalf("stored Host ID %q differs from returned identity %q", body, stored)
 	}
 }
 
