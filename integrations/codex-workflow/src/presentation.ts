@@ -187,7 +187,14 @@ export function mountPresentation(target: PresentationTarget, readView = readCod
 export function sessionExpression() { return `(${readPresentationSession.toString()})(${readCodexChat.toString()})` }
 export function presentationExpression(target: PresentationTarget) {
   const mount = `(${mountPresentation.toString()})(${JSON.stringify(target)},()=>(${readCodexView.toString()})(${readCodexChat.toString()}),${installTailFollow.toString()},${createCodexSurface.toString()})`
-  return target.run_id ? `(async()=>{await (${prepareCodexBrowser.toString()})();return ${mount}})()` : mount
+  if (!target.run_id) return mount
+  // CDP discards renderer exceptions. Keep the stable status and report only
+  // the discovery category, never an exception message or a module URL.
+  return `(async()=>{
+    try { await (${prepareCodexBrowser.toString()})() }
+    catch { return {status:'renderer-unavailable',page_status:window.__lazymindCodexBrowserDiscovery?.reason} }
+    return ${mount}
+  })()`
 }
 export const cleanupPresentation = 'window.__lazymindCodexWorkflowTail?.dispose(); window.__lazymindCodexPresentationSession?.dispose()'
 
@@ -220,6 +227,9 @@ export async function presentationWindowLoop(cdp: Pick<CdpClient, 'evaluate'>, l
       const result = await cdp.evaluate<{ status: string; page_status?: string }>(presentationExpression({
         session_id: view.chatId, epoch: view.epoch, run_id: target?.runId ?? '', frame_url: target?.frameUrl ?? '', mount_id: crypto.randomUUID(),
       }), active)
+      if (result.status === 'renderer-unavailable') {
+        return { status: 'layout-unavailable', issue: result.status, pageStatus: result.page_status }
+      }
       const status = result.status === 'unbound' ? 'unmounted' : result.status
       return { status: status === 'unmounted' || status === 'mounted' || status === 'reused' || status === 'stale' ? status : 'layout-unavailable',
         pageStatus: result.page_status }

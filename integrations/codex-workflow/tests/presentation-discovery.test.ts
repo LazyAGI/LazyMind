@@ -1,5 +1,7 @@
+import {runInNewContext} from 'node:vm'
 import {afterEach, expect, it, vi} from 'vitest'
 import {JSDOM} from 'jsdom'
+import {presentationWindowLoop, type PresentationStatus} from '../src/presentation'
 import {prepareCodexBrowser} from '../src/presentation-surface'
 
 let dom: JSDOM
@@ -9,7 +11,7 @@ function fixture(html: string) {
   vi.stubGlobal('window', dom.window)
   vi.stubGlobal('document', dom.window.document)
 }
-afterEach(() => {dom?.window.close();vi.unstubAllGlobals()})
+afterEach(() => {dom?.window.close();vi.unstubAllGlobals();vi.useRealTimers()})
 it('uses the existing preloaded browser module without fetching wrappers', async () => {
   fixture('<link href="app://-/assets/app-initial-old.js">')
   const fetcher = vi.fn(); vi.stubGlobal('fetch', fetcher)
@@ -93,19 +95,83 @@ it('keeps legacy discovery available when a numeric entry cannot be imported', a
   expect(load).toHaveBeenCalledTimes(2)
 })
 
-it('bounds cached factory source inspection and backs off unavailable discovery', async () => {
-  fixture('<script type="module" src="app://-/assets/123.abc.js"></script>')
+it('skips duplicate URLs, failed imports and already inspected runtimes', async () => {
+  fixture(['1.stale', '1.stale', '2.first', '3.alias', '4.valid', '5.unneeded']
+    .map(name => `<script type="module" src="/assets/${name}.js"></script>`).join(''))
+  const read = vi.fn(() => undefined)
+  const partial = Object.assign(vi.fn(), {
+    c:{a:{exports:Object.defineProperty({}, 'value', {get:read})}},
+    m:{a:()=>'getWebview disposeHost getSnapshot'},
+  })
+  const complete = Object.assign(vi.fn(), {c:{b:{exports:{manager}}},m:{b:()=>'getWebview disposeHost getSnapshot'}})
+  const load = vi.fn(async (url:string) => {
+    if (url.includes('stale')) throw Error('unavailable')
+    return {__webpack_require__:url.includes('valid') ? complete : partial}
+  })
+  await prepareCodexBrowser(load)
+  expect(read).toHaveBeenCalledOnce()
+  expect(load).toHaveBeenCalledTimes(4)
+  expect((window as any).__lazymindCodexBrowser).toBe(manager)
+})
+
+it('shares the deadline across imports and can retry after a stalled import', async () => {
+  fixture('<script type="module" src="/assets/1.first.js"></script><script type="module" src="/assets/2.stalled.js"></script>')
+  vi.useFakeTimers()
+  const load = vi.fn(async (url:string) => {
+    if (url.includes('first')) return new Promise<Record<string, never>>(resolve => setTimeout(() => resolve({}), 1500))
+    return new Promise<never>(() => {})
+  })
+  const failure = expect(prepareCodexBrowser(load)).rejects.toThrow('module is unavailable')
+  await vi.advanceTimersByTimeAsync(2000)
+  await failure
+  expect(load).toHaveBeenCalledTimes(2)
+  expect((window as any).__lazymindCodexBrowserDiscovery.reason).toBe('discovery-timeout')
+  await expect(prepareCodexBrowser(load)).rejects.toThrow('cooling down')
+  await vi.advanceTimersByTimeAsync(5000)
+  const runtime = Object.assign(vi.fn(), {c:{b:{exports:{manager}}},m:{b:()=>'getWebview disposeHost getSnapshot'}})
+  await prepareCodexBrowser(async () => ({__webpack_require__:runtime}))
+  expect((window as any).__lazymindCodexBrowser).toBe(manager)
+})
+
+it.each([
+  ['runtime-not-found', async () => ({__webpack_modules__:{}})],
+  ['module-load-failed', async () => { throw Error('private loader details') }],
+  ['browser-service-not-found', async () => ({__webpack_require__:Object.assign(vi.fn(), {c:{},m:{}})})],
+] as const)('reports %s through the panel loop during discovery cooldown', async (reason, load) => {
+  fixture('<script type="module" src="/assets/1.app.js"></script>')
+  await expect(prepareCodexBrowser(load)).rejects.toThrow('module is unavailable')
+  const stop = new AbortController()
+  const reports: PresentationStatus[] = []
+  const cdp = {async evaluate<T>(expression:string, signal:AbortSignal): Promise<T> {
+    if (expression.includes('?.wait(')) return new Promise<T>((_, reject) => {
+      signal.addEventListener('abort', () => reject(signal.reason), {once:true})
+    })
+    if (expression.includes('function readPresentationSession(')) return {session_id:'chat',epoch:'epoch'} as T
+    return runInNewContext(expression, {window, document})
+  }}
+  await presentationWindowLoop(cdp, async () => ({status:'bound', runId:'run'}), '', stop.signal, report => {
+    reports.push(report)
+    stop.abort()
+  })
+  expect(reports[0]).toMatchObject({status:'renderer-unavailable', page_status:reason, run_id:'run'})
+})
+
+it('shares the cached factory source limit across runtimes and backs off after failure', async () => {
+  fixture('<script type="module" src="/assets/1.abc.js"></script><script type="module" src="/assets/2.xyz.js"></script>')
   const factory = Function('return "' + 'x'.repeat(1024 * 1024) + '"')
-  const large = Object.fromEntries(Array.from({length:34},(_,i)=>['large'+i,factory]))
+  const large = Object.fromEntries(Array.from({length:17},(_,i)=>['large'+i,factory]))
+  const cache = Object.fromEntries(Object.keys(large).map(id=>[id,{exports:{}}]))
   const browser = () => 'getWebview disposeHost getSnapshot'
   const getter = vi.fn(() => manager)
-  const runtime = Object.assign(vi.fn(), {
-    c: {...Object.fromEntries(Object.keys(large).map(id=>[id,{exports:{}}])),browser:{exports:Object.defineProperty({},'value',{get:getter})}},
+  const first = Object.assign(vi.fn(), {c:cache, m:large})
+  const second = Object.assign(vi.fn(), {
+    c: {...cache,browser:{exports:Object.defineProperty({},'value',{get:getter})}},
     m: {...large,browser},
   })
-  const load = vi.fn(async () => ({__webpack_require__:runtime}))
+  const load = vi.fn(async (url:string) => ({__webpack_require__:url.includes('/1.') ? first : second}))
   await expect(prepareCodexBrowser(load)).rejects.toThrow('module is unavailable')
   await expect(prepareCodexBrowser(load)).rejects.toThrow('cooling down')
+  expect((window as any).__lazymindCodexBrowserDiscovery.reason).toBe('discovery-limit')
   expect(getter).not.toHaveBeenCalled()
-  expect(load).toHaveBeenCalledOnce()
+  expect(load).toHaveBeenCalledTimes(2)
 })
