@@ -48,9 +48,9 @@ function createDesktopBridge(ipcRenderer, webUtils) {
       return () => ipcRenderer.removeListener("lazymind:update:state", listener);
     },
     appVersion: () => ipcRenderer.invoke("lazymind:appVersion"),
-    agentIntegrationStatuses: (refreshInstallations = false) => ipcRenderer.invoke("lazymind:agentIntegrationStatuses", refreshInstallations === true),
+    agentIntegrationStatuses: (refreshInstallations = false, agent) => ipcRenderer.invoke("lazymind:agentIntegrationStatuses", refreshInstallations === true, ...(agent ? [agent] : [])),
     agentIntegrationAction: (agent, action) => ipcRenderer.invoke("lazymind:agentIntegrationAction", agent, action),
-    executorIntegrationPolicies: () => ipcRenderer.invoke("lazymind:executorIntegrationPolicies"),
+    executorIntegrationPolicies: (provider) => ipcRenderer.invoke("lazymind:executorIntegrationPolicies", ...(provider ? [provider] : [])),
     executorIntegrationAction: (provider, action) => ipcRenderer.invoke("lazymind:executorIntegrationAction", provider, action),
     ankiIntegrationStatus: () => ipcRenderer.invoke("lazymind:ankiIntegrationStatus"),
     openAnki: () => ipcRenderer.invoke("lazymind:openAnki"),

@@ -290,8 +290,7 @@ func (h *Host) invalidateStaleProbe() {
 }
 
 func (h *Host) refreshAvailability(ctx context.Context) <-chan struct{} {
-	// Rechecks can wake all providers repeatedly. Keep a single wait budget
-	// between claims, even when login or binding changes require a new probe.
+	// Keep a single wait budget between claims when policy changes wake hosts.
 	wait := time.After(idleProbeWait)
 	for {
 		changes := h.policy.Changes()

@@ -12,6 +12,7 @@ import (
 
 	"lazymind/agentconnector/internal/agentexec"
 	"lazymind/agentconnector/internal/chatagent"
+	"lazymind/agentconnector/internal/connectorlauncher"
 )
 
 func TestChatRunnerUsesCurrentBindingUnlessConstructorOverrideIsExplicit(t *testing.T) {
@@ -43,6 +44,17 @@ esac
 				configured, want := "", "second"
 				if explicit {
 					configured, want = first, "first"
+				}
+				home, err := agentexec.LazyMindHome()
+				if err != nil {
+					t.Fatal(err)
+				}
+				self, err := os.Executable()
+				if err != nil {
+					t.Fatal(err)
+				}
+				if _, err := connectorlauncher.Publish(t.Context(), home, self); err != nil {
+					t.Fatal(err)
 				}
 				runner, err := NewChatRunner(configured)
 				if err != nil {

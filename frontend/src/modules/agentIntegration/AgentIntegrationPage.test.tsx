@@ -13,7 +13,8 @@ const retryI18n = createInstance();
 const mocks = vi.hoisted(() => ({
   statuses: vi.fn(),
   action: vi.fn(),
-  executors: vi.fn(),
+  listChatExecutors: vi.fn(),
+  notifyChatExecutorsChanged: vi.fn(),
   executorPolicies: vi.fn(),
   executorAction: vi.fn(),
   bindings: vi.fn(),
@@ -41,7 +42,11 @@ vi.mock("@/runtime/desktopBridge", () => ({
 }));
 
 vi.mock("@/modules/chat/utils/request", () => ({
-  ConversationSettingsApi: () => ({ listChatExecutors: mocks.executors }),
+  ConversationSettingsApi: () => ({ listChatExecutors: mocks.listChatExecutors }),
+}));
+
+vi.mock("@/modules/chat/hooks/useChatExecutors", () => ({
+  notifyChatExecutorsChanged: mocks.notifyChatExecutorsChanged,
 }));
 
 vi.mock("./externalCapabilitiesApi", () => ({
@@ -57,7 +62,7 @@ vi.mock("@/modules/modelProvider/api/systemDependencies", () => ({
 vi.mock("react-i18next", () => ({
   useTranslation: () => ({
     t: (key: string, options?: { defaultValue?: string; agent?: string; count?: number }) => {
-      if (key.startsWith("chat.executorUnavailableReason.") || key.startsWith("agentIntegration.quitRequired.") || key.startsWith("agentIntegration.dshErrors.") || key.startsWith("agentIntegration.repairRequest.")) return retryI18n.t(key, options);
+      if (key.startsWith("agentIntegration.quitRequired.") || key.startsWith("agentIntegration.dshErrors.") || key.startsWith("agentIntegration.repairRequest.")) return retryI18n.t(key, options);
       if (key.startsWith("agentIntegration.executablePathPlaceholder") || ["agentIntegration.retryDisconnection", "agentIntegration.connected", "agentIntegration.enabledPendingConnection"].includes(key) || key.startsWith("agentIntegration.workbuddyInstallGuide.") || key.startsWith("agentIntegration.codexInstallGuide.") || key.startsWith("agentIntegration.dshInstallGuide.") || key.startsWith("agentIntegration.workbuddyErrors.") || key.startsWith("agentIntegration.connectionErrors.") || key.startsWith("agentIntegration.connectionIssues.") || key.startsWith("agentIntegration.setupFeedback.") || key.startsWith("agentIntegration.waitingForApplication") || key.startsWith("agentIntegration.loginStates.") ||
         key.startsWith("agentIntegration.cliSources.") || ["agentIntegration.selectedCLI", "agentIntegration.reselectCLI"].includes(key)) {
         return retryI18n.t(key, options);
@@ -69,6 +74,9 @@ vi.mock("react-i18next", () => ({
         "common.cancel": "取消",
         "agentIntegration.title": "外部 Agent 集成",
         "agentIntegration.statusTimedOut": zhCN.agentIntegration.statusTimedOut,
+        "agentIntegration.detecting": zhCN.agentIntegration.detecting,
+        "agentIntegration.detectionFailed": zhCN.agentIntegration.detectionFailed,
+        "agentIntegration.checkingExecutableBindings": zhCN.agentIntegration.checkingExecutableBindings,
         "agentIntegration.mergedDescription": "双向集成说明",
         "agentIntegration.capabilityHistoryTitle": "外部调用记录",
         "agentIntegration.capabilityHistoryDescription": "调用统计说明",
@@ -142,11 +150,6 @@ vi.mock("react-i18next", () => ({
         "agentIntegration.workbuddyRuntimeUnavailable": "WorkBuddy CLI 当前不可用",
         "agentIntegration.interactiveLoginHint": `${agent} 不提供独立的自动登录命令；请输入 /login`,
         "agentIntegration.continueInAgent": `前往 ${agent} 完成`,
-        "agentIntegration.executorDetectionReady": "本机 Agent 检测服务已就绪",
-        "agentIntegration.executorConnecting": "正在连接",
-        "agentIntegration.executorSessionExpired": "LazyMind 登录已失效，请重新登录",
-        "agentIntegration.executorBridgeUnavailable": "本机助理连接失败，请重新检测",
-        "agentIntegration.executorHostStateStale": "对话服务尚未同步当前 CLI 状态",
         "agentIntegration.executorLoginRequired": "需要登录",
         "agentIntegration.executorStatusCheckFailed": "登录状态检测失败",
         "agentIntegration.compactDetectionStatus": "检测情况",
@@ -154,8 +157,6 @@ vi.mock("react-i18next", () => ({
         "agentIntegration.compactCLIMissing": "CLI 未安装",
         "agentIntegration.compactCLILoggedIn": "CLI 已登录",
         "agentIntegration.compactCLINotLoggedIn": "CLI 未登录",
-        "agentIntegration.compactHostSynchronized": "对话服务已同步",
-        "agentIntegration.compactHostStale": "对话服务状态未同步",
         "agentIntegration.mcpClients.codex": "Codex 桌面端",
         "agentIntegration.mcpClients.cursor": "Cursor 桌面版",
         "agentIntegration.mcpClients.workbuddy": "WorkBuddy 桌面版",
@@ -205,16 +206,6 @@ const readyCodexStatus = {
   ],
 };
 
-const readyCodexExecutor = {
-  id: "codex",
-  display_name: "Codex CLI",
-  kind: "external",
-  installed: true,
-  host_online: true,
-  available: false,
-  unavailable_reason: "Disabled in LazyMind settings",
-};
-
 function expandAgent(id: string) {
   const panel = screen.getByTestId(`agent-panel-${id}`);
   const toggle = panel.querySelector<HTMLButtonElement>(".agent-integration-card-toggle");
@@ -249,7 +240,6 @@ describe("AgentIntegrationPage", () => {
     mocks.nodeDependencyStatus.mockResolvedValue({ installed: true, installSupported: true });
     mocks.platform.mockReturnValue("win32");
     mocks.statuses.mockResolvedValue({ ok: true, data: { codex: readyCodexStatus } });
-    mocks.executors.mockResolvedValue({ data: { data: { executors: [readyCodexExecutor] } } });
     mocks.executorPolicies.mockResolvedValue({
       ok: true,
       data: {
@@ -281,85 +271,52 @@ describe("AgentIntegrationPage", () => {
 
   describe("DSH outbound execution", () => {
     const id = "deepseek-harness";
-    const inbound = { name: "DeepSeek Harness Web 使用 LazyMind MCP" };
     const outbound = { name: "LazyMind 调用 DeepSeek Harness" };
-    const disabledPolicy = { provider: id, enabled: false };
-    const host = { id, display_name: "DeepSeek Harness", kind: "external", available: false, host_online: true, installed: true };
+    const policy = { provider: id, enabled: false };
 
     beforeEach(() => {
       mocks.statuses.mockResolvedValue({ ok: true, data: { [id]: connectedInboundStatus(id) } });
+      mocks.executorPolicies.mockResolvedValue({ ok: true, data: { [id]: policy } });
     });
 
-    it.each([
-      ["older plugin", false, true, undefined],
-      ["older bridge", true, false, "not_activated"],
-      ["unavailable default model", true, true, "model_unavailable"],
-      ["missing login", true, true, "login_required"],
-      ["failed runtime check", true, true, "unavailable"],
-    ])("keeps inbound working while outbound is blocked by %s", async (_, reported, policy, reason) => {
-      mocks.executorPolicies.mockResolvedValue({ ok: true, data: policy ? { [id]: disabledPolicy } : {} });
-      mocks.executors.mockResolvedValue({ data: { data: { executors: reported ? [{ ...host, unavailable_reason_code: reason }] : [] } } });
+    it("keeps the outbound switch disabled until the plugin is connected", async () => {
+      const waiting = { ...connectedInboundStatus(id), connection: undefined };
+      mocks.statuses.mockResolvedValue({ ok: true, data: { [id]: waiting } });
       render(<AgentIntegrationPage agentId={id} />);
       const panel = within(screen.getByTestId(`agent-panel-${id}`));
-      await waitFor(() => expect(panel.getByRole("switch", inbound)).toBeChecked());
-      await waitFor(() => expect(mocks.executors).toHaveBeenCalled());
-      const toggle = panel.getByRole("switch", outbound);
-      expect(toggle).toBeDisabled();
-      if (reason && reason !== "not_activated") {
-        expect(toggle.closest(".agent-integration-method")).toHaveTextContent(retryI18n.t(`chat.executorUnavailableReason.${reason}`));
-      }
-      expect(mocks.executorAction).not.toHaveBeenCalled();
+      expect(await panel.findByText("agentIntegration.dshExecutorConnect")).toBeInTheDocument();
+      expect(panel.getByRole("switch", outbound)).toBeDisabled();
     });
 
-    it("changes only the outbound policy when a healthy plugin is waiting for activation", async () => {
-      mocks.executorPolicies.mockResolvedValue({ ok: true, data: { [id]: disabledPolicy } });
-      mocks.executors.mockResolvedValue({ data: { data: { executors: [{ ...host, unavailable_reason_code: "not_activated" }] } } });
-      mocks.executorAction.mockImplementation(async () => {
-        const enabled = { ...disabledPolicy, enabled: true };
-        mocks.executorPolicies.mockResolvedValue({ ok: true, data: { [id]: enabled } });
-        mocks.executors.mockResolvedValue({ data: { data: { executors: [{ ...host, available: true }] } } });
-        return { ok: true, data: enabled };
-      });
+    it.each([true, false])("sets the local permission to %s and immediately refreshes chat", async (enabled) => {
+      mocks.executorPolicies.mockResolvedValue({ ok: true, data: { [id]: { ...policy, enabled: !enabled } } });
+      mocks.executorAction.mockResolvedValue({ ok: true, data: { ...policy, enabled } });
+      mocks.listChatExecutors.mockResolvedValue({ data: { data: {
+        executors: [{ id, available: false, unavailable_reason_code: "model_unavailable" }],
+      } } });
+
       render(<AgentIntegrationPage agentId={id} />);
       const panel = within(screen.getByTestId(`agent-panel-${id}`));
       const toggle = panel.getByRole("switch", outbound);
       await waitFor(() => expect(toggle).toBeEnabled());
-      expect(toggle).not.toBeChecked();
       fireEvent.click(toggle);
-      await waitFor(() => expect(toggle).toBeChecked());
-      expect(mocks.executorAction).toHaveBeenCalledWith(id, "enable");
-      expect(panel.getByRole("switch", inbound)).toBeChecked();
-      expect(mocks.action).not.toHaveBeenCalled();
-    });
 
-    it("updates the enabled DSH card when its heartbeat arrives after the initial checks", async () => {
-      vi.useFakeTimers();
-      mocks.executorPolicies.mockResolvedValue({ ok: true, data: { [id]: { ...disabledPolicy, enabled: true } } });
-      mocks.executors.mockResolvedValue({ data: { data: { executors: [{ ...host, installed: false, host_online: false, unavailable_reason_code: "host_offline" }] } } });
-      render(<AgentIntegrationPage agentId={id} />);
-      await act(async () => { await vi.advanceTimersByTimeAsync(3_000); });
-      const panel = within(screen.getByTestId(`agent-panel-${id}`));
-      const toggle = panel.getByRole("switch", outbound);
-      const status = toggle.closest(".agent-integration-method")!.querySelector(".agent-integration-method-status");
-      expect(toggle).toBeChecked();
-      expect(status).not.toHaveTextContent(/^已启用$/);
-
-      mocks.executors.mockResolvedValue({ data: { data: { executors: [{ ...host, available: true }] } } });
-      await act(async () => { await vi.advanceTimersByTimeAsync(5_000); });
-      expect(status).toHaveTextContent(/^已启用$/);
-      expect(mocks.executorAction).not.toHaveBeenCalled();
+      await waitFor(() => expect(mocks.notifyChatExecutorsChanged).toHaveBeenCalledOnce());
+      expect(toggle).toHaveAttribute("aria-checked", String(enabled));
+      expect(mocks.executorAction).toHaveBeenCalledWith(id, enabled ? "enable" : "disable");
+      expect(mocks.executorPolicies).toHaveBeenCalledOnce();
+      expect(mocks.statuses).toHaveBeenCalledOnce();
+      expect(mocks.listChatExecutors).not.toHaveBeenCalled();
+      expect(panel.getByRole("switch", { name: "DeepSeek Harness Web 使用 LazyMind MCP" })).toBeChecked();
     });
 
     it("reads the saved DSH execution permission again when returning to settings", async () => {
-      mocks.executorPolicies.mockResolvedValue({ ok: true, data: { [id]: disabledPolicy } });
-      mocks.executors.mockResolvedValue({ data: { data: { executors: [{ ...host, unavailable_reason_code: "not_activated" }] } } });
       render(<AgentIntegrationPage agentId={id} />);
       const toggle = within(screen.getByTestId(`agent-panel-${id}`)).getByRole("switch", outbound);
       await waitFor(() => expect(toggle).toBeEnabled());
       expect(toggle).not.toBeChecked();
 
-      mocks.executorPolicies.mockResolvedValue({ ok: true, data: { [id]: { ...disabledPolicy, enabled: true } } });
-      mocks.executors.mockResolvedValue({ data: { data: { executors: [{ ...host, available: true }] } } });
+      mocks.executorPolicies.mockResolvedValue({ ok: true, data: { [id]: { ...policy, enabled: true } } });
       fireEvent.focus(window);
       await waitFor(() => expect(toggle).toBeChecked());
       expect(mocks.executorAction).not.toHaveBeenCalled();
@@ -464,9 +421,6 @@ describe("AgentIntegrationPage", () => {
       const status: DesktopAgentIntegrationStatus = { ...connectedInboundStatus(agent),
         connection: connected ? connectedInboundStatus(agent).connection : undefined };
       mocks.statuses.mockResolvedValue({ ok: true, data: { [agent]: status } });
-      mocks.executors.mockResolvedValue({ data: { data: { executors: ["codex", "cursor", "workbuddy"].map(id => ({
-        id, installed: true, host_online: true, available: true,
-      })) } } });
       mocks.executorPolicies.mockResolvedValue({ ok: true, data: Object.fromEntries(["codex", "cursor", "workbuddy"].map(provider => [provider, {
         provider, enabled: false, installed: true, ready: true,
       }])) });
@@ -746,15 +700,6 @@ describe("AgentIntegrationPage", () => {
         },
       },
     });
-    mocks.executors.mockResolvedValue({ data: { data: { executors: [{
-      id: "cursor",
-      display_name: "Cursor Agent CLI",
-      kind: "external",
-      installed: true,
-      host_online: true,
-      available: false,
-      unavailable_reason: "Disabled in LazyMind settings",
-    }] } } });
     mocks.executorPolicies.mockResolvedValue({
       ok: true,
       data: { cursor: {
@@ -780,10 +725,6 @@ describe("AgentIntegrationPage", () => {
         unavailable_reason: "Cursor Agent CLI status check failed",
       } },
     });
-    mocks.executors.mockResolvedValue({ data: { data: { executors: [{
-      id: "cursor", display_name: "Cursor Agent CLI", kind: "external",
-      installed: true, host_online: true, available: false, unavailable_reason: "status check failed",
-    }] } } });
 
     render(<AgentIntegrationPage />);
 
@@ -821,11 +762,6 @@ describe("AgentIntegrationPage", () => {
       ],
     };
     mocks.statuses.mockResolvedValue({ ok: true, data: { workbuddy: workbuddyStatus } });
-    mocks.executors.mockResolvedValue({ data: { data: { executors: [{
-      id: "workbuddy", display_name: "WorkBuddy", kind: "external",
-      installed: true, host_online: true, available: false,
-      unavailable_reason: "WorkBuddy is not signed in; open WorkBuddy and complete sign-in",
-    }] } } });
     mocks.executorPolicies.mockResolvedValue({
       ok: true,
       data: { workbuddy: {
@@ -851,10 +787,6 @@ describe("AgentIntegrationPage", () => {
       ok: true,
       data: { workbuddy: { provider: "workbuddy", enabled: true, installed: true, ready: true } },
     });
-    mocks.executors.mockResolvedValue({ data: { data: { executors: [{
-      id: "workbuddy", display_name: "WorkBuddy", kind: "external",
-      installed: true, host_online: true, available: true, unavailable_reason: "",
-    }] } } });
     await act(async () => fireEvent.click(screen.getByRole("button", { name: /reload刷新/ })));
     await waitFor(() => expect(within(workbuddy).getByRole("switch", { name: "LazyMind 调用 WorkBuddy CLI" })).toBeChecked());
     expect(within(workbuddy).getByText("CLI 已复用 WorkBuddy 桌面端登录")).toBeInTheDocument();
@@ -869,7 +801,6 @@ describe("AgentIntegrationPage", () => {
       requirements: [{ id: "workbuddy_desktop", satisfied: true }, { id: "workbuddy_desktop_initialized", satisfied: true }] };
     const installed = { ...status, state: "enabled", connection: { mcp_configured: true, control_ready: true, runtime_state: "connected", lazymind_state: "connected", mcp_trusted: false, mcp_enabled: true, presentation_status: "mounted" } };
     mocks.statuses.mockResolvedValue({ ok: true, data: { workbuddy: status } });
-    mocks.executors.mockResolvedValue({ data: { data: { executors: [{ id: "workbuddy", installed: true, host_online: true, available: true }] } } });
     mocks.executorPolicies.mockResolvedValue({ ok: true, data: { workbuddy: { provider: "workbuddy", enabled: false, installed: true, ready: true } } });
     mocks.action.mockResolvedValue({ ok: true, data: installed });
     render(<ConfigProvider theme={{ token: { motion: false } }}><AgentIntegrationPage /></ConfigProvider>);
@@ -994,7 +925,6 @@ describe("AgentIntegrationPage", () => {
       requirements: [{ id: "workbuddy_desktop", satisfied: true }, { id: "workbuddy_desktop_initialized", satisfied: true }],
       connection: { mcp_configured: true, ...connection } };
     mocks.statuses.mockResolvedValue({ ok: true, data: { workbuddy: status } });
-    mocks.executors.mockResolvedValue({ data: { data: { executors: [{ id: "workbuddy", installed: true, host_online: true, available: true }] } } });
     mocks.executorPolicies.mockResolvedValue({ ok: true, data: { workbuddy: { provider: "workbuddy", enabled: false, installed: true, ready: true } } });
     render(<AgentIntegrationPage />);
     await screen.findByText("外部 Agent 集成");
@@ -1081,6 +1011,65 @@ describe("AgentIntegrationPage", () => {
     });
   });
 
+  it("rechecks only the selected card, without letting an older page read replace it", async () => {
+    vi.useFakeTimers();
+    const cursor = connectedInboundStatus("cursor");
+    mocks.statuses.mockResolvedValue({ ok: true, data: { codex: readyCodexStatus, cursor } });
+    await act(async () => { render(<AgentIntegrationPage />); });
+    const codex = expandAgent("codex");
+    const other = expandAgent("cursor");
+    const recheck = within(codex).getByRole("button", { name: /重新检测/ });
+    const otherButton = within(other).getByRole("button", { name: /重新检测/ });
+    let finishOld!: (result: unknown) => void;
+    let finishOne!: (result: unknown) => void;
+    mocks.statuses
+      .mockImplementationOnce(() => new Promise(resolve => { finishOld = resolve; }))
+      .mockImplementationOnce(() => new Promise(resolve => { finishOne = resolve; }));
+    fireEvent.focus(window);
+    fireEvent.click(recheck);
+    expect(mocks.statuses).toHaveBeenLastCalledWith(true, "codex");
+    expect(recheck).toHaveClass("ant-btn-loading");
+    expect(otherButton).toBeEnabled();
+    expect(otherButton).not.toHaveClass("ant-btn-loading");
+    expect(screen.getByRole("button", { name: /reload刷新/ })).toBeEnabled();
+    await act(async () => { finishOne({ ok: true, data: { codex: connectedInboundStatus("codex") } }); });
+    await act(async () => { finishOld({ ok: true, data: { codex: readyCodexStatus } }); });
+    expect(mocks.executorPolicies).toHaveBeenLastCalledWith("codex");
+    expect(mocks.listChatExecutors).not.toHaveBeenCalled();
+    expect(mocks.bindings).toHaveBeenCalledOnce();
+    expect(within(codex).getByRole("switch", { name: /使用 LazyMind/ })).toBeChecked();
+    expect(within(other).getByRole("switch", { name: /使用 LazyMind/ })).toBeChecked();
+    expect(recheck).toBeEnabled();
+  });
+
+  it.each(["manual", "timer"])("clears a card timeout on %s recovery for an MCP-only agent", async mode => {
+    vi.useFakeTimers();
+    await act(async () => { render(<AgentIntegrationPage />); });
+    const raccoon = expandAgent("raccoon");
+    const recheck = within(raccoon).getByRole("button", { name: /重新检测/ });
+    mocks.statuses.mockResolvedValueOnce({ ok: false, reason: "agent_status_timeout" });
+    await act(async () => { fireEvent.click(recheck); });
+    expect(within(raccoon).getByText(zhCN.agentIntegration.statusTimedOut)).toBeInTheDocument();
+    expect(recheck).toBeEnabled();
+    mocks.statuses.mockResolvedValueOnce({ ok: true, data: { raccoon: connectedInboundStatus("raccoon") } });
+    expect(mocks.statuses).toHaveBeenLastCalledWith(true, "raccoon");
+    if (mode === "manual") await act(async () => { fireEvent.click(recheck); });
+    else await act(async () => { await vi.advanceTimersByTimeAsync(5000); });
+    expect(within(raccoon).queryByText(zhCN.agentIntegration.statusTimedOut)).not.toBeInTheDocument();
+    expect(mocks.listChatExecutors).not.toHaveBeenCalled();
+    expect(mocks.executorPolicies).toHaveBeenCalledOnce();
+  });
+
+  it("keeps the saved switch when a single-card response omits the requested Agent", async () => {
+    mocks.statuses.mockResolvedValue({ ok: true, data: { raccoon: connectedInboundStatus("raccoon") } });
+    await act(async () => { render(<AgentIntegrationPage />); });
+    const card = within(expandAgent("raccoon"));
+    mocks.statuses.mockResolvedValueOnce({ ok: true, data: {} });
+    await act(async () => { fireEvent.click(card.getByRole("button", { name: /重新检测/ })); });
+    expect(card.getByRole("switch", { name: /使用 LazyMind/ })).toBeChecked();
+    expect(card.getByText(zhCN.agentIntegration.repairRequest.inspectionUnavailable)).toBeInTheDocument();
+  });
+
   it("does not report a sign-in probe failure before the CLI is installed", async () => {
     mocks.executorPolicies.mockResolvedValue({
       ok: true,
@@ -1100,49 +1089,38 @@ describe("AgentIntegrationPage", () => {
     );
   });
 
-  it("shows an expired LazyMind session instead of connecting forever", async () => {
-    mocks.executors.mockResolvedValue({ data: { data: { executors: [{
-      ...readyCodexExecutor,
-      host_online: false,
-    }] } } });
-    mocks.executorPolicies.mockResolvedValue({
-      ok: true,
-      data: { codex: {
-        provider: "codex", enabled: true, installed: true, ready: true,
-        bridge_state: "authentication_required",
-      } },
-    });
+  it("keeps policy failures through registration polls and uses the last known value in both layouts", async () => {
+    vi.useFakeTimers();
+    const failure = { ok: false, reason: "agent_status_timeout" };
+    const policy = { provider: "codex", enabled: true, installed: true, ready: true };
+    mocks.executorPolicies.mockResolvedValue(failure);
+    await act(async () => { render(<AgentIntegrationPage />); });
 
-    render(<AgentIntegrationPage />);
+    const codex = within(screen.getByTestId("agent-panel-codex"));
+    const toggle = () => codex.getByRole("switch", { name: "LazyMind 调用 Codex CLI" });
+    const recheck = () => codex.getByRole("button", { name: /重新检测/ });
+    const collapse = () => fireEvent.click(codex.getByRole("button", { name: "Codex" }));
+    const failed = () => codex.getByText(zhCN.agentIntegration.detectionFailed);
+    expect(failed()).toBeInTheDocument();
+    expect(toggle()).toBeDisabled();
+    expect(codex.getByRole("switch", { name: "Codex 桌面端使用 LazyMind" })).toBeEnabled();
 
-    const codex = await screen.findByTestId("agent-panel-codex");
-    expect(within(codex).getByText("LazyMind 登录已失效，请重新登录")).toBeInTheDocument();
-    expect(within(codex).queryByText("正在连接")).not.toBeInTheDocument();
-  });
+    await act(async () => { await vi.advanceTimersByTimeAsync(5_000); });
+    expect(mocks.executorPolicies).toHaveBeenCalledOnce();
+    expect(failed()).toBeInTheDocument();
+    expect(toggle()).toBeDisabled();
 
-  it("does not treat a local Codex check as chat-ready while Core reports it missing", async () => {
-    mocks.executors.mockResolvedValue({ data: { data: { executors: [{
-      ...readyCodexExecutor,
-      installed: false,
-      host_online: true,
-      available: false,
-      unavailable_reason: "Codex CLI is not installed",
-    }] } } });
-    mocks.executorPolicies.mockResolvedValue({
-      ok: true,
-      data: { codex: {
-        provider: "codex", enabled: true, installed: true, ready: true,
-        bridge_state: "ready",
-      } },
-    });
+    mocks.executorPolicies.mockResolvedValueOnce({ ok: true, data: { codex: policy } });
+    await act(async () => { fireEvent.click(recheck()); });
+    expect(toggle()).toBeChecked();
+    expect(codex.queryByText(zhCN.agentIntegration.detectionFailed)).not.toBeInTheDocument();
 
-    render(<AgentIntegrationPage />);
-
-    const codex = await screen.findByTestId("agent-panel-codex");
-    expect(within(codex).getByText("对话服务尚未同步当前 CLI 状态")).toBeInTheDocument();
-    expect(within(codex).getByRole("switch", { name: "LazyMind 调用 Codex CLI" })).toBeChecked();
-    fireEvent.click(codex.querySelector<HTMLButtonElement>(".agent-integration-card-toggle")!);
-    expect(within(codex).getByText("对话服务状态未同步")).toBeInTheDocument();
+    await act(async () => { fireEvent.click(recheck()); });
+    expect(failed()).toBeInTheDocument();
+    expect(toggle()).toBeChecked();
+    collapse();
+    expect(failed()).toBeInTheDocument();
+    expect(toggle()).toBeChecked();
   });
 
   it("binds Codex Desktop independently from the Codex CLI executor", async () => {
@@ -1223,7 +1201,7 @@ describe("AgentIntegrationPage", () => {
     });
     mocks.executorAction.mockResolvedValue({
       ok: true,
-      data: { provider: "codex", enabled: true, installed: true, ready: true },
+      data: { provider: "codex", enabled: true },
     });
 
     render(<AgentIntegrationPage />);
@@ -1235,8 +1213,17 @@ describe("AgentIntegrationPage", () => {
     fireEvent.click(within(guide).getByRole("button", { name: zhCN.agentIntegration.codexInstallGuide.saveAndContinue }));
     await waitFor(() => expect(mocks.action).toHaveBeenCalledWith("codex", "connect"));
 
-    fireEvent.click(within(codex).getByRole("switch", { name: "LazyMind 调用 Codex CLI" }));
-    await waitFor(() => expect(mocks.executorAction).toHaveBeenCalledWith("codex", "enable"));
+    const toggle = within(codex).getByRole("switch", { name: "LazyMind 调用 Codex CLI" });
+    let finishOld!: (result: unknown) => void;
+    mocks.executorPolicies.mockImplementationOnce(() => new Promise(resolve => { finishOld = resolve; }));
+    fireEvent.click(screen.getByRole("button", { name: /reload刷新/ }));
+    fireEvent.click(toggle);
+    await waitFor(() => expect(toggle).toBeChecked());
+    expect(mocks.executorAction).toHaveBeenCalledWith("codex", "enable");
+    await act(async () => { finishOld({ ok: true, data: {
+      codex: { provider: "codex", enabled: false, installed: true, ready: true },
+    } }); });
+    expect(toggle).toBeChecked();
   });
 
   it("shows only the supported direction for a single-direction Agent", async () => {
@@ -1256,42 +1243,6 @@ describe("AgentIntegrationPage", () => {
     expect(raccoon.querySelectorAll(".agent-integration-stage")).toHaveLength(2);
     expect(within(raccoon).getByRole("switch", { name: "商汤小浣熊桌面版 使用 LazyMind MCP" })).toBeEnabled();
     expect(within(raccoon).queryByRole("switch", { name: /LazyMind 调用/ })).not.toBeInTheDocument();
-  });
-
-  it("keeps Cursor confirmation as an explicit follow-up action", async () => {
-    mocks.statuses.mockResolvedValue({
-      ok: true,
-      data: {
-        cursor: {
-          agent: "cursor",
-          display_name: "Cursor",
-          state: "ready",
-          requirements: [
-            { id: "cursor_desktop", description: "Cursor installed", satisfied: true },
-          ],
-        },
-      },
-    });
-    mocks.action.mockResolvedValue({
-      ok: true,
-      data: {
-        agent: "cursor",
-        display_name: "Cursor",
-        state: "action_required",
-        requirements: [{ id: "cursor_desktop", description: "Cursor installed", satisfied: true }],
-        action: { kind: "open_url", url: "cursor://install-lazymind" },
-      },
-    });
-
-    render(<AgentIntegrationPage />);
-
-    await screen.findByText("外部 Agent 集成");
-    const cursor = expandAgent("cursor");
-    fireEvent.click(within(cursor).getByRole("switch", { name: "Cursor 桌面版 使用 LazyMind MCP" }));
-    expect(await within(cursor).findByRole("link", { name: /前往 Cursor 完成/ })).toHaveAttribute(
-      "href",
-      "cursor://install-lazymind",
-    );
   });
 
   it("rechecks Cursor after returning from its external configuration flow", async () => {
@@ -1317,10 +1268,12 @@ describe("AgentIntegrationPage", () => {
     const cursor = expandAgent("cursor");
     fireEvent.click(within(cursor).getByRole("switch", { name: "Cursor 桌面版 使用 LazyMind MCP" }));
     const continueLink = await within(cursor).findByRole("link", { name: /前往 Cursor 完成/ });
+    expect(continueLink).toHaveAttribute("href", "cursor://install-lazymind");
     fireEvent.click(continueLink);
 
     mocks.statuses.mockResolvedValue({ ok: true, data: { cursor: { ...ready, state: "enabled" } } });
     act(() => window.dispatchEvent(new Event("focus")));
+    expect(mocks.statuses).toHaveBeenLastCalledWith(false, "cursor");
 
     await waitFor(() => expect(
       within(cursor).getByRole("switch", { name: "Cursor 桌面版 使用 LazyMind MCP" }),
@@ -1365,9 +1318,12 @@ describe("AgentIntegrationPage", () => {
     } } });
     await act(async () => { await vi.advanceTimersByTimeAsync(1000); });
     expect(within(panel).getByText("Terminal result")).toBeInTheDocument();
-    const calls = mocks.statuses.mock.calls.length;
-    await act(async () => { await vi.advanceTimersByTimeAsync(180_000); });
-    expect(mocks.statuses).toHaveBeenCalledTimes(calls);
+    expect(mocks.statuses).toHaveBeenLastCalledWith(false, "codex");
+    mocks.statuses.mockClear();
+    await act(async () => { await vi.advanceTimersByTimeAsync(10_000); });
+    // Login checks stop. Only the normal page timer resumes.
+    expect(mocks.statuses.mock.calls).toEqual([[false], [false]]);
+    expect(mocks.executorPolicies).toHaveBeenCalledTimes(2);
     expect(login).toBeEnabled();
   });
 
@@ -1382,6 +1338,7 @@ describe("AgentIntegrationPage", () => {
     render(<AgentIntegrationPage />);
     const panel = await screen.findByTestId("agent-panel-codex");
     const login = await within(panel).findByRole("button", { name: /登录/ });
+    expect(within(panel).getByText("Previous failure")).toBeInTheDocument();
     const refreshButton = screen.getByRole("button", { name: /刷\s*新/ });
     await waitFor(() => expect(refreshButton).toBeEnabled());
     let finishOldRefresh!: (value: unknown) => void;
@@ -1391,6 +1348,7 @@ describe("AgentIntegrationPage", () => {
     vi.useFakeTimers();
     await act(async () => { fireEvent.click(login); });
     expect(within(panel).getByText("正在登录")).toBeInTheDocument();
+    expect(within(panel).queryByText("Previous failure")).not.toBeInTheDocument();
     await act(async () => { finishOldRefresh({ ok: true, data: { codex: previous } }); });
     expect(within(panel).queryByText("Previous failure")).not.toBeInTheDocument();
     expect(within(panel).getByText("正在登录")).toBeInTheDocument();
@@ -1463,25 +1421,6 @@ describe("AgentIntegrationPage", () => {
     expect(mocks.statuses.mock.calls.length).toBeGreaterThan(calls);
   });
 
-  it("retries failed login without retaining the previous failure", async () => {
-    mocks.statuses.mockResolvedValue({ ok: true, data: { codex: {
-      ...readyCodexStatus, login: { state: "failed", message: "Previous login failure" },
-    } } });
-    mocks.executorPolicies.mockResolvedValue({ ok: true, data: { codex: {
-      provider: "codex", enabled: false, installed: true, ready: false,
-      unavailable_reason: "Codex CLI is not signed in",
-    } } });
-    mocks.action.mockResolvedValue({ ok: true, data: {
-      ...readyCodexStatus, login: { state: "running" },
-    } });
-    render(<AgentIntegrationPage />);
-    const panel = await screen.findByTestId("agent-panel-codex");
-    expect(await within(panel).findByText("Previous login failure")).toBeInTheDocument();
-    fireEvent.click(within(panel).getByRole("button", { name: /登录/ }));
-    expect(await within(panel).findByText("正在登录")).toBeInTheDocument();
-    expect(within(panel).queryByText("Previous login failure")).not.toBeInTheDocument();
-  });
-
   it("keeps CLI diagnostics without exposing the detected path or replacement button", async () => {
     mocks.executorPolicies.mockResolvedValue({ ok: true, data: { codex: {
       provider: "codex", enabled: false, installed: true, ready: false,
@@ -1500,12 +1439,6 @@ describe("AgentIntegrationPage", () => {
   });
 
   it("supports explicit CLI location without making it a separate permanent panel", async () => {
-    mocks.executors.mockResolvedValue({ data: { data: { executors: [{
-      ...readyCodexExecutor,
-      installed: false,
-      host_online: true,
-      unavailable_reason: "Codex CLI is not installed",
-    }] } } });
     mocks.executorPolicies.mockResolvedValue({
       ok: true,
       data: { codex: { provider: "codex", enabled: false, installed: false, ready: false } },
@@ -1561,11 +1494,6 @@ describe("AgentIntegrationPage", () => {
   it("shows a macOS path example and accepts a validated host path from the Docker browser", async () => {
     mocks.platform.mockReturnValue(null);
     Object.defineProperty(navigator, "platform", { configurable: true, value: "MacIntel" });
-    mocks.executors.mockResolvedValue({ data: { data: { executors: [{
-      ...readyCodexExecutor,
-      installed: false,
-      unavailable_reason: "Codex CLI is not installed",
-    }] } } });
     mocks.executorPolicies.mockResolvedValue({
       ok: true,
       data: { codex: { provider: "codex", enabled: false, installed: false, ready: false } },
@@ -1588,28 +1516,69 @@ describe("AgentIntegrationPage", () => {
     await waitFor(() => expect(mocks.bind).toHaveBeenCalledWith("codex-cli", "/opt/homebrew/bin/codex"));
   });
 
-  it("polls a stale local Host result until the ready report arrives", async () => {
-    const stale = {
-      ...readyCodexExecutor,
-      available: false,
-      unavailable_reason: "Codex CLI is not signed in",
-    };
-    mocks.executors
-      .mockResolvedValueOnce({ data: { data: { executors: [stale] } } })
-      .mockResolvedValueOnce({ data: { data: { executors: [{ ...stale, available: true, unavailable_reason: "" }] } } });
-    mocks.executorPolicies.mockResolvedValue({
-      ok: true,
-      data: { codex: { provider: "codex", enabled: true, installed: true, ready: true } },
-    });
+  it("renders registration and path bindings while an initial CLI check takes 6.2 seconds", async () => {
+    vi.useFakeTimers();
+    mocks.listChatExecutors.mockRejectedValue(new Error("chat offline"));
+    const raccoon = connectedInboundStatus("raccoon");
+    mocks.statuses.mockImplementationOnce(() => new Promise(resolve => {
+      setTimeout(() => resolve({ ok: true, data: {
+        codex: readyCodexStatus, raccoon: { ...raccoon, enabled: false, state: "ready" },
+      } }), 1_000);
+    })).mockResolvedValue({ ok: true, data: { raccoon } });
+    mocks.bindings.mockResolvedValue({ ok: true, data: { "codex-desktop": "/Applications/ChatGPT.app" } });
+    mocks.executorPolicies.mockImplementation(() => new Promise(resolve => {
+      setTimeout(() => resolve({ ok: true, data: {
+        codex: { provider: "codex", enabled: false, installed: true, ready: true },
+      } }), 6_200);
+    }));
 
-    render(<AgentIntegrationPage />);
+    await act(async () => { render(<AgentIntegrationPage />); });
+    await act(async () => { await vi.advanceTimersByTimeAsync(1_000); });
+    const raccoonCard = within(expandAgent("raccoon"));
+    const recheck = raccoonCard.getByRole("button", { name: /重新检测/ });
+    expect(recheck).toBeEnabled();
+    await act(async () => { fireEvent.click(recheck); });
+    expect(mocks.statuses).toHaveBeenLastCalledWith(true, "raccoon");
+    const raccoonSwitch = raccoonCard.getByRole("switch", { name: /使用 LazyMind/ });
+    expect(raccoonSwitch).toBeChecked();
 
-    const codex = await screen.findByTestId("agent-panel-codex");
-    await waitFor(() => {
-      expect(within(codex).getByRole("switch", { name: "LazyMind 调用 Codex CLI" })).toBeChecked();
-      expect(mocks.executors).toHaveBeenCalledTimes(2);
-    });
+    const panel = screen.getByTestId("agent-panel-codex");
+    const codex = within(panel);
+    const mcp = { name: "Codex 桌面端使用 LazyMind" };
+    const executor = { name: "LazyMind 调用 Codex CLI" };
+    expect(codex.getByRole("switch", mcp)).toBeEnabled();
+    expect(codex.getByRole("button", { name: "恢复自动检测" })).toBeEnabled();
+    expect(codex.getByText(zhCN.agentIntegration.detecting)).toBeInTheDocument();
+    expect(codex.getByRole("switch", executor)).toBeDisabled();
+    expect(panel.closest(".ant-spin-nested-loading")).toBeNull();
+
+    fireEvent.click(codex.getByRole("button", { name: "Codex" }));
+    expect(codex.getByRole("switch", mcp)).toBeEnabled();
+    await act(async () => { await vi.advanceTimersByTimeAsync(5_200); });
+    expect(codex.getByRole("switch", executor)).toBeEnabled();
+    expect(raccoonSwitch).toBeChecked();
+    expect(mocks.listChatExecutors).not.toHaveBeenCalled();
+    expect(mocks.executorPolicies).toHaveBeenCalledOnce();
   });
+
+  it.each(["failure", "rejection"])("rechecks only the affected CLI policy after a permission change %s", async kind => {
+    if (kind === "failure") mocks.executorAction.mockResolvedValue({ ok: false, reason: "operation_failed" });
+    else mocks.executorAction.mockRejectedValue(new Error("Assistant Bridge unavailable"));
+    render(<AgentIntegrationPage />);
+    const codex = within(screen.getByTestId("agent-panel-codex"));
+    const toggle = codex.getByRole("switch", { name: "LazyMind 调用 Codex CLI" });
+    await waitFor(() => expect(toggle).toBeEnabled());
+
+    fireEvent.click(toggle);
+    expect(await screen.findByText(zhCN.agentIntegration.setupFeedback.enableFailed)).toBeInTheDocument();
+    expect(mocks.executorPolicies).toHaveBeenCalledTimes(2);
+    expect(mocks.executorPolicies).toHaveBeenLastCalledWith("codex");
+    expect(mocks.statuses).toHaveBeenCalledOnce();
+    expect(mocks.notifyChatExecutorsChanged).not.toHaveBeenCalled();
+    expect(toggle).not.toBeChecked();
+    expect(toggle).toBeEnabled();
+  });
+
   it.each(["zh-CN", "en-US"])("guides DSH installation without claiming runtime connectivity (%s)", async (language) => {
     await retryI18n.changeLanguage(language);
     const tr = (key: string) => retryI18n.t(`agentIntegration.dshInstallGuide.${key}`);
@@ -1853,7 +1822,6 @@ describe("AgentIntegrationPage", () => {
     const occupied = { ...installed, state: "conflict", enabled: false, can_connect: true, can_disconnect: false,
       issue: { code: "environment_mismatch" }, connection: undefined };
     mocks.statuses.mockResolvedValue({ ok: true, data: { workbuddy: occupied } });
-    mocks.executors.mockResolvedValue({ data: { data: { executors: [{ id: "workbuddy", installed: true, host_online: true, available: true }] } } });
     mocks.executorPolicies.mockResolvedValue({ ok: true, data: { workbuddy: { provider: "workbuddy", enabled: false, installed: true, ready: true } } });
     mocks.action.mockResolvedValue({ ok: true, data: { ...installed, issue: { code: "mcp_trust_required" },
       connection: { ...installed.connection, mcp_trusted: false } } });
@@ -1999,20 +1967,21 @@ describe("AgentIntegrationPage", () => {
     expect(screen.queryByText(zhCN.agentIntegration.setupFeedback.enableFailed)).not.toBeInTheDocument();
   });
 
-  it("detects a changed external connection when returning to settings without toggling it", async () => {
-    const installed={...readyCodexStatus,state:"enabled",enabled:true,
-      connection:{mcp_configured:true,control_ready:true,presentation_status:"mounted",runtime_state:"connected"}};
-    mocks.statuses.mockResolvedValue({ok:true,data:{codex:installed}});
-    render(<AgentIntegrationPage />);
-    const card=expandAgent("codex");
-    await waitFor(() => expect(within(card).getByRole("switch",{name:"Codex 桌面端使用 LazyMind"})).toBeChecked());
-    mocks.statuses.mockResolvedValue({ok:true,data:{codex:{...installed,message:"startup missing",issue:{code:"startup_unavailable"},
-      connection:{...installed.connection,control_ready:false,runtime_state:"unavailable"}}}});
-    await waitFor(() => {
-      fireEvent.focus(window);
-      expect(within(card).getByText(retryI18n.t("agentIntegration.connectionErrors.startup_unavailable", { agent: "Codex" }))).toBeInTheDocument();
-    });
-    expect(within(card).getByRole("switch",{name:"Codex 桌面端使用 LazyMind"})).toBeChecked();
+  it.each(["codex", "workbuddy"] as const)("refreshes %s health on focus without changing its enabled choice", async agent => {
+    const installed = connectedInboundStatus(agent);
+    mocks.statuses.mockResolvedValue({ ok: true, data: { [agent]: installed } });
+    await act(async () => { render(<AgentIntegrationPage />); });
+    const card = within(expandAgent(agent));
+    const toggle = card.getByRole("switch", { name: /使用 LazyMind/ });
+    expect(toggle).toBeChecked();
+    mocks.statuses.mockResolvedValue({ ok: true, data: { [agent]: {
+      ...installed, issue: { code: "startup_unavailable" },
+      connection: { ...installed.connection, control_ready: false, runtime_state: "unavailable" },
+    } } });
+    fireEvent.focus(window);
+    const group = agent === "codex" ? "connectionErrors" : "workbuddyErrors";
+    await card.findByText(retryI18n.t(`agentIntegration.${group}.startup_unavailable`, { agent: installed.display_name }));
+    expect(toggle).toBeChecked();
     expect(mocks.action).not.toHaveBeenCalled();
   });
 
@@ -2123,7 +2092,6 @@ describe("AgentIntegrationPage", () => {
       issue: scenario === "waiting" ? undefined : { code: scenario === "missing" ? "installation_unavailable" : "cdp_unavailable" },
       connection: { mcp_configured: true, control_ready: false, presentation_status: "host-offline", runtime_state: scenario === "waiting" ? "waiting" : "unavailable" } };
     mocks.statuses.mockResolvedValue({ ok: true, data: { workbuddy: status } });
-    mocks.executors.mockResolvedValue({ data: { data: { executors: [{ id: "workbuddy", installed: true, host_online: true, available: true }] } } });
     mocks.executorPolicies.mockResolvedValue({ ok: true, data: { workbuddy: { provider: "workbuddy", enabled: false, installed: true, ready: true } } });
     render(<AgentIntegrationPage />);
     await waitFor(() => expect(screen.getByTestId("agent-panel-workbuddy")).toHaveTextContent("已安装"));
@@ -2209,30 +2177,13 @@ describe("AgentIntegrationPage", () => {
     expect(mocks.action).not.toHaveBeenCalledWith(agent, "connect");
   });
 
-  it("refreshes WorkBuddy health on focus without resetting its enabled choice", async () => {
-    const installed = { agent: "workbuddy", display_name: "WorkBuddy", state: "enabled", enabled: true,
-      requirements: [{ id: "workbuddy_desktop", satisfied: true }, { id: "workbuddy_desktop_initialized", satisfied: true }],
-      connection: { mcp_configured: true, control_ready: true, lazymind_state: "connected", presentation_status: "mounted", runtime_state: "connected" } };
-    mocks.statuses.mockResolvedValue({ ok: true, data: { workbuddy: installed } });
-    render(<AgentIntegrationPage />);
-    await screen.findByText("外部 Agent 集成");
-    const card = expandAgent("workbuddy");
-    await waitFor(() => expect(within(card).getByRole("switch", { name: "WorkBuddy 使用 LazyMind" })).toBeChecked());
-    mocks.statuses.mockResolvedValue({ ok: true, data: { workbuddy: { ...installed, message: "startup missing", issue: { code: "startup_unavailable" },
-      connection: { ...installed.connection, control_ready: false, runtime_state: "unavailable" } } } });
-    fireEvent.focus(window);
-    await within(card).findByText(zhCN.agentIntegration.workbuddyErrors.startup_unavailable);
-    expect(within(card).getByRole("switch", { name: "WorkBuddy 使用 LazyMind" })).toBeChecked();
-    expect(mocks.action).not.toHaveBeenCalled();
-  });
-
   it("keeps a connected Codex through a transient background inspection failure", async () => {
     const result = { ok: true, data: { codex: connectedInboundStatus("codex") } };
     mocks.statuses.mockResolvedValue(result);
     render(<AgentIntegrationPage />);
     const card = expandAgent("codex");
     await within(card).findByText(zhCN.agentIntegration.connected);
-    await waitFor(() => expect(mocks.executors).toHaveBeenCalled());
+    await waitFor(() => expect(mocks.statuses).toHaveBeenCalled());
     await act(async () => {});
     mocks.statuses.mockClear().mockResolvedValueOnce({ ok: false, reason: "agent_status_timeout" }).mockResolvedValue(result);
     fireEvent.focus(window);
@@ -2301,7 +2252,7 @@ describe("AgentIntegrationPage", () => {
       render(<AgentIntegrationPage />);
       const card = expandAgent("codex");
       await waitFor(() => expect(within(card).getByRole("switch", { name: "Codex 桌面端使用 LazyMind" })).toBeChecked());
-      await waitFor(() => expect(mocks.executors).toHaveBeenCalled());
+      await waitFor(() => expect(mocks.statuses).toHaveBeenCalled());
       await act(async () => {});
       if (failure.endsWith("rejection")) mocks.statuses.mockRejectedValue(new Error("bridge query failed"));
       else mocks.statuses.mockResolvedValue({ ok: false, reason: "failed" });
@@ -2342,7 +2293,7 @@ describe("AgentIntegrationPage", () => {
     render(<AgentIntegrationPage />);
     const card = expandAgent("codex");
     await within(card).findByRole("button", { name: zhCN.agentIntegration.quitRequired.retryDisconnect });
-    await waitFor(() => expect(mocks.executors).toHaveBeenCalled());
+    await waitFor(() => expect(mocks.statuses).toHaveBeenCalled());
     await act(async () => {});
     mocks.statuses.mockResolvedValue({ ok: false, reason: "failed" });
     fireEvent.focus(window);

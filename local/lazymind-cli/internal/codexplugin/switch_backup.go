@@ -47,7 +47,9 @@ func SaveSwitchBackup(profile string) (*SwitchBackup, error) {
 	}
 	backup.previous, err = Read()
 	if err == nil {
-		backup.previousRegistered, _, err = Registration(profile, backup.previous.Marketplace)
+		var document Configuration
+		err = toml.Unmarshal(config, &document)
+		backup.previousRegistered, _ = document.Registration(backup.previous.Marketplace)
 	}
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return nil, err

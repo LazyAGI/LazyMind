@@ -146,9 +146,9 @@ func ClearExecutableBinding(target BindingTarget) error {
 }
 
 // Explicit bindings remain usable when automatic package discovery is unavailable.
-// CLI bindings do not depend on the desktop package cache at all.
+// Only the Codex desktop binding uses Windows package discovery.
 func invalidateBindingDiscovery(target BindingTarget) {
-	if isCLIBindingTarget(target) {
+	if target != CodexDesktop {
 		return
 	}
 	if err := InvalidateDesktopApplications(context.Background()); err != nil {
