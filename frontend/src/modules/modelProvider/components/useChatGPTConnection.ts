@@ -104,7 +104,7 @@ export function useChatGPTConnection(onReload: () => Promise<void>) {
         setStatus(next);
         setRefreshing(false);
         if (signedIn || refreshing) {
-          void reloadProviders.current().catch(() => setError("requestFailed"));
+          void reloadProviders.current?.().catch(() => setError("requestFailed"));
         }
         if (waiting && (next.result === "pending" || next.result === "exchanging")) {
           timer = setTimeout(poll, 1500);
