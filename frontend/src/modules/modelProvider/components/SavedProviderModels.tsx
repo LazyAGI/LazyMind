@@ -38,7 +38,10 @@ export interface SavedProviderModelsProps {
   onRemove: (model: ProviderModel) => void | boolean | Promise<void | boolean>;
 }
 
-export function SavedProviderModels(props: SavedProviderModelsProps) {
+type ReadOnlyProviderModelsProps = Omit<SavedProviderModelsProps, "onEdit" | "onRemove" | "probe"> & { readOnly: true };
+
+export function SavedProviderModels(props: SavedProviderModelsProps | ReadOnlyProviderModelsProps) {
+  const readOnly = "readOnly" in props;
   const { t } = useTranslation();
   const { token } = theme.useToken();
   const pending = useRef(new Set<string>());
@@ -46,7 +49,7 @@ export function SavedProviderModels(props: SavedProviderModelsProps) {
   const [probing, setProbing] = useState<Set<string>>(new Set());
   const [removing, setRemoving] = useState<Set<string>>(new Set());
   const remove = async (model: ProviderModel) => {
-    if (pending.current.has(model.id) || activeProbes.current.has(model.id)) return;
+    if (readOnly || pending.current.has(model.id) || activeProbes.current.has(model.id)) return;
     pending.current.add(model.id);
     setRemoving(new Set(pending.current));
     try {
@@ -82,7 +85,7 @@ export function SavedProviderModels(props: SavedProviderModelsProps) {
         const unsupported = type !== "unknown" && !isModelTypeSupportedByProtocol(getRuntimeModelTypeForCapability(model.capability), props.providerName, props.runtimeIdentity || props.supplierName || props.providerName);
         const chat = isLlmChatCapability(model.capability);
         const showContext =
-          chat ||
+          (chat && !readOnly) ||
           (type === "chat" && Boolean(model.maxInputTokens?.trim()));
         const vision = model.capability === "VLM" || (
           model.vision !== undefined ? model.vision :
@@ -134,51 +137,53 @@ export function SavedProviderModels(props: SavedProviderModelsProps) {
               <ModelTypeBadge type={type} compact />
               {unsupported ? <small title={t("modelProvider.catalog.unsupportedType")}>{t("modelProvider.catalog.notSupportedYet")}</small> : null}
             </span>
-            <span className="saved-provider-model-actions">
-              {props.probe ? <ModelProbeButton
-                providerId={props.probe.providerId}
-                groupId={props.probe.groupId}
-                modelId={model.id}
-                modelName={model.name}
-                configurationKey={JSON.stringify([props.probe.configurationKey, model.capability, model.vision, model.maxInputTokens, model.inputTokenLimit, model.maxOutputTokens, model.modelSettings])}
-                disabled={removing.has(model.id)}
-                disabledReason={props.probe.disabledReason || (type === "unknown" ? t("modelProvider.probe.reason.unknown_type") : unsupported ? t("modelProvider.probe.reason.unsupported_type") : undefined)}
-                onPendingChange={(value) => {
-                  if (value) activeProbes.current.add(model.id);
-                  else activeProbes.current.delete(model.id);
-                  setProbing(new Set(activeProbes.current));
-                }}
-              /> : null}
-              <Tooltip
-                title={t("modelProvider.editModelAria", {
-                  name: model.name,
-                })}
-              >
-                <Button
-                  type="text"
-                  aria-label={t("modelProvider.editModelAria", {
+            {!readOnly && (
+              <span className="saved-provider-model-actions">
+                {props.probe ? <ModelProbeButton
+                  providerId={props.probe.providerId}
+                  groupId={props.probe.groupId}
+                  modelId={model.id}
+                  modelName={model.name}
+                  configurationKey={JSON.stringify([props.probe.configurationKey, model.capability, model.vision, model.maxInputTokens, model.inputTokenLimit, model.maxOutputTokens, model.modelSettings])}
+                  disabled={removing.has(model.id)}
+                  disabledReason={props.probe.disabledReason || (type === "unknown" ? t("modelProvider.probe.reason.unknown_type") : unsupported ? t("modelProvider.probe.reason.unsupported_type") : undefined)}
+                  onPendingChange={(value) => {
+                    if (value) activeProbes.current.add(model.id);
+                    else activeProbes.current.delete(model.id);
+                    setProbing(new Set(activeProbes.current));
+                  }}
+                /> : null}
+                <Tooltip
+                  title={t("modelProvider.editModelAria", {
                     name: model.name,
                   })}
-                  icon={<SettingOutlined aria-hidden="true" />}
-                  disabled={removing.has(model.id) || probing.has(model.id)}
-                  onClick={() => props.onEdit(model)}
-                />
-              </Tooltip>
-              <Tooltip
-                title={t("modelProvider.removeModelHint")}
-              >
-                <Button
-                  type="text"
-                  aria-label={t("modelProvider.deleteModelAria", {
-                    name: model.name,
-                  })}
-                  icon={<MinusOutlined aria-hidden="true" />}
-                  loading={removing.has(model.id)}
-                  disabled={removing.has(model.id) || probing.has(model.id)}
-                  onClick={() => void remove(model)}
-                />
-              </Tooltip>
-            </span>
+                >
+                  <Button
+                    type="text"
+                    aria-label={t("modelProvider.editModelAria", {
+                      name: model.name,
+                    })}
+                    icon={<SettingOutlined aria-hidden="true" />}
+                    disabled={removing.has(model.id) || probing.has(model.id)}
+                    onClick={() => props.onEdit(model)}
+                  />
+                </Tooltip>
+                <Tooltip
+                  title={t("modelProvider.removeModelHint")}
+                >
+                  <Button
+                    type="text"
+                    aria-label={t("modelProvider.deleteModelAria", {
+                      name: model.name,
+                    })}
+                    icon={<MinusOutlined aria-hidden="true" />}
+                    loading={removing.has(model.id)}
+                    disabled={removing.has(model.id) || probing.has(model.id)}
+                    onClick={() => void remove(model)}
+                  />
+                </Tooltip>
+              </span>
+            )}
           </li>
         );
       })}

@@ -1,4 +1,4 @@
-import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { ConfigProvider } from "antd";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ChatGPTPlanPanel } from "./ChatGPTPlanPanel";
@@ -6,6 +6,7 @@ import { ChatGPTPlanPanel } from "./ChatGPTPlanPanel";
 const mocks = vi.hoisted(() => ({ status: vi.fn(), action: vi.fn(), reload: vi.fn(), copy: vi.fn() }));
 const clipboard = Object.getOwnPropertyDescriptor(navigator, "clipboard");
 vi.mock("react-i18next", () => ({ useTranslation: () => ({ t: (key: string) => key }) }));
+vi.mock("@/components/request", () => ({ getLocalizedErrorMessage: (error: Error) => error.message }));
 vi.mock("../api", () => ({
   modelProvidersApi: {
     apiCoreModelProvidersChatgptPlanGet: mocks.status,
@@ -190,19 +191,100 @@ describe("ChatGPT sign-in in a browser", () => {
     expect(screen.getByText("modelProvider.chatgptPlan.restart")).toBeVisible();
   });
 
-  it("only displays the models for the active account", async () => {
+  it("shows the supplier workspace without API key fields or unavailable model actions before sign-in", async () => {
+    renderPanel();
+    expect(await signIn()).toHaveAttribute("data-oai-siwc-button");
+    expect(screen.getByRole("heading", { name: "modelProvider.chatgptPlan.account" })).toBeVisible();
+    expect(screen.getByText("modelProvider.chatgptPlan.connectForModels")).toBeVisible();
+    expect(screen.getByRole("button", { name: "modelProvider.workspace.getModelList" })).toBeDisabled();
+    expect(screen.getByRole("textbox", { name: "modelProvider.workspace.searchModel" })).toBeDisabled();
+    expect(screen.queryByText("modelProvider.apiKeyLabel")).not.toBeInTheDocument();
+    expect(screen.queryByText("modelProvider.customModel")).not.toBeInTheDocument();
+  });
+
+  it("uses the regular read-only model list with model count, search, task filters and refresh", async () => {
+    mocks.status.mockResolvedValueOnce({ data: {
+      ...connected,
+      models: [...connected.models, { slug: "other-id", display_name: "Another model" }],
+    } }).mockResolvedValueOnce({ data: connected });
+    renderPanel();
+    const section = await screen.findByRole("region", { name: "modelProvider.workspace.models" });
+    expect(within(section).getByRole("heading")).toHaveTextContent("modelProvider.workspace.models 2");
+    const row = within(section).getByRole("listitem", { name: "First model" });
+    expect(row).toHaveClass("saved-provider-model-row");
+    expect(row.querySelector(".model-type-badge")).toHaveAttribute("data-model-type", "chat");
+    expect(within(row).getAllByRole("button")).toHaveLength(1);
+    expect(within(row).getByRole("button", { name: "First model" })).toBeVisible();
+    expect(within(section).queryByText("modelProvider.customModel")).not.toBeInTheDocument();
+    const input = within(section).getByRole("textbox", { name: "modelProvider.workspace.searchModel" });
+    fireEvent.change(input, { target: { value: " OTHER-id " } });
+    expect(within(section).queryByText("First model")).not.toBeInTheDocument();
+    expect(within(section).getByText("Another model")).toBeVisible();
+    fireEvent.click(within(section).getByText("modelProvider.taskTab.image"));
+    expect(within(section).getByText("modelProvider.workspace.noMatchingModels")).toBeVisible();
+    fireEvent.click(within(section).getByText("modelProvider.taskTab.chat"));
+    expect(within(section).getByText("Another model")).toBeVisible();
+    fireEvent.change(input, { target: { value: "" } });
+    fireEvent.click(within(section).getByRole("button", { name: "modelProvider.workspace.getModelList" }));
+    await waitFor(() => expect(mocks.reload).toHaveBeenCalledOnce());
+    expect(mocks.action).toHaveBeenCalledWith(
+      { chatGPTProviderAction: { action: "refresh" } }, expect.anything(),
+    );
+    expect(within(section).getByText("First model")).toBeVisible();
+    expect(within(section).queryByText("Another model")).not.toBeInTheDocument();
+  });
+
+  it("reconnects a disconnected account from its own row", async () => {
+    const popup = fakePopup();
+    mocks.status.mockResolvedValueOnce({ data: { ...connected, active: "", accounts: [
+      { ...connected.accounts[1], connected: false },
+    ] } });
+    renderPanel();
+    const row = await screen.findByRole("group", { name: "second@example.test" });
+    expect(within(row).getByText("modelProvider.chatgptPlan.disconnected")).toBeVisible();
+    expect(within(row).queryByRole("button", { name: "modelProvider.chatgptPlan.signout" })).not.toBeInTheDocument();
+    expect(screen.queryByText("First model")).not.toBeInTheDocument();
+    fireEvent.click(within(row).getByRole("button", { name: "modelProvider.chatgptPlan.reconnect" }));
+    expect(await screen.findByText("modelProvider.chatgptPlan.copyLink")).toBeVisible();
+    expect(mocks.action).toHaveBeenCalledWith(
+      { chatGPTProviderAction: { action: "signin", account_id: "second" } }, expect.anything(),
+    );
+    expect(popup.location.replace).toHaveBeenCalledWith(authorizationURL);
+    expect(screen.getByRole("button", { name: "modelProvider.chatgptPlan.cancel" })).toBeEnabled();
+  });
+
+  it("clears the active model list after disconnecting and keeps the account available to reconnect", async () => {
+    mocks.status.mockResolvedValueOnce({ data: connected }).mockResolvedValueOnce({ data: {
+      result: "", active: "", accounts: [{ ...connected.accounts[0], connected: false }], models: [],
+    } });
+    mocks.action.mockResolvedValueOnce({ data: { revocation_unconfirmed: true } });
+    renderPanel();
+    const first = await screen.findByRole("group", { name: "first@example.test" });
+    fireEvent.click(within(first).getByRole("button", { name: "modelProvider.chatgptPlan.signout" }));
+    expect(await screen.findByText("modelProvider.chatgptPlan.revocationUnconfirmed")).toBeVisible();
+    expect(mocks.action).toHaveBeenCalledWith(
+      { chatGPTProviderAction: { action: "signout", account_id: "first" } }, expect.anything(),
+    );
+    expect(screen.queryByText("First model")).not.toBeInTheDocument();
+    expect(within(first).getByRole("button", { name: "modelProvider.chatgptPlan.reconnect" })).toBeEnabled();
+    expect(screen.getByRole("button", { name: "modelProvider.workspace.getModelList" })).toBeDisabled();
+  });
+
+  it("shows the active account inline and switches its models in one action", async () => {
     mocks.status.mockResolvedValueOnce({ data: connected }).mockResolvedValueOnce({ data: {
       ...connected, active: "second", models: [{ slug: "second-model", display_name: "Second model" }],
     } });
     renderPanel();
     expect(await screen.findByText("First model")).toBeVisible();
     expect(screen.queryByText("modelProvider.chatgptPlan.usageNotice")).not.toBeInTheDocument();
-    fireEvent.mouseDown(screen.getByRole("combobox"));
-    fireEvent.click(await screen.findByText("second@example.test · 2"));
-    expect(screen.queryByText("First model")).not.toBeInTheDocument();
-    expect(screen.queryByText("modelProvider.chatgptPlan.refresh")).not.toBeInTheDocument();
-    fireEvent.click(screen.getByRole("button", { name: "modelProvider.chatgptPlan.activate" }));
+    const first = screen.getByRole("group", { name: "first@example.test" });
+    const second = screen.getByRole("group", { name: "second@example.test" });
+    expect(within(first).getByText("modelProvider.chatgptPlan.active")).toBeVisible();
+    expect(within(first).queryByText("modelProvider.chatgptPlan.activate")).not.toBeInTheDocument();
+    fireEvent.click(within(second).getByRole("button", { name: "modelProvider.chatgptPlan.activate" }));
     expect(await screen.findByText("Second model")).toBeVisible();
+    expect(within(second).getByText("modelProvider.chatgptPlan.active")).toBeVisible();
+    expect(screen.queryByText("First model")).not.toBeInTheDocument();
     expect(mocks.action).toHaveBeenCalledWith(
       { chatGPTProviderAction: { action: "activate", account_id: "second" } },
       expect.anything(),

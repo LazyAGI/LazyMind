@@ -38,8 +38,8 @@ async function postAction(action: ChatGPTProviderAction, signal?: AbortSignal) {
 
 export function useChatGPTConnection(onReload: () => Promise<void>) {
   const [status, setStatus] = useState<ChatGPTProviderStatus>();
-  const [selected, setSelected] = useState("");
-  const [busy, setBusy] = useState(false);
+  const [operation, setOperation] = useState<{ action: ConnectionAction; accountId?: string }>();
+  const busy = Boolean(operation);
   const [error, setError] = useState("");
   const [warning, setWarning] = useState(false);
   const [welcome, setWelcome] = useState(false);
@@ -98,7 +98,6 @@ export function useChatGPTConnection(onReload: () => Promise<void>) {
         if (waiting && next.result === "connected") {
           setError("");
           if (firstConnection) setWelcome(true);
-          setSelected(next.active);
           void reloadProviders.current?.().catch(() => setError("requestFailed"));
         }
         setStatus(next);
@@ -130,7 +129,7 @@ export function useChatGPTConnection(onReload: () => Promise<void>) {
 
   async function perform(action: ConnectionAction, accountId?: string) {
     if (busy) return;
-    setBusy(true);
+    setOperation({ action, accountId });
     setError("");
     setWarning(false);
     const openBrowser = action === "signin" ? getExternalBrowserBridge() : undefined;
@@ -173,7 +172,6 @@ export function useChatGPTConnection(onReload: () => Promise<void>) {
         setWarning(Boolean(data.revocation_unconfirmed));
         const next = await requestStatus();
         setStatus(next);
-        setSelected(next.active || accountId || "");
         await onReload();
       }
     } catch (cause) {
@@ -186,12 +184,12 @@ export function useChatGPTConnection(onReload: () => Promise<void>) {
         setError(response?.status === 409 ? "reauthorize" : "requestFailed");
       }
     } finally {
-      setBusy(false);
+      setOperation(undefined);
     }
   }
 
   return {
-    status, waiting, selected, setSelected, perform, busy, warning, welcome, setWelcome,
+    status, waiting, operation, perform, busy, warning, welcome, setWelcome,
     offline, retry, linkFailed, authorizationURL: currentLink?.href,
     error: error || (currentLink?.blocked ? "browserFailed" : ""),
   };
