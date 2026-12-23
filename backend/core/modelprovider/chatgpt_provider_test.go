@@ -373,19 +373,19 @@ func TestChatGPTPlanSwitchingKeepsRuntimeGrantsSeparate(t *testing.T) {
 	if _, err := service.update(ctx, db, user, "", ChatGPTProviderAction{Action: "activate", AccountID: second.ClientID}); err != nil {
 		t.Fatal(err)
 	}
-	if token, err := service.inferenceToken(ctx, oldConfig.APIKey, "first-model"); err == nil || token != "" {
+	if token, err := service.inferenceToken(ctx, oldConfig.APIKey, "first-model", "first-access"); err == nil || token != "" {
 		t.Fatal("a stale handle retained inference access after switching accounts")
 	}
 	next, err := service.runtimeConfiguration(user, chatGPTGroupID(user, second.ClientID))
 	if err != nil {
 		t.Fatal(err)
 	}
-	token, err := service.inferenceToken(ctx, next.APIKey, "second-model")
+	token, err := service.inferenceToken(ctx, next.APIKey, "second-model", "")
 	if err != nil || token != "second-access" || next.APIKey == oldConfig.APIKey {
 		t.Fatal("the active runtime must use only its own account's access token")
 	}
 	status, err := service.statusFor(user)
-	if err != nil || status.Active != second.ClientID || len(status.Accounts) != 2 || len(status.Models) != 1 {
+	if err != nil || status.Active != second.ClientID || status.Result != "connected" || len(status.Accounts) != 2 || len(status.Models) != 1 {
 		t.Fatalf("unexpected status after switch: %+v, %v", status, err)
 	}
 }

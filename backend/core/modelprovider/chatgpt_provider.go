@@ -44,6 +44,10 @@ type chatGPTAccount struct {
 	NeedsConsent bool           `json:"needs_consent,omitempty"`
 }
 
+func (a chatGPTAccount) connected() bool {
+	return a.Tokens.Refresh != "" && hasChatGPTScopes(a.Tokens.Scope)
+}
+
 type chatGPTProfiles struct {
 	Active   string                    `json:"active"`
 	Accounts map[string]chatGPTAccount `json:"accounts"`
@@ -225,14 +229,17 @@ func syncChatGPTModels(tx *gorm.DB, user, name string, profiles chatGPTProfiles)
 	}
 	now := time.Now()
 	providerID := chatGPTProviderID(user)
-	active, connected := profiles.Accounts[profiles.Active]
-	activeGroup := chatGPTGroupID(user, profiles.Active)
+	active := profiles.Accounts[profiles.Active]
+	activeGroup := ""
+	if active.connected() {
+		activeGroup = chatGPTGroupID(user, profiles.Active)
+	}
 	if err := tx.Model(&orm.UserModelProviderGroup{}).
 		Where("user_model_provider_id = ? AND create_user_id = ? AND id <> ? AND deleted_at IS NULL", providerID, user, activeGroup).
 		Updates(map[string]any{"deleted_at": now, "is_verified": false}).Error; err != nil {
 		return err
 	}
-	if !connected {
+	if activeGroup == "" {
 		return nil
 	}
 	group := orm.UserModelProviderGroup{
@@ -281,18 +288,31 @@ func GuardChatGPTProviderMutation(next http.HandlerFunc) http.HandlerFunc {
 	}
 }
 
-func (s *chatGPTService) runtimeConfiguration(user, group string) (RuntimeProviderConfiguration, error) {
+func (s *chatGPTService) dropGrant(user, client string) {
+	if client == "" {
+		return
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	grant := chatGPTRuntimeGrant{user: user, client: client}
+	delete(s.grants, s.handles[grant])
+	delete(s.handles, grant)
+}
+
+func (s *chatGPTService) runtimeConfiguration(user, group string) (RuntimeProviderConfiguration, error) {
+	lock := s.profileLock(user)
+	lock.Lock()
+	defer lock.Unlock()
 	profiles, err := s.load(user)
 	if err != nil {
 		return RuntimeProviderConfiguration{}, err
 	}
 	account, ok := profiles.Accounts[profiles.Active]
-	if !ok || account.Tokens.Refresh == "" || !hasChatGPTScopes(account.Tokens.Scope) ||
-		group != chatGPTGroupID(user, account.ClientID) {
+	if !ok || !account.connected() || group != chatGPTGroupID(user, account.ClientID) {
 		return RuntimeProviderConfiguration{}, ErrProviderKeyDisabled
 	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	if err := s.listenLocked(); err != nil {
 		return RuntimeProviderConfiguration{}, err
 	}
@@ -307,7 +327,7 @@ func (s *chatGPTService) runtimeConfiguration(user, group string) (RuntimeProvid
 
 func (s *chatGPTService) statusFor(user string) (ChatGPTProviderStatus, error) {
 	// Profile writes use atomic replacement so polling can read the last
-	// snapshot without waiting for a network request holding mu.
+	// snapshot without waiting for a network request holding the profile lock.
 	s.loginMu.Lock()
 	defer s.loginMu.Unlock()
 	profiles, err := s.load(user)
@@ -323,9 +343,13 @@ func (s *chatGPTService) statusFor(user string) (ChatGPTProviderStatus, error) {
 	}
 	for _, profile := range profiles.Accounts {
 		status.Accounts = append(status.Accounts, chatGPTAccountSummary{ID: profile.ClientID, Email: profile.Email,
-			Connected: profile.Tokens.Refresh != "" && hasChatGPTScopes(profile.Tokens.Scope)})
+			Connected: profile.connected()})
 		if profile.ClientID == profiles.Active {
-			status.Models = append(status.Models, profile.Models...)
+			if profile.connected() {
+				status.Models = append(status.Models, profile.Models...)
+			} else if login == nil && (status.Result == "" || status.Result == "connected") {
+				status.Result = "reauthorize"
+			}
 		}
 	}
 	sort.Slice(status.Accounts, func(i, j int) bool {
@@ -394,8 +418,9 @@ func (s *chatGPTService) update(ctx context.Context, db *gorm.DB, user, name str
 	if action.Action == "cancel" {
 		return false, s.cancelLogin(user, action.AttemptID)
 	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
+	lock := s.profileLock(user)
+	lock.Lock()
+	defer lock.Unlock()
 	profiles, err := s.load(user)
 	if err != nil {
 		return false, err
@@ -413,7 +438,7 @@ func (s *chatGPTService) update(ctx context.Context, db *gorm.DB, user, name str
 	if action.Action == "signout" {
 		return s.signOutLocked(ctx, db, user, name, profiles, account)
 	}
-	account, err = s.renewLocked(ctx, user, &profiles, account)
+	account, err = s.renewLocked(ctx, db, user, &profiles, account)
 	if err != nil {
 		return false, err
 	}
@@ -421,15 +446,22 @@ func (s *chatGPTService) update(ctx context.Context, db *gorm.DB, user, name str
 	if err != nil {
 		return false, err
 	}
+	previous := profiles.Active
 	profiles.Accounts[id], profiles.Active = account, id
 	if err := s.saveAndSync(ctx, db, user, name, profiles); err != nil {
 		return false, err
+	}
+	if previous != id {
+		s.dropGrant(user, previous)
 	}
 	s.setResult(user, "connected")
 	return false, nil
 }
 
 func (s *chatGPTService) signOutLocked(ctx context.Context, db *gorm.DB, user, name string, profiles chatGPTProfiles, account chatGPTAccount) (bool, error) {
+	s.loginMu.Lock()
+	priorLogin := s.progress[user]
+	s.loginMu.Unlock()
 	id := account.ClientID
 	if profiles.Active == id {
 		profiles.Active = ""
@@ -447,11 +479,12 @@ func (s *chatGPTService) signOutLocked(ctx context.Context, db *gorm.DB, user, n
 	if err := s.saveAndSync(localCtx, db, user, name, profiles); err != nil {
 		return false, err
 	}
-	grant := chatGPTRuntimeGrant{user: user, client: id}
-	delete(s.grants, s.handles[grant])
-	delete(s.handles, grant)
+	s.dropGrant(user, id)
 	s.loginMu.Lock()
-	s.finishLoginLocked(user, "")
+	// Revocation may take seconds. Preserve any newer sign-in from another tab.
+	if s.progress[user] == priorLogin {
+		s.finishLoginLocked(user, "")
+	}
 	s.loginMu.Unlock()
 	return unconfirmed, nil
 }

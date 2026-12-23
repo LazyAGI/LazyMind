@@ -12,6 +12,8 @@ import (
 	"net/url"
 	"strings"
 	"time"
+
+	"lazymind/core/store"
 )
 
 func (s *chatGPTService) catalog(ctx context.Context, token string) ([]chatGPTModel, error) {
@@ -68,11 +70,22 @@ func (s *chatGPTService) revoke(ctx context.Context, clientID, token string) boo
 	return false
 }
 
-func (s *chatGPTService) inferenceToken(ctx context.Context, key, model string) (string, error) {
+func (s *chatGPTService) grantForKey(key string) chatGPTRuntimeGrant {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	grant, ok := s.grants[key]
-	if !ok {
+	return s.grants[key]
+}
+
+func (s *chatGPTService) inferenceToken(ctx context.Context, key, model, rejected string) (string, error) {
+	grant := s.grantForKey(key)
+	if grant.user == "" {
+		return "", errChatGPTSignInRequired
+	}
+	lock := s.profileLock(grant.user)
+	lock.Lock()
+	defer lock.Unlock()
+	// The owner may have switched accounts while we waited for a refresh.
+	if s.grantForKey(key) != grant {
 		return "", errChatGPTSignInRequired
 	}
 	profiles, err := s.load(grant.user)
@@ -80,7 +93,7 @@ func (s *chatGPTService) inferenceToken(ctx context.Context, key, model string) 
 		return "", err
 	}
 	account, ok := profiles.Accounts[grant.client]
-	if !ok || profiles.Active != grant.client || !hasChatGPTScopes(account.Tokens.Scope) {
+	if !ok || profiles.Active != grant.client || !account.connected() {
 		return "", errChatGPTSignInRequired
 	}
 	allowed := false
@@ -95,10 +108,11 @@ func (s *chatGPTService) inferenceToken(ctx context.Context, key, model string) 
 	}
 	ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
 	defer cancel()
-	account, err = s.renewLocked(ctx, grant.user, &profiles, account)
-	if errors.Is(err, errChatGPTSignInRequired) {
-		s.setResult(grant.user, "reauthorize")
+	// A late 401 from an older request must not invalidate a new session.
+	if rejected != "" && rejected == account.Tokens.Access {
+		account.Tokens.Access = ""
 	}
+	account, err = s.renewLocked(ctx, store.DB(), grant.user, &profiles, account)
 	return account.Tokens.Access, err
 }
 
@@ -210,15 +224,6 @@ func (s *chatGPTService) responses(w http.ResponseWriter, r *http.Request) {
 		chatGPTResponseError(w, 400, "invalid_request", err.Error())
 		return
 	}
-	token, err := s.inferenceToken(r.Context(), key, model)
-	if err != nil {
-		if errors.Is(err, errChatGPTSignInRequired) {
-			chatGPTResponseError(w, 401, "chatgpt_sign_in_required", "Reconnect your account in the ChatGPT Plan supplier")
-		} else {
-			chatGPTResponseError(w, 503, "chatgpt_plan_unavailable", "The ChatGPT Plan model or connection is unavailable")
-		}
-		return
-	}
 	payload, err := json.Marshal(body)
 	if err != nil {
 		chatGPTResponseError(w, 400, "invalid_request", "Invalid Responses request")
@@ -226,15 +231,11 @@ func (s *chatGPTService) responses(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 10*time.Minute)
 	defer cancel()
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, s.resource+"/responses", bytes.NewReader(payload))
-	if err != nil {
-		chatGPTResponseError(w, 502, "chatgpt_plan_unavailable", "ChatGPT request failed")
+	resp, err := s.requestInference(ctx, key, model, payload)
+	if errors.Is(err, errChatGPTSignInRequired) {
+		chatGPTResponseError(w, 401, "chatgpt_sign_in_required", "Reconnect your account in the ChatGPT Plan supplier")
 		return
 	}
-	req.Header.Set("Authorization", "Bearer "+token)
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Accept", "text/event-stream")
-	resp, err := s.client.Do(req)
 	if err != nil {
 		chatGPTResponseError(w, 502, "chatgpt_plan_unavailable", "ChatGPT request failed")
 		return
@@ -247,9 +248,6 @@ func (s *chatGPTService) responses(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if resp.StatusCode != http.StatusOK {
-		if resp.StatusCode == http.StatusUnauthorized {
-			s.markChatGPTReauthorization(key)
-		}
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(resp.StatusCode)
 		_, _ = io.Copy(w, io.LimitReader(resp.Body, 1<<20))
@@ -284,10 +282,46 @@ func relayChatGPTResponse(w http.ResponseWriter, contentType string, body io.Rea
 	writeChatGPTFinalResponse(w, body)
 }
 
-func (s *chatGPTService) markChatGPTReauthorization(key string) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if grant, ok := s.grants[key]; ok {
+// Retry only a rejected bearer, once and before any output has been accepted.
+func (s *chatGPTService) requestInference(ctx context.Context, key, model string, payload []byte) (*http.Response, error) {
+	rejected := ""
+	for {
+		token, err := s.inferenceToken(ctx, key, model, rejected)
+		if err != nil {
+			return nil, err
+		}
+		req, err := http.NewRequestWithContext(ctx, http.MethodPost, s.resource+"/responses", bytes.NewReader(payload))
+		if err != nil {
+			return nil, err
+		}
+		req.Header.Set("Authorization", "Bearer "+token)
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Accept", "text/event-stream")
+		resp, err := s.client.Do(req)
+		if err != nil || resp.StatusCode != http.StatusUnauthorized {
+			return resp, err
+		}
+		if rejected != "" {
+			s.noteRejectedToken(key, token)
+			return resp, nil
+		}
+		resp.Body.Close()
+		rejected = token
+	}
+}
+
+// A second rejection warrants a prompt, but only the token endpoint can
+// confirm revocation. A late rejection must not affect a newer login.
+func (s *chatGPTService) noteRejectedToken(key, token string) {
+	grant := s.grantForKey(key)
+	if grant.user == "" {
+		return
+	}
+	lock := s.profileLock(grant.user)
+	lock.Lock()
+	defer lock.Unlock()
+	profiles, err := s.load(grant.user)
+	if err == nil && s.grantForKey(key) == grant && profiles.Active == grant.client && profiles.Accounts[grant.client].Tokens.Access == token {
 		s.setResult(grant.user, "reauthorize")
 	}
 }

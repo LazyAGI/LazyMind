@@ -182,11 +182,12 @@ func TestChatGPTLoginDuringExchange(t *testing.T) {
 				wantCode := http.StatusConflict
 				switch action {
 				case "cancel":
-					// Simulate an unrelated account's blocked token renewal.
-					s.mu.Lock()
+					// Polling and cancellation work even during this owner's renewal.
+					lock := s.profileLock("alice")
+					lock.Lock()
 					_, pollErr := s.statusFor("alice")
 					_, err = s.update(context.Background(), nil, "alice", "", ChatGPTProviderAction{Action: "cancel", AttemptID: link.AttemptID})
-					s.mu.Unlock()
+					lock.Unlock()
 					if pollErr != nil || err != nil {
 						t.Fatal("could not poll or cancel during renewal")
 					}

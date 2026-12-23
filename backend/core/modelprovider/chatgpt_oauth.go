@@ -57,15 +57,17 @@ type chatGPTRuntimeGrant struct {
 }
 
 type chatGPTService struct {
-	mu          sync.Mutex
-	baseURL     string
-	callbackURL string
-	grants      map[string]chatGPTRuntimeGrant
-	handles     map[chatGPTRuntimeGrant]string
+	// Serialize profile writes and rotating refresh tokens per local owner.
+	// mu only protects the listener, host ID and runtime handle registry.
+	profileLocks sync.Map // user ID -> *sync.Mutex
+	mu           sync.Mutex
+	baseURL      string
+	callbackURL  string
+	grants       map[string]chatGPTRuntimeGrant
+	handles      map[chatGPTRuntimeGrant]string
 
-	// Keep polling and cancellation independent of slow token renewals,
-	// revocations and catalog requests under mu. Always acquire mu first
-	// when both are needed.
+	// Polling and cancellation must remain available during a renewal.
+	// Acquire a profile lock before loginMu, never the reverse.
 	loginMu  sync.Mutex
 	pending  map[string]*chatGPTLogin // state to unconsumed OAuth request
 	progress map[string]*chatGPTLogin // owner to pending or exchanging login
@@ -77,6 +79,11 @@ type chatGPTService struct {
 }
 
 var chatGPT = newChatGPTService(chatGPTIssuer, chatGPTResource, "")
+
+func (s *chatGPTService) profileLock(user string) *sync.Mutex {
+	lock, _ := s.profileLocks.LoadOrStore(user, &sync.Mutex{})
+	return lock.(*sync.Mutex)
+}
 
 func newChatGPTService(issuer, resource, root string) *chatGPTService {
 	return &chatGPTService{
@@ -150,18 +157,22 @@ func (login *chatGPTLogin) response() ChatGPTProviderActionResponse {
 	}
 }
 
-func (s *chatGPTService) start(db *gorm.DB, user, name, clientID string) (ChatGPTProviderActionResponse, error) {
+func (s *chatGPTService) loginHost() (string, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if err := s.listenLocked(); err != nil {
+		return "", err
+	}
+	return s.hostIDLocked()
+}
+
+func (s *chatGPTService) start(db *gorm.DB, user, name, clientID string) (ChatGPTProviderActionResponse, error) {
 	profiles, err := s.load(user)
 	if err != nil {
 		return ChatGPTProviderActionResponse{}, err
 	}
-	hostID, err := s.hostIDLocked()
+	hostID, err := s.loginHost()
 	if err != nil {
-		return ChatGPTProviderActionResponse{}, err
-	}
-	if err := s.listenLocked(); err != nil {
 		return ChatGPTProviderActionResponse{}, err
 	}
 	login := &chatGPTLogin{
@@ -301,8 +312,9 @@ func (s *chatGPTService) callback(w http.ResponseWriter, r *http.Request) {
 
 func (s *chatGPTService) completeLogin(ctx context.Context, login *chatGPTLogin, profile chatGPTAccount, result string) string {
 	if profile.ClientID != "" {
-		s.mu.Lock()
-		defer s.mu.Unlock()
+		lock := s.profileLock(login.user)
+		lock.Lock()
+		defer lock.Unlock()
 	}
 	s.loginMu.Lock()
 	defer s.loginMu.Unlock()
@@ -314,9 +326,13 @@ func (s *chatGPTService) completeLogin(ctx context.Context, login *chatGPTLogin,
 	} else if profile.ClientID != "" {
 		profiles, err := s.load(login.user)
 		if err == nil && result == "connected" {
+			previous := profiles.Active
 			profiles.Accounts[profile.ClientID] = profile
 			profiles.Active = profile.ClientID
 			err = s.saveAndSync(ctx, login.db, login.user, login.name, profiles)
+			if err == nil {
+				s.dropGrant(login.user, previous)
+			}
 		} else if err == nil && profiles.Active != profile.ClientID {
 			profiles.Accounts[profile.ClientID] = profile
 			err = s.save(login.user, profiles)
@@ -423,14 +439,17 @@ func (s *chatGPTService) exchangeTokens(ctx context.Context, form url.Values) (c
 		return tokens, err
 	}
 	defer response.Body.Close()
-	if response.StatusCode != http.StatusOK {
+	if response.StatusCode == http.StatusBadRequest || response.StatusCode == http.StatusUnauthorized {
 		var failure struct {
 			Error string `json:"error"`
 		}
 		_ = json.NewDecoder(io.LimitReader(response.Body, 1<<16)).Decode(&failure)
-		if failure.Error == "invalid_grant" {
+		switch failure.Error {
+		case "invalid_grant", "invalid_refresh_token", "token_expired", "refresh_token_expired", "refresh_token_invalidated", "refresh_token_reused":
 			return tokens, errChatGPTSignInRequired
 		}
+	}
+	if response.StatusCode != http.StatusOK {
 		return tokens, errors.New("ChatGPT token request failed")
 	}
 	if err := json.NewDecoder(io.LimitReader(response.Body, 1<<20)).Decode(&tokens); err != nil ||
@@ -441,7 +460,7 @@ func (s *chatGPTService) exchangeTokens(ctx context.Context, form url.Values) (c
 	return tokens, nil
 }
 
-func (s *chatGPTService) renewLocked(ctx context.Context, user string, profiles *chatGPTProfiles, account chatGPTAccount) (chatGPTAccount, error) {
+func (s *chatGPTService) renewLocked(ctx context.Context, db *gorm.DB, user string, profiles *chatGPTProfiles, account chatGPTAccount) (chatGPTAccount, error) {
 	if account.Tokens.Access != "" && time.Until(account.Tokens.ExpiresAt) > time.Minute {
 		return account, nil
 	}
@@ -452,6 +471,19 @@ func (s *chatGPTService) renewLocked(ctx context.Context, user string, profiles 
 		"grant_type": {"refresh_token"}, "client_id": {account.ClientID},
 		"refresh_token": {account.Tokens.Refresh}, "resource": {s.resource},
 	})
+	if errors.Is(err, errChatGPTSignInRequired) || (err == nil && tokens.Scope != "" && !hasChatGPTScopes(tokens.Scope)) {
+		// A revoked refresh token must not make the account appear connected
+		// again after a restart. Keep the registration for reauthorization.
+		account.Tokens, account.Models = chatGPTTokens{}, nil
+		profiles.Accounts[account.ClientID] = account
+		s.dropGrant(user, account.ClientID)
+		localCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+		defer cancel()
+		if saveErr := s.saveAndSync(localCtx, db, user, "", *profiles); saveErr != nil {
+			return chatGPTAccount{}, saveErr
+		}
+		return chatGPTAccount{}, errChatGPTSignInRequired
+	}
 	if err != nil {
 		return chatGPTAccount{}, err
 	}
@@ -467,9 +499,6 @@ func (s *chatGPTService) renewLocked(ctx context.Context, user string, profiles 
 	profiles.Accounts[account.ClientID] = account
 	if err := s.save(user, *profiles); err != nil {
 		return chatGPTAccount{}, err
-	}
-	if !hasChatGPTScopes(tokens.Scope) {
-		return chatGPTAccount{}, errChatGPTSignInRequired
 	}
 	return account, nil
 }
