@@ -9018,6 +9018,8 @@ def ppt_publish_pages(
             'No pages published. Run batch-page-html / page-html first.',
             detail=json.dumps(result, ensure_ascii=False)[:1500],
         )
+    if not result['failed_count'] and with_notes:
+        result['fully_published'] = _page_publication_state(deck)['fully_published']
     return _tool_success('ppt_publish_pages', result)
 
 

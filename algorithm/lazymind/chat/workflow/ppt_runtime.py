@@ -35,28 +35,39 @@ def _record_tool_step(step: dict[str, Any], state: dict[str, Any]) -> None:
         if not isinstance(call, dict):
             continue
         name = call.get('name')
+        if name not in ('ppt_run_stage', 'ppt_generate_pages', 'ppt_plan_page_prompts'):
+            continue
+        args = _json_object(call.get('args'))
+        deck = str(args.get('deck_dir') or '')
         if name == 'ppt_run_stage':
-            args = _json_object(call.get('args'))
             stage = str(args.get('stage') or '').strip().lower()
             if stage == 'page-html':
-                target = (name, stage, str(args.get('page') or ''))
+                target = (name, deck, stage, str(args.get('page') or ''))
             elif stage == 'batch-page-html':
-                target = (name, stage, str(args.get('start_page') or 0), str(args.get('end_page') or 0))
+                target = (name, deck, stage, str(args.get('start_page') or 0), str(args.get('end_page') or 0))
             else:
                 continue
-        elif name in ('ppt_generate_pages', 'ppt_plan_page_prompts'):
-            target = (name,)
         else:
-            continue
+            target = (name, deck)
         pending[str(call.get('id') or '')] = target
 
     for result in step.get('tool_results') or []:
         if not isinstance(result, dict):
             continue
         name = result.get('name')
-        if name not in ('ppt_generate_pages', 'ppt_run_stage', 'ppt_plan_page_prompts', 'ppt_replace_deck_fonts'):
+        if name not in ('ppt_generate_pages', 'ppt_run_stage', 'ppt_plan_page_prompts', 'ppt_replace_deck_fonts',
+                        'ppt_list_pages', 'ppt_publish_pages'):
             continue
         payload = _json_object(result.get('result', result.get('content')))
+        if name in ('ppt_list_pages', 'ppt_publish_pages'):
+            # A count alone can include placeholders or pages without notes.
+            publication = _json_object(payload.get('value'))
+            if payload.get('ok') is True and publication.get('fully_published') is True:
+                for key in list(failures):
+                    tool, deck = key[:2]
+                    if tool in ('ppt_generate_pages', 'ppt_run_stage') and deck in ('', publication.get('deck_dir')):
+                        failures.pop(key)
+            continue
         if name == 'ppt_replace_deck_fonts':
             reason = payload.get('error') or (payload.get('value') if payload.get('ok') is False else None)
             if reason:
@@ -73,7 +84,7 @@ def _record_tool_step(step: dict[str, Any], state: dict[str, Any]) -> None:
         call_id = str(result.get('tool_call_id') or result.get('id') or '')
         target = pending.pop(call_id, None)
         if target is None and name in ('ppt_generate_pages', 'ppt_plan_page_prompts'):
-            target = (name,)
+            target = (name, '')
         if target is None or target[0] != name:
             continue
         if name == 'ppt_plan_page_prompts':

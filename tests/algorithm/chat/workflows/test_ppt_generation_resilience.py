@@ -841,6 +841,21 @@ def test_generate_pages_retry_recovers_and_publishes_complete_deck(monkeypatch, 
     assert tools.check_ppt_delivery(artifacts)['status'] == 'ok'
 
 
+def test_republication_clears_render_failure_only_after_all_pages_match(monkeypatch, tmp_path, tools):
+    from lazymind.chat.workflow.ppt_runtime import _completion_failure, _record_tool_step
+
+    deck, _, _, _ = prepare_completed_retry(monkeypatch, tmp_path, tools)
+    state = {}
+    _record_tool_step({'tool_results': [{'name': 'ppt_generate_pages', 'result': {'ok': False}}]}, state)
+    (deck / 'pages/page_002.html').write_text(HTML.replace('Generated page', 'Revised page'))
+    for pages, complete in [([1], False), ([2, 3, 4], True)]:
+        result = tools.ppt_publish_pages(str(deck), pages=pages)
+        assert result['fully_published'] is complete
+        receipt = {'name': 'ppt_publish_pages', 'result': {'ok': True, 'value': result}}
+        _record_tool_step({'tool_results': [receipt]}, state)
+        assert (_completion_failure(state) is None) is complete
+
+
 def test_completed_deck_edit_is_not_treated_as_failed_retry(monkeypatch, tmp_path, tools):
     deck, _, store, ctx = prepare_completed_retry(monkeypatch, tmp_path, tools)
     ctx.params.pop('retry_existing_outputs')
