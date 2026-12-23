@@ -5114,6 +5114,7 @@ const enUS = {
     workflowLogsPartial: "Some logs were exported. {{reason}}",
     workflowLogsUntimedSteering: "Steering messages with no recorded time were omitted.",
     workflowLogsTruncated: "Some records in {{file}} were omitted due to the size limit.",
+    workflowLogsFieldsClipped: "Some long fields in {{file}} were shortened.",
     workflowLogsTooLarge: "The log archive is {{size}} bytes, exceeding the {{limit}} byte limit. No file was saved.",
     workflowLogsNoConversation: "No conversation text was exported. See manifest.json for source availability and reasons.",
     workflowLogsExportFailed: "Log export failed. Please try again.",

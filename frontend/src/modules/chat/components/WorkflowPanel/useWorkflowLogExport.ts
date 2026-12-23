@@ -45,6 +45,13 @@ export function useWorkflowLogExport(runId: string) {
       if (!current()) return;
       const zip = new JSZip();
       const sources: WorkflowLogSourceReport[] = [];
+      function addReport(report: WorkflowLogSourceReport) {
+        sources.push(report);
+        if (report.truncated) {
+          const key = report.reason === 'field_limit' ? 'chat.workflowLogsFieldsClipped' : 'chat.workflowLogsTruncated';
+          missing.push(t(key, { file: report.file }));
+        }
+      }
       let runtimeTurns: ExternalRuntimeTurn[] = [];
       const attemptStages = new Map<string, string>();
       for (const row of data.scheduling as (LogRecord & { attempt_id?: string; step_id?: string })[]) {
@@ -73,8 +80,7 @@ export function useWorkflowLogExport(runId: string) {
           report.untimed_steering_record_count = untimedSteering;
           missing.push(t('chat.workflowLogsUntimedSteering'));
         }
-        sources.push(report);
-        if (report.truncated) missing.push(t('chat.workflowLogsTruncated', { file: name }));
+        addReport(report);
         if (content) zip.file(name, content);
         return Boolean(rows.length);
       }
@@ -164,9 +170,7 @@ export function useWorkflowLogExport(runId: string) {
         return;
       }
       if (data.correlation_version === 1 && Object.keys(zip.files).some(name => name.endsWith('.jsonl'))) {
-        const timeline = await addWorkflowLogTimeline(zip, data);
-        sources.push(timeline);
-        if (timeline.truncated) missing.push(t('chat.workflowLogsTruncated', { file: timeline.file }));
+        addReport(await addWorkflowLogTimeline(zip, data));
       }
       zip.file('summary.txt', `Workflow run ID: ${runId}\nExport cutoff (UTC): ${data.cutoff}\n`);
       zip.file('manifest.json', JSON.stringify({

@@ -5034,6 +5034,7 @@ const zhCN = {
     workflowLogsPartial: "部分日志已导出。{{reason}}",
     workflowLogsUntimedSteering: "部分追加指令缺少时间戳，已从对话日志中省略。",
     workflowLogsTruncated: "日志文件 {{file}} 超过体积上限，部分记录已省略。",
+    workflowLogsFieldsClipped: "{{file}} 中部分字段过长，已截短。",
     workflowLogsTooLarge: "日志压缩包大小为 {{size}} 字节，超过 {{limit}} 字节上限，未保存。",
     workflowLogsNoConversation: "未导出对话正文。请查看 manifest.json 中的会话来源和缺失原因。",
     workflowLogsExportFailed: "日志导出失败，请重试。",

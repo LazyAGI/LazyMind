@@ -246,4 +246,5 @@ def test_renderer_failure_is_classified_without_exposing_child_output():
     with pytest.raises(ppt.ExternalToolError) as failure:
         ppt._run([sys.executable, '-c', script], 10)
     assert failure.value.code == 'RENDER_BROWSER_TIMEOUT'
+    assert failure.value.public_message == str(failure.value)
     assert 'SECRET' not in str(failure.value)

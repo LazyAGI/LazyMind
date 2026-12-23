@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import os
 from typing import Any
 
 from lazymind.chat.engine.subagent.extensions import RuntimeExtension
@@ -27,6 +28,12 @@ def _json_object(value: Any) -> dict[str, Any]:
     return {}
 
 
+def _deck_key(path: str | None) -> str:
+    if not isinstance(path, str) or not path.strip() or '\0' in path:
+        return ''
+    return os.path.normcase(os.path.realpath(os.path.expanduser(path.strip())))
+
+
 def _record_tool_step(step: dict[str, Any], state: dict[str, Any]) -> None:
     """Track failed render targets without treating their published placeholders as success."""
     pending = state.setdefault('pending', {})
@@ -38,7 +45,7 @@ def _record_tool_step(step: dict[str, Any], state: dict[str, Any]) -> None:
         if name not in ('ppt_run_stage', 'ppt_generate_pages', 'ppt_plan_page_prompts'):
             continue
         args = _json_object(call.get('args'))
-        deck = str(args.get('deck_dir') or '')
+        deck = _deck_key(args.get('deck_dir'))
         if name == 'ppt_run_stage':
             stage = str(args.get('stage') or '').strip().lower()
             if stage == 'page-html':
@@ -62,10 +69,10 @@ def _record_tool_step(step: dict[str, Any], state: dict[str, Any]) -> None:
         if name in ('ppt_list_pages', 'ppt_publish_pages'):
             # A count alone can include placeholders or pages without notes.
             publication = _json_object(payload.get('value'))
-            if payload.get('ok') is True and publication.get('fully_published') is True:
+            deck = _deck_key(publication.get('deck_dir'))
+            if deck and payload.get('ok') is True and publication.get('fully_published') is True:
                 for key in list(failures):
-                    tool, deck = key[:2]
-                    if tool in ('ppt_generate_pages', 'ppt_run_stage') and deck in ('', publication.get('deck_dir')):
+                    if key[0] in ('ppt_generate_pages', 'ppt_run_stage') and key[1] == deck:
                         failures.pop(key)
             continue
         if name == 'ppt_replace_deck_fonts':
@@ -97,6 +104,13 @@ def _record_tool_step(step: dict[str, Any], state: dict[str, Any]) -> None:
             elif isinstance(value.get('page_count'), int) and value['page_count'] > 0:
                 failures.pop(target, None)
             continue
+        if name == 'ppt_generate_pages' and not target[1]:
+            # Automatic deck discovery reports the resolved path in the result
+            # or in the trailing metadata of a ToolExecutionError.
+            value = payload.get('value', payload)
+            if isinstance(value, str) and payload.get('ok') is False:
+                value = value.rpartition('; meta=')[2]
+            target = (name, _deck_key(_json_object(value).get('deck_dir')))
         if payload.get('ok') is False:
             reason = payload.get('value') or payload.get('error') or 'generation failed'
         else:

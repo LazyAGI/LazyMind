@@ -230,17 +230,18 @@ def _file(raw: bytes, name: str, mime: str) -> dict[str, Any]:
 
 def _cli(render: bool = False) -> tuple[str, Path]:
     configured = os.environ.get('LAZYMIND_PPT_EXPORT_CLI', '').strip()
-    node = os.environ.get('LAZYMIND_PPT_EXPORT_NODE', '').strip() or shutil.which('node')
+    node = shutil.which(os.environ.get('LAZYMIND_PPT_EXPORT_NODE', '').strip() or 'node')
     cli = Path(configured) if configured else None
     if render and cli is not None:
         cli = cli.with_name('screenshot.mjs')
-    if not node or cli is None or not cli.is_file():
+    if not node:
+        raise ExternalToolError('DEPENDENCY_MISSING', 'PPT renderer requires an executable Node.js.', public=True)
+    if cli is None or not cli.is_file():
         raise ExternalToolError('DEPENDENCY_MISSING',
-                                'Configure the PPT export dependency in LazyMind, then retry this tool.')
+                                'Configure the PPT export dependency in LazyMind, then retry this tool.', public=True)
     deps = Path(os.environ.get('LAZYMIND_PPT_EXPORT_DEPS', '').strip() or str(cli.parent))
     if not any((root / 'node_modules' / 'playwright').is_dir() for root in (deps, cli.parent)):
-        raise ExternalToolError('DEPENDENCY_MISSING',
-                                'Install the PPT renderer dependency in LazyMind, then retry; tools never install it.')
+        raise ExternalToolError('DEPENDENCY_MISSING', 'PPT renderer requires Playwright.', public=True)
     return node, cli
 
 
@@ -263,7 +264,7 @@ def _run(command: list[str], timeout: int) -> dict[str, Any]:
                 except subprocess.TimeoutExpired as exc:
                     measured['failure'] = 'deadline'
                     raise ExternalToolError('RENDER_TIMEOUT',
-                                            f'The configured renderer exceeded {timeout} seconds.') from exc
+                                            f'The configured renderer exceeded {timeout} seconds.', public=True) from exc
                 finally:
                     if os.name == 'nt':
                         if process.poll() is None:
@@ -292,15 +293,19 @@ def _run(command: list[str], timeout: int) -> dict[str, Any]:
                     # document text, paths, URLs or credentials in the tool result.
                     errors.seek(0)
                     detail = str(payload.get('error', '')) + errors.read()
-                    category = ('browser_timeout' if re.search(r'Timeout|timed out|timeout.*exceeded', detail, re.I)
+                    category = ('no_capture_target' if 'no capture target' in detail
+                                else 'browser_missing' if "Executable doesn't exist" in detail
+                                else 'browser_timeout' if re.search(r'Timeout|timed out|timeout.*exceeded', detail, re.I)
                                 else 'browser_closed' if re.search(r'closed|crash', detail, re.I)
                                 else 'process_exit')
                     measured['failure'] = category
                     raise ExternalToolError('RENDER_' + category.upper(),
-                                            f'The configured renderer failed ({category}, exit {process.returncode}).')
+                                            f'The configured renderer failed ({category}, exit {process.returncode}).',
+                                            public=True)
                 return payload
     except OSError as exc:
-        raise ExternalToolError('RENDER_LAUNCH_FAILED', 'The configured renderer could not be launched.') from exc
+        raise ExternalToolError('RENDER_LAUNCH_FAILED',
+                                'The configured renderer could not be launched.', public=True) from exc
 
 
 def _review_export(output: Path, filename: str, page_count: int) -> dict[str, Any]:
@@ -431,7 +436,7 @@ def ppt_render_html(html: str) -> dict[str, Any]:
         source.write_text(html)
         _run([node, str(cli), '--html', str(source), '--out', str(output), '--viewport', '1600x900'], 60)
         if not output.is_file():
-            raise ExternalToolError('TOOL_EXECUTION_FAILED', 'The renderer did not produce a preview.')
+            raise ExternalToolError('RENDER_NO_PREVIEW', 'The renderer did not produce a preview.', public=True)
         return {'files': [_file(output.read_bytes(), 'slide.png', 'image/png')],
                 'validation_owner': 'external-agent'}
 
