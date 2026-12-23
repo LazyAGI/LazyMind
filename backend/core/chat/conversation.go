@@ -754,11 +754,11 @@ func ChatConversations(w http.ResponseWriter, r *http.Request) {
 		}
 		workflowEnabled, _ := reqBody["enable_workflow"].(bool)
 		effectiveWorkflowRefs, bindingErr := resolveConversationWorkflowBinding(
-			r.Context(), db, convID, mentionedResources.WorkflowRefs,
+			r.Context(), db, userID, convID, mentionedResources.WorkflowRefs,
 			mentionedResources.ExcludedWorkflowRefs, workflowEnabled, true,
 		)
 		if bindingErr != nil {
-			if errors.Is(bindingErr, errConversationWorkflowsDisabled) {
+			if errors.Is(bindingErr, errConversationWorkflowsDisabled) || errors.Is(bindingErr, errPrivateWorkflow) {
 				common.ReplyErr(w, bindingErr.Error(), http.StatusForbidden)
 				return
 			}
@@ -773,9 +773,12 @@ func ChatConversations(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 
-		if activeSess, err := workflow.GetLatestSession(r.Context(), db, convID); err == nil &&
-			(workflowSessionAvailableForRequest(activeSess, raw) ||
-				(workflowEnabled && workflowExplicitTaskContinuation(activeSess, raw, displayQuery, userID, effectiveWorkflowRefs))) {
+		activeSess, err := bindWorkflowSessionContext(r.Context(), db, userID, convID, displayQuery, raw, reqBody, mentionedResources, effectiveWorkflowRefs)
+		if err != nil {
+			common.ReplyErr(w, errPrivateWorkflow.Error(), http.StatusForbidden)
+			return
+		}
+		if activeSess != nil {
 			// Exact plain-text consent uses the same admission/CAS path as the
 			// Continue button. All other text remains available to the Chat LLM.
 			if workflowControl == nil && workflowEnabled && stream && !dualReply && !basicChatOnly &&
@@ -786,65 +789,6 @@ func ChatConversations(w http.ResponseWriter, r *http.Request) {
 					workflowControl = exactWorkflowContinueCommand(continueQuery, *activeSess, view)
 				}
 			}
-			// A Workflow's execution mode is selected when its Session is created.
-			// Conversation settings may change later, but cannot mutate an existing run.
-			workflowMode = "dynamic"
-			if activeSess.WorkflowMode == "auto" {
-				workflowMode = "auto"
-			}
-			refOrID := activeSess.WorkflowRef
-			if refOrID == "" {
-				refOrID = activeSess.WorkflowID
-			}
-			runtimePolicy, hasRuntimePolicy := workflow.RuntimePolicyForRevision(
-				r.Context(), db, userID, refOrID, activeSess.WorkflowRevisionID,
-			)
-			existing, hasPC := reqBody["workflow_context"].(map[string]any)
-			if !hasPC || existing == nil {
-				// Case 1: inject from DB.
-				existing = map[string]any{
-					"session_id":    activeSess.ID,
-					"workflow_id":   activeSess.WorkflowID,
-					"current_step":  activeSess.CurrentStepID,
-					"workflow_mode": workflowMode,
-					"workflow_ref":  activeSess.WorkflowRef, "revision_id": activeSess.WorkflowRevisionID, "revision_no": activeSess.WorkflowRevisionNo, "tree_hash": activeSess.WorkflowTreeHash, "remote_root": activeSess.WorkflowRemoteRoot,
-				}
-				if hasRuntimePolicy {
-					existing["runtime"] = runtimePolicy
-				}
-				reqBody["workflow_context"] = existing
-				fmt.Printf("[WORKFLOW_CONTEXT_INJECTED] conversation_id=%s session_id=%s workflow_id=%s current_step=%s workflow_mode=%s\n",
-					convID, activeSess.ID, activeSess.WorkflowID, activeSess.CurrentStepID, workflowMode)
-			} else {
-				// Case 2: validate/correct stale fields from frontend.
-				stale := false
-				if sid, _ := existing["session_id"].(string); sid != activeSess.ID {
-					existing["session_id"] = activeSess.ID
-					stale = true
-				}
-				if pid, _ := existing["workflow_id"].(string); pid != activeSess.WorkflowID {
-					existing["workflow_id"] = activeSess.WorkflowID
-					stale = true
-				}
-				if cs, _ := existing["current_step"].(string); cs != activeSess.CurrentStepID {
-					existing["current_step"] = activeSess.CurrentStepID
-					stale = true
-				}
-				existing["workflow_mode"] = workflowMode
-				existing["workflow_ref"] = activeSess.WorkflowRef
-				existing["revision_id"] = activeSess.WorkflowRevisionID
-				existing["revision_no"] = activeSess.WorkflowRevisionNo
-				existing["tree_hash"] = activeSess.WorkflowTreeHash
-				existing["remote_root"] = activeSess.WorkflowRemoteRoot
-				delete(existing, "runtime")
-				if hasRuntimePolicy {
-					existing["runtime"] = runtimePolicy
-				}
-				if stale {
-					fmt.Printf("[WORKFLOW_CONTEXT_CORRECTED] conversation_id=%s session_id=%s workflow_id=%s current_step=%s\n",
-						convID, activeSess.ID, activeSess.WorkflowID, activeSess.CurrentStepID)
-				}
-			}
 			// Recovery authorization is derived from the real user turn by the Host.
 			// It is deliberately not exposed as a model-fillable Workflow parameter.
 			retryContext, _ := reqBody["workflow_context"].(map[string]any)
@@ -853,18 +797,6 @@ func ChatConversations(w http.ResponseWriter, r *http.Request) {
 				userRequestedFailedWorkflowContinuation(activeSess, displayQuery)) {
 				retryContext["user_authorized_retry"] = true
 				reqBody["workflow_context"] = retryContext
-			}
-		} else if existing, hasPC := reqBody["workflow_context"].(map[string]any); hasPC {
-			// No request-addressable session in DB but the frontend sent a
-			// workflow_context — clear it to avoid Python entering advance-step mode
-			// with a stale, dismissed, or unrelated session.
-			for _, key := range []string{"session_id", "workflow_id", "current_step", "workflow_ref", "revision_id", "revision_no", "tree_hash", "remote_root", "runtime"} {
-				delete(existing, key)
-			}
-			existing["workflow_mode"] = workflowMode
-			reqBody["workflow_context"] = existing
-			if _, hasPreflight := existing["workflow_preflight"]; !hasPreflight {
-				fmt.Printf("[WORKFLOW_CONTEXT_CLEARED] conversation_id=%s no request-addressable session in DB\n", convID)
 			}
 		}
 	}
