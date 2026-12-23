@@ -19,7 +19,6 @@ import (
 	"lazymind/core/algo"
 	"lazymind/core/asyncjob"
 	"lazymind/core/common/orm"
-	"lazymind/core/modelconfig"
 	"lazymind/core/store"
 	"lazymind/core/workflow/graphengine"
 )
@@ -107,7 +106,6 @@ type workflowDraftRepairPayload struct {
 	Warnings                []string                  `json:"warnings,omitempty"`
 	Diagnostics             []map[string]any          `json:"diagnostics,omitempty"`
 	PrevStatus              string                    `json:"prev_status"`
-	LLMConfig               map[string]any            `json:"llm_config,omitempty"`
 	DraftVersion            int                       `json:"draft_version"`
 	Mode                    string                    `json:"mode,omitempty"`
 	RepairRunID             string                    `json:"repair_run_id,omitempty"`
@@ -1607,19 +1605,6 @@ func handleWorkflowDraftRepairJob(ctx context.Context, job asyncjob.Job, _ async
 	log.Printf("[repair_job] draft loaded draft_id=%s workflow_yaml_len=%d state_yaml_len=%d version=%d",
 		payload.DraftID, len(draft.WorkflowYAMLContent), len(draft.StateYAMLContent), draft.Version)
 
-	llmConfig := payload.LLMConfig
-	if llmConfig == nil {
-		if loaded, err := modelconfig.LoadLLMConfig(ctx, db, payload.UserID); err == nil {
-			llmConfig = loaded
-			log.Printf("[repair_job] llm_config loaded from DB for user_id=%s", payload.UserID)
-		} else {
-			llmConfig = map[string]any{}
-			log.Printf("[repair_job] llm_config load failed (using empty), err=%v", err)
-		}
-	} else {
-		log.Printf("[repair_job] llm_config from payload (keys=%d)", len(llmConfig))
-	}
-
 	restoreStatus := func(repairErr string, diagnostics ...repairDiagnostic) {
 		updates := map[string]any{
 			"generate_status": payload.PrevStatus,
@@ -1646,6 +1631,19 @@ func handleWorkflowDraftRepairJob(ctx context.Context, job asyncjob.Job, _ async
 		restoreStatus(diagnostic.Message, diagnostic)
 	}
 
+	// Resolve credentials only when the job runs. A stored bearer handle
+	// could be stale after a restart or an account switch.
+	model, modelErr := resolveWorkflowModel(ctx, db, payload.UserID)
+	if modelErr != nil {
+		result := asyncjob.Result{ErrorCode: modelErr.Code, Permanent: modelErr.Code == "MODEL_NOT_CONFIGURED"}
+		if payload.RepairRunID != "" {
+			finishErr := finishNodeIntegrationFailure(db, payload, "failed", modelErr.Code, modelErr.Message)
+			return result, errors.Join(modelErr, finishErr)
+		}
+		restoreStatus(modelErr.Message)
+		return result, modelErr
+	}
+	llmConfig := model.Config
 	if isCurrentWorkflowRepair(payload) {
 		return handleNodeIntegrationRepair(ctx, db, draft, payload, llmConfig)
 	}
