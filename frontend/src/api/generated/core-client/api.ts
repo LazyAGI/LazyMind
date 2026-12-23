@@ -2365,6 +2365,30 @@ export interface ChatExportArtifactResponseData {
 export interface ChatExportArtifactResponseDataValue {
     'text'?: string;
 }
+export interface ChatGPTAccountSummary {
+    'connected': boolean;
+    'email': string;
+    'id': string;
+}
+export interface ChatGPTModel {
+    'display_name': string;
+    'slug': string;
+    'visibility'?: string;
+}
+export interface ChatGPTProviderAction {
+    'account_id'?: string;
+    'action': string;
+}
+export interface ChatGPTProviderActionResponse {
+    'authorization_url'?: string;
+    'revocation_unconfirmed'?: boolean;
+}
+export interface ChatGPTProviderStatus {
+    'accounts'?: Array<ChatGPTAccountSummary>;
+    'active': string;
+    'models'?: Array<ChatGPTModel>;
+    'result': string;
+}
 export interface ChatModelListOpenAPIItem {
     'availability': ChatModelListOpenAPIItemAvailabilityEnum;
     'badges'?: Array<string>;
@@ -60858,6 +60882,71 @@ export class McpServersApi extends BaseAPI {
 export const ModelProvidersApiAxiosParamCreator = function (configuration?: Configuration) {
     return {
         /**
+         *
+         * @summary Get local ChatGPT Plan connections
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        apiCoreModelProvidersChatgptPlanGet: async (options: RawAxiosRequestConfig = {}): Promise<RequestArgs> => {
+            const localVarPath = `/api/core/model_providers/chatgpt-plan`;
+            // use dummy base URL string because the URL constructor only accepts absolute URLs.
+            const localVarUrlObj = new URL(localVarPath, DUMMY_BASE_URL);
+            let baseOptions;
+            if (configuration) {
+                baseOptions = configuration.baseOptions;
+            }
+
+            const localVarRequestOptions = { method: 'GET', ...baseOptions, ...options};
+            const localVarHeaderParameter = {} as any;
+            const localVarQueryParameter = {} as any;
+
+            localVarHeaderParameter['Accept'] = 'application/json';
+
+            setSearchParams(localVarUrlObj, localVarQueryParameter);
+            let headersFromBaseOptions = baseOptions && baseOptions.headers ? baseOptions.headers : {};
+            localVarRequestOptions.headers = {...localVarHeaderParameter, ...headersFromBaseOptions, ...options.headers};
+
+            return {
+                url: toPathString(localVarUrlObj),
+                options: localVarRequestOptions,
+            };
+        },
+        /**
+         *
+         * @summary Manage a local ChatGPT Plan connection
+         * @param {ChatGPTProviderAction} chatGPTProviderAction
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        apiCoreModelProvidersChatgptPlanPost: async (chatGPTProviderAction: ChatGPTProviderAction, options: RawAxiosRequestConfig = {}): Promise<RequestArgs> => {
+            // verify required parameter 'chatGPTProviderAction' is not null or undefined
+            assertParamExists('apiCoreModelProvidersChatgptPlanPost', 'chatGPTProviderAction', chatGPTProviderAction)
+            const localVarPath = `/api/core/model_providers/chatgpt-plan`;
+            // use dummy base URL string because the URL constructor only accepts absolute URLs.
+            const localVarUrlObj = new URL(localVarPath, DUMMY_BASE_URL);
+            let baseOptions;
+            if (configuration) {
+                baseOptions = configuration.baseOptions;
+            }
+
+            const localVarRequestOptions = { method: 'POST', ...baseOptions, ...options};
+            const localVarHeaderParameter = {} as any;
+            const localVarQueryParameter = {} as any;
+
+            localVarHeaderParameter['Content-Type'] = 'application/json';
+            localVarHeaderParameter['Accept'] = 'application/json';
+
+            setSearchParams(localVarUrlObj, localVarQueryParameter);
+            let headersFromBaseOptions = baseOptions && baseOptions.headers ? baseOptions.headers : {};
+            localVarRequestOptions.headers = {...localVarHeaderParameter, ...headersFromBaseOptions, ...options.headers};
+            localVarRequestOptions.data = serializeDataIfNeeded(chatGPTProviderAction, localVarRequestOptions, configuration)
+
+            return {
+                url: toPathString(localVarUrlObj),
+                options: localVarRequestOptions,
+            };
+        },
+        /**
          * Requires the current generation and explicit administrator confirmation. Clears text vectors while preserving originals, parsed content, chunks and image vectors. An empty model_id performs credential-independent recovery without activating a model. Otherwise the server verifies and activates the replacement independently of browser cancellation. Replaying a completed request does not clear the new index. Documents await explicit reindexing.
          * @summary Clear text vectors and optionally activate a replacement embedding model
          * @param {EmbeddingClearRequest} embeddingClearRequest
@@ -62269,6 +62358,31 @@ export const ModelProvidersApiFp = function(configuration?: Configuration) {
     const localVarAxiosParamCreator = ModelProvidersApiAxiosParamCreator(configuration)
     return {
         /**
+         *
+         * @summary Get local ChatGPT Plan connections
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        async apiCoreModelProvidersChatgptPlanGet(options?: RawAxiosRequestConfig): Promise<(axios?: AxiosInstance, basePath?: string) => AxiosPromise<ChatGPTProviderStatus>> {
+            const localVarAxiosArgs = await localVarAxiosParamCreator.apiCoreModelProvidersChatgptPlanGet(options);
+            const localVarOperationServerIndex = configuration?.serverIndex ?? 0;
+            const localVarOperationServerBasePath = operationServerMap['ModelProvidersApi.apiCoreModelProvidersChatgptPlanGet']?.[localVarOperationServerIndex]?.url;
+            return (axios, basePath) => createRequestFunction(localVarAxiosArgs, globalAxios, BASE_PATH, configuration)(axios, localVarOperationServerBasePath || basePath);
+        },
+        /**
+         *
+         * @summary Manage a local ChatGPT Plan connection
+         * @param {ChatGPTProviderAction} chatGPTProviderAction
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        async apiCoreModelProvidersChatgptPlanPost(chatGPTProviderAction: ChatGPTProviderAction, options?: RawAxiosRequestConfig): Promise<(axios?: AxiosInstance, basePath?: string) => AxiosPromise<ChatGPTProviderActionResponse>> {
+            const localVarAxiosArgs = await localVarAxiosParamCreator.apiCoreModelProvidersChatgptPlanPost(chatGPTProviderAction, options);
+            const localVarOperationServerIndex = configuration?.serverIndex ?? 0;
+            const localVarOperationServerBasePath = operationServerMap['ModelProvidersApi.apiCoreModelProvidersChatgptPlanPost']?.[localVarOperationServerIndex]?.url;
+            return (axios, basePath) => createRequestFunction(localVarAxiosArgs, globalAxios, BASE_PATH, configuration)(axios, localVarOperationServerBasePath || basePath);
+        },
+        /**
          * Requires the current generation and explicit administrator confirmation. Clears text vectors while preserving originals, parsed content, chunks and image vectors. An empty model_id performs credential-independent recovery without activating a model. Otherwise the server verifies and activates the replacement independently of browser cancellation. Replaying a completed request does not clear the new index. Documents await explicit reindexing.
          * @summary Clear text vectors and optionally activate a replacement embedding model
          * @param {EmbeddingClearRequest} embeddingClearRequest
@@ -62789,6 +62903,25 @@ export const ModelProvidersApiFactory = function (configuration?: Configuration,
     const localVarFp = ModelProvidersApiFp(configuration)
     return {
         /**
+         *
+         * @summary Get local ChatGPT Plan connections
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        apiCoreModelProvidersChatgptPlanGet(options?: RawAxiosRequestConfig): AxiosPromise<ChatGPTProviderStatus> {
+            return localVarFp.apiCoreModelProvidersChatgptPlanGet(options).then((request) => request(axios, basePath));
+        },
+        /**
+         *
+         * @summary Manage a local ChatGPT Plan connection
+         * @param {ModelProvidersApiApiCoreModelProvidersChatgptPlanPostRequest} requestParameters Request parameters.
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        apiCoreModelProvidersChatgptPlanPost(requestParameters: ModelProvidersApiApiCoreModelProvidersChatgptPlanPostRequest, options?: RawAxiosRequestConfig): AxiosPromise<ChatGPTProviderActionResponse> {
+            return localVarFp.apiCoreModelProvidersChatgptPlanPost(requestParameters.chatGPTProviderAction, options).then((request) => request(axios, basePath));
+        },
+        /**
          * Requires the current generation and explicit administrator confirmation. Clears text vectors while preserving originals, parsed content, chunks and image vectors. An empty model_id performs credential-independent recovery without activating a model. Otherwise the server verifies and activates the replacement independently of browser cancellation. Replaying a completed request does not clear the new index. Documents await explicit reindexing.
          * @summary Clear text vectors and optionally activate a replacement embedding model
          * @param {ModelProvidersApiApiCoreModelProvidersEmbeddingClearChunksPostRequest} requestParameters Request parameters.
@@ -63158,6 +63291,13 @@ export const ModelProvidersApiFactory = function (configuration?: Configuration,
 };
 
 /**
+ * Request parameters for apiCoreModelProvidersChatgptPlanPost operation in ModelProvidersApi.
+ */
+export interface ModelProvidersApiApiCoreModelProvidersChatgptPlanPostRequest {
+    readonly chatGPTProviderAction: ChatGPTProviderAction
+}
+
+/**
  * Request parameters for apiCoreModelProvidersEmbeddingClearChunksPost operation in ModelProvidersApi.
  */
 export interface ModelProvidersApiApiCoreModelProvidersEmbeddingClearChunksPostRequest {
@@ -63469,6 +63609,27 @@ export interface ModelProvidersApiApiCoreModelProvidersWithGroupsGetRequest {
  * ModelProvidersApi - object-oriented interface
  */
 export class ModelProvidersApi extends BaseAPI {
+    /**
+     *
+     * @summary Get local ChatGPT Plan connections
+     * @param {*} [options] Override http request option.
+     * @throws {RequiredError}
+     */
+    public apiCoreModelProvidersChatgptPlanGet(options?: RawAxiosRequestConfig) {
+        return ModelProvidersApiFp(this.configuration).apiCoreModelProvidersChatgptPlanGet(options).then((request) => request(this.axios, this.basePath));
+    }
+
+    /**
+     *
+     * @summary Manage a local ChatGPT Plan connection
+     * @param {ModelProvidersApiApiCoreModelProvidersChatgptPlanPostRequest} requestParameters Request parameters.
+     * @param {*} [options] Override http request option.
+     * @throws {RequiredError}
+     */
+    public apiCoreModelProvidersChatgptPlanPost(requestParameters: ModelProvidersApiApiCoreModelProvidersChatgptPlanPostRequest, options?: RawAxiosRequestConfig) {
+        return ModelProvidersApiFp(this.configuration).apiCoreModelProvidersChatgptPlanPost(requestParameters.chatGPTProviderAction, options).then((request) => request(this.axios, this.basePath));
+    }
+
     /**
      * Requires the current generation and explicit administrator confirmation. Clears text vectors while preserving originals, parsed content, chunks and image vectors. An empty model_id performs credential-independent recovery without activating a model. Otherwise the server verifies and activates the replacement independently of browser cancellation. Replaying a completed request does not clear the new index. Documents await explicit reindexing.
      * @summary Clear text vectors and optionally activate a replacement embedding model

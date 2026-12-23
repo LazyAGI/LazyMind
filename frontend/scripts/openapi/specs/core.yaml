@@ -2800,6 +2800,40 @@ components:
                             type: object
                     type: object
             type: object
+        ChatGPTProviderAction:
+            properties:
+                account_id:
+                    type: string
+                action:
+                    type: string
+            required:
+                - action
+            type: object
+        ChatGPTProviderActionResponse:
+            properties:
+                authorization_url:
+                    type: string
+                revocation_unconfirmed:
+                    type: boolean
+            type: object
+        ChatGPTProviderStatus:
+            properties:
+                accounts:
+                    items:
+                        $ref: '#/components/schemas/chatGPTAccountSummary'
+                    type: array
+                active:
+                    type: string
+                models:
+                    items:
+                        $ref: '#/components/schemas/chatGPTModel'
+                    type: array
+                result:
+                    type: string
+            required:
+                - active
+                - result
+            type: object
         ChatModelOutput:
             properties:
                 call_index:
@@ -15815,6 +15849,31 @@ components:
                         - high
                         - max
                     type: string
+            type: object
+        chatGPTAccountSummary:
+            properties:
+                connected:
+                    type: boolean
+                email:
+                    type: string
+                id:
+                    type: string
+            required:
+                - connected
+                - email
+                - id
+            type: object
+        chatGPTModel:
+            properties:
+                display_name:
+                    type: string
+                slug:
+                    type: string
+                visibility:
+                    type: string
+            required:
+                - display_name
+                - slug
             type: object
         chatModelListOpenAPIItem:
             properties:
@@ -34925,6 +34984,35 @@ paths:
                                 $ref: '#/components/schemas/deleteCustomModelProviderOpenAPIResponse'
                     description: Reset supplier
             summary: Reset a built-in model supplier
+            tags:
+                - model_providers
+    /api/core/model_providers/chatgpt-plan:
+        get:
+            responses:
+                "200":
+                    content:
+                        application/json:
+                            schema:
+                                $ref: '#/components/schemas/ChatGPTProviderStatus'
+                    description: ChatGPT connection status
+            summary: Get local ChatGPT Plan connections
+            tags:
+                - model_providers
+        post:
+            requestBody:
+                content:
+                    application/json:
+                        schema:
+                            $ref: '#/components/schemas/ChatGPTProviderAction'
+                required: true
+            responses:
+                "200":
+                    content:
+                        application/json:
+                            schema:
+                                $ref: '#/components/schemas/ChatGPTProviderActionResponse'
+                    description: ChatGPT connection result
+            summary: Manage a local ChatGPT Plan connection
             tags:
                 - model_providers
     /api/core/model_providers/embedding/clear-chunks:

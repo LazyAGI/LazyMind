@@ -24,6 +24,7 @@ const providerNames: readonly ProviderBrandName[] = [
   { key: "GLM", en: "GLM", zh: "智谱", aliases: ["glm", "zhipu", "bigmodel", "智谱", "智谱ai"] },
   { key: "Kimi", en: "Kimi", zh: "月之暗面", aliases: ["kimi", "moonshot", "moonshotai", "月之暗面"] },
   { key: "Minimax", en: "MiniMax", zh: "MiniMax", aliases: ["minimax"] },
+  { key: "ChatGPT Plan", en: "ChatGPT Plan", zh: "ChatGPT 套餐", aliases: ["chatgpt plan", "chatgpt 套餐"] },
   { key: "OpenAI", en: "OpenAI", zh: "OpenAI", aliases: ["openai"] },
   { key: "OpenRouter", en: "OpenRouter", zh: "OpenRouter", aliases: ["openrouter"] },
   {

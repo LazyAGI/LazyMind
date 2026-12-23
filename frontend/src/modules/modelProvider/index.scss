@@ -4458,6 +4458,13 @@
   padding: 0 24px 20px;
   scrollbar-width: thin;
 }
+.provider-chatgpt-plan {
+  padding-top: 20px;
+
+  > section + section {
+    margin-top: 24px;
+  }
+}
 .provider-workspace-section-heading {
   display: flex;
   align-items: center;

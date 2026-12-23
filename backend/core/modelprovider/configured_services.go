@@ -85,6 +85,9 @@ func CountConfiguredProviders(ctx context.Context, db *gorm.DB, userID string) (
 }
 
 func isProviderListed(row orm.UserModelProvider) bool {
+	if isChatGPTProviderID(row.ID) {
+		return chatGPTDirectory() != ""
+	}
 	return row.Category != "translation" || IsTranslationProviderAvailable(row.Name)
 }
 
@@ -112,7 +115,7 @@ func configuredProviderIDs(ctx context.Context, db *gorm.DB, rows []orm.UserMode
 	for _, group := range groups {
 		parent := providers[group.UserModelProviderID]
 		apiKey, _ := apiKeyForGroup(db.WithContext(ctx), &group)
-		if strings.TrimSpace(apiKey) != "" ||
+		if isChatGPTProviderID(parent.ID) || strings.TrimSpace(apiKey) != "" ||
 			!providerAPIKeyRequiredForBaseURL(ctx, db, parent, group.BaseURL) ||
 			(parent.Category == "translation" &&
 				!isCustomBaseURL(ctx, db, parent.DefaultModelProviderID, group.BaseURL) &&

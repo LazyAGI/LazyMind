@@ -1,0 +1,11 @@
+# Opt in only on the same computer as the user's browser.
+# Include after the normal Compose files. Keep the OAuth callback on loopback.
+services:
+  core:
+    environment:
+      LAZYMIND_CHATGPT_PLAN_PORT: "${LAZYMIND_CHATGPT_PLAN_PORT:-18082}"
+      LAZYMIND_CREDENTIAL_KEY_DIR: /var/lib/lazymind/credential-vault/keys
+    ports:
+      - "127.0.0.1:${LAZYMIND_CHATGPT_PLAN_PORT:-18082}:${LAZYMIND_CHATGPT_PLAN_PORT:-18082}"
+    volumes:
+      - ./data/core/credential-vault:/var/lib/lazymind/credential-vault

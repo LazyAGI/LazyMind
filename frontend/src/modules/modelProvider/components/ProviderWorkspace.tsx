@@ -48,12 +48,13 @@ import {
 import { getProviderLogoUrl } from "../providerBranding";
 import { getProviderBrandDisplayName, getProviderDisplayName, getProviderServiceDisplayName } from "../providerDisplayNames";
 import { filterSupplierNavigation, hasProgrammingScopeNotice, programmingScopeLink, projectSupplierNavigation } from "../supplierNavigation";
-import { getSupplierBrandKey } from "../supplierServices";
+import { getSupplierBrandKey, isChatGPTPlanSupplier } from "../supplierServices";
 import { useSupplierOrder } from "../hooks/useSupplierOrder";
 import { useFocusModality } from "../hooks/useFocusModality";
 import { canDiscoverWithoutApiKey } from "../providerAuthentication";
 import { getProviderConnectionFailureMessage } from "../connectionFailure";
 import { getEmbeddingDeletionWarning } from "../embeddingRecovery";
+import { ChatGPTPlanPanel } from "./ChatGPTPlanPanel";
 import { SortableSupplierList } from "./SortableSupplierList";
 import { ModelTaskTabs, matchesModelTaskFilter, type ModelTaskFilter } from "./ModelTaskTabs";
 import { SavedProviderModels } from "./SavedProviderModels";
@@ -232,9 +233,10 @@ export function ProviderWorkspace(props: Props) {
   const providerDisplayName = provider
     ? getProviderDisplayName(provider, language)
     : "";
+  const chatGPTPlan = isChatGPTPlanSupplier(provider?.id);
   const informationCopy = getProviderInformationCopy(language);
   // One private compatibility record belongs to each supplier.
-  const group = provider?.groups[0];
+  const group = chatGPTPlan ? undefined : provider?.groups[0];
   const groupKey = provider && group ? `${provider.id}:${group.id}` : "";
   const keyCheckPending = Boolean(props.checking[groupKey] || props.pendingKeyChecks?.[groupKey]);
   const hasSavedKeys = Boolean(group?.keys.length || group?.apiKeyConfigured);
@@ -471,9 +473,9 @@ export function ProviderWorkspace(props: Props) {
       providerModalTarget.current = mode === "edit" ? provider : undefined;
       const source =
         providers.find(
-          (item) => !item.isCustom && getSupplierBrandKey(item) === "OpenAI",
+          (item) => !item.isCustom && !isChatGPTPlanSupplier(item.id) && getSupplierBrandKey(item) === "OpenAI",
         ) ||
-        providers.find((item) => !item.isCustom) ||
+        providers.find((item) => !item.isCustom && !isChatGPTPlanSupplier(item.id)) ||
         provider;
       providerForm.resetFields();
       providerForm.setFieldsValue({
@@ -769,7 +771,7 @@ export function ProviderWorkspace(props: Props) {
           </div>
         </aside>
         <main ref={supplierDetail} className="provider-workspace-detail">
-          {provider ? (
+          {chatGPTPlan ? <ChatGPTPlanPanel onReload={props.onReload} /> : provider ? (
             <>
               <header className="provider-workspace-supplier-header">
                 <div className="provider-workspace-supplier-title">
@@ -1197,7 +1199,7 @@ export function ProviderWorkspace(props: Props) {
               >
                 <Select
                   options={providers
-                    .filter((item) => !item.isCustom)
+                    .filter((item) => !item.isCustom && !isChatGPTPlanSupplier(item.id))
                     .map((item) => ({
                       value: item.id,
                       label: getProviderDisplayName(item, language),
