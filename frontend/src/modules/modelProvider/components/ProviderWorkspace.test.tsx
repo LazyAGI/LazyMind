@@ -15,6 +15,7 @@ import { ProviderWorkspace } from "./ProviderWorkspace";
 import type { AddedProvider } from "../pages/ModelProvidersPage";
 
 const mocks = vi.hoisted(() => ({
+  i18n: { resolvedLanguage: "en-US" },
   chatGPTStatus: vi.fn(),
   chatGPTAction: vi.fn(),
   addKey: vi.fn(),
@@ -41,6 +42,7 @@ vi.mock("./CustomLogoPicker", () => ({
 }));
 vi.mock("react-i18next", () => ({
   useTranslation: () => ({
+    i18n: mocks.i18n,
     t: (key: string) => key,
   }),
 }));
@@ -194,6 +196,7 @@ function openInlineKeyForm() {
 }
 beforeEach(() => {
   vi.clearAllMocks();
+  mocks.i18n.resolvedLanguage = "en-US";
   mocks.logoObservers = [];
   mocks.getRequestConfig.mockResolvedValue({ default_protocol: "openai", protocols: [{ protocol: "openai", name: "OpenAI", base_url: provider.baseUrl, default_base_url: provider.baseUrl, supported: true }], advanced: {} });
   mocks.updateRequestConfig.mockResolvedValue({});
@@ -343,6 +346,23 @@ it("clears an old probe result when only advanced request options are saved", as
 });
 
 describe("compact provider workspace", () => {
+  it.each([
+    ["en-US", "ChatGPT Plan"],
+    ["zh-CN", "ChatGPT 套餐"],
+  ])("marks only the ChatGPT plan as NEW and keeps its connection dot in %s", (language, name) => {
+    mocks.i18n.resolvedLanguage = language;
+    const chatGPT = { ...provider, id: "chatgpt-plan-fixture", name: "ChatGPT Plan" };
+    const suppliers = [provider, chatGPT];
+    setup({ providers: suppliers, configuredProviders: suppliers, highlightProviderId: provider.id });
+    const navigation = within(screen.getByRole("navigation", { name: "modelProvider.workspace.suppliers" }));
+    const button = navigation.getByRole("button", { name });
+    const badge = navigation.getByText("NEW");
+
+    expect(within(button).getByText(name).nextElementSibling).toBe(badge);
+    expect(badge).toHaveAttribute("aria-hidden", "true");
+    expect(button.querySelector("i")).toHaveClass("is-ready");
+  });
+
   it("connects a ChatGPT account from the supplier list and reloads its models", async () => {
     const chatGPT: AddedProvider = { ...provider, id: "chatgpt-plan-fixture", name: "ChatGPT Plan", groups: [] };
     const authorizationURL = "https://auth.openai.com/api/accounts/authorize?state=fixture";

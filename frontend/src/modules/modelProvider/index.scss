@@ -4847,3 +4847,18 @@
   .provider-workspace-key { gap: 8px; }
   .provider-workspace-key-heading > span { max-width: 48%; line-height: 1.5; }
 }
+
+.provider-workspace-provider > .provider-workspace-provider-name:has(+ .provider-workspace-new-badge) {
+  flex: 0 1 auto;
+}
+.provider-workspace-new-badge {
+  flex: none;
+  margin-inline: -5px auto;
+  padding-inline: 3px;
+  border-radius: 3px;
+  background: #285fd7;
+  color: #fff;
+  font-size: 9px;
+  font-weight: 700;
+  line-height: 14px;
+}

@@ -67,6 +67,9 @@
 .saved-provider-model-actions {
   display: inline-flex;
   flex: 0 0 84px;
+  &:has(> :only-child) {
+    flex-basis: 28px;
+  }
   align-items: center;
   justify-content: flex-end;
   gap: 0;

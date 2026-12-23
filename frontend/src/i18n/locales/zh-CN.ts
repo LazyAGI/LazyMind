@@ -829,6 +829,7 @@ const zhCN = {
       offline: "暂时无法获取连接状态，正在自动重试。",
       usage: "管理 ChatGPT 用量",
       noModels: "此账号暂无可用模型。",
+      allRemoved: "尚未添加模型。点击「获取模型列表」可重新添加。",
       connectForModels: "连接账号后，这里将显示可用模型。",
       waitingModels: "等待 ChatGPT 授权完成。",
       pending: "请在浏览器中完成授权",

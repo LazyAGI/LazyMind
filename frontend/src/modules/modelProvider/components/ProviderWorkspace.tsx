@@ -641,6 +641,9 @@ export function ProviderWorkspace(props: Props) {
       onClick={(event) => changeProvider(item.id, event.currentTarget)} title={getProviderDisplayName(item, language)}>
       {!nested ? <Logo provider={item} /> : null}
       <span className="provider-workspace-provider-name">{nested ? getProviderServiceDisplayName(item, language) : getProviderDisplayName(item, language)}</span>
+      {isChatGPTPlanSupplier(item.id) && (
+        <span className="provider-workspace-new-badge" aria-hidden="true">NEW</span>
+      )}
       {statusMark([item])}
     </button>
   );

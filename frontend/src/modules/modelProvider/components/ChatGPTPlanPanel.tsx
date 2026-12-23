@@ -7,6 +7,7 @@ import type { ChatGPTModel } from "@/api/generated/core-client";
 import type { ProviderModel } from "../pages/ModelProvidersPage";
 import { ModelTaskTabs, matchesModelTaskFilter, type ModelTaskFilter } from "./ModelTaskTabs";
 import { ProviderModelToolbar } from "./ProviderModelToolbar";
+import { ProviderModelCatalogDrawer } from "./ProviderModelCatalogDrawer";
 import { SavedProviderModels } from "./SavedProviderModels";
 import { getProviderLogoUrl } from "../providerBranding";
 import { useChatGPTConnection } from "./useChatGPTConnection";
@@ -104,35 +105,44 @@ function AuthorizationActions({ url, expiresAt, exchanging, linkFailed, busy, on
   </div>;
 }
 
-function ChatGPTModels({ models, waiting, busy, refreshing, onRefresh }: {
+function ChatGPTModels({ models, hidden, waiting, busy, refreshing, error, onRefresh, onChange }: {
   models: ChatGPTModel[];
+  hidden: string[];
   waiting: boolean;
   busy: boolean;
   refreshing: boolean;
+  error?: string;
   onRefresh?: () => void;
+  onChange: (slugs: string[], remove: boolean) => Promise<void>;
 }) {
   const { t } = useTranslation();
+  const [catalogOpen, setCatalogOpen] = useState(false);
   const [search, setSearch] = useState("");
   const [filter, setFilter] = useState<ModelTaskFilter>("all");
   const query = search.trim().toLowerCase();
-  const matches = models
-    .filter(({ display_name, slug }) => display_name.toLowerCase().includes(query) || slug.toLowerCase().includes(query))
+  const excluded = new Set(hidden);
+  const saved = models.filter(model => !excluded.has(model.slug))
     .map<ProviderModel>(({ slug, display_name }) => ({
       id: slug, name: display_name || slug, capability: "LLM_CHAT", builtIn: true, enabled: true, vision: false,
     }));
+  const matches = saved.filter(({ name, id }) => name.toLowerCase().includes(query) || id.toLowerCase().includes(query));
   const empty = !onRefresh
     ? t(waiting ? "modelProvider.chatgptPlan.waitingModels" : "modelProvider.chatgptPlan.connectForModels")
     : filter === "all" && !query
-      ? t("modelProvider.chatgptPlan.noModels")
+      ? t(models.length ? "modelProvider.chatgptPlan.allRemoved" : "modelProvider.chatgptPlan.noModels")
       : t("modelProvider.workspace.noMatchingModels");
 
   return (
     <section className="provider-workspace-models" aria-label={t("modelProvider.workspace.models")}>
-      <ProviderModelToolbar count={models.length} search={search} onSearch={setSearch}
-        disabled={busy || waiting} loading={refreshing} onRefresh={onRefresh} />
+      <ProviderModelToolbar count={saved.length} search={search} onSearch={setSearch}
+        disabled={busy || waiting} loading={refreshing} onRefresh={onRefresh && (() => {
+          setCatalogOpen(true);
+          onRefresh();
+        })} />
       <ModelTaskTabs models={matches} value={filter} onChange={setFilter} />
       <SavedProviderModels
-        readOnly
+        disabled={busy || waiting}
+        onRemove={model => onChange([model.id], true)}
         providerName="ChatGPT Plan"
         providerLogoDataUrl={logo}
         models={matches.filter(model => matchesModelTaskFilter(model, filter))}
@@ -140,6 +150,21 @@ function ChatGPTModels({ models, waiting, busy, refreshing, onRefresh }: {
         emptyDescription={empty}
         capabilityLabel={() => t("modelProvider.capability.llmChat")}
       />
+      {catalogOpen && onRefresh && <ProviderModelCatalogDrawer
+        open
+        providerName={t("modelProvider.chatgptPlan.name")}
+        providerLogoDataUrl={logo}
+        protocolName="ChatGPT Plan"
+        models={saved.map(model => ({ ...model, name: model.id }))}
+        managedCatalog={{
+          models: models.map(({ slug }) => ({ id: slug, name: slug, model_type: "llm", added: !excluded.has(slug) })),
+          change: onChange,
+          error,
+        }}
+        modelsLoading={busy || waiting || refreshing}
+        onRefreshModels={onRefresh}
+        onClose={() => setCatalogOpen(false)}
+      />}
     </section>
   );
 }
@@ -148,7 +173,7 @@ export function ChatGPTPlanPanel({ onReload }: { onReload: () => Promise<void> }
   const { t } = useTranslation();
   const label = (name: string) => t(`modelProvider.chatgptPlan.${name}`);
   const {
-    status, waiting, operation, perform, busy, warning, welcome, setWelcome,
+    status, waiting, operation, perform, changeModels, refreshing, busy, warning, welcome, setWelcome,
     offline, retry, linkFailed, authorizationURL, error,
   } = useChatGPTConnection(onReload);
   const accounts = status?.accounts || [];
@@ -240,9 +265,12 @@ export function ChatGPTPlanPanel({ onReload }: { onReload: () => Promise<void> }
       {status && <ChatGPTModels
         key={status.active}
         models={connected ? status.models || [] : []}
+        hidden={status.hidden_models || []}
+        onChange={changeModels}
+        error={offline ? label("offline") : error ? label(error) : undefined}
         waiting={waiting}
         busy={busy}
-        refreshing={operation?.action === "refresh"}
+        refreshing={operation?.action === "refresh" || (refreshing && !offline)}
         onRefresh={connected ? () => void perform("refresh") : undefined}
       />}
     </div>

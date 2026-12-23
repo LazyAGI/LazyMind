@@ -202,7 +202,7 @@ describe("ChatGPT sign-in in a browser", () => {
     expect(screen.queryByText("modelProvider.customModel")).not.toBeInTheDocument();
   });
 
-  it("uses the regular read-only model list with model count, search, task filters and refresh", async () => {
+  it("uses the regular model list with search, filters, removal and catalog refresh", async () => {
     mocks.status.mockResolvedValueOnce({ data: {
       ...connected,
       models: [...connected.models, { slug: "other-id", display_name: "Another model" }],
@@ -213,7 +213,8 @@ describe("ChatGPT sign-in in a browser", () => {
     const row = within(section).getByRole("listitem", { name: "First model" });
     expect(row).toHaveClass("saved-provider-model-row");
     expect(row.querySelector(".model-type-badge")).toHaveAttribute("data-model-type", "chat");
-    expect(within(row).getAllByRole("button")).toHaveLength(1);
+    expect(within(row).getByRole("button", { name: "modelProvider.deleteModelAria" })).toBeEnabled();
+    expect(within(row).queryByRole("button", { name: "modelProvider.editModelAria" })).not.toBeInTheDocument();
     expect(within(row).getByRole("button", { name: "First model" })).toBeVisible();
     expect(within(section).queryByText("modelProvider.customModel")).not.toBeInTheDocument();
     const input = within(section).getByRole("textbox", { name: "modelProvider.workspace.searchModel" });
@@ -232,6 +233,39 @@ describe("ChatGPT sign-in in a browser", () => {
     );
     expect(within(section).getByText("First model")).toBeVisible();
     expect(within(section).queryByText("Another model")).not.toBeInTheDocument();
+    expect(await screen.findByRole("dialog")).toBeVisible();
+  });
+
+  it("keeps removed models out of the saved list until explicitly restored from the catalog", async () => {
+    let hidden: string[] = [];
+    mocks.status.mockImplementation(async () => ({ data: { ...connected, hidden_models: hidden } }));
+    mocks.action.mockImplementation(async ({ chatGPTProviderAction: request }) => {
+      if (request.action === "remove_models") hidden = request.model_slugs;
+      if (request.action === "add_models") hidden = [];
+      return { data: {} };
+    });
+    renderPanel();
+    const section = within(await screen.findByRole("region", { name: "modelProvider.workspace.models" }));
+    fireEvent.click(section.getByRole("button", { name: "modelProvider.deleteModelAria" }));
+    expect(await section.findByText("modelProvider.chatgptPlan.allRemoved")).toBeVisible();
+    expect(mocks.action).toHaveBeenCalledWith(
+      { chatGPTProviderAction: { action: "remove_models", account_id: "first", model_slugs: ["first-model"] } },
+      expect.anything(),
+    );
+    const fetch = section.getByRole("button", { name: "modelProvider.workspace.getModelList" });
+    await waitFor(() => expect(fetch).toBeEnabled());
+    fireEvent.click(fetch);
+    const drawer = within(await screen.findByRole("dialog"));
+    const add = await drawer.findByRole("button", { name: "modelProvider.catalog.addModel" });
+    await waitFor(() => expect(add).toBeEnabled());
+    expect(section.queryByText("First model")).not.toBeInTheDocument();
+    fireEvent.click(add);
+    expect(await section.findByText("First model")).toBeVisible();
+    expect(mocks.action).toHaveBeenLastCalledWith(
+      { chatGPTProviderAction: { action: "add_models", account_id: "first", model_slugs: ["first-model"] } },
+      expect.anything(),
+    );
+    expect(await drawer.findByRole("button", { name: "modelProvider.catalog.removeModel" })).toBeEnabled();
   });
 
   it("reconnects a disconnected account from its own row", async () => {

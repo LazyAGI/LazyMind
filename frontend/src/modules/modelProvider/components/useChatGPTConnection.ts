@@ -10,6 +10,7 @@ import {
 import { modelProvidersApi, unwrapModelProviderData, withModelProviderJsonOptions } from "../api";
 
 type ConnectionAction = "signin" | "activate" | "refresh" | "signout" | "cancel";
+type ModelAction = "add_models" | "remove_models";
 type LoginLink = { attempt?: string; href: string; blocked?: boolean };
 
 function loginLink(data: ChatGPTProviderActionResponse): LoginLink {
@@ -38,7 +39,7 @@ async function postAction(action: ChatGPTProviderAction, signal?: AbortSignal) {
 
 export function useChatGPTConnection(onReload: () => Promise<void>) {
   const [status, setStatus] = useState<ChatGPTProviderStatus>();
-  const [operation, setOperation] = useState<{ action: ConnectionAction; accountId?: string }>();
+  const [operation, setOperation] = useState<{ action: ConnectionAction | ModelAction; accountId?: string }>();
   const busy = Boolean(operation);
   const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState("");
@@ -132,6 +133,30 @@ export function useChatGPTConnection(onReload: () => Promise<void>) {
     };
   }, [initialized, waiting, busy, refreshing, firstConnection, reloadProviders, retryCount]);
 
+  async function changeModels(slugs: string[], remove: boolean) {
+    const accountId = status?.active;
+    if (!accountId || busy || waiting) throw new Error("ChatGPT account unavailable");
+    const action = remove ? "remove_models" : "add_models";
+    setOperation({ action, accountId });
+    setError("");
+    try {
+      await postAction({ action, account_id: accountId, model_slugs: slugs });
+      // Keep the confirmed selection if the subsequent status read goes offline.
+      setStatus(current => {
+        if (current?.active !== accountId) return current;
+        const hidden = new Set(current.hidden_models);
+        for (const slug of slugs) {
+          if (remove) hidden.add(slug);
+          else hidden.delete(slug);
+        }
+        return { ...current, hidden_models: [...hidden] };
+      });
+    } finally {
+      setOperation(undefined);
+      setRefreshing(true);
+    }
+  }
+
   async function perform(action: ConnectionAction, accountId?: string) {
     if (busy) return;
     setOperation({ action, accountId });
@@ -150,7 +175,7 @@ export function useChatGPTConnection(onReload: () => Promise<void>) {
           active,
           accounts: current.accounts?.map(account =>
             disconnected && account.id === affected ? { ...account, connected: false } : account),
-          models: active !== current.active || action === "refresh" ? [] : current.models,
+          models: active !== current.active ? [] : current.models,
         };
       });
       setRefreshing(true);
@@ -214,7 +239,7 @@ export function useChatGPTConnection(onReload: () => Promise<void>) {
   }
 
   return {
-    status, waiting, operation, perform, busy, warning, welcome, setWelcome,
+    status, waiting, operation, perform, changeModels, refreshing, busy, warning, welcome, setWelcome,
     offline, retry, linkFailed, authorizationURL: currentLink?.href,
     error: error || (currentLink?.blocked ? "browserFailed" : ""),
   };

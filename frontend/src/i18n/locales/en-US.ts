@@ -835,6 +835,7 @@ const enUS = {
       offline: "Couldn’t check the connection. Retrying automatically.",
       usage: "Manage ChatGPT usage",
       noModels: "No models are available for this account.",
+      allRemoved: "No models added. Open the model list to add them back.",
       connectForModels: "Connect an account to see its available models.",
       waitingModels: "Waiting for ChatGPT authorization.",
       pending: "Finish signing in with ChatGPT in your browser",
