@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ChatGPTPlanPanel } from "./ChatGPTPlanPanel";
 
 const mocks = vi.hoisted(() => ({ status: vi.fn(), action: vi.fn(), reload: vi.fn(), copy: vi.fn() }));
-vi.mock("@/modules/chat/utils/clipboard", () => ({ copyTextToClipboard: mocks.copy }));
+const clipboard = Object.getOwnPropertyDescriptor(navigator, "clipboard");
 vi.mock("react-i18next", () => ({ useTranslation: () => ({ t: (key: string) => key }) }));
 vi.mock("../api", () => ({
   modelProvidersApi: {
@@ -44,12 +44,15 @@ beforeEach(() => {
   mocks.status.mockReset().mockResolvedValue({ data: { result: "", active: "" } });
   mocks.action.mockReset().mockResolvedValue({ data: { ...pending(), authorization_url: authorizationURL } });
   mocks.reload.mockReset().mockResolvedValue(undefined);
-  mocks.copy.mockReset().mockResolvedValue(true);
+  mocks.copy.mockReset().mockResolvedValue(undefined);
+  Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText: mocks.copy } });
 });
 afterEach(() => {
   cleanup();
   vi.useRealTimers();
   vi.unstubAllGlobals();
+  if (clipboard) Object.defineProperty(navigator, "clipboard", clipboard);
+  else Reflect.deleteProperty(navigator, "clipboard");
   vi.restoreAllMocks();
 });
 
@@ -163,6 +166,17 @@ describe("ChatGPT sign-in in a browser", () => {
     fireEvent(window, new Event("focus"));
     expect(await screen.findByText("modelProvider.chatgptPlan.restart")).toBeVisible();
     expect(screen.queryByText("modelProvider.chatgptPlan.copyLink")).not.toBeInTheDocument();
+  });
+
+  it("allows manual copy if the browser never answers the clipboard request", async () => {
+    vi.useFakeTimers();
+    mocks.status.mockResolvedValue({ data: pending() });
+    mocks.copy.mockReturnValueOnce(new Promise(() => {}));
+    await act(async () => { renderPanel(); });
+    fireEvent.click(screen.getByText("modelProvider.chatgptPlan.copyLink"));
+    await act(async () => { await vi.advanceTimersByTimeAsync(2000); });
+    expect(screen.getByLabelText("modelProvider.chatgptPlan.copyManually")).toHaveValue(authorizationURL);
+    expect(screen.getByRole("button", { name: "modelProvider.chatgptPlan.cancel" })).toBeEnabled();
   });
 
   it("removes a stale link at its deadline even if polling is unavailable", async () => {

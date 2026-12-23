@@ -3,7 +3,6 @@ import { Alert, Button, List, Modal, Select, Spin } from "antd";
 import { CheckCircleFilled, CheckOutlined, ClockCircleOutlined, CopyOutlined, LoadingOutlined } from "@ant-design/icons";
 import { useTranslation } from "react-i18next";
 import ExternalLink from "@/components/ExternalLink";
-import { copyTextToClipboard } from "@/modules/chat/utils/clipboard";
 import { getProviderLogoUrl } from "../providerBranding";
 import { useChatGPTConnection } from "./useChatGPTConnection";
 
@@ -44,10 +43,19 @@ function AuthorizationActions({ url, expiresAt, exchanging, linkFailed, busy, on
 
   async function copyLink() {
     if (!url || Date.now() >= expires) return;
+    let timer: ReturnType<typeof setTimeout> | undefined;
     try {
-      setCopy(await copyTextToClipboard(url) ? "copied" : "manual");
+      // A successful execCommand can still leave the clipboard empty.
+      // Only report success when the browser confirms the actual write.
+      await Promise.race([
+        navigator.clipboard.writeText(url),
+        new Promise<never>((_, reject) => { timer = setTimeout(reject, 2000); }),
+      ]);
+      setCopy("copied");
     } catch {
       setCopy("manual");
+    } finally {
+      clearTimeout(timer);
     }
   }
 
