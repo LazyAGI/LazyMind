@@ -80,6 +80,22 @@ func init() {
 		{2005080, http.StatusBadRequest, "This request protocol is not declared for the supplier service", []string{"request protocol is not declared for this supplier service"}},
 		{2005081, http.StatusConflict, "Clear the old text vectors before removing the active embedding model; source documents and chunks remain", []string{"embedding model is in use; remove indexed knowledge bases before removing the model"}},
 		{2005082, http.StatusConflict, "A model supplier with this name already exists", []string{"model supplier name already exists"}},
+		{2005700, http.StatusBadRequest, "Manage this supplier through ChatGPT sign-in", []string{"manage this supplier through chatgpt sign-in"}},
+		{2005701, http.StatusNotFound, "ChatGPT Plan is available in the local desktop runtime", []string{"chatgpt plan is available in the local desktop runtime"}},
+		{2005702, http.StatusServiceUnavailable, "Could not read ChatGPT connections", []string{"could not read chatgpt connections"}},
+		{2005703, http.StatusBadRequest, "Unknown ChatGPT connection action", []string{"unknown chatgpt connection action"}},
+		{2005704, http.StatusConflict, "ChatGPT sign-in required", []string{"chatgpt sign-in required"}},
+		{2005705, http.StatusServiceUnavailable, "Could not update ChatGPT connection", []string{"could not update chatgpt connection"}},
+		{2005706, http.StatusBadRequest, "ChatGPT Plan cannot be used as a supplier template", []string{"chatgpt plan cannot be used as a supplier template"}},
+		{2005707, http.StatusInternalServerError, "Failed to initialize the ChatGPT supplier", []string{"initialize chatgpt supplier failed"}},
+		{2005708, http.StatusBadRequest, "ChatGPT Plan supports the chat model role", []string{"chatgpt plan supports the chat model role"}},
+		{2005709, http.StatusBadRequest, "Unknown ChatGPT account", []string{"unknown chatgpt account"}},
+		{2005710, http.StatusBadGateway, "ChatGPT token request failed", []string{"chatgpt token request failed"}},
+		{2005711, http.StatusBadGateway, "Could not load ChatGPT model catalog", []string{"could not load chatgpt model catalog"}},
+		{2005712, http.StatusConflict, "Model is unavailable for this ChatGPT account", []string{"model is unavailable for this chatgpt account"}},
+		{2005713, http.StatusBadRequest, "ChatGPT Plan requires an input array", []string{"chatgpt plan requires an input array"}},
+		{2005714, http.StatusBadRequest, "Unsupported ChatGPT Plan tool", []string{"unsupported chatgpt plan tool"}},
+		{2005715, http.StatusBadRequest, "ChatGPT Plan models are private to the connected account", []string{"chatgpt plan models are private to the connected account"}},
 	} {
 		for _, source := range group.sources {
 			if strings.Contains(source, "%") {
