@@ -2379,6 +2379,7 @@ export interface ChatGPTProviderAction {
     'account_id'?: string;
     'action': string;
     'attempt_id'?: string;
+    'model_slugs'?: Array<string>;
 }
 export interface ChatGPTProviderActionResponse {
     'attempt_id'?: string;
@@ -2391,6 +2392,7 @@ export interface ChatGPTProviderStatus {
     'active': string;
     'attempt_id'?: string;
     'expires_at'?: string;
+    'hidden_models'?: Array<string>;
     'models'?: Array<ChatGPTModel>;
     'result': string;
 }

@@ -96,6 +96,8 @@ func init() {
 		{2005713, http.StatusBadRequest, "ChatGPT Plan requires an input array", []string{"chatgpt plan requires an input array"}},
 		{2005714, http.StatusBadRequest, "Unsupported ChatGPT Plan tool", []string{"unsupported chatgpt plan tool"}},
 		{2005715, http.StatusBadRequest, "ChatGPT Plan models are private to the connected account", []string{"chatgpt plan models are private to the connected account"}},
+		{2005716, http.StatusBadRequest, "Select the active ChatGPT account to manage models", []string{"select the active chatgpt account to manage models"}},
+		{2005717, http.StatusBadRequest, "Select models from the current ChatGPT catalog", []string{"select models from the current chatgpt catalog"}},
 	} {
 		for _, source := range group.sources {
 			if strings.Contains(source, "%") {

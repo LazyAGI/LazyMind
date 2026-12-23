@@ -29,6 +29,11 @@ const (
 	chatGPTProviderPrefix = "chatgpt-plan-"
 )
 
+var (
+	errChatGPTActiveAccount  = errors.New("Select the active ChatGPT account to manage models")
+	errChatGPTModelSelection = errors.New("Select models from the current ChatGPT catalog")
+)
+
 type chatGPTModel struct {
 	Slug       string `json:"slug"`
 	Name       string `json:"display_name"`
@@ -36,16 +41,45 @@ type chatGPTModel struct {
 }
 
 type chatGPTAccount struct {
-	ClientID     string         `json:"client_id"`
-	Subject      string         `json:"subject"`
-	Email        string         `json:"email"`
-	Tokens       chatGPTTokens  `json:"tokens"`
-	Models       []chatGPTModel `json:"models"`
-	NeedsConsent bool           `json:"needs_consent,omitempty"`
+	ClientID     string          `json:"client_id"`
+	Subject      string          `json:"subject"`
+	Email        string          `json:"email"`
+	Tokens       chatGPTTokens   `json:"tokens"`
+	Models       []chatGPTModel  `json:"models"`
+	HiddenModels map[string]bool `json:"hidden_models,omitempty"`
+	NeedsConsent bool            `json:"needs_consent,omitempty"`
 }
 
 func (a chatGPTAccount) connected() bool {
 	return a.Tokens.Refresh != "" && hasChatGPTScopes(a.Tokens.Scope)
+}
+
+// Keep local choices separate from the remote catalog. A temporarily missing
+// slug stays hidden when the account discovers it again.
+func (a *chatGPTAccount) setModelVisibility(slugs []string, hide bool) error {
+	if len(slugs) == 0 || len(slugs) > maxBatchGroupModels {
+		return errChatGPTModelSelection
+	}
+	known := make(map[string]bool, len(a.Models))
+	for _, model := range a.Models {
+		known[model.Slug] = true
+	}
+	for _, slug := range slugs {
+		if !known[slug] {
+			return errChatGPTModelSelection
+		}
+	}
+	if hide && a.HiddenModels == nil {
+		a.HiddenModels = make(map[string]bool)
+	}
+	for _, slug := range slugs {
+		if hide {
+			a.HiddenModels[slug] = true
+		} else {
+			delete(a.HiddenModels, slug)
+		}
+	}
+	return nil
 }
 
 type chatGPTProfiles struct {
@@ -60,18 +94,20 @@ type chatGPTAccountSummary struct {
 }
 
 type ChatGPTProviderStatus struct {
-	Active    string                  `json:"active"`
-	Accounts  []chatGPTAccountSummary `json:"accounts"`
-	Models    []chatGPTModel          `json:"models"`
-	Result    string                  `json:"result"`
-	AttemptID string                  `json:"attempt_id,omitempty"`
-	ExpiresAt string                  `json:"expires_at,omitempty"`
+	Active       string                  `json:"active"`
+	Accounts     []chatGPTAccountSummary `json:"accounts"`
+	Models       []chatGPTModel          `json:"models"`
+	HiddenModels []string                `json:"hidden_models,omitempty"`
+	Result       string                  `json:"result"`
+	AttemptID    string                  `json:"attempt_id,omitempty"`
+	ExpiresAt    string                  `json:"expires_at,omitempty"`
 }
 
 type ChatGPTProviderAction struct {
-	Action    string `json:"action"`
-	AccountID string `json:"account_id,omitempty"`
-	AttemptID string `json:"attempt_id,omitempty"`
+	Action     string   `json:"action"`
+	AccountID  string   `json:"account_id,omitempty"`
+	ModelSlugs []string `json:"model_slugs,omitempty"`
+	AttemptID  string   `json:"attempt_id,omitempty"`
 }
 
 type ChatGPTProviderActionResponse struct {
@@ -229,6 +265,10 @@ func syncChatGPTModels(tx *gorm.DB, user, name string, profiles chatGPTProfiles)
 	}
 	now := time.Now()
 	providerID := chatGPTProviderID(user)
+	// Serialize changes to the model list and its defaults with SetSelectedModels.
+	if err := lockProvider(tx, &orm.UserModelProvider{ID: providerID, BaseModel: orm.BaseModel{CreateUserID: user}}); err != nil {
+		return err
+	}
 	active := profiles.Accounts[profiles.Active]
 	activeGroup := ""
 	if active.connected() {
@@ -254,10 +294,16 @@ func syncChatGPTModels(tx *gorm.DB, user, name string, profiles chatGPTProfiles)
 		return err
 	}
 	names := make([]string, 0, len(active.Models))
+	var hiddenIDs []string
 	for _, item := range active.Models {
+		id := chatGPTID("cgm-", activeGroup+"\x00"+item.Slug)
+		if active.HiddenModels[item.Slug] {
+			hiddenIDs = append(hiddenIDs, id)
+			continue
+		}
 		names = append(names, item.Slug)
 		row := orm.UserModelProviderGroupModel{
-			ID:                  chatGPTID("cgm-", activeGroup+"\x00"+item.Slug),
+			ID:                  id,
 			UserModelProviderID: providerID, UserModelProviderGroupID: activeGroup,
 			ProviderName: chatGPTProviderName, Name: item.Slug, ModelType: "llm",
 			BaseModel: group.BaseModel,
@@ -266,6 +312,13 @@ func syncChatGPTModels(tx *gorm.DB, user, name string, profiles chatGPTProfiles)
 			Columns:   []clause.Column{{Name: "id"}},
 			DoUpdates: clause.Assignments(map[string]any{"deleted_at": nil, "updated_at": now}),
 		}).Create(&row).Error; err != nil {
+			return err
+		}
+	}
+	if len(hiddenIDs) != 0 {
+		// Match DeleteGroupModel: re-adding a model never reinstates a default.
+		if err := tx.Where("user_id = ? AND user_model_provider_group_model_id IN ?", user, hiddenIDs).
+			Delete(&orm.UserSelectedModel{}).Error; err != nil {
 			return err
 		}
 	}
@@ -347,6 +400,11 @@ func (s *chatGPTService) statusFor(user string) (ChatGPTProviderStatus, error) {
 		if profile.ClientID == profiles.Active {
 			if profile.connected() {
 				status.Models = append(status.Models, profile.Models...)
+				for _, model := range profile.Models {
+					if profile.HiddenModels[model.Slug] {
+						status.HiddenModels = append(status.HiddenModels, model.Slug)
+					}
+				}
 			} else if login == nil && (status.Result == "" || status.Result == "connected") {
 				status.Result = "reauthorize"
 			}
@@ -386,7 +444,7 @@ func UpdateChatGPTProvider(w http.ResponseWriter, r *http.Request) {
 	}
 	w.Header().Set("Cache-Control", "no-store")
 	var request ChatGPTProviderAction
-	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096)).Decode(&request); err != nil {
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, batchGroupModelBodyLimit)).Decode(&request); err != nil {
 		common.ReplyErr(w, "Invalid ChatGPT connection request", http.StatusBadRequest)
 		return
 	}
@@ -397,13 +455,17 @@ func UpdateChatGPTProvider(w http.ResponseWriter, r *http.Request) {
 		response, err = chatGPT.start(db, user, store.UserName(r), request.AccountID)
 	case "resume":
 		response, err = chatGPT.resume(user, request.AttemptID)
-	case "cancel", "activate", "refresh", "signout":
+	case "cancel", "activate", "refresh", "signout", "remove_models", "add_models":
 		response.RevocationUnconfirmed, err = chatGPT.update(r.Context(), db, user, store.UserName(r), request)
 	default:
 		common.ReplyErr(w, "Unknown ChatGPT connection action", http.StatusBadRequest)
 		return
 	}
 	if err != nil {
+		if errors.Is(err, errChatGPTActiveAccount) || errors.Is(err, errChatGPTModelSelection) {
+			common.ReplyErr(w, err.Error(), http.StatusBadRequest)
+			return
+		}
 		if errors.Is(err, errChatGPTSignInRequired) {
 			common.ReplyErr(w, "ChatGPT sign-in required", http.StatusConflict)
 			return
@@ -426,6 +488,17 @@ func (s *chatGPTService) update(ctx context.Context, db *gorm.DB, user, name str
 		return false, err
 	}
 	id := action.AccountID
+	if action.Action == "remove_models" || action.Action == "add_models" {
+		account := profiles.Accounts[id]
+		if id == "" || id != profiles.Active || !account.connected() {
+			return false, errChatGPTActiveAccount
+		}
+		if err := account.setModelVisibility(action.ModelSlugs, action.Action == "remove_models"); err != nil {
+			return false, err
+		}
+		profiles.Accounts[id] = account
+		return false, s.saveAndSync(ctx, db, user, name, profiles)
+	}
 	if id == "" {
 		id = profiles.Active
 	}

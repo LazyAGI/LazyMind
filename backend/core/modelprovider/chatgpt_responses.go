@@ -103,7 +103,7 @@ func (s *chatGPTService) inferenceToken(ctx context.Context, key, model, rejecte
 			break
 		}
 	}
-	if !allowed {
+	if !allowed || account.HiddenModels[model] {
 		return "", errors.New("model is unavailable for this ChatGPT account")
 	}
 	ctx, cancel := context.WithTimeout(ctx, 20*time.Second)

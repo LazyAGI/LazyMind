@@ -325,6 +325,9 @@ func (s *chatGPTService) completeLogin(ctx context.Context, login *chatGPTLogin,
 		result = "failed"
 	} else if profile.ClientID != "" {
 		profiles, err := s.load(login.user)
+		if prior := profiles.Accounts[profile.ClientID]; prior.Subject == profile.Subject {
+			profile.HiddenModels = prior.HiddenModels
+		}
 		if err == nil && result == "connected" {
 			previous := profiles.Active
 			profiles.Accounts[profile.ClientID] = profile

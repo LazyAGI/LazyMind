@@ -2808,6 +2808,10 @@ components:
                     type: string
                 attempt_id:
                     type: string
+                model_slugs:
+                    items:
+                        type: string
+                    type: array
             required:
                 - action
             type: object
@@ -2834,6 +2838,10 @@ components:
                     type: string
                 expires_at:
                     type: string
+                hidden_models:
+                    items:
+                        type: string
+                    type: array
                 models:
                     items:
                         $ref: '#/components/schemas/chatGPTModel'
