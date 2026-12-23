@@ -270,6 +270,81 @@ describe("ChatGPT sign-in in a browser", () => {
     expect(screen.getByRole("button", { name: "modelProvider.workspace.getModelList" })).toBeDisabled();
   });
 
+  it("rechecks a successful account switch after a failed status request without repeating the action", async () => {
+    mocks.status.mockResolvedValueOnce({ data: connected })
+      .mockRejectedValueOnce(new Error("offline"))
+      .mockResolvedValueOnce({ data: {
+        ...connected, active: "second", models: [{ slug: "second-model", display_name: "Second model" }],
+      } });
+    mocks.reload.mockReturnValueOnce(new Promise(() => {}));
+    renderPanel();
+    fireEvent.click(await screen.findByRole("button", { name: "modelProvider.chatgptPlan.activate" }));
+    expect(await screen.findByText("modelProvider.chatgptPlan.offline")).toBeVisible();
+    expect(screen.queryByText("First model")).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "modelProvider.chatgptPlan.addAccount" })).toBeEnabled();
+    fireEvent.click(screen.getByRole("button", { name: "modelProvider.chatgptPlan.retry" }));
+    expect(await screen.findByText("Second model")).toBeVisible();
+    expect(screen.queryByText("modelProvider.chatgptPlan.offline")).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "modelProvider.workspace.getModelList" })).toBeEnabled();
+    expect(mocks.action).toHaveBeenCalledOnce();
+    expect(mocks.reload).toHaveBeenCalledOnce();
+  });
+
+  it("removes disconnected models immediately and automatically reloads the account list when back online", async () => {
+    vi.useFakeTimers();
+    mocks.status.mockResolvedValueOnce({ data: connected })
+      .mockRejectedValueOnce(new Error("offline"))
+      .mockResolvedValueOnce({ data: {
+        result: "", active: "", accounts: [connected.accounts[1]], models: [],
+      } });
+    await act(async () => { renderPanel(); });
+    const first = screen.getByRole("group", { name: "first@example.test" });
+    await act(async () => { fireEvent.click(within(first).getByText("modelProvider.chatgptPlan.signout")); });
+    expect(screen.getByText("modelProvider.chatgptPlan.offline")).toBeVisible();
+    expect(screen.queryByText("First model")).not.toBeInTheDocument();
+    expect(within(first).getByRole("button", { name: "modelProvider.chatgptPlan.reconnect" })).toBeEnabled();
+    expect(screen.getByRole("button", { name: "modelProvider.chatgptPlan.activate" })).toBeEnabled();
+    await act(async () => { await vi.advanceTimersByTimeAsync(2500); });
+    expect(screen.queryByText("modelProvider.chatgptPlan.offline")).not.toBeInTheDocument();
+    expect(screen.queryByText("first@example.test")).not.toBeInTheDocument();
+    expect(screen.getByRole("group", { name: "second@example.test" })).toBeVisible();
+    expect(mocks.action).toHaveBeenCalledOnce();
+    expect(mocks.reload).toHaveBeenCalledOnce();
+  });
+
+  it.each(["refresh", "activate"])("revalidates a 409 on %s without disconnecting other accounts", async action => {
+    const refresh = action === "refresh";
+    const affected = refresh ? "first" : "second";
+    mocks.action.mockRejectedValueOnce({ response: { status: 409 } });
+    mocks.status.mockResolvedValueOnce({ data: connected }).mockRejectedValueOnce(new Error("offline"))
+      .mockResolvedValueOnce({ data: {
+        ...connected,
+        accounts: connected.accounts.map(item => ({ ...item, connected: item.id !== affected })),
+        result: refresh ? "reauthorize" : "connected",
+        models: refresh ? [] : connected.models,
+      } });
+    renderPanel();
+    fireEvent.click(await screen.findByRole("button", {
+      name: refresh ? "modelProvider.workspace.getModelList" : "modelProvider.chatgptPlan.activate",
+    }));
+    expect(await screen.findByText("modelProvider.chatgptPlan.offline")).toBeVisible();
+    expect(screen.getByText("modelProvider.chatgptPlan.reauthorize")).toBeVisible();
+    const target = screen.getByRole("group", { name: `${affected}@example.test` });
+    expect(within(target).getByText("modelProvider.chatgptPlan.disconnected")).toBeVisible();
+    expect(within(target).getByRole("button", { name: "modelProvider.chatgptPlan.reconnect" })).toBeEnabled();
+    if (refresh) {
+      expect(screen.queryByText("First model")).not.toBeInTheDocument();
+      expect(screen.getByRole("button", { name: "modelProvider.chatgptPlan.activate" })).toBeEnabled();
+    } else {
+      expect(screen.getByText("First model")).toBeVisible();
+      expect(screen.getByRole("status")).toHaveTextContent("modelProvider.chatgptPlan.connected");
+    }
+    fireEvent.click(screen.getByRole("button", { name: "modelProvider.chatgptPlan.retry" }));
+    await waitFor(() => expect(mocks.reload).toHaveBeenCalledOnce());
+    expect(screen.queryByText("modelProvider.chatgptPlan.offline")).not.toBeInTheDocument();
+    expect(mocks.action).toHaveBeenCalledOnce();
+  });
+
   it("shows the active account inline and switches its models in one action", async () => {
     mocks.status.mockResolvedValueOnce({ data: connected }).mockResolvedValueOnce({ data: {
       ...connected, active: "second", models: [{ slug: "second-model", display_name: "Second model" }],

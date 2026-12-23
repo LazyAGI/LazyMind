@@ -40,6 +40,7 @@ export function useChatGPTConnection(onReload: () => Promise<void>) {
   const [status, setStatus] = useState<ChatGPTProviderStatus>();
   const [operation, setOperation] = useState<{ action: ConnectionAction; accountId?: string }>();
   const busy = Boolean(operation);
+  const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState("");
   const [warning, setWarning] = useState(false);
   const [welcome, setWelcome] = useState(false);
@@ -80,7 +81,7 @@ export function useChatGPTConnection(onReload: () => Promise<void>) {
   // background tab's timers were throttled. Network failure backs off.
   const initialized = Boolean(status);
   useEffect(() => {
-    if (busy || (initialized && !waiting)) return;
+    if (busy || (initialized && !waiting && !refreshing)) return;
     const controller = new AbortController();
     let timer: ReturnType<typeof setTimeout>;
     let inFlight = false;
@@ -95,25 +96,29 @@ export function useChatGPTConnection(onReload: () => Promise<void>) {
         failures = 0;
         setOffline(false);
         setLink(current => next.result === "pending" && current?.attempt === next.attempt_id ? current : undefined);
-        if (waiting && next.result === "connected") {
+        const signedIn = waiting && next.result === "connected";
+        if (signedIn) {
           setError("");
           if (firstConnection) setWelcome(true);
-          void reloadProviders.current?.().catch(() => setError("requestFailed"));
         }
         setStatus(next);
+        setRefreshing(false);
+        if (signedIn || refreshing) {
+          void reloadProviders.current().catch(() => setError("requestFailed"));
+        }
         if (waiting && (next.result === "pending" || next.result === "exchanging")) {
           timer = setTimeout(poll, 1500);
         }
       } catch {
         if (controller.signal.aborted) return;
-        if (++failures >= 3 || !initialized) setOffline(true);
+        if (++failures >= 3 || !initialized || refreshing) setOffline(true);
         timer = setTimeout(poll, failures >= 3 ? 10000 : 2500);
       } finally {
         inFlight = false;
       }
     };
     const wake = () => { if (!document.hidden) void poll(); };
-    if (initialized) timer = setTimeout(poll, 1000);
+    if (initialized && !refreshing) timer = setTimeout(poll, 1000);
     else void poll();
     window.addEventListener("focus", wake);
     window.addEventListener("online", wake);
@@ -125,13 +130,32 @@ export function useChatGPTConnection(onReload: () => Promise<void>) {
       window.removeEventListener("online", wake);
       document.removeEventListener("visibilitychange", wake);
     };
-  }, [initialized, waiting, busy, firstConnection, reloadProviders, retryCount]);
+  }, [initialized, waiting, busy, refreshing, firstConnection, reloadProviders, retryCount]);
 
   async function perform(action: ConnectionAction, accountId?: string) {
     if (busy) return;
     setOperation({ action, accountId });
     setError("");
     setWarning(false);
+    // Keep unaffected accounts usable if the authoritative status read needs a retry.
+    function refreshAccounts(reauthorize = false) {
+      const affected = accountId || (action === "refresh" ? status?.active : undefined);
+      const disconnected = reauthorize || action === "signout";
+      setStatus(current => {
+        if (!current) return current;
+        const active = disconnected && affected === current.active ? ""
+          : !reauthorize && action === "activate" && accountId ? accountId : current.active;
+        return {
+          ...current,
+          active,
+          accounts: current.accounts?.map(account =>
+            disconnected && account.id === affected ? { ...account, connected: false } : account),
+          models: active !== current.active || action === "refresh" ? [] : current.models,
+        };
+      });
+      setRefreshing(true);
+    }
+
     const openBrowser = action === "signin" ? getExternalBrowserBridge() : undefined;
     let popup: ReservedCloudLoginPopup;
     if (action === "signin" && !openBrowser) {
@@ -170,9 +194,7 @@ export function useChatGPTConnection(onReload: () => Promise<void>) {
           return;
         }
         setWarning(Boolean(data.revocation_unconfirmed));
-        const next = await requestStatus();
-        setStatus(next);
-        await onReload();
+        refreshAccounts();
       }
     } catch (cause) {
       closeCloudLoginPopup(popup);
@@ -180,8 +202,11 @@ export function useChatGPTConnection(onReload: () => Promise<void>) {
       if (action === "cancel" && response?.status === 409) {
         setLink(undefined);
         retry();
+      } else if (response?.status === 409) {
+        setError("reauthorize");
+        refreshAccounts(true);
       } else {
-        setError(response?.status === 409 ? "reauthorize" : "requestFailed");
+        setError("requestFailed");
       }
     } finally {
       setOperation(undefined);
