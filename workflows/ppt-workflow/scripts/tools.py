@@ -6702,7 +6702,7 @@ def ppt_generate_background_images(
             deck is discovered automatically.
         prompts_json (str): Approved prompt objects with page_no and prompt.
         pages_json (str): Optional page-number array for targeted regeneration.
-        replace (bool): Regenerate selected existing backgrounds when true.
+        replace (bool): Force regeneration even when the approved prompt is unchanged.
         image_size (str): Omit unless the provider explicitly supports the requested size.
             Saved PPT backgrounds are always center-cropped and resized to the
             exact 16:9 slide canvas (1280x720), even if a provider ignores it.
@@ -6879,7 +6879,8 @@ def ppt_generate_background_images(
         if not selected and not old_path.is_file():
             continue
 
-        if not selected or (not force and old_path.is_file()):
+        prompt_changed = page_no in prompt_map and prompt_map[page_no] != old.get('prompt')
+        if not selected or (not force and not prompt_changed and old_path.is_file()):
             item = old
             reused_count += int(selected)
         else:

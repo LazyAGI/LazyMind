@@ -119,16 +119,15 @@ class BackgroundImageGenerationTest(unittest.TestCase):
             ), mock.patch.object(
                 TOOLS, '_save_artifact', return_value={'stored': True},
             ):
-                result = TOOLS.ppt_generate_background_images(str(deck), [
-                    {'page_no': 1, 'prompt': 'series anchor, opening variation'},
-                    {'page_no': 2, 'prompt': 'series anchor, closing variation'},
-                ])
+                prompts = ['series anchor, opening variation', 'series anchor, closing variation']
+                result = TOOLS.ppt_generate_background_images(str(deck), prompts)
+                self.assertEqual([call['prompt'] for call in calls], prompts)
+                calls.clear()
+                revised = TOOLS.ppt_generate_background_images(str(deck), [prompts[0], 'new closing'])
 
             self.assertEqual(result['generated_count'], 2)
-            self.assertEqual([call['prompt'] for call in calls], [
-                'series anchor, opening variation',
-                'series anchor, closing variation',
-            ])
+            self.assertEqual((revised['generated_count'], revised['reused_count']), (1, 1))
+            self.assertEqual([call['prompt'] for call in calls], ['new closing'])
             self.assertFalse((deck / 'outline.json').exists())
 
     def test_targeted_regeneration_uses_approved_prompts_and_overwrites_positions(self) -> None:
