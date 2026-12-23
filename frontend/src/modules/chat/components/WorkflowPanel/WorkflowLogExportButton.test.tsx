@@ -132,6 +132,15 @@ it('keeps recent rows and records the actual UTF-8 truncation', () => {
   expect(report.stages).toContainEqual({ step: 'draft', available: 1, exported: 0, failed: 1 });
 });
 
+it('retains a recent record from each stage in chronological order', () => {
+  const rows = ['outline', 'render', 'render'].map((step_id, i) => ({
+    step_id, time: new Date(1000 + i).toISOString(), event: 'x'.repeat(100_000),
+  }));
+  const { content, report } = encodeWorkflowLogSource('lazymind.jsonl', rows);
+  expect(content.trim().split('\n').map(line => JSON.parse(line).time)).toEqual([rows[0].time, rows[2].time]);
+  expect(report.record_count).toBe(2);
+});
+
 it('records clipped fields when all records still fit', () => {
   const row = { time: '2026-11-26T01:00:00Z', event: 'tool.result', truncated_fields: ['error_stack'] };
   const { report } = encodeWorkflowLogSource('external-agent.jsonl', [row]);

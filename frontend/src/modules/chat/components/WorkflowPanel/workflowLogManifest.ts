@@ -3,6 +3,8 @@ import type { LogRecord } from '@/modules/chat/utils/request';
 export const maxWorkflowLogArchiveBytes = 4 * 1024 * 1024;
 const maxSourceBytes = 256 * 1024;
 
+type Stage = { step: string; available: number; exported: number; failed: number };
+
 export interface WorkflowLogSourceReport {
   file: string;
   status: 'exported' | 'partial' | 'empty' | 'unavailable';
@@ -13,16 +15,26 @@ export interface WorkflowLogSourceReport {
   untimed_steering_record_count?: number;
   truncated_field_counts?: Record<string, number>;
   reason?: string;
-  stages?: { step: string; available: number; exported: number; failed: number }[];
+  stages?: Stage[];
 }
 
 export function encodeWorkflowLogSource(file: string, records: LogRecord[], stageFor?: (row: LogRecord) => string | undefined) {
   const ordered = [...records].sort((a, b) => Date.parse(a.time) - Date.parse(b.time));
   const encoder = new TextEncoder();
-  const lines: string[] = [];
-  const stages = new Map<string, { step: string; available: number; exported: number; failed: number }>();
+  const lines: { index: number; line: string }[] = [];
+  const stages = new Map<string, Stage>();
   const fieldCounts: Record<string, number> = {};
+  const older: { index: number; stage: Stage }[] = [];
   let bytes = 0;
+  function retain(index: number, stage: Stage) {
+    const line = JSON.stringify(ordered[index]) + '\n';
+    const size = encoder.encode(line).byteLength;
+    if (bytes + size > maxSourceBytes) return;
+    bytes += size;
+    stage.exported++;
+    lines.push({ index, line });
+  }
+  // Reserve a recent record per stage before filling the remaining budget by recency.
   for (let index = ordered.length - 1; index >= 0; index--) {
     const row = ordered[index] as LogRecord & { step_id?: string; status?: string };
     let step = stageFor?.(row) ?? row.step_id ?? 'unresolved';
@@ -36,13 +48,10 @@ export function encodeWorkflowLogSource(file: string, records: LogRecord[], stag
         fieldCounts[field] = (fieldCounts[field] ?? 0) + 1;
       }
     }
-    const line = JSON.stringify(row) + '\n';
-    const size = encoder.encode(line).byteLength;
-    if (bytes + size > maxSourceBytes) continue;
-    bytes += size;
-    stage.exported++;
-    lines.push(line);
+    if (!stage.exported) retain(index, stage);
+    else older.push({ index, stage });
   }
+  for (const { index, stage } of older) retain(index, stage);
   const recordsTruncated = lines.length < records.length;
   const fieldsTruncated = Object.keys(fieldCounts).length > 0;
   const report: WorkflowLogSourceReport = {
@@ -56,7 +65,7 @@ export function encodeWorkflowLogSource(file: string, records: LogRecord[], stag
     ...(recordsTruncated ? { reason: 'byte_limit' }
       : fieldsTruncated ? { reason: 'field_limit' } : records.length ? {} : { reason: 'no_records' }),
   };
-  return { content: lines.reverse().join(''), report };
+  return { content: lines.sort((a, b) => a.index - b.index).map(row => row.line).join(''), report };
 }
 
 export function unavailableWorkflowLogSource(file: string, reason: string): WorkflowLogSourceReport {

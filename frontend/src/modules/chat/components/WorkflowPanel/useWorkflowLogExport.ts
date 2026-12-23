@@ -134,6 +134,9 @@ export function useWorkflowLogExport(runId: string) {
         || data.agent_unavailable || data.unavailable) {
         missing.push(t('chat.workflowLogsNoNativeAgent'));
       }
+      if (includeConversation && !zip.file('lazymind-conversation.jsonl') && !zip.file('external-conversation.jsonl')) {
+        missing.push(t('chat.workflowLogsNoConversation'));
+      }
       if ((data.diagnostics || data.host_provider)
         && (Object.keys(zip.files).length || sources.some(source => source.status === 'unavailable'))) {
         zip.file('diagnostics.json', JSON.stringify({
@@ -171,8 +174,13 @@ export function useWorkflowLogExport(runId: string) {
         ...(includeConversation ? { include_conversation: true } : {}), sources,
       }, null, 2) + '\n');
       const blob = await zip.generateAsync({ type: 'blob', compression: 'DEFLATE' });
-      if (blob.size > maxWorkflowLogArchiveBytes) throw new Error('Workflow log archive exceeds its size limit');
       if (!current()) return;
+      if (blob.size > maxWorkflowLogArchiveBytes) {
+        message.error(t('chat.workflowLogsTooLarge', {
+          size: blob.size.toLocaleString(), limit: maxWorkflowLogArchiveBytes.toLocaleString(),
+        }));
+        return;
+      }
       const saveInHost = getWorkflowDownloadHost() !== null;
       await downloadWorkflowFile({ blob, filename: `workflow-logs-${runId}.zip` });
       if (!current()) return;

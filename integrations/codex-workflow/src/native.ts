@@ -230,7 +230,7 @@ export async function codexOperation(input: any, readEvidence = workflowTurnEvid
             ?? (item.type === 'userMessage' ? startTime : undefined) : finished)
           const parts = item.content ?? item.input
           const content = typeof item.text === 'string' ? item.text : Array.isArray(parts)
-            ? parts.filter((part: any) => part?.type === 'text' && typeof part.text === 'string')
+            ? parts.filter((part: any) => (part?.type === 'text' || part?.type === 'Text') && typeof part.text === 'string')
               .map((part: any) => part.text).join('\n') : ''
           if (content && user && item.type !== 'userMessage' && !stamp) {
             untimedSteering++
@@ -272,10 +272,24 @@ export async function codexOperation(input: any, readEvidence = workflowTurnEvid
             item.result?.structuredContent?.execution?.execution_id) : undefined
           const boundCall = (lazyMindTool && runId === input.run_id)
             || (activeRun === input.run_id && callTime >= input.started_ms)
-          const failure = row.status === 'failed' && boundCall
-            ? item.result?.structuredContent?.error ?? item.error : undefined
-          const detail = typeof failure === 'string' ? failure : failure?.message
-          const stack = failure?.stack ?? failure?.stack_trace
+          const failed = row.status === 'failed' && boundCall
+          const result = failed ? item.result : undefined
+          let failure = failed ? result?.structuredContent?.error ?? item.error : undefined
+          // MCP may return an error as a single text block without structuredContent.
+          if (!failure && lazyMindTool && result?.isError === true && result.content?.length === 1) {
+            const block = result.content[0]
+            if (block?.type === 'text' && typeof block.text === 'string') {
+              try {
+                const parsed = JSON.parse(block.text)
+                failure = parsed?.error ?? parsed
+              } catch {
+                failure = block.text
+              }
+            }
+          }
+          const detail = typeof failure === 'string' ? failure : failure?.message ?? failure?.error_message
+            ?? (failed && Number.isInteger(item.exitCode) ? `Process exited with code ${item.exitCode}` : undefined)
+          const stack = failure?.stack ?? failure?.stack_trace ?? result?.structuredContent?.stack_trace
           const receipt: CodexHostLogEntry = { ...row, turn_id: logId(turn.id), item_id: logId(item.id), attempt_id: attempt }
           limitField(receipt, 'error_detail', detail, 2048)
           limitField(receipt, 'error_stack', stack, 8192)
