@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"mime"
 	"net/http"
 	"net/url"
 	"strings"
@@ -165,8 +166,18 @@ func namespaceChatGPTTools(body map[string]any) error {
 		})
 		body["tools"] = grouped
 		if choice, ok := body["tool_choice"].(map[string]any); ok {
-			if name, ok := choice["name"].(string); ok && names[name] {
+			if name, ok := choice["name"].(string); ok && names[name] && choice["namespace"] == nil {
 				choice["namespace"] = namespace
+			}
+		}
+		// Chat-format history only retains the function name and call ID.
+		// Restore the namespace of our tools when replaying that history.
+		input, _ := body["input"].([]any)
+		for _, value := range input {
+			item, _ := value.(map[string]any)
+			name, _ := item["name"].(string)
+			if item["type"] == "function_call" && names[name] && item["namespace"] == nil {
+				item["namespace"] = namespace
 			}
 		}
 	}
@@ -244,17 +255,33 @@ func (s *chatGPTService) responses(w http.ResponseWriter, r *http.Request) {
 		_, _ = io.Copy(w, io.LimitReader(resp.Body, 1<<20))
 		return
 	}
-	if !strings.HasPrefix(resp.Header.Get("Content-Type"), "text/event-stream") {
+	relayChatGPTResponse(w, resp.Header.Get("Content-Type"), resp.Body, stream)
+}
+
+func relayChatGPTResponse(w http.ResponseWriter, contentType string, body io.Reader, stream bool) {
+	mediaType, _, _ := mime.ParseMediaType(contentType)
+	if contentType == "" || mediaType == "text/plain" || mediaType == "application/octet-stream" {
+		// The subscription endpoint can omit Content-Type. Peek only far
+		// enough to identify an SSE field and replay the entire first event.
+		reader := bufio.NewReader(body)
+		prefix, _ := reader.Peek(len("event:"))
+		if bytes.HasPrefix(prefix, []byte("event:")) || bytes.HasPrefix(prefix, []byte("data:")) ||
+			bytes.HasPrefix(prefix, []byte(":")) {
+			mediaType = "text/event-stream"
+		}
+		body = reader
+	}
+	if mediaType != "text/event-stream" {
 		chatGPTResponseError(w, 502, "chatgpt_invalid_response", "ChatGPT did not return a Responses stream")
 		return
 	}
 	if stream {
 		w.Header().Set("Content-Type", "text/event-stream")
 		w.WriteHeader(http.StatusOK)
-		_, _ = io.Copy(flushingChatGPTWriter{w}, resp.Body)
+		_, _ = io.Copy(flushingChatGPTWriter{w}, body)
 		return
 	}
-	writeChatGPTFinalResponse(w, resp.Body)
+	writeChatGPTFinalResponse(w, body)
 }
 
 func (s *chatGPTService) markChatGPTReauthorization(key string) {

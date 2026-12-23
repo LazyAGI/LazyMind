@@ -164,8 +164,9 @@ func TestChatGPTPlanConnectionAndInference(t *testing.T) {
 				!strings.Contains(fmt.Sprint(body["input"]), "developer") || !strings.Contains(fmt.Sprint(body["tools"]), "namespace") {
 				t.Errorf("unexpected ChatGPT Responses body: %v", body)
 			}
-			w.Header().Set("Content-Type", "text/event-stream")
-			fmt.Fprint(w, "data: {\"type\":\"response.output_text.delta\",\"delta\":\"hello\"}\n\ndata: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp_test\",\"status\":\"completed\"}}\n\n")
+			// The subscription endpoint can send valid events without a Content-Type.
+			w.Header()["Content-Type"] = nil
+			fmt.Fprint(w, "data: {\"type\":\"response.output_text.delta\",\"delta\":\"hello\"}\n\ndata: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp_test\",\"status\":\"completed\",\"output\":[{\"type\":\"message\",\"role\":\"assistant\",\"content\":[{\"type\":\"output_text\",\"text\":\"hello\"}]}]}}\n\n")
 		case "/api/accounts/oauth/revoke":
 			_ = r.ParseForm()
 			revoked = r.Form.Get("token") == "refresh-rotated" && r.Form.Get("client_id") == clientID
