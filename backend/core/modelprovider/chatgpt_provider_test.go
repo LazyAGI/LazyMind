@@ -56,7 +56,7 @@ func TestChatGPTComposeCallbackAndRuntimeHosts(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	auth, err := url.Parse(link)
+	auth, err := url.Parse(link.AuthorizationURL)
 	local := "127.0.0.1:" + port
 	internal := "core:" + port
 	if err != nil || auth.Query().Get("redirect_uri") != "http://"+local+chatGPTCallback || service.baseURL != "http://"+internal {
@@ -195,11 +195,11 @@ func TestChatGPTPlanConnectionAndInference(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	parsed, _ := url.Parse(authURL)
+	parsed, _ := url.Parse(authURL.AuthorizationURL)
 	authorize = parsed.Query()
 	if authorize.Get("client_id") != chatGPTDynamic || authorize.Get("code_challenge_method") != "S256" ||
 		!strings.HasPrefix(authorize.Get("ext_agent_host_id"), "urn:uuid:") {
-		t.Fatalf("unexpected authorization request: %v", authorize)
+		t.Fatal("unexpected authorization request")
 	}
 	callback := authorize.Get("redirect_uri")
 	getCode := func(target string) int {
@@ -221,6 +221,9 @@ func TestChatGPTPlanConnectionAndInference(t *testing.T) {
 	}
 	if status := getCode(callback); status != http.StatusBadRequest {
 		t.Fatalf("replayed callback returned %d", status)
+	}
+	if resumed, err := service.resume(user, ""); err == nil || resumed.AuthorizationURL != "" {
+		t.Fatal("completed login still had a resumable link")
 	}
 	status, err := service.statusFor(user)
 	if err != nil || status.Active != clientID || len(status.Models) != 1 || status.Models[0].Name != "Test Chat Model" {

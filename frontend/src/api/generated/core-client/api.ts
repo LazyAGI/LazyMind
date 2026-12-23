@@ -2378,14 +2378,19 @@ export interface ChatGPTModel {
 export interface ChatGPTProviderAction {
     'account_id'?: string;
     'action': string;
+    'attempt_id'?: string;
 }
 export interface ChatGPTProviderActionResponse {
+    'attempt_id'?: string;
     'authorization_url'?: string;
+    'expires_at'?: string;
     'revocation_unconfirmed'?: boolean;
 }
 export interface ChatGPTProviderStatus {
     'accounts'?: Array<ChatGPTAccountSummary>;
     'active': string;
+    'attempt_id'?: string;
+    'expires_at'?: string;
     'models'?: Array<ChatGPTModel>;
     'result': string;
 }

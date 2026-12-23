@@ -80,6 +80,7 @@ interface Props {
   loadError: boolean;
   onRetry: () => void;
   highlightProviderId?: string;
+  onProviderSelect?: (id: string) => void;
   highlightedSupplierIds?: ReadonlySet<string>;
   onBack?: () => void;
   capabilityLabel: (capability: ModelCapability) => string;
@@ -312,6 +313,7 @@ export function ProviderWorkspace(props: Props) {
     supplierReturnTarget.current = trigger || supplierButtons.current.get(id) || null;
     navigationFocus.current = "detail";
     setSelectedId(id);
+    props.onProviderSelect?.(id);
     setModelSearch("");
     setModelType("all");
     setMobileDetail(true);

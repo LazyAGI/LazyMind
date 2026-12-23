@@ -46,7 +46,10 @@ type chatGPTLogin struct {
 	db                                *gorm.DB
 	user, name, client, subject       string
 	verifier, nonce, redirect, hostID string
+	state, authorizationURL           string
 	expires                           time.Time
+	timer                             *time.Timer
+	cancel                            context.CancelFunc // non-nil once the callback consumes the link
 }
 
 type chatGPTRuntimeGrant struct {
@@ -57,11 +60,16 @@ type chatGPTService struct {
 	mu          sync.Mutex
 	baseURL     string
 	callbackURL string
-	pending     map[string]chatGPTLogin // state to pending OAuth request
-	progress    map[string]string       // owner to latest attempt state
-	status      map[string]string       // owner to latest result
 	grants      map[string]chatGPTRuntimeGrant
 	handles     map[chatGPTRuntimeGrant]string
+
+	// Keep polling and cancellation independent of slow token renewals,
+	// revocations and catalog requests under mu. Always acquire mu first
+	// when both are needed.
+	loginMu  sync.Mutex
+	pending  map[string]*chatGPTLogin // state to unconsumed OAuth request
+	progress map[string]*chatGPTLogin // owner to pending or exchanging login
+	status   map[string]string        // owner to latest completed result
 
 	// Dependencies are replaceable in tests. Production only contacts these fixed OpenAI origins.
 	issuer, resource, root string
@@ -76,7 +84,7 @@ func newChatGPTService(issuer, resource, root string) *chatGPTService {
 		client: &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error {
 			return http.ErrUseLastResponse
 		}},
-		pending: make(map[string]chatGPTLogin), progress: make(map[string]string),
+		pending: make(map[string]*chatGPTLogin), progress: make(map[string]*chatGPTLogin),
 		status: make(map[string]string), grants: make(map[string]chatGPTRuntimeGrant),
 		handles: make(map[chatGPTRuntimeGrant]string),
 	}
@@ -130,31 +138,43 @@ func (s *chatGPTService) listenLocked() error {
 	return nil
 }
 
-func (s *chatGPTService) start(db *gorm.DB, user, name, clientID string) (string, error) {
+func (login *chatGPTLogin) attemptID() string {
+	return chatGPTID("", login.state)
+}
+
+func (login *chatGPTLogin) response() ChatGPTProviderActionResponse {
+	return ChatGPTProviderActionResponse{
+		AuthorizationURL: login.authorizationURL,
+		AttemptID:        login.attemptID(),
+		ExpiresAt:        login.expires.Format(time.RFC3339),
+	}
+}
+
+func (s *chatGPTService) start(db *gorm.DB, user, name, clientID string) (ChatGPTProviderActionResponse, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	profiles, err := s.load(user)
 	if err != nil {
-		return "", err
+		return ChatGPTProviderActionResponse{}, err
 	}
 	hostID, err := s.hostIDLocked()
 	if err != nil {
-		return "", err
+		return ChatGPTProviderActionResponse{}, err
 	}
 	if err := s.listenLocked(); err != nil {
-		return "", err
+		return ChatGPTProviderActionResponse{}, err
 	}
-	state := chatGPTRandom()
-	login := chatGPTLogin{
+	login := &chatGPTLogin{
 		db: db, user: user, name: name, client: chatGPTDynamic,
 		nonce: chatGPTRandom(), verifier: chatGPTRandom(), redirect: s.callbackURL,
-		hostID: hostID, expires: time.Now().Add(chatGPTLoginTTL),
+		hostID: hostID, state: chatGPTRandom(),
+		expires: time.Now().UTC().Add(chatGPTLoginTTL).Truncate(time.Second),
 	}
 	query := url.Values{}
 	if clientID != "" {
 		profile, ok := profiles.Accounts[clientID]
 		if !ok {
-			return "", errors.New("unknown ChatGPT account")
+			return ChatGPTProviderActionResponse{}, errors.New("unknown ChatGPT account")
 		}
 		login.client, login.subject = clientID, profile.Subject
 		if profile.NeedsConsent {
@@ -173,23 +193,79 @@ func (s *chatGPTService) start(db *gorm.DB, user, name, clientID string) (string
 	query.Set("redirect_uri", login.redirect)
 	query.Set("scope", "openid profile email offline_access resource.invoke "+chatGPTScope)
 	query.Set("resource", s.resource)
-	query.Set("state", state)
+	query.Set("state", login.state)
 	query.Set("nonce", login.nonce)
 	query.Set("code_challenge_method", "S256")
 	query.Set("code_challenge", base64.RawURLEncoding.EncodeToString(challenge[:]))
 
-	delete(s.pending, s.progress[user])
-	s.pending[state], s.progress[user], s.status[user] = login, state, "pending"
-	time.AfterFunc(chatGPTLoginTTL, func() {
-		s.mu.Lock()
-		defer s.mu.Unlock()
-		delete(s.pending, state)
-		if s.progress[user] == state {
-			delete(s.progress, user)
-			s.status[user] = "expired"
+	login.authorizationURL = s.issuer + "/api/accounts/authorize?" + query.Encode()
+
+	s.loginMu.Lock()
+	defer s.loginMu.Unlock()
+	s.finishLoginLocked(user, "")
+	s.pending[login.state], s.progress[user] = login, login
+	login.timer = time.AfterFunc(time.Until(login.expires), func() {
+		s.loginMu.Lock()
+		defer s.loginMu.Unlock()
+		if s.progress[user] == login {
+			s.finishLoginLocked(user, "expired")
 		}
 	})
-	return s.issuer + "/api/accounts/authorize?" + query.Encode(), nil
+	return login.response(), nil
+}
+
+func (s *chatGPTService) finishLoginLocked(user, result string) {
+	if login := s.progress[user]; login != nil {
+		login.timer.Stop()
+		if login.cancel != nil {
+			login.cancel()
+		}
+		delete(s.pending, login.state)
+		delete(s.progress, user)
+	}
+	if result == "" {
+		delete(s.status, user)
+	} else {
+		s.status[user] = result
+	}
+}
+
+func (s *chatGPTService) activeLoginLocked(user string) *chatGPTLogin {
+	login := s.progress[user]
+	if login != nil && !login.expires.After(time.Now()) {
+		s.finishLoginLocked(user, "expired")
+		return nil
+	}
+	return login
+}
+
+func (s *chatGPTService) resume(user, attemptID string) (ChatGPTProviderActionResponse, error) {
+	s.loginMu.Lock()
+	defer s.loginMu.Unlock()
+	login := s.activeLoginLocked(user)
+	if login == nil || login.cancel != nil || attemptID != "" && attemptID != login.attemptID() {
+		return ChatGPTProviderActionResponse{}, errChatGPTSignInRequired
+	}
+	return login.response(), nil
+}
+
+func (s *chatGPTService) cancelLogin(user, attemptID string) error {
+	s.loginMu.Lock()
+	defer s.loginMu.Unlock()
+	login := s.activeLoginLocked(user)
+	if attemptID != "" && (login == nil || attemptID != login.attemptID()) {
+		return errChatGPTSignInRequired
+	}
+	s.finishLoginLocked(user, "")
+	return nil
+}
+
+func (s *chatGPTService) setResult(user, result string) {
+	s.loginMu.Lock()
+	defer s.loginMu.Unlock()
+	if s.progress[user] == nil {
+		s.status[user] = result
+	}
 }
 
 func (s *chatGPTService) callback(w http.ResponseWriter, r *http.Request) {
@@ -199,26 +275,43 @@ func (s *chatGPTService) callback(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	query := r.URL.Query()
 	state := query.Get("state")
-	s.mu.Lock()
-	login, ok := s.pending[state]
-	delete(s.pending, state)
-	s.mu.Unlock()
-	if !ok || !login.expires.After(time.Now()) {
+	s.loginMu.Lock()
+	login := s.pending[state]
+	if login == nil || s.activeLoginLocked(login.user) != login {
+		s.loginMu.Unlock()
 		http.Error(w, "This ChatGPT sign-in request has expired. Return to LazyMind and try again.", http.StatusBadRequest)
 		return
 	}
-
+	delete(s.pending, state)
 	ctx, cancel := context.WithTimeout(r.Context(), 45*time.Second)
 	defer cancel()
+	login.authorizationURL, login.cancel = "", cancel
+	s.loginMu.Unlock()
+
 	profile, result := s.exchangeLogin(ctx, login, query)
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.progress[login.user] != state {
+	switch s.completeLogin(ctx, login, profile, result) {
+	case "":
 		http.Error(w, "This sign-in request is no longer active. Return to LazyMind.", http.StatusConflict)
-		return
+	case "connected":
+		fmt.Fprintln(w, "ChatGPT is connected. You can close this tab and return to LazyMind.")
+	default:
+		http.Error(w, "ChatGPT sign-in did not complete. Return to LazyMind for details.", http.StatusBadRequest)
 	}
-	delete(s.progress, login.user)
+}
+
+func (s *chatGPTService) completeLogin(ctx context.Context, login *chatGPTLogin, profile chatGPTAccount, result string) string {
 	if profile.ClientID != "" {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+	}
+	s.loginMu.Lock()
+	defer s.loginMu.Unlock()
+	if s.activeLoginLocked(login.user) != login {
+		return ""
+	}
+	if ctx.Err() != nil {
+		result = "failed"
+	} else if profile.ClientID != "" {
 		profiles, err := s.load(login.user)
 		if err == nil && result == "connected" {
 			profiles.Accounts[profile.ClientID] = profile
@@ -232,15 +325,11 @@ func (s *chatGPTService) callback(w http.ResponseWriter, r *http.Request) {
 			result = "failed"
 		}
 	}
-	s.status[login.user] = result
-	if result != "connected" {
-		http.Error(w, "ChatGPT sign-in did not complete. Return to LazyMind for details.", http.StatusBadRequest)
-		return
-	}
-	fmt.Fprintln(w, "ChatGPT is connected. You can close this tab and return to LazyMind.")
+	s.finishLoginLocked(login.user, result)
+	return result
 }
 
-func (s *chatGPTService) exchangeLogin(ctx context.Context, login chatGPTLogin, query url.Values) (chatGPTAccount, string) {
+func (s *chatGPTService) exchangeLogin(ctx context.Context, login *chatGPTLogin, query url.Values) (chatGPTAccount, string) {
 	profile := chatGPTAccount{}
 	if query.Get("error") == "access_denied" {
 		return profile, "denied"

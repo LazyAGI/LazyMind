@@ -3,7 +3,8 @@ import { ConfigProvider } from "antd";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ChatGPTPlanPanel } from "./ChatGPTPlanPanel";
 
-const mocks = vi.hoisted(() => ({ status: vi.fn(), action: vi.fn(), reload: vi.fn() }));
+const mocks = vi.hoisted(() => ({ status: vi.fn(), action: vi.fn(), reload: vi.fn(), copy: vi.fn() }));
+vi.mock("@/modules/chat/utils/clipboard", () => ({ copyTextToClipboard: mocks.copy }));
 vi.mock("react-i18next", () => ({ useTranslation: () => ({ t: (key: string) => key }) }));
 vi.mock("../api", () => ({
   modelProvidersApi: {
@@ -15,6 +16,9 @@ vi.mock("../api", () => ({
 }));
 
 const authorizationURL = "https://auth.openai.com/api/accounts/authorize?state=fixture";
+const pending = () => ({
+  result: "pending", active: "", attempt_id: "attempt", expires_at: new Date(Date.now() + 600000).toISOString(),
+});
 const connected = {
   active: "first",
   accounts: [
@@ -38,12 +42,14 @@ const fakePopup = () => {
 
 beforeEach(() => {
   mocks.status.mockReset().mockResolvedValue({ data: { result: "", active: "" } });
-  mocks.action.mockReset().mockResolvedValue({ data: { authorization_url: authorizationURL } });
+  mocks.action.mockReset().mockResolvedValue({ data: { ...pending(), authorization_url: authorizationURL } });
   mocks.reload.mockReset().mockResolvedValue(undefined);
+  mocks.copy.mockReset().mockResolvedValue(true);
 });
 afterEach(() => {
   cleanup();
   vi.useRealTimers();
+  vi.unstubAllGlobals();
   vi.restoreAllMocks();
 });
 
@@ -60,6 +66,10 @@ describe("ChatGPT sign-in in a browser", () => {
     expect(link).toHaveAttribute("rel", "noopener noreferrer");
     expect(popup.location.replace).toHaveBeenCalledWith(authorizationURL);
     expect(popup.close).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: "modelProvider.chatgptPlan.copyLink" }));
+    expect(await screen.findByText("modelProvider.chatgptPlan.copied")).toBeVisible();
+    expect(mocks.copy).toHaveBeenCalledWith(authorizationURL);
+    expect(mocks.action).toHaveBeenCalledOnce();
   });
 
   it.each(["request", "untrusted URL"])("closes the blank tab on a failed %s", async (failure) => {
@@ -95,19 +105,75 @@ describe("ChatGPT sign-in in a browser", () => {
     expect(mocks.reload).toHaveBeenCalledOnce();
   });
 
-  it("resumes an existing login, pauses on repeated errors and retries without starting another login", async () => {
+  it("recovers the same authorization after leaving the panel, then retries polling without starting a new login", async () => {
     vi.useFakeTimers();
-    mocks.status.mockResolvedValueOnce({ data: { result: "pending", active: "" } }).mockRejectedValue(new Error("offline"));
+    mocks.status.mockResolvedValueOnce({ data: pending() }).mockRejectedValue(new Error("offline"));
     await act(async () => { renderPanel(); });
-    expect(screen.getByText("modelProvider.chatgptPlan.resumePending")).toBeVisible();
+    expect(screen.getByRole("link", { name: "modelProvider.chatgptPlan.openBrowser" })).toHaveAttribute("href", authorizationURL);
+    expect(mocks.action).toHaveBeenCalledWith(
+      { chatGPTProviderAction: { action: "resume", attempt_id: "attempt" } }, expect.anything(),
+    );
     await act(async () => { await vi.advanceTimersByTimeAsync(12000); });
     expect(mocks.status).toHaveBeenCalledTimes(4);
+    expect(screen.getByRole("button", { name: "modelProvider.chatgptPlan.copyLink" })).toBeEnabled();
     mocks.status.mockResolvedValueOnce({ data: connected });
     fireEvent.click(screen.getByRole("button", { name: "modelProvider.chatgptPlan.retry" }));
     await act(async () => { await vi.advanceTimersByTimeAsync(1000); });
     expect(screen.getByText("First model")).toBeVisible();
     expect(mocks.reload).toHaveBeenCalledOnce();
-    expect(mocks.action).not.toHaveBeenCalled();
+    expect(mocks.action).toHaveBeenCalledOnce();
+    expect(screen.queryByText("modelProvider.chatgptPlan.copyLink")).not.toBeInTheDocument();
+  });
+
+  it("keeps cancellation usable when opening the desktop browser never resolves", async () => {
+    vi.stubGlobal("lazymindDesktop", { openExternal: vi.fn(() => new Promise(() => {})) });
+    renderPanel();
+    fireEvent.click(await signIn());
+    const cancel = await screen.findByRole("button", { name: "modelProvider.chatgptPlan.cancel" });
+    expect(cancel).toBeEnabled();
+    fireEvent.click(cancel);
+    expect(await signIn()).toBeEnabled();
+    expect(mocks.action).toHaveBeenLastCalledWith(
+      { chatGPTProviderAction: { action: "cancel", attempt_id: "attempt" } }, expect.anything(),
+    );
+    expect(screen.queryByText("modelProvider.chatgptPlan.copyLink")).not.toBeInTheDocument();
+  });
+
+  it("supports manual copy after a denied write and hides the URL once the callback starts", async () => {
+    mocks.status.mockResolvedValueOnce({ data: pending() })
+      .mockResolvedValueOnce({ data: { ...pending(), result: "exchanging" } });
+    mocks.copy.mockRejectedValueOnce(new Error("denied"));
+    renderPanel();
+    fireEvent.click(await screen.findByText("modelProvider.chatgptPlan.copyLink"));
+    const field = await screen.findByLabelText("modelProvider.chatgptPlan.copyManually");
+    expect(field).toHaveValue(authorizationURL);
+    expect(field).toHaveAttribute("readonly");
+    fireEvent(window, new Event("focus"));
+    expect(await screen.findByText("modelProvider.chatgptPlan.exchanging")).toBeVisible();
+    expect(screen.queryByText("modelProvider.chatgptPlan.copyLink")).not.toBeInTheDocument();
+    expect(screen.queryByDisplayValue(authorizationURL)).not.toBeInTheDocument();
+    expect(screen.getByText("modelProvider.chatgptPlan.cancel")).toBeVisible();
+  });
+
+  it("never exposes the previous link if a new attempt replaces it", async () => {
+    mocks.status.mockResolvedValueOnce({ data: pending() })
+      .mockResolvedValueOnce({ data: { ...pending(), attempt_id: "other" } });
+    renderPanel();
+    expect(await screen.findByText("modelProvider.chatgptPlan.copyLink")).toBeVisible();
+    fireEvent(window, new Event("focus"));
+    expect(await screen.findByText("modelProvider.chatgptPlan.restart")).toBeVisible();
+    expect(screen.queryByText("modelProvider.chatgptPlan.copyLink")).not.toBeInTheDocument();
+  });
+
+  it("removes a stale link at its deadline even if polling is unavailable", async () => {
+    vi.useFakeTimers();
+    mocks.status.mockResolvedValueOnce({ data: { ...pending(), expires_at: new Date(Date.now() + 1500).toISOString() } })
+      .mockRejectedValue(new Error("offline"));
+    await act(async () => { renderPanel(); });
+    expect(screen.getByText("modelProvider.chatgptPlan.copyLink")).toBeVisible();
+    await act(async () => { await vi.advanceTimersByTimeAsync(2000); });
+    expect(screen.queryByText("modelProvider.chatgptPlan.copyLink")).not.toBeInTheDocument();
+    expect(screen.getByText("modelProvider.chatgptPlan.restart")).toBeVisible();
   });
 
   it("only displays the models for the active account", async () => {

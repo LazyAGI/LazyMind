@@ -2806,12 +2806,18 @@ components:
                     type: string
                 action:
                     type: string
+                attempt_id:
+                    type: string
             required:
                 - action
             type: object
         ChatGPTProviderActionResponse:
             properties:
+                attempt_id:
+                    type: string
                 authorization_url:
+                    type: string
+                expires_at:
                     type: string
                 revocation_unconfirmed:
                     type: boolean
@@ -2823,6 +2829,10 @@ components:
                         $ref: '#/components/schemas/chatGPTAccountSummary'
                     type: array
                 active:
+                    type: string
+                attempt_id:
+                    type: string
+                expires_at:
                     type: string
                 models:
                     items:

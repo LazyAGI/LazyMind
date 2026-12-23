@@ -96,7 +96,7 @@ func (s *chatGPTService) inferenceToken(ctx context.Context, key, model string) 
 	defer cancel()
 	account, err = s.renewLocked(ctx, grant.user, &profiles, account)
 	if errors.Is(err, errChatGPTSignInRequired) {
-		s.status[grant.user] = "reauthorize"
+		s.setResult(grant.user, "reauthorize")
 	}
 	return account.Tokens.Access, err
 }
@@ -261,7 +261,7 @@ func (s *chatGPTService) markChatGPTReauthorization(key string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if grant, ok := s.grants[key]; ok {
-		s.status[grant.user] = "reauthorize"
+		s.setResult(grant.user, "reauthorize")
 	}
 }
 

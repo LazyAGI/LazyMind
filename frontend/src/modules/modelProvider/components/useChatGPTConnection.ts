@@ -1,0 +1,198 @@
+import { useCallback, useEffect, useState } from "react";
+import { useLatest } from "ahooks";
+import type { ChatGPTProviderAction, ChatGPTProviderActionResponse, ChatGPTProviderStatus } from "@/api/generated/core-client";
+import {
+  closeCloudLoginPopup,
+  getExternalBrowserBridge,
+  reserveCloudLoginPopup,
+  type ReservedCloudLoginPopup,
+} from "@/runtime/desktopBridge";
+import { modelProvidersApi, unwrapModelProviderData, withModelProviderJsonOptions } from "../api";
+
+type ConnectionAction = "signin" | "activate" | "refresh" | "signout" | "cancel";
+type LoginLink = { attempt?: string; href: string; blocked?: boolean };
+
+function loginLink(data: ChatGPTProviderActionResponse): LoginLink {
+  const url = new URL(data.authorization_url || "");
+  if (url.origin !== "https://auth.openai.com" || url.pathname !== "/api/accounts/authorize" ||
+    url.username || url.password || url.hash || !url.searchParams.get("state")) {
+    throw new Error("Invalid ChatGPT authorization URL");
+  }
+  return { attempt: data.attempt_id, href: url.href };
+}
+
+async function requestStatus(signal?: AbortSignal) {
+  const response = await modelProvidersApi.apiCoreModelProvidersChatgptPlanGet(
+    withModelProviderJsonOptions({ signal, silentError: true, timeout: 6000 }),
+  );
+  return unwrapModelProviderData<ChatGPTProviderStatus>(response.data);
+}
+
+async function postAction(action: ChatGPTProviderAction, signal?: AbortSignal) {
+  const timeout = ["resume", "signin", "cancel"].includes(action.action) ? 8000 : 35000;
+  const response = await modelProvidersApi.apiCoreModelProvidersChatgptPlanPost(
+    { chatGPTProviderAction: action }, withModelProviderJsonOptions({ signal, silentError: true, timeout }),
+  );
+  return unwrapModelProviderData<ChatGPTProviderActionResponse>(response.data);
+}
+
+export function useChatGPTConnection(onReload: () => Promise<void>) {
+  const [status, setStatus] = useState<ChatGPTProviderStatus>();
+  const [selected, setSelected] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const [warning, setWarning] = useState(false);
+  const [welcome, setWelcome] = useState(false);
+  const [link, setLink] = useState<LoginLink>();
+  const [linkFailed, setLinkFailed] = useState(false);
+  const [retryCount, setRetryCount] = useState(0);
+  const [offline, setOffline] = useState(false);
+  const reloadProviders = useLatest(onReload);
+  const firstConnection = !status?.accounts?.length;
+  const pending = status?.result === "pending";
+  const waiting = pending || status?.result === "exchanging";
+  const attempt = status?.attempt_id;
+  const currentLink = pending && link?.attempt === attempt ? link : undefined;
+  const retry = useCallback(() => {
+    setOffline(false);
+    setLinkFailed(false);
+    setRetryCount((count) => count + 1);
+  }, []);
+
+  // A remounted panel recovers only the current, unconsumed login. Never
+  // persist an authorization URL in browser storage, history or the route.
+  useEffect(() => {
+    if (!pending || currentLink || busy) return;
+    const controller = new AbortController();
+    setLinkFailed(false);
+    postAction({ action: "resume", attempt_id: attempt }, controller.signal).then((data) => {
+      if (controller.signal.aborted) return;
+      const restored = loginLink(data);
+      if (restored.attempt === attempt) setLink(restored);
+      else setLinkFailed(true);
+    }).catch(() => {
+      if (!controller.signal.aborted) setLinkFailed(true);
+    });
+    return () => controller.abort();
+  }, [pending, currentLink, attempt, busy, retryCount]);
+
+  // One bounded request at a time. Refocus checks immediately even if a
+  // background tab's timers were throttled. Network failure backs off.
+  const initialized = Boolean(status);
+  useEffect(() => {
+    if (busy || (initialized && !waiting)) return;
+    const controller = new AbortController();
+    let timer: ReturnType<typeof setTimeout>;
+    let inFlight = false;
+    let failures = 0;
+    const poll = async () => {
+      if (inFlight || controller.signal.aborted) return;
+      clearTimeout(timer);
+      inFlight = true;
+      try {
+        const next = await requestStatus(controller.signal);
+        if (controller.signal.aborted) return;
+        failures = 0;
+        setOffline(false);
+        setLink(current => next.result === "pending" && current?.attempt === next.attempt_id ? current : undefined);
+        if (waiting && next.result === "connected") {
+          setError("");
+          if (firstConnection) setWelcome(true);
+          setSelected(next.active);
+          void reloadProviders.current?.().catch(() => setError("requestFailed"));
+        }
+        setStatus(next);
+        if (waiting && (next.result === "pending" || next.result === "exchanging")) {
+          timer = setTimeout(poll, 1500);
+        }
+      } catch {
+        if (controller.signal.aborted) return;
+        if (++failures >= 3 || !initialized) setOffline(true);
+        timer = setTimeout(poll, failures >= 3 ? 10000 : 2500);
+      } finally {
+        inFlight = false;
+      }
+    };
+    const wake = () => { if (!document.hidden) void poll(); };
+    if (initialized) timer = setTimeout(poll, 1000);
+    else void poll();
+    window.addEventListener("focus", wake);
+    window.addEventListener("online", wake);
+    document.addEventListener("visibilitychange", wake);
+    return () => {
+      controller.abort();
+      clearTimeout(timer);
+      window.removeEventListener("focus", wake);
+      window.removeEventListener("online", wake);
+      document.removeEventListener("visibilitychange", wake);
+    };
+  }, [initialized, waiting, busy, firstConnection, reloadProviders, retryCount]);
+
+  async function perform(action: ConnectionAction, accountId?: string) {
+    if (busy) return;
+    setBusy(true);
+    setError("");
+    setWarning(false);
+    const openBrowser = action === "signin" ? getExternalBrowserBridge() : undefined;
+    let popup: ReservedCloudLoginPopup;
+    if (action === "signin" && !openBrowser) {
+      try {
+        popup = reserveCloudLoginPopup();
+      } catch {
+        popup = null;
+      }
+    }
+    try {
+      const data = await postAction(action === "cancel"
+        ? { action, attempt_id: attempt }
+        : { action, account_id: accountId });
+      setOffline(false);
+      if (action === "signin") {
+        const login = loginLink(data);
+        const markBlocked = () => setLink(current => current === login ? { ...current, blocked: true } : current);
+        setLink(login);
+        setStatus((current) => current && {
+          ...current, result: "pending", attempt_id: login.attempt, expires_at: data.expires_at,
+        });
+        // Desktop shell launch may resolve only when the browser closes.
+        // Polling, copying and cancellation must not wait for it.
+        try {
+          if (openBrowser) void openBrowser(login.href).catch(markBlocked);
+          else if (popup && !popup.closed) popup.location.replace(login.href);
+          else markBlocked();
+        } catch {
+          closeCloudLoginPopup(popup);
+          markBlocked();
+        }
+      } else {
+        setLink(undefined);
+        if (action === "cancel") {
+          setStatus((current) => current && { ...current, result: "", attempt_id: undefined, expires_at: undefined });
+          return;
+        }
+        setWarning(Boolean(data.revocation_unconfirmed));
+        const next = await requestStatus();
+        setStatus(next);
+        setSelected(next.active || accountId || "");
+        await onReload();
+      }
+    } catch (cause) {
+      closeCloudLoginPopup(popup);
+      const response = (cause as { response?: { status?: number } })?.response;
+      if (action === "cancel" && response?.status === 409) {
+        setLink(undefined);
+        retry();
+      } else {
+        setError(response?.status === 409 ? "reauthorize" : "requestFailed");
+      }
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return {
+    status, waiting, selected, setSelected, perform, busy, warning, welcome, setWelcome,
+    offline, retry, linkFailed, authorizationURL: currentLink?.href,
+    error: error || (currentLink?.blocked ? "browserFailed" : ""),
+  };
+}
