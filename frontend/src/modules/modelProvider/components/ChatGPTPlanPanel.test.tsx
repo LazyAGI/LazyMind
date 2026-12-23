@@ -78,13 +78,18 @@ describe("ChatGPT sign-in in a browser", () => {
     vi.spyOn(window, "open").mockReturnValue(null);
     renderPanel();
     const button = await signIn();
+    expect(screen.getByRole("status")).toHaveTextContent("modelProvider.chatgptPlan.disconnected");
     vi.useFakeTimers();
     mocks.status.mockResolvedValueOnce({ data: connected });
     await act(async () => { fireEvent.click(button); });
+    expect(screen.getByRole("status")).toHaveTextContent("modelProvider.chatgptPlan.authorizing");
     expect(screen.getByText("modelProvider.chatgptPlan.browserFailed")).toBeVisible();
     expect(screen.getByRole("link", { name: "modelProvider.chatgptPlan.openBrowser" })).toHaveAttribute("href", authorizationURL);
     await act(async () => { await vi.advanceTimersByTimeAsync(1000); });
     expect(screen.getByText("First model")).toBeVisible();
+    expect(screen.getByRole("status")).toHaveTextContent("modelProvider.chatgptPlan.connected");
+    await act(async () => { await vi.advanceTimersByTimeAsync(500); });
+    expect(screen.getByText("modelProvider.chatgptPlan.usageNotice")).toBeVisible();
     expect(screen.queryByText("modelProvider.chatgptPlan.browserFailed")).not.toBeInTheDocument();
     expect(screen.queryByText("modelProvider.chatgptPlan.openBrowser")).not.toBeInTheDocument();
     expect(mocks.reload).toHaveBeenCalledOnce();
@@ -111,6 +116,7 @@ describe("ChatGPT sign-in in a browser", () => {
     } });
     renderPanel();
     expect(await screen.findByText("First model")).toBeVisible();
+    expect(screen.queryByText("modelProvider.chatgptPlan.usageNotice")).not.toBeInTheDocument();
     fireEvent.mouseDown(screen.getByRole("combobox"));
     fireEvent.click(await screen.findByText("second@example.test · 2"));
     expect(screen.queryByText("First model")).not.toBeInTheDocument();

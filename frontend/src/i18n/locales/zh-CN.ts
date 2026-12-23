@@ -798,7 +798,13 @@ const zhCN = {
   modelProvider: {
     chatgptPlan: {
       name: "ChatGPT 套餐",
-      description: "连接符合条件的 ChatGPT Plus 或 Pro 账号，即可在 LazyMind 使用该账号可用的模型。",
+      description: "连接 ChatGPT Plus 或 Pro 账号后，可在默认模型中选择该账号的聊天模型。使用这些模型会消耗 ChatGPT 套餐额度。",
+      connected: "已连接",
+      disconnected: "未连接",
+      authorizing: "等待授权",
+      welcome: "已连接 ChatGPT 套餐",
+      usageNotice: "选择此供应商的模型后，请求将使用你的 ChatGPT 套餐额度。你可以在 ChatGPT 设置中查看和管理用量。",
+      gotIt: "知道了",
       continue: "使用 ChatGPT 登录",
       addAccount: "添加 ChatGPT 账号",
       reconnect: "重新连接 ChatGPT",

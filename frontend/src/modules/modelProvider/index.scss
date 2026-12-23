@@ -4459,8 +4459,15 @@
   scrollbar-width: thin;
 }
 .provider-chatgpt-plan {
-  padding-top: 20px;
-
+  > section:first-child { padding-top: 20px; }
+  .provider-chatgpt-signin.ant-btn {
+    height: 40px;
+    padding: 0 18px;
+    border-radius: 20px;
+    font-size: 14px;
+    font-weight: 500;
+    img { display: block; }
+  }
   > section + section {
     margin-top: 24px;
   }

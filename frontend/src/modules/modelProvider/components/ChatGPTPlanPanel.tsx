@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { useLatest } from "ahooks";
-import { Alert, Button, List, Select, Space, Spin, Typography } from "antd";
+import { Alert, Button, List, Modal, Select, Space, Spin, Typography } from "antd";
+import { CheckCircleFilled } from "@ant-design/icons";
 import { useTranslation } from "react-i18next";
 import ExternalLink from "@/components/ExternalLink";
 import type { ChatGPTProviderStatus } from "@/api/generated/core-client";
@@ -11,8 +12,10 @@ import {
   type ReservedCloudLoginPopup,
 } from "@/runtime/desktopBridge";
 import { modelProvidersApi, unwrapModelProviderData, withModelProviderJsonOptions } from "../api";
+import { getProviderLogoUrl } from "../providerBranding";
 
 type ConnectionAction = "signin" | "activate" | "refresh" | "signout" | "cancel";
+const logo = getProviderLogoUrl("ChatGPT Plan");
 
 export function ChatGPTPlanPanel({ onReload }: { onReload: () => Promise<void> }) {
   const { t } = useTranslation();
@@ -22,6 +25,7 @@ export function ChatGPTPlanPanel({ onReload }: { onReload: () => Promise<void> }
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [warning, setWarning] = useState(false);
+  const [welcome, setWelcome] = useState(false);
   const [authorizationURL, setAuthorizationURL] = useState("");
 
   const readStatus = useCallback(async (signal?: AbortSignal) => {
@@ -44,6 +48,7 @@ export function ChatGPTPlanPanel({ onReload }: { onReload: () => Promise<void> }
   }, [reload]);
 
   const pending = status?.result === "pending";
+  const firstConnection = !status?.accounts?.length;
   const polling = pending && !busy && error !== "requestFailed";
   const reloadProviders = useLatest(onReload);
   useEffect(() => {
@@ -62,6 +67,7 @@ export function ChatGPTPlanPanel({ onReload }: { onReload: () => Promise<void> }
           setAuthorizationURL("");
           setError("");
           if (next.result === "connected") {
+            if (firstConnection) setWelcome(true);
             setSelected(next.active);
             void reloadProviders.current?.().catch(() => setError("requestFailed"));
           }
@@ -78,12 +84,13 @@ export function ChatGPTPlanPanel({ onReload }: { onReload: () => Promise<void> }
       controller.abort();
       clearTimeout(timer);
     };
-  }, [polling, readStatus, reloadProviders]);
+  }, [polling, firstConnection, readStatus, reloadProviders]);
 
   const accounts = status?.accounts || [];
   const account = accounts.find((item) => item.id === selected) ?? accounts.find((item) => item.id === status?.active);
   const active = Boolean(status?.active && status.active === account?.id);
   const result = status?.result;
+  const connected = result !== "reauthorize" && accounts.some((item) => item.id === status?.active && item.connected);
   const failure = result && ["failed", "expired", "denied", "catalog_failed", "plan_not_authorized", "reauthorize"].includes(result) ? result : "";
 
   async function perform(action: ConnectionAction, accountId?: string) {
@@ -137,12 +144,24 @@ export function ChatGPTPlanPanel({ onReload }: { onReload: () => Promise<void> }
     }
   }
 
-  return (
+  return <>
+    <header className="provider-workspace-supplier-header">
+      <div className="provider-workspace-supplier-title">
+        <span className="provider-workspace-logo" aria-hidden="true"><img src={logo} alt="" /></span>
+        <div className="provider-workspace-supplier-identity">
+          <h2 id="chatgpt-plan-heading">{label("name")}</h2>
+          {status && <span role="status" className={`provider-workspace-status${connected && !pending ? " is-ready" : ""}`}>
+            {connected && !pending ? <CheckCircleFilled aria-hidden="true" /> : <span className="provider-workspace-status-dot" />}
+            {label(pending ? "authorizing" : connected ? "connected" : "disconnected")}
+          </span>}
+        </div>
+      </div>
+      <ExternalLink href="https://chatgpt.com/#settings/Usage">{label("usage")}</ExternalLink>
+    </header>
     <div className="provider-workspace-scroll provider-chatgpt-plan">
       <section className="provider-workspace-section" aria-labelledby="chatgpt-plan-heading">
         <Space direction="vertical" size="middle">
-          <Typography.Title id="chatgpt-plan-heading" level={2}>{label("name")}</Typography.Title>
-          <Typography.Paragraph>{label("description")}</Typography.Paragraph>
+          <Typography.Text>{label("description")}</Typography.Text>
           {error && <Alert type="error" showIcon message={label(error)} />}
           {warning && <Alert type="warning" showIcon message={label("revocationUnconfirmed")} />}
           {failure && !error && <Alert type="warning" showIcon message={label(failure)} />}
@@ -170,7 +189,8 @@ export function ChatGPTPlanPanel({ onReload }: { onReload: () => Promise<void> }
           {status && (
             <Space wrap>
               {!pending && <Button
-                type="primary"
+                className="provider-chatgpt-signin"
+                icon={<img src={logo} width={19} height={19} alt="" />}
                 data-oai-siwc-button
                 loading={busy}
                 onClick={() => void perform("signin")}
@@ -186,7 +206,6 @@ export function ChatGPTPlanPanel({ onReload }: { onReload: () => Promise<void> }
               )}
               {pending && authorizationURL && <ExternalLink href={authorizationURL} data-oai-siwc-button>{label("openBrowser")}</ExternalLink>}
               {pending && <Button disabled={busy} onClick={() => void perform("cancel")}>{label("cancel")}</Button>}
-              <ExternalLink href="https://chatgpt.com/#settings/Usage">{label("usage")}</ExternalLink>
             </Space>
           )}
         </Space>
@@ -194,10 +213,10 @@ export function ChatGPTPlanPanel({ onReload }: { onReload: () => Promise<void> }
       {active && (
         <section className="provider-workspace-section">
           <Space direction="vertical" size="middle" style={{ display: "flex" }}>
-            <Space>
-              <Typography.Title level={3} style={{ margin: 0 }}>{label("models")}</Typography.Title>
+            <div className="provider-workspace-section-heading">
+              <h3>{label("models")}</h3>
               <Button disabled={busy || pending} onClick={() => void perform("refresh")}>{label("refresh")}</Button>
-            </Space>
+            </div>
             <List
               size="small"
               dataSource={status?.models || []}
@@ -209,5 +228,9 @@ export function ChatGPTPlanPanel({ onReload }: { onReload: () => Promise<void> }
         </section>
       )}
     </div>
-  );
+    <Modal open={welcome} title={label("welcome")} onCancel={() => setWelcome(false)}
+      footer={<Button type="primary" onClick={() => setWelcome(false)}>{label("gotIt")}</Button>}>
+      {label("usageNotice")}
+    </Modal>
+  </>;
 }

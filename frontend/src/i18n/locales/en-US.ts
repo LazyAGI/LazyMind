@@ -804,7 +804,13 @@ const enUS = {
   modelProvider: {
     chatgptPlan: {
       name: "ChatGPT Plan",
-      description: "Connect an eligible ChatGPT Plus or Pro account to use its available models in LazyMind.",
+      description: "Connect a ChatGPT Plus or Pro account, then choose a chat model in Default Models. Requests to these models use your ChatGPT plan allowance.",
+      connected: "Connected",
+      disconnected: "Not connected",
+      authorizing: "Waiting for authorization",
+      welcome: "ChatGPT plan connected",
+      usageNotice: "When you select a model from this provider, requests use your ChatGPT plan. You can review and manage usage in ChatGPT settings.",
+      gotIt: "Got it",
       continue: "Continue with ChatGPT",
       addAccount: "Add ChatGPT account",
       reconnect: "Reconnect with ChatGPT",
