@@ -22,9 +22,31 @@ import (
 
 	jose "github.com/go-jose/go-jose/v4"
 	"github.com/go-jose/go-jose/v4/jwt"
+	"gorm.io/gorm"
+
 	"lazymind/core/common/orm"
 	"lazymind/core/store"
 )
+
+func setupChatGPTTestDB(t *testing.T) *gorm.DB {
+	t.Helper()
+	db := setupListProviderTestDB(t)
+	pool, err := db.DB()
+	if err != nil {
+		t.Fatal(err)
+	}
+	previousDB, previousLLM, previousState := store.DB(), store.LazyLLMDB(), store.State()
+	store.Init(db, db, nil)
+	t.Cleanup(func() {
+		store.Init(previousDB, previousLLM, previousState)
+		// A shared in-memory SQLite database survives repeated runs of the
+		// same test until the last connection closes.
+		if err := pool.Close(); err != nil {
+			t.Error(err)
+		}
+	})
+	return db
+}
 
 func TestChatGPTComposeCallbackAndRuntimeHosts(t *testing.T) {
 	t.Setenv("LAZYMIND_RUNTIME_MODE", "")
@@ -90,11 +112,10 @@ func TestChatGPTComposeCallbackAndRuntimeHosts(t *testing.T) {
 }
 
 func TestChatGPTPlanConnectionAndInference(t *testing.T) {
-	db := setupListProviderTestDB(t)
+	db := setupChatGPTTestDB(t)
 	if err := db.AutoMigrate(&orm.UserSelectedModel{}, &orm.UserSelectedCloudModel{}); err != nil {
 		t.Fatal(err)
 	}
-	store.Init(db, db, nil)
 	key, err := rsa.GenerateKey(rand.Reader, 2048)
 	if err != nil {
 		t.Fatal(err)
@@ -322,7 +343,7 @@ func TestChatGPTFinalResponseRequiresCompletion(t *testing.T) {
 }
 
 func TestChatGPTPlanSwitchingKeepsRuntimeGrantsSeparate(t *testing.T) {
-	db := setupListProviderTestDB(t)
+	db := setupChatGPTTestDB(t)
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/v1/models" || r.Header.Get("Authorization") != "Bearer second-access" {
 			t.Errorf("unexpected catalog request for switched account: %s", r.URL.Path)

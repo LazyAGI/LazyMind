@@ -10,8 +10,6 @@ import (
 	"testing"
 	"testing/synctest"
 	"time"
-
-	"lazymind/core/store"
 )
 
 func newChatGPTLoginTestService(t *testing.T) *chatGPTService {
@@ -30,10 +28,7 @@ func chatGPTTestCallback(link string) *http.Request {
 }
 
 func TestChatGPTResumeLoginActions(t *testing.T) {
-	db := setupListProviderTestDB(t)
-	previousDB, previousLLM, previousState := store.DB(), store.LazyLLMDB(), store.State()
-	store.Init(db, db, nil)
-	t.Cleanup(func() { store.Init(previousDB, previousLLM, previousState) })
+	setupChatGPTTestDB(t)
 	original := chatGPT
 	chatGPT = newChatGPTLoginTestService(t)
 	t.Cleanup(func() { chatGPT = original })
