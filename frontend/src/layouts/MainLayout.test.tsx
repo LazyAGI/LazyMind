@@ -7,7 +7,7 @@ import { Link, MemoryRouter, Route, Routes, useLocation } from "react-router-dom
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import MainLayout from "./MainLayout";
-import { version as packageVersion } from "../../../desktop/electron/package.json";
+import { version as projectVersion } from "../../project-version.json";
 import { TASKS_REMOVED_EVENT } from '@/modules/taskCenter/events';
 import {
   CHAT_CONVERSATION_LIST_REFRESH_EVENT,
@@ -196,13 +196,19 @@ describe("MainLayout conversation removal", () => {
     }
   });
 
-  it.each([undefined, "", "   "])("uses the repository version in local mode when the build version is %s", async (version) => {
-    vi.stubEnv("VITE_LAZYMIND_MODE", "local");
+  it.each([
+    ["local", undefined],
+    ["local", ""],
+    ["local", "   "],
+    ["cloud", undefined],
+    ["cloud", "latest"],
+  ])("uses the project version for the sidebar and consent in %s mode with build version %s", async (mode, version) => {
+    vi.stubEnv("VITE_LAZYMIND_MODE", mode);
     vi.stubEnv("VITE_APP_VERSION", version);
     vi.stubGlobal("lazymindDesktop", undefined);
     try {
       render(<MemoryRouter><MainLayout /></MemoryRouter>);
-      const label = `v${packageVersion.split(/[-+]/, 1)[0]}`;
+      const label = `v${projectVersion.split(/[-+]/, 1)[0]}`;
       expect(await screen.findByText(label)).toBeVisible();
       expect(mocks.agreementGate).toHaveBeenLastCalledWith(true, label);
     } finally {

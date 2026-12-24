@@ -1,11 +1,7 @@
 import { useEffect, useState } from 'react';
+import { version as projectVersion } from '../../project-version.json';
 import { numericAppVersion } from './appVersion';
 import { getDesktopAppVersion } from './desktopBridge';
-
-// Standalone frontend builds do not include the desktop package.
-const [packageVersion] = Object.values(
-  import.meta.glob<string>('../../../desktop/electron/package.json', { eager: true, import: 'version' }),
-);
 
 export function useAppVersion(): string | undefined {
   const [version, setVersion] = useState<string>();
@@ -17,8 +13,7 @@ export function useAppVersion(): string | undefined {
         setVersion(
           numericAppVersion(installed) ||
           numericAppVersion(import.meta.env.VITE_APP_VERSION) ||
-          numericAppVersion(packageVersion) ||
-          '0.5.1',
+          numericAppVersion(projectVersion),
         );
       }
     });
