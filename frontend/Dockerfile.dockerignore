@@ -1,0 +1,11 @@
+**
+!desktop/electron/package.json
+!desktop/scripts/resolve-release-version.mjs
+!frontend/**
+frontend/node_modules
+frontend/.pnpm-store
+frontend/dist
+frontend/.vite
+frontend/.git
+frontend/Dockerfile*
+frontend/docker-compose*.yml

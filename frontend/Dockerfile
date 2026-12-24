@@ -14,17 +14,21 @@ RUN sed -i "s|https://dl-cdn.alpinelinux.org/alpine|${ALPINE_MIRROR}|g" /etc/apk
     && corepack enable \
     && corepack prepare pnpm@9.15.9 --activate
 
-COPY package.json pnpm-lock.yaml pnpm-workspace.yaml ./
-COPY patches/ ./patches/
+COPY frontend/package.json frontend/pnpm-lock.yaml frontend/pnpm-workspace.yaml ./
+COPY frontend/patches/ ./patches/
 RUN pnpm install --frozen-lockfile
 
-COPY . .
-RUN NODE_OPTIONS="--max-old-space-size=4096" pnpm build
+COPY desktop/electron/package.json /desktop/electron/
+COPY desktop/scripts/resolve-release-version.mjs /desktop/scripts/
+COPY frontend/ .
+ARG LAZYMIND_IMAGE_TAG=latest
+RUN version="$(node scripts/docker-version.mjs)" && \
+    VITE_APP_VERSION="$version" NODE_OPTIONS="--max-old-space-size=4096" pnpm build
 
 FROM ${DOCKER_MIRROR}nginx:alpine
 WORKDIR /usr/share/nginx/html
 
 COPY --from=builder /app/dist/ /usr/share/nginx/html/
-COPY default.conf.template /etc/nginx/templates/default.conf.template
+COPY frontend/default.conf.template /etc/nginx/templates/default.conf.template
 
 EXPOSE 80

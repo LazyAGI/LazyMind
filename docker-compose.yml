@@ -627,10 +627,11 @@ services:
     image: ${LAZYMIND_IMAGE_MIRROR:-registry.cn-hangzhou.aliyuncs.com}/lazyllm/lazymind-frontend:${LAZYMIND_IMAGE_TAG:-latest}
     build:
       network: host
-      context: ./frontend
-      dockerfile: Dockerfile
+      context: .
+      dockerfile: frontend/Dockerfile
       args:
         <<: *mirror-args
+        LAZYMIND_IMAGE_TAG: ${LAZYMIND_IMAGE_TAG:-latest}
     ports:
       - "${LAZYMIND_FRONTEND_PORT:-8090}:80"
     expose:

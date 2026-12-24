@@ -2,24 +2,19 @@ import {
   fetchUserUiPreferences,
   patchUserUiPreferences,
 } from '@/modules/user/uiPreferencesApi';
+import { numericAppVersion } from '@/runtime/appVersion';
 
-/** Bump when the legal text changes so users must re-accept. */
-export const USER_AGREEMENT_VERSION =
-  import.meta.env.VITE_USER_AGREEMENT_VERSION?.trim() || 'v0.5.1';
 const USER_AGREEMENT_READ_SESSION_KEY = 'lazymind:user-agreement-read';
 
-export function isAcceptedUserAgreementVersion(version?: string | null): boolean {
-  return String(version || '').trim() === USER_AGREEMENT_VERSION;
-}
-
-export async function syncUserAgreementFromServer(): Promise<boolean> {
+export async function syncUserAgreementFromServer(version: string): Promise<boolean> {
   const prefs = await fetchUserUiPreferences();
-  return isAcceptedUserAgreementVersion(prefs.accepted_user_agreement_version);
+  const accepted = numericAppVersion(prefs.accepted_user_agreement_version);
+  return accepted !== undefined && accepted === numericAppVersion(version);
 }
 
-export async function persistUserAgreementAccepted(): Promise<void> {
+export async function persistUserAgreementAccepted(version: string): Promise<void> {
   await patchUserUiPreferences({
-    accepted_user_agreement_version: USER_AGREEMENT_VERSION,
+    accepted_user_agreement_version: version,
   });
 }
 
