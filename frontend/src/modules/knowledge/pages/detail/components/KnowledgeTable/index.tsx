@@ -673,7 +673,10 @@ const KnowledgeTable = forwardRef<IKnowledgeListRef, Props>((props, ref) => {
       const total = data.total_size ?? 0;
       const current = Math.min(page, Math.max(1, Math.ceil(total / pageSize)));
       setPagination({ current, pageSize, total });
-      setTableData((data.documents ?? []).filter(doc => doc.type !== DocTypeEnum.Folder));
+      // Ant Table treats even an empty children array as an expandable row.
+      setTableData((data.documents ?? [])
+        .filter(doc => doc.type !== DocTypeEnum.Folder)
+        .map(({ children: _children, ...file }) => file));
     }).catch(() => {
       if (!cancelled) {
         setTableData([]);
