@@ -87,8 +87,11 @@ function presentationRun(meta, webUrl) {
 		...typeof value.modelJobStatus === "string" ? { modelJobStatus: value.modelJobStatus } : {}
 	};
 }
+function workflowToolPrefix(serverName) {
+	return `mcp__${serverName}__workflow_`;
+}
 function workflowOperation(name, serverName) {
-	const prefix = `mcp__${serverName}__workflow_`;
+	const prefix = workflowToolPrefix(serverName);
 	if (!name.startsWith(prefix)) return null;
 	return workflowOperationName(name.slice(prefix.length).replace(/_[0-9a-f]{12}$/, ""));
 }
@@ -387,7 +390,7 @@ async function runPresentation({ watchView, lookupBinding, ui, frameUrl, signal,
 
 //#endregion
 //#region src/connector-build.ts
-const connectorBuild = "0.1.6+2445893330eb5902";
+const connectorBuild = "0.1.6+a9215118bd558c2e";
 
 //#endregion
 //#region src/binding-rpc.ts

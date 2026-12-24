@@ -6,6 +6,7 @@ import json
 from pathlib import Path
 import runpy
 import tempfile
+import threading
 import unittest
 from unittest.mock import patch
 import zlib
@@ -34,7 +35,7 @@ class CDCReadbackTests(unittest.TestCase):
         self.addCleanup(temp.cleanup)
         return Path(temp.name)
 
-    def fixture(self, fault=""):
+    def fixture(self, fault="", extra=0):
         f = existing["PublicationTests"]()
         self.addCleanup(f.doCleanups)
         f.setUp()
@@ -45,7 +46,9 @@ class CDCReadbackTests(unittest.TestCase):
         folder = f.root / "r2"
         (folder / "packs").mkdir()
         chunks, files, bodies, targets = {}, [], {}, []
-        for name, raw in [("old", b"historical"), ("new", b"new payload")]:
+        samples = [("old", b"historical"), ("new", b"new payload")]
+        samples.extend((f"more{i}", str(i).encode()) for i in range(extra))
+        for name, raw in samples:
             key = sha(raw)
             block = zlib.compress(raw)
             pack = sha(block)
@@ -108,6 +111,145 @@ class CDCReadbackTests(unittest.TestCase):
         f.events.clear()
         f.publish()
         self.assertFalse(any(kind == "upload" for kind, _ in f.events))
+
+    def test_bounded_preflight_and_readback_with_one_writer(self):
+        # Ten packs expose both a serial implementation and an unbounded pool.
+        f, targets = self.fixture(extra=8)
+        fetch, upload = f.fetch, f.upload_file
+        verified = set()
+        verify_pack = existing["module"].verify_pack
+
+        def record_verification(data, spans):
+            verify_pack(data, spans)
+            verified.add("updates/packs/" + sha(data) + ".pack")
+
+        checked, read_back, writing = set(), set(), threading.Lock()
+        lock = threading.Lock()
+        overlap = [threading.Event(), threading.Event()]
+        overflow = threading.Event()
+        active = [0, 0]
+        peaks = [0, 0]
+
+        def observe(url):
+            if not url.endswith(".pack"):
+                if url == f.config["policyURL"] and checked:
+                    self.assertEqual(verified, set(targets[1:]))
+                return fetch(url)
+            name = url.removeprefix(f.base)
+            with lock:
+                stage = int(name in checked)
+                active[stage] += 1
+                peaks[stage] = max(peaks[stage], active[stage])
+                if active[stage] > 1:
+                    overlap[stage].set()
+                if active[stage] > 8:
+                    overflow.set()
+            try:
+                self.assertTrue(overlap[stage].wait(3), f"serial pack reads at stage {stage}")
+                overflow.wait(0.1)
+                return fetch(url)
+            finally:
+                with lock:
+                    active[stage] -= 1
+                    (read_back if stage else checked).add(name)
+
+        def one_writer(**kwargs):
+            self.assertTrue(writing.acquire(blocking=False))
+            try:
+                self.assertEqual(checked, set(targets))
+                if not any(kind == "upload" for kind, _ in f.events):
+                    self.assertIn(targets[0], verified)
+                    verified.clear()
+                if kwargs["path_in_repo"] == "updates/stable.json":
+                    self.assertEqual(read_back, set(targets[1:]))
+                    self.assertEqual(active, [0, 0])
+                    self.assertEqual(verified, set(targets[1:]))
+                if kwargs["path_in_repo"].endswith(".pack"):
+                    overflow.wait(0.02)
+                upload(**kwargs)
+            finally:
+                writing.release()
+
+        f.fetch, f.upload_file = observe, one_writer
+        with patch.object(existing["module"], "verify_pack", record_verification):
+            f.publish(release_metadata=True, expected_policy_sha256="absent")
+        self.assertTrue(all(2 <= peak <= 8 for peak in peaks), peaks)
+        policy_write = ("upload", "updates/stable.json")
+        policy_read = ("fetch", f.config["policyURL"])
+        self.assertEqual(f.events.count(policy_write), 1)
+        self.assertEqual(f.events[-3:], [policy_read, policy_write, policy_read])
+        for index, name in enumerate(targets):
+            self.assertEqual(f.events.count(("fetch", f.base + name)), 2 if index else 1)
+            self.assertEqual(f.events.count(("upload", name)), int(index > 0))
+
+    def test_shared_pack_checked_once_for_two_releases(self):
+        for bad in (False, True):
+            with self.subTest(bad=bad):
+                self.check_shared_pack(bad)
+
+    def check_shared_pack(self, bad):
+        f, (old, new) = self.fixture()
+        first = f.remote.pop(f.base + old)
+        second = zlib.compress(b"mismatched" if bad else b"historical")
+        shared = f.base + "updates/packs/" + sha(first + second) + ".pack"
+        f.remote[shared] = first + second
+        releases = f.policy["releases"]
+        releases.append(json.loads(json.dumps(releases[0]).replace("r2", "r3")))
+        source = f.root / "r2"
+        template = json.loads(gzip.decompress((source / "cdc-manifest.json.gz").read_bytes()))
+        for i, release in enumerate(releases):
+            folder = f.root / release["releaseId"]
+            if i:
+                folder.mkdir()
+                for name in ("package.zip", "components.json", "cdc-mac-install.json.gz"):
+                    (folder / name).write_bytes((source / name).read_bytes())
+            template["targetReleaseId"] = release["releaseId"]
+            template["chunks"][sha(b"historical")].update(pack=sha(first + second), packSize=len(first + second),
+                offset=len(first) if i else 0, length=len(second) if i else len(first))
+            index = gzip.compress(json.dumps(template).encode())
+            (folder / "cdc-manifest.json.gz").write_bytes(index)
+            feed = json.loads((source / "feed.json").read_bytes())
+            feed["cdc"].update(pin(index))
+            raw = json.dumps(feed).encode()
+            (folder / "feed.json").write_bytes(raw)
+            release["feed"].update(pin(raw))
+        if bad:
+            with self.assertRaises(ValueError):
+                f.publish(release_metadata=True, expected_policy_sha256="absent")
+            self.assertFalse(any(kind == "upload" for kind, _ in f.events))
+        else:
+            f.publish(release_metadata=True, expected_policy_sha256="absent")
+            self.assertEqual(f.events.count(("upload", new)), 1)
+            self.assertEqual(f.events.count(("fetch", f.base + new)), 2)
+            self.assertIn(("upload", "updates/stable.json"), f.events)
+        self.assertEqual(f.events.count(("fetch", shared)), 1)
+
+    def test_late_pack_failure_blocks_policy_even_when_other_reads_succeed(self):
+        f, targets = self.fixture(extra=8)
+        first = targets[1]
+        fetch = f.fetch
+        another = threading.Event()
+
+        class DelayedDamage(io.BytesIO):
+            def read(stream, size):
+                self.assertTrue(another.wait(3))
+                data = super().read(size)
+                return damaged(data) if data else data
+
+        def damage(url):
+            if url == f.base + first and url in f.remote:
+                with fetch(url) as stream:
+                    return DelayedDamage(stream.read())
+            elif url.endswith(".pack") and url in f.remote and url != f.base + targets[0]:
+                another.set()
+            return fetch(url)
+
+        f.fetch = damage
+        with self.assertRaises(ValueError):
+            f.publish(release_metadata=True, expected_policy_sha256="absent")
+        self.assertIn(("upload", first), f.events)
+        self.assertTrue(another.is_set())
+        self.assertNotIn(("upload", "updates/stable.json"), f.events)
 
     def test_read_back_all_packs_and_mac_metadata_before_policy(self):
         self.check_mac_publication(*self.fixture())

@@ -1,6 +1,7 @@
 package doc
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -23,7 +24,7 @@ func TestTaskSubmissionFailureKeepsDiagnostic(t *testing.T) {
 		results []StartTaskResult
 		want    string
 	}{
-		{name: "no results", want: "no tasks submitted successfully"},
+		{name: "no results", want: submissionReasonMissing},
 		{
 			name:    "first available reason",
 			results: []StartTaskResult{{}, {Message: missingBindingReason}, {Message: "unused reason"}},
@@ -192,4 +193,176 @@ func startTasksForDiagnosticTest(t *testing.T, ids ...string) StartTasksResponse
 		t.Fatalf("start response: %d %s, %v", w.Code, w.Body.String(), err)
 	}
 	return response
+}
+
+func TestPaperEnsureReturnsAndRetainsSubmissionReason(t *testing.T) {
+	for _, test := range []struct {
+		name, body string
+		status     int
+	}{
+		{"detail behind summary", `{"message":"no tasks submitted successfully","detail":"kb has no algorithm binding: token=secret"}`, 422},
+		{"document service conflict", `{"code":409,"msg":"kb has no algorithm binding: secret","data":{"biz_code":"E_STATE_CONFLICT","kb_id":"secret"}}`, 409},
+		{"wrapped reason", `{"detail":"submit failed: kb has no algorithm binding: token=secret"}`, 422},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Setenv("LAZYMIND_RAG_ENABLED", "true")
+			db, ds, document, _ := seedPaperImportPreparation(t, "academic_papers", ProcessingLevelStored, "demand")
+			migrateTaskSubmissionSettings(t, db)
+			calls := 0
+			installDocumentServiceTransport(t, func(r *http.Request) (int, string) {
+				if r.URL.Path == "/v1/docs/add" {
+					calls++
+					return test.status, test.body
+				}
+				return 404, "{}"
+			})
+			for _, method := range []string{"POST", "GET", "GET"} {
+				r := httptest.NewRequest(method, "/ensure-parsed", nil)
+				r.Header.Set("X-User-Id", "owner")
+				r = mux.SetURLVars(r, map[string]string{"dataset": ds.ID, "document": document.ID})
+				w := httptest.NewRecorder()
+				EnsureParsed(w, r)
+				var result EnsureDocumentParsedResult
+				if method == "POST" {
+					var response struct {
+						Data EnsureDocumentParsedResult `json:"data"`
+					}
+					if err := json.Unmarshal(w.Body.Bytes(), &response); err != nil || w.Code != 502 {
+						t.Fatalf("%d %s", w.Code, w.Body)
+					}
+					result = response.Data
+				} else if err := json.Unmarshal(w.Body.Bytes(), &result); err != nil || w.Code != 200 {
+					t.Fatalf("%d %s", w.Code, w.Body)
+				}
+				if result.Status != "failed" || result.TaskID == "" || result.Error == nil || !strings.Contains(result.Error.Message, "缺少解析算法绑定") || strings.Contains(w.Body.String(), "secret") || strings.Contains(w.Body.String(), "no tasks submitted") {
+					t.Fatalf("%s lost diagnostic: %d %s", method, w.Code, w.Body)
+				}
+			}
+			if calls != 1 {
+				t.Fatalf("unexpected submissions: %d", calls)
+			}
+		})
+	}
+}
+
+func TestProcessingDiagnosticPrefersTaskReasonToPersistedSummary(t *testing.T) {
+	state := orm.DocumentProcessingState{ParseStatus: "failed", ParseErrorCode: "READER_SUBMIT_FAILED", ParseErrorMessage: "no tasks submitted successfully"}
+	for _, raw := range []string{"", "kb has no algorithm binding"} {
+		d := processingDiagnostic(state, orm.Task{ID: "upload"}, "FAILED", "", raw)
+		if d == nil || strings.Contains(d.Message, "no tasks submitted") || (raw != "" && !strings.Contains(d.Message, "缺少解析算法绑定")) || (raw == "" && strings.Contains(d.Message, "算法绑定")) {
+			t.Fatalf("%+v", d)
+		}
+	}
+}
+
+func TestEnsurePaperWithoutStateOnlyClaimsOnExplicitRequest(t *testing.T) {
+	t.Setenv("LAZYMIND_RAG_ENABLED", "true")
+	db, ds, document, _ := seedPaperImportPreparation(t, "academic_papers", ProcessingLevelParsed, "demand")
+	if err := db.Where("document_id=?", document.ID).Delete(&orm.DocumentProcessingState{}).Error; err != nil {
+		t.Fatal(err)
+	}
+	s := mustDocumentService(t, db)
+	r := httptest.NewRequest("POST", "/", nil)
+	r.Header.Set("X-User-Id", "owner")
+	req := EnsureDocumentParsedRequest{UserID: "owner", DatasetID: ds.ID, DocumentID: document.ID, ObserveOnly: true}
+	if got, err := s.EnsureDocumentParsed(r, req); err != nil || got.Status != "not_requested" {
+		t.Fatalf("observation: %+v %v", got, err)
+	}
+	var n int64
+	db.Model(&orm.DocumentProcessingState{}).Count(&n)
+	if n != 0 {
+		t.Fatal("observation mutated processing state")
+	}
+	req.ObserveOnly = false
+	first, err := s.EnsureDocumentParsed(r, req)
+	if err != nil || first.Status != "parsing" || first.TaskID == "" || first.TaskID == "import" {
+		t.Fatalf("submission: %+v %v", first, err)
+	}
+	second, err := s.EnsureDocumentParsed(r, req)
+	if err != nil || second.TaskID != first.TaskID {
+		t.Fatalf("duplicate: %+v %v", second, err)
+	}
+	db.Model(&orm.AsyncJob{}).Where("job_type=?", paperProcessingJob).Count(&n)
+	if n != 1 {
+		t.Fatalf("queued %d jobs", n)
+	}
+}
+
+func TestCanceledPaperSubmissionReleasesLatch(t *testing.T) {
+	t.Setenv("LAZYMIND_RAG_ENABLED", "true")
+	db, ds, document, _ := seedPaperImportPreparation(t, "academic_papers", ProcessingLevelStored, "demand")
+	migrateTaskSubmissionSettings(t, db)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	installDocumentServiceTransport(t, func(r *http.Request) (int, string) {
+		if r.URL.Path == "/v1/docs/add" {
+			cancel()
+			return 503, `{"detail":"service unavailable"}`
+		}
+		return 404, "{}"
+	})
+	s := mustDocumentService(t, db)
+	r := httptest.NewRequest("POST", "/", nil)
+	r.Header.Set("X-User-Id", "owner")
+	req := EnsureDocumentParsedRequest{UserID: "owner", DatasetID: ds.ID, DocumentID: document.ID}
+	result, err := s.EnsureDocumentParsed(r.WithContext(ctx), req)
+	if err == nil || ctx.Err() == nil {
+		t.Fatalf("expected canceled submission: %+v %v", result, err)
+	}
+	req.ObserveOnly = true
+	got, err := s.EnsureDocumentParsed(r, req)
+	if err != nil || got.Status != "failed" || got.Error == nil || got.TaskID != result.TaskID {
+		t.Fatalf("after disconnect: %+v %v", got, err)
+	}
+	var state orm.DocumentProcessingState
+	if err := db.Where("document_id=?", document.ID).Take(&state).Error; err != nil || state.ParseStatus != "failed" {
+		t.Fatalf("%+v %v", state, err)
+	}
+}
+
+func TestClearedPaperRequiresExplicitRetryAndAllowsAnotherAfterRejection(t *testing.T) {
+	s, db, op := resourceFixture(t)
+	doc := orm.Document{ID: "paper", DatasetID: "source", DisplayName: "paper.pdf", ResourceVersion: 1, Ext: []byte(`{}`)}
+	state := newDocumentProcessingState(doc.DatasetID, doc.ID, time.Now().UTC())
+	state.EmbeddingVersion = embeddingVersionReembedManual
+	for _, row := range []any{&doc, &state} {
+		if err := db.Create(row).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	read := func() EnsureDocumentParsedResult {
+		got, err := mustDocumentService(t, db).EnsureDocumentParsed(httptest.NewRequest("GET", "/", nil), EnsureDocumentParsedRequest{
+			ObserveOnly: true, UserID: "user-1", DatasetID: doc.DatasetID, DocumentID: doc.ID,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return got
+	}
+	if got := read(); got.Status != "failed" || got.Error == nil || got.Error.Code != "REPARSE_REQUIRED" {
+		t.Fatalf("before retry: %+v", got)
+	}
+	calls := 0
+	s.submitReparse = func(context.Context, DatasetCatalogCaller, string, string) (StartTaskResult, error) {
+		calls++
+		if calls == 1 {
+			return StartTaskResult{}, errors.New("kb has no algorithm binding")
+		}
+		return StartTaskResult{Status: "STARTED"}, nil
+	}
+	req := ReparseDocumentsRequest{KnowledgeBaseID: doc.DatasetID, DocumentIDs: []string{doc.ID}}
+	op.OperationKey = "retry-1"
+	if result, err := s.Reparse(t.Context(), op, req); err != nil || result.Status != "failed" {
+		t.Fatalf("first retry: %+v %v", result, err)
+	}
+	if got := read(); got.Status != "failed" || got.Error == nil || !strings.Contains(got.Error.Message, "缺少解析算法绑定") {
+		t.Fatalf("first rejection: %+v", got)
+	}
+	op.OperationKey = "retry-2"
+	if result, err := s.Reparse(t.Context(), op, req); err != nil || result.Status != "succeeded" || calls != 2 {
+		t.Fatalf("second retry: %+v %v calls=%d", result, err, calls)
+	}
+	if got := read(); got.Status != "parsing" {
+		t.Fatalf("second retry: %+v", got)
+	}
 }

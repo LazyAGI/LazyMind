@@ -112,7 +112,7 @@ func TestDesktopUpdateControlRejectsMalformedSuccessfulReplies(t *testing.T) {
 	}
 }
 func TestDesktopUpdateStopCLIRequiresIdleAndConfirmedShutdown(t *testing.T) {
-	for _, scenario := range []string{"success", "busy", "supervisor-failure", "census-failure"} {
+	for _, scenario := range []string{"success", "busy", "supervisor-failure", "census-failure", "proxy-listening"} {
 		t.Run(scenario, func(t *testing.T) {
 			f := newUpdateStateFixture(t)
 			t.Setenv("LAZYMIND_AUTH_SERVICE_INTERNAL_TOKEN", "fixture-token")
@@ -133,16 +133,32 @@ func TestDesktopUpdateStopCLIRequiresIdleAndConfirmedShutdown(t *testing.T) {
 				_ = json.NewEncoder(w).Encode(updateWorkState{Active: active, Paused: true, Epoch: request.Epoch})
 			}))
 			defer server.Close()
-			state, _ := readRuntimeState(f.paths.StateFile)
+			state, err := readRuntimeState(f.paths.StateFile)
+			if err != nil {
+				t.Fatal(err)
+			}
 			port := server.Listener.Addr().(*net.TCPAddr).Port
 			state.Config.LocalProxy.CoreHostPort = port
 			state.Config.LocalProxy.ScanHostPort = port
-			_ = writeRuntimeState(f.paths.StateFile, state)
+			listener, err := net.Listen("tcp4", "127.0.0.1:0")
+			if err != nil {
+				t.Fatal(err)
+			}
+			state.Config.LocalProxy.Port = listener.Addr().(*net.TCPAddr).Port
+			if scenario == "proxy-listening" {
+				defer listener.Close()
+			} else if err := listener.Close(); err != nil {
+				t.Fatal(err)
+			}
+			if err := writeRuntimeState(f.paths.StateFile, state); err != nil {
+				t.Fatal(err)
+			}
 			runner := &fakeRunner{t: t}
 			if scenario == "supervisor-failure" {
 				runner.handlers = []func(Command) (CommandResult, error){func(Command) (CommandResult, error) { return CommandResult{}, errors.New("fixture stop failed") }}
 			}
 			manager := NewRuntimeManager(runner, "fixture-runtime")
+			manager.downTimeout = 200 * time.Millisecond
 			manager.probeAPI = func(int, time.Duration) bool { return false }
 			manager.processScanner = func(RuntimePaths) ([]LocalProcessRecord, error) {
 				if scenario == "census-failure" {
@@ -154,8 +170,17 @@ func TestDesktopUpdateStopCLIRequiresIdleAndConfirmedShutdown(t *testing.T) {
 			cli := NewCLI(&output, io.Discard, runner, "fixture-runtime")
 			cli.newManager = func(CommandRunner, string) *RuntimeManager { return manager }
 			args := []string{"update-control", "--action", "stop", "--epoch", "7", "--profile", "desktop", "--owner-token", f.cfg.OwnerToken, "--repo-root", f.paths.RepoRoot, "--runtime-root", f.paths.RuntimeRoot, "--resources-root", f.paths.ResourcesRoot}
-			err := cli.Run(context.Background(), args)
-			after, _ := readRuntimeState(f.paths.StateFile)
+			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+			defer cancel()
+			err = cli.Run(ctx, args)
+			after, readErr := readRuntimeState(f.paths.StateFile)
+			if readErr != nil {
+				t.Fatal(readErr)
+			}
+			if scenario == "proxy-listening" && (err == nil || err.Error() != "runtime_stop_failed" ||
+				strings.Contains(output.String(), `"status":"stopped"`) || !tcpOK(t.Context(), "127.0.0.1", state.Config.LocalProxy.Port, time.Second)) {
+				t.Fatal("live proxy must block installation without disturbing the listener", err, output.String())
+			}
 			if scenario == "success" {
 				if err != nil || after.OverallStatus != "stopped" || !strings.Contains(output.String(), `"status":"stopped"`) {
 					t.Fatal(err, after.OverallStatus, output.String())

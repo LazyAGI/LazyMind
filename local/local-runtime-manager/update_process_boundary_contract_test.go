@@ -24,13 +24,18 @@ import (
 	"github.com/mesotron7x/LazyMind/local/local-runtime-manager/internal/desktopupdate"
 )
 
-// manager_test.go's TestMain isolates HOME. Preserve the existing tool cache
-// before that change so cross-module fixture builds reuse the caller's cache.
-var bootstrapGoModuleCache, bootstrapGoModuleCacheError = func() (string, error) {
+// TestMain isolates HOME and LOCALAPPDATA. Preserve both Go caches before that
+// change; keeping only GOMODCACHE still recompiles Core in an empty build cache.
+var bootstrapGoCaches, bootstrapGoCacheError = func() (map[string]string, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	raw, err := exec.CommandContext(ctx, filepath.Join(runtime.GOROOT(), "bin", "go"), "env", "GOMODCACHE").Output()
-	return strings.TrimSpace(string(raw)), err
+	raw, err := exec.CommandContext(ctx, filepath.Join(runtime.GOROOT(), "bin", "go"), "env", "-json", "GOMODCACHE", "GOCACHE").Output()
+	if err != nil {
+		return nil, err
+	}
+	var caches map[string]string
+	err = json.Unmarshal(raw, &caches)
+	return caches, err
 }()
 
 // This fixture supplies the trusted helper's config boundary, not a successful
@@ -434,8 +439,13 @@ func TestUpdateBootstrapValidIntentBindsActualCLIToCustomStorageAndSealedPeers(t
 				installBootstrapFixtureRAG(t, f)
 			}
 			custom := filepath.Join(t.TempDir(), "custom-auth.db")
-			if err := f.databases["auth"].Close(); err != nil {
-				t.Fatal(err)
+			// Model a stopped source runtime: fixture writers must release every
+			// database before target startup inspects credentials. Windows holds
+			// those stores against writes while creating the device identity.
+			for name, database := range f.databases {
+				if err := database.Close(); err != nil {
+					t.Fatalf("close source %s database before target startup: %v", name, err)
+				}
 			}
 			if err := os.Rename(f.cfg.UpdateStorage.Databases["auth"], custom); err != nil {
 				t.Fatal(err)
@@ -613,8 +623,8 @@ func waitBoundaryFile(t *testing.T, path string, exited <-chan error) {
 // calls main(); HTTP is replaced at the transport boundary, not maintenance.
 func installCoreMaintenanceEntrypoint(t *testing.T, f *updateStateFixture) string {
 	t.Helper()
-	if bootstrapGoModuleCacheError != nil || !filepath.IsAbs(bootstrapGoModuleCache) {
-		t.Fatalf("cannot resolve inherited Go module cache: %v", bootstrapGoModuleCacheError)
+	if bootstrapGoCacheError != nil || !filepath.IsAbs(bootstrapGoCaches["GOMODCACHE"]) || !filepath.IsAbs(bootstrapGoCaches["GOCACHE"]) {
+		t.Fatalf("cannot resolve inherited Go caches: %v", bootstrapGoCacheError)
 	}
 	repo, err := os.Getwd()
 	if err != nil {
@@ -624,13 +634,13 @@ func installCoreMaintenanceEntrypoint(t *testing.T, f *updateStateFixture) strin
 	binary := filepath.Join(t.TempDir(), executableName("core-tests"))
 	cmd := exec.Command(filepath.Join(runtime.GOROOT(), "bin", "go"), "test", "-c", "-o", binary, ".")
 	cmd.Dir = core
-	cmd.Env = append(os.Environ(), "GOMODCACHE="+bootstrapGoModuleCache)
+	cmd.Env = append(os.Environ(), "GOMODCACHE="+bootstrapGoCaches["GOMODCACHE"], "GOCACHE="+bootstrapGoCaches["GOCACHE"])
 	if output, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("build actual Core entry: %v\n%s", err, output)
 	}
 	fixtureBuild := exec.Command(filepath.Join(runtime.GOROOT(), "bin", "go"), "test", "-c", "-o", binary+"-fixtures", "./systemdeps")
 	fixtureBuild.Dir = core
-	fixtureBuild.Env = append(os.Environ(), "GOMODCACHE="+bootstrapGoModuleCache)
+	fixtureBuild.Env = cmd.Env
 	if output, err := fixtureBuild.CombinedOutput(); err != nil {
 		t.Fatalf("build Core fixture owner: %v\n%s", err, output)
 	}

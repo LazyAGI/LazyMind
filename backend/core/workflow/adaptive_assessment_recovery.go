@@ -61,12 +61,12 @@ func StartAdaptiveAssessmentRecovery(ctx context.Context, db *gorm.DB, cache sta
 }
 
 func recoverAdaptiveAssessments(ctx context.Context, db *gorm.DB, resume func(context.Context, orm.WorkflowSession, orm.WorkflowAdaptiveAssessment) error) error {
-	ctx, cancel := context.WithTimeout(ctx, workflowEvaluationTimeout)
+	ctx, cancel := context.WithTimeout(ctx, adaptiveEvaluationTimeout)
 	defer cancel()
 	db = db.WithContext(ctx)
 	now := time.Now().UTC().Truncate(time.Microsecond)
 	var rows []orm.WorkflowAdaptiveAssessment
-	if err := db.Where("phase IN ? AND (lease_expires_at <= ? OR (lease_expires_at IS NULL AND created_at <= ?))", []string{"evaluating", "recovering", "reuse_evaluating"}, now, now.Add(-workflowEvaluationTimeout)).Order("created_at,id").Limit(32).Find(&rows).Error; err != nil {
+	if err := db.Where("phase IN ? AND (lease_expires_at <= ? OR (lease_expires_at IS NULL AND created_at <= ?))", []string{"evaluating", "recovering", "reuse_evaluating"}, now, now.Add(-adaptiveEvaluationTimeout)).Order("created_at,id").Limit(32).Find(&rows).Error; err != nil {
 		return err
 	}
 	for _, row := range rows {
@@ -118,7 +118,7 @@ func recoverAdaptiveAssessments(ctx context.Context, db *gorm.DB, resume func(co
 				}
 			}
 			a.Phase, a.Verdict, a.ClaimStateVersion = "recovering", "unknown", s.StateVersion
-			expires := now.Add(workflowEvaluationTimeout)
+			expires := now.Add(adaptiveEvaluationTimeout)
 			a.LeaseExpiresAt = &expires
 			if err := tx.Save(&a).Error; err != nil {
 				return err

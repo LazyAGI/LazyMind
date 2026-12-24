@@ -121,7 +121,12 @@ func (a *Adapter) inspectDSHConnection(ctx context.Context, status *agentintegra
 		}
 		issue := live.ConnectionIssue(pair)
 		agentintegration.SetLazyMindIssue(status, issue)
-		if !live.MCPReady {
+		if live.ToolIssue != "" {
+			live.MCPReady = false
+			status.Connection.RuntimeState = "unavailable"
+			status.Issue = dshIssue(live.ToolIssue, "")
+			status.Message = "LazyMind workflow tools are unavailable in DeepSeek Harness. Check the plugin compatibility and registration."
+		} else if !live.MCPReady {
 			status.Connection.RuntimeState = "unavailable"
 			if status.Issue == nil {
 				status.Issue = dshIssue("mcp_unavailable", "")

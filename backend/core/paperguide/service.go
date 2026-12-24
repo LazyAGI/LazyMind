@@ -112,6 +112,22 @@ func view(r orm.PaperGuideRevision) RevisionView {
 		},
 	}
 }
+
+// Inspecting the current PDF must not prevent reading an independently
+// verified revision. Keep only the PDF identity on validation failure. Jobs
+// and new generation still use Source.Load directly and fail closed.
+func (s Service) inspectSource(ctx context.Context, scope Scope) (SourceState, string, error) {
+	state, err := s.Source.Load(ctx, scope, false)
+	switch {
+	case errors.Is(err, ErrSourceChanged):
+		return SourceState{Hash: state.Hash}, ErrSourceChanged.Error(), nil
+	case errors.Is(err, ErrEvidence) && state.Hash != "":
+		return SourceState{Hash: state.Hash}, ErrEvidence.Error(), nil
+	default:
+		return state, "", err
+	}
+}
+
 func (s Service) Status(ctx context.Context, scope Scope) (StatusResponse, error) {
 	out := StatusResponse{}
 	if e := s.Authorize(ctx, scope, false); e != nil {
@@ -124,8 +140,8 @@ func (s Service) Status(ctx context.Context, scope Scope) (StatusResponse, error
 	if e != nil {
 		out.UnavailableReason = e.Error()
 	}
-	source, e := s.Source.Load(ctx, scope, false)
-	if e != nil && !errors.Is(e, ErrSourceChanged) {
+	source, reason, e := s.inspectSource(ctx, scope)
+	if e != nil {
 		return out, e
 	}
 	out.SourceSHA256 = source.Hash
@@ -138,8 +154,8 @@ func (s Service) Status(ctx context.Context, scope Scope) (StatusResponse, error
 	}
 	if out.CanGenerate {
 		switch {
-		case errors.Is(e, ErrSourceChanged):
-			out.UnavailableReason = ErrSourceChanged.Error()
+		case reason != "":
+			out.UnavailableReason = reason
 		case source.Snapshot == nil && !source.CanPrepare:
 			out.UnavailableReason = ErrPreparation.Error()
 			if source.PrecisionUnavailable {
@@ -242,8 +258,8 @@ func (s Service) Revision(ctx context.Context, scope Scope, id string, after int
 		return out, e
 	}
 	out.RevisionView = s.observedView(ctx, r)
-	current, e := s.Source.Load(ctx, scope, false)
-	if e != nil && !errors.Is(e, ErrSourceChanged) {
+	current, _, e := s.inspectSource(ctx, scope)
+	if e != nil {
 		return out, e
 	}
 	out.SourceCurrent = current.Hash == r.SourceSHA256 && current.Snapshot != nil && current.Snapshot.IRDigest == r.IRDigest
@@ -363,8 +379,8 @@ func (s Service) Evidence(ctx context.Context, scope Scope, id, evidenceID strin
 	if e != nil {
 		return EvidenceResponse{}, e
 	}
-	current, e := s.Source.Load(ctx, scope, false)
-	if e != nil && !errors.Is(e, ErrSourceChanged) {
+	current, _, e := s.inspectSource(ctx, scope)
+	if e != nil {
 		return EvidenceResponse{}, e
 	}
 	same := current.Hash == rev.SourceSHA256 && current.Snapshot != nil && current.Snapshot.IRDigest == rev.IRDigest

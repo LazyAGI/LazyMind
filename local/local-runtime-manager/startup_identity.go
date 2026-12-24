@@ -79,6 +79,7 @@ type startupIdentityServer struct {
 	current        *startupVerification
 	retired        bool
 	manifestDigest string
+	record         *desktopupdate.NativeRecord
 	ready          chan struct{}
 }
 
@@ -151,6 +152,7 @@ func newStartupIdentityServer(ctx context.Context, cfg RuntimeConfig, paths Runt
 	context.AfterFunc(ctx, s.closeEndpoint)
 	if runtime.GOOS == "windows" {
 		s.manifestDigest = startupManifestDigest(record)
+		s.record = record
 		s.ready = make(chan struct{})
 	}
 	hint, _ := json.Marshal(startupIdentityLocator{Address: address, Manager: actor})
@@ -305,7 +307,13 @@ func (s *startupIdentityServer) verify(ctx context.Context, flight *startupVerif
 		flight.reply = startupIdentityReply{Status: "verification-failed"}
 		release, err := pinStartupManifest(ctx, s.paths, s.manifestDigest)
 		if err == nil {
-			cfg, verifyErr := readInstalledUpdateConfiguration(ctx, s.paths, "verify-identity", s.manifestDigest)
+			var cfg desktopupdate.Config
+			var verifyErr error
+			if s.record != nil {
+				cfg, verifyErr = readPinnedWindowsIdentity(ctx, s.paths, s.record, s.record.Owner)
+			} else {
+				cfg, verifyErr = readInstalledUpdateConfiguration(ctx, s.paths, "verify-identity", s.manifestDigest)
+			}
 			if verifyErr == nil && cfg.Mode == "windows-policy" && ctx.Err() == nil {
 				flight.reply = startupIdentityReply{Status: "verified", Config: &cfg}
 			} else {

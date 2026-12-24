@@ -1,10 +1,12 @@
 package doc
 
 import (
+	"encoding/json"
 	"errors"
 	"regexp"
 	"strings"
 
+	"lazymind/core/common"
 	"lazymind/core/common/orm"
 )
 
@@ -17,7 +19,7 @@ type ProcessingDiagnostic struct {
 }
 
 var diagnosticURL = regexp.MustCompile(`(?i)https?://[^\s<>"']+`)
-var diagnosticBearer = regexp.MustCompile(`(?i)bearer\s+[^\s,;"']+`)
+var diagnosticCredential = regexp.MustCompile(`(?i)\b(?:bearer\s+[^\s,;"']+|sk-[a-z0-9_-]+)|(?:authorization|ocr_auth|ocr_config|llm_config|api[_ -]?key|input_value)["']?\s*[:=]`)
 var diagnosticSecret = regexp.MustCompile(`(?i)(authorization|bearer|api[_-]?key|token|password|secret|signature|sig)["']?\s*[:= ]\s*["']?[^\s,;"'}]+`)
 
 var errMinerUAuthentication = errors.New("MinerU 鉴权失败，请检查或更新 MinerU API Key 后重试。")
@@ -42,10 +44,75 @@ func taskProcessingMessage(code, message string) string {
 }
 
 const missingProcessingFileMessage = "解析所需文件或目录不可用。请检查原文件是否仍可读取，再重试解析；若原文件缺失，请重新上传。"
+const missingAlgorithmMessage = "当前知识库缺少解析算法绑定，请恢复知识库配置后重试。"
+const submissionReasonMissing = "解析任务未能提交，服务未提供具体原因。请检查知识库解析配置和解析服务后重试。"
+
+func isSubmissionSummary(message string) bool {
+	return strings.Contains(strings.ToLower(message), "no tasks submitted successfully") ||
+		strings.TrimSpace(message) == "2001797" || strings.TrimSpace(message) == "没有任务提交成功"
+}
+
+// The HTTP client's summary may contain a truncated copy of FastAPI's
+// detail[].input. Extract the diagnosis from the intact response instead.
+func parseSubmissionMessage(err error) string {
+	var upstream *common.HTTPError
+	if errors.As(err, &upstream) && len(upstream.Body) > 0 {
+		text := processingErrorText(string(upstream.Body))
+		if text == "" {
+			return submissionReasonMissing
+		}
+		return SafeProcessingMessage(text)
+	}
+	return SafeProcessingMessage(err.Error())
+}
+
+// Never stringify the whole payload or descend into request/config fields.
+// Older persisted messages may also contain the JSON fragment itself.
+func processingErrorText(raw string) string {
+	raw = strings.TrimSpace(raw)
+	// Leave ordinary bracketed diagnostics like "[WinError 2]" intact.
+	rest, array := strings.CutPrefix(raw, "[")
+	rest = strings.TrimSpace(rest)
+	if !strings.HasPrefix(raw, "{") && !(array && (strings.HasPrefix(rest, "{") || strings.HasPrefix(rest, "\""))) {
+		return raw
+	}
+	var payload any
+	if json.Unmarshal([]byte(raw), &payload) != nil {
+		return ""
+	}
+	return diagnosticField(payload)
+}
+
+func diagnosticField(value any) string {
+	var fields []any
+	switch v := value.(type) {
+	case string:
+		return strings.TrimSpace(v)
+	case []any:
+		fields = v
+	case map[string]any:
+		data, _ := v["data"].(map[string]any)
+		fields = []any{v["message"], v["msg"], v["detail"], v["reason"], v["error_message"], v["error"], v["errors"]}
+		if data != nil {
+			fields = append(fields, data)
+		}
+	}
+	best := ""
+	for _, field := range fields {
+		msg := diagnosticField(field)
+		if strings.Contains(strings.ToLower(msg), "no algorithm binding") {
+			return msg
+		}
+		if msg != "" && (best == "" || isSubmissionSummary(best)) {
+			best = msg
+		}
+	}
+	return best
+}
 
 func isMissingProcessingFile(message string) bool {
 	lower := strings.ToLower(message)
-	for _, marker := range []string{"[winerror 2]", "[winerror 3]", "[errno 2]", "no such file or directory"} {
+	for _, marker := range []string{"[winerror 2]", "[winerror 3]", "[errno 2]", "no such file or directory", "file not found:"} {
 		if strings.Contains(lower, marker) {
 			return true
 		}
@@ -55,9 +122,12 @@ func isMissingProcessingFile(message string) bool {
 
 // UI/MCP diagnostics must not carry upstream signed URLs, credentials or tracebacks.
 func SafeProcessingMessage(raw string) string {
-	text := extractParseTaskErrorMessage(raw)
+	text := processingErrorText(raw)
 	if strings.Contains(strings.ToLower(text), "no algorithm binding") {
-		return "当前知识库缺少解析算法绑定，请恢复知识库配置后重试。"
+		return missingAlgorithmMessage
+	}
+	if isSubmissionSummary(text) {
+		return submissionReasonMissing
 	}
 	if isMissingProcessingFile(text) {
 		return missingProcessingFileMessage
@@ -74,7 +144,11 @@ func SafeProcessingMessage(raw string) string {
 		}
 	}
 	text = diagnosticURL.ReplaceAllString(text, "[URL omitted]")
-	text = diagnosticBearer.ReplaceAllString(text, "[credential omitted]")
+	// An auth header or configuration dump may span several values. Cutting
+	// the tail avoids leaving a second token or nested provider key visible.
+	if match := diagnosticCredential.FindStringIndex(text); match != nil {
+		text = text[:match[0]] + "[credential omitted]"
+	}
 	text = diagnosticSecret.ReplaceAllString(text, "[credential omitted]")
 	text = strings.TrimSpace(text)
 	if text == "" {
@@ -97,7 +171,11 @@ func processingDiagnostic(state orm.DocumentProcessingState, task orm.Task, raw,
 			if s.code != "" || s.message != "" {
 				d.Stage = s.stage
 				d.Code = s.code
-				d.Message = s.message
+				// Old releases persisted an aggregate in the stage, even when the
+				// task for this attempt retained the real submission failure.
+				if d.Message == "" || (s.message != "" && !isSubmissionSummary(s.message)) {
+					d.Message = s.message
+				}
 				break
 			}
 		}

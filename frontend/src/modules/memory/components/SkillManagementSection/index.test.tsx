@@ -22,6 +22,7 @@ const skillApiMocks = vi.hoisted(() => ({
 const viewMocks = vi.hoisted(() => ({ props: {} as Record<string, any>, review: {} as Record<string, any>, approval: {} as Record<string, any>, market: {} as Record<string, any> }));
 const contextMocks = vi.hoisted(() => ({
   useMemoryManagementOutletContext: vi.fn(),
+  userId: "owner",
 }));
 
 vi.mock("../../skillApi", () => skillApiMocks);
@@ -30,7 +31,8 @@ vi.mock("./skillDraftReview", () => ({ listPendingSkillDrafts: vi.fn().mockResol
 vi.mock("./SkillDraftReviewPanel", () => ({ default: (props: Record<string, any>) => { viewMocks.review = props; return <span>draft-review</span>; } }));
 vi.mock("./SkillOrganizeApprovalPanel", () => ({ default: (props: Record<string, any>) => { viewMocks.approval = props; return props.expanded ? <span>organize-approval</span> : null; } }));
 vi.mock("@/components/auth", () => ({
-  AgentAppsAuth: { getUserInfo: () => ({ role: "user" }) },
+  AUTH_USER_CHANGE_EVENT: "lazymind:user-change",
+  AgentAppsAuth: { getUserInfo: () => ({ role: "user", userId: contextMocks.userId }) },
 }));
 vi.mock("./SkillManagementToolbar", () => ({
   default: ({
@@ -83,6 +85,8 @@ const refreshSkillAssets = vi.fn();
 describe("SkillManagementSection organize task recovery", () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    contextMocks.userId = "owner";
+    skillApiMocks.waitForSkillOrganize.mockReset();
     skillApiMocks.getRunningSkillOrganizeTask.mockReset().mockResolvedValue(null);
     skillApiMocks.getLatestSkillOrganizeTask.mockResolvedValue(null);
     refreshSkillAssets.mockReset().mockResolvedValue(undefined);
@@ -343,6 +347,68 @@ describe("SkillManagementSection organize task recovery", () => {
     expect(skillApiMocks.waitForSkillOrganize).not.toHaveBeenCalled();
   });
 
+  it("rechecks the same accepted task after a polling outage without submitting twice", async () => {
+    skillApiMocks.organizeSkills.mockResolvedValue({requestId: "accepted", taskId: "task"});
+    skillApiMocks.waitForSkillOrganize.mockRejectedValueOnce(new Error("offline"))
+      .mockResolvedValueOnce({requestId: "accepted", status: "completed"});
+    render(<MemoryRouter><SkillManagementSection /></MemoryRouter>);
+    await act(async () => {});
+    fireEvent.click(screen.getByRole("button", {name: "organize"}));
+    act(() => viewMocks.props.onOrganizeSelectionChange(["A", "B"].map(id => ({id, name: id, category: "internal"})), true));
+    await act(async () => viewMocks.props.onOrganizeSubmit("light"));
+    expect(screen.getByTestId("organize-status")).toHaveTextContent("unavailable");
+    expect(screen.getByTestId("organize-disabled")).toHaveTextContent("true");
+    expect(screen.queryByText("admin.memorySkillOrganizeFailed")).toBeNull();
+    fireEvent.click(screen.getByRole("button", {name: "organize"}));
+    expect(viewMocks.props.organizeMode).toBe(false);
+    await act(async () => fireEvent.click(screen.getByRole("button", {name: "admin.memorySkillOrganizeCheckStatus"})));
+    expect(skillApiMocks.organizeSkills).toHaveBeenCalledTimes(1);
+    expect(skillApiMocks.waitForSkillOrganize.mock.calls.map(([id]) => id)).toEqual(["accepted", "accepted"]);
+    expect(screen.getByTestId("organize-status")).toHaveTextContent("success");
+    expect(screen.getByTestId("organize-disabled")).toHaveTextContent("false");
+    expect(screen.queryByText("admin.memorySkillOrganizeCheckStatus")).toBeNull();
+    expect(viewMocks.approval.refreshToken).toBe(1);
+    expect(refreshSkillAssets).toHaveBeenCalledTimes(1);
+  });
+
+  it("drops the previous account's query and retry action on a session change", async () => {
+    skillApiMocks.getRunningSkillOrganizeTask.mockResolvedValueOnce({requestId: "other", status: "organize_plan"});
+    skillApiMocks.waitForSkillOrganize.mockRejectedValueOnce({response: {status: 403}})
+      .mockReturnValueOnce(new Promise(() => {}));
+    render(<MemoryRouter><SkillManagementSection /></MemoryRouter>);
+    const retry = await screen.findByRole("button", {name: "admin.memorySkillOrganizeCheckStatus"});
+    expect(screen.getByText("admin.memorySkillOrganizeCheckAccess")).toBeVisible();
+    expect(screen.queryByText("admin.memorySkillOrganizeFailed")).toBeNull();
+    expect(skillApiMocks.waitForSkillOrganize).toHaveBeenCalledTimes(1);
+    fireEvent.click(retry);
+    const signal = skillApiMocks.waitForSkillOrganize.mock.calls[1][1] as AbortSignal;
+    expect(signal.aborted).toBe(false);
+    await act(async () => {
+      contextMocks.userId = "new-owner";
+      window.dispatchEvent(new Event("lazymind:user-change"));
+    });
+    expect(signal.aborted).toBe(true);
+    expect(screen.getByTestId("organize-status")).toHaveTextContent("idle");
+    expect(screen.queryByText("admin.memorySkillOrganizeCheckStatus")).toBeNull();
+    expect(skillApiMocks.getRunningSkillOrganizeTask).toHaveBeenCalledTimes(2);
+    expect(skillApiMocks.organizeSkills).not.toHaveBeenCalled();
+  });
+
+  it("clears a cancellation warning if the same task has already completed", async () => {
+    let complete!: (task: {status: string}) => void;
+    skillApiMocks.getRunningSkillOrganizeTask.mockResolvedValueOnce({requestId: "organizing", status: "organize_apply"});
+    skillApiMocks.waitForSkillOrganize.mockReturnValueOnce(new Promise(resolve => { complete = resolve; }));
+    skillApiMocks.cancelSkillOrganizeTask.mockRejectedValueOnce({response: {status: 409}});
+    render(<MemoryRouter><SkillManagementSection /></MemoryRouter>);
+    await waitFor(() => expect(screen.getByTestId("organize-status")).toHaveTextContent("running"));
+    fireEvent.click(screen.getByRole("button", {name: "cancel-run"}));
+    expect(await screen.findByText("admin.memorySkillOrganizeCancelUnconfirmed")).toBeVisible();
+    await act(async () => complete({status: "completed"}));
+    expect(screen.queryByText("admin.memorySkillOrganizeCancelUnconfirmed")).toBeNull();
+    expect(screen.queryByText("admin.memorySkillOrganizeFailed")).toBeNull();
+    expect(screen.getByTestId("organize-status")).toHaveTextContent("success");
+  });
+
   it("follows the winning task when another window wins admission", async () => {
     skillApiMocks.organizeSkills.mockRejectedValue({response: {status: 409, data: {
       data: {code: "skill_maintenance_task_running"},
@@ -479,7 +545,7 @@ describe("SkillManagementSection organize task recovery", () => {
     await waitFor(() => expect(screen.getByTestId("organize-status")).toHaveTextContent("running"));
     const signal = skillApiMocks.waitForSkillOrganize.mock.calls[0][1] as AbortSignal;
     fireEvent.click(screen.getByRole("button", {name: "cancel-run"}));
-    await screen.findByText("admin.memorySkillOrganizeFailed");
+    await screen.findByText("admin.memorySkillOrganizeCancelUnconfirmed");
     expect(screen.queryByRole("link", { name: "admin.memorySkillOrganizeConfigureModel" })).not.toBeInTheDocument();
     expect(signal.aborted).toBe(false);
     expect(screen.getByTestId("organize-disabled")).toHaveTextContent("true");

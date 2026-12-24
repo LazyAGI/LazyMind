@@ -11,7 +11,7 @@ export interface WorkflowConversationVersion {
   /** Pinned revision used when this run started, never the latest workflow head. */
   baselineRevisionNo?: number;
   summary: string;
-  changes: Array<{ stepId: string; stepLabel: string; description: string; kind: 'update_step' | 'insert_step' | 'replace_step' | 'skip_step' | 'rerun_step' | 'request_help' }>;
+  changes: Array<{ stepId: string; stepLabel: string; description: string; kind: 'update_step' | 'insert_step' | 'replace_step' | 'skip_step' | 'rerun_step' | 'request_help' | 'repair_artifacts' | 'repair_inputs' }>;
   question?: string;
   questionStepId?: string;
   answer?: string;

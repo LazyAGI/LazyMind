@@ -39,14 +39,11 @@ func TestWorkBuddySetupReadsCurrentTrustAndEnableChoices(t *testing.T) {
 			if tc.mutate != nil {
 				tc.mutate(entry)
 			}
-			body, _ := json.Marshal(map[string]any{"mcpServers": map[string]any{"lazymind": entry}})
-			if err := os.WriteFile(path, body, 0600); err != nil {
-				t.Fatal(err)
-			}
+			body, _ := json.Marshal(entry)
 			if err := os.WriteFile(filepath.Join(dir, "mcp-approvals.json"), []byte(tc.approvals), 0600); err != nil {
 				t.Fatal(err)
 			}
-			trusted, enabled, err := workbuddySetup(path)
+			trusted, enabled, err := workbuddySetup(path, body)
 			wantError := tc.name == "malformed approvals" || tc.name == "invalid disabled value"
 			if (err != nil) != wantError {
 				t.Fatalf("error=%v; want error=%v", err, wantError)
@@ -60,13 +57,8 @@ func TestWorkBuddySetupReadsCurrentTrustAndEnableChoices(t *testing.T) {
 
 func TestWorkBuddySetupMissingOrMalformedConfig(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "mcp.json")
-	for _, body := range []string{"", "{", `{}`, `{"mcpServers":{"other":{}}}`, `{"mcpServers":{"lazymind":null}}`} {
-		if body != "" {
-			if err := os.WriteFile(path, []byte(body), 0600); err != nil {
-				t.Fatal(err)
-			}
-		}
-		if trusted, enabled, err := workbuddySetup(path); trusted || enabled || err == nil {
+	for _, body := range []string{"", "{", `{}`, `null`} {
+		if trusted, enabled, err := workbuddySetup(path, json.RawMessage(body)); trusted || enabled || err == nil {
 			t.Fatalf("accepted missing or malformed connector: %s", body)
 		}
 	}

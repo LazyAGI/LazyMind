@@ -11,10 +11,15 @@ const source = fs.readFileSync(
 );
 
 describe("knowledge detail toolbar", () => {
-  it("renders import and batch actions as single dropdown buttons", () => {
-    expect(source).not.toContain("<Space.Compact>");
-    expect(
-      source.match(/className="knowledge-toolbar-dropdown-button"/g),
-    ).toHaveLength(2);
+  it("keeps a single import dropdown and create-folder button in the sidebar", () => {
+    const sidebar = source.match(/<aside\b[\s\S]*?<\/aside>/)?.[0];
+    expect(sidebar).toContain('t("knowledge.libraryActions")');
+    expect(sidebar).not.toContain("<Space.Compact");
+    expect(sidebar.match(/<Button\b/g)).toHaveLength(2);
+    expect(sidebar.match(/<Dropdown\b/g)).toHaveLength(1);
+    const dropdown = sidebar.match(/<Dropdown\b[\s\S]*?<\/Dropdown>/)?.[0];
+    expect(dropdown).toContain('{t("knowledge.importFile")}');
+    expect(sidebar).toContain('{t("knowledge.createFolder")}');
+    expect(sidebar).not.toContain("knowledge.batch");
   });
 });

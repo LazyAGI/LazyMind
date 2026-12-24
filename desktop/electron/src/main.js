@@ -2887,9 +2887,15 @@ ipcMain.handle('lazymind:openExternal', async (event, url) => {
   catch { throw new Error('EXTERNAL_BROWSER_OPEN_FAILED'); }
 });
 ipcMain.handle("lazymind:appVersion", () => app.getVersion());
-ipcMain.handle("lazymind:agentIntegrationStatuses", (_event, refreshInstallations) => runAgentConnector("all", "status", refreshInstallations === true));
+ipcMain.handle("lazymind:agentIntegrationStatuses", async (_event, refreshInstallations, agent = "all") => {
+  const result = await runAgentConnector(agent, "status", refreshInstallations === true);
+  return agent === "all" || result.reason ? result : { agents: { [agent]: result } };
+});
 handleDesktopWork("lazymind:agentIntegrationAction", (_event, agent, action) => runAgentConnector(agent, action));
-ipcMain.handle("lazymind:executorIntegrationPolicies", () => runExecutorConnector("all", "status"));
+ipcMain.handle("lazymind:executorIntegrationPolicies", async (_event, provider = "all") => {
+  const result = await runExecutorConnector(provider, "status");
+  return provider === "all" ? result : { executors: { [provider]: result } };
+});
 handleDesktopWork("lazymind:executorIntegrationAction", (_event, provider, action) => runExecutorConnector(provider, action));
 ipcMain.handle("lazymind:ankiIntegrationStatus", async () => {
   const candidates = isMac

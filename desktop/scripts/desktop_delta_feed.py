@@ -44,13 +44,57 @@ def windows_inventory(release, proof):
             'targetPackageSHA256': release['package']['sha256'], 'emptyDirectories': proof['emptyDirectories']}
 
 
+def read_feed(raw):
+    def unique_fields(pairs):
+        if len({key.casefold() for key, _ in pairs}) != len(pairs):
+            raise ValueError('Ambiguous feed fields')
+        return dict(pairs)
+
+    feed = json.loads(raw, object_pairs_hook=unique_fields)
+    check_feed_keys(feed)
+    return feed
+
+
+def check_feed_keys(feed):
+    # Go's JSON struct decoder also recognizes case variants such as "CDC".
+    fields = ('cdc', 'windowsCDC', 'windowsPythonSHA256', 'macInstall', 'fileDelta',
+              'windowsInventory', 'windowsUninstaller')
+    reserved = {name.casefold() for name in fields}
+    if not isinstance(feed, dict) or any(key not in fields and key.casefold() in reserved for key in feed):
+        raise ValueError('Noncanonical delivery field')
+
+
 def feed_bytes(feed):
+    check_feed_keys(feed)
     if 'fileDelta' in feed:
         raise ValueError('Unsupported pair delta feed')
     raw = (json.dumps(feed, separators=(',', ':'), sort_keys=True) + '\n').encode()
     if len(raw) > MAX_FEED:
         raise ValueError('Update feed exceeds metadata budget')
     return raw
+
+
+def cdc_index(feed, platform):
+    """Return the original signed descriptor so repacking updates the right format."""
+    check_feed_keys(feed)
+    if 'windowsCDC' in feed:
+        ext = feed['windowsCDC']
+        if (platform != 'windows' or {'cdc', 'windowsPythonSHA256', 'macInstall'} & feed.keys()
+                or not isinstance(ext, dict) or set(ext) not in ({'index'}, {'index', 'pythonSHA256'})):
+            raise ValueError('Invalid Windows CDC extension')
+        if 'pythonSHA256' in ext and (not isinstance(ext['pythonSHA256'], str) or not HASH.fullmatch(ext['pythonSHA256'])):
+            raise ValueError('Invalid Windows CDC Python inventory')
+        pin = ext['index']
+    elif 'cdc' in feed:
+        pin = feed['cdc']
+    else:
+        return None
+    if (not isinstance(pin, dict) or set(pin) != {'version', 'size', 'sha256'}
+            or type(pin['version']) is not int or pin['version'] != 1
+            or type(pin['size']) is not int or not 0 < pin['size'] <= 32 << 20
+            or not isinstance(pin['sha256'], str) or not HASH.fullmatch(pin['sha256'])):
+        raise ValueError('Invalid CDC index')
+    return pin
 
 
 def validate_feed_extension(original, updated, release):
@@ -86,12 +130,13 @@ def finalize(current, verification, platform, *, windows_trial_metadata=False, m
         raise ValueError('Original feed differs from build')
     if not original.lstrip().startswith(b'{') and proof is None:
         return record
-    feed = json.loads(original)
+    feed = read_feed(original)
     if proof is not None and windows_uninstaller(proof) != windows_uninstaller(feed):
         raise ValueError('Windows uninstaller evidence differs from original native feed')
     if 'fileDelta' in feed:
         raise ValueError('Unsupported pair delta feed')
-    if release['platform'] == 'windows' and (proof is not None or 'cdc' in feed):
+    index = cdc_index(feed, release['platform'])
+    if release['platform'] == 'windows' and (proof is not None or index is not None):
         if feed.get('windowsInventory') != windows_inventory(release, proof):
             raise ValueError('Signed inventory differs from Windows build proof')
     if mac_metadata is not None:
@@ -118,11 +163,11 @@ def overlay(current, verification, platform):
         raw = (source / 'feed.json').read_bytes()
         if len(raw) > MAX_FEED:
             raise ValueError('Updated feed exceeds metadata budget')
-        updated_feed = json.loads(raw)
+        updated_feed = read_feed(raw)
         original_raw = (original.parent / 'feed.json').read_bytes()
         if hashlib.sha256(original_raw).hexdigest() != record['release']['feed']['sha256']:
             raise ValueError('Original native build feed mismatch')
-        validate_feed_extension(json.loads(original_raw), updated_feed, record['release'])
+        validate_feed_extension(read_feed(original_raw), updated_feed, record['release'])
         record['release']['feed'].update(size=len(raw), sha256=hashlib.sha256(raw).hexdigest())
         if record != verified:
             raise ValueError('Native evidence differs from this target build')

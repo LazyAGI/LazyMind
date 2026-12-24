@@ -1,11 +1,12 @@
 import { getLocalizedErrorMessage } from "@/components/request";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { Alert, Button, Input, message, Modal, Popover, Segmented, Select, Space, Tooltip } from "antd";
 import SkillModuleState from "./SkillModuleState";
 import { SearchOutlined } from "@ant-design/icons";
 import { Link, useNavigate } from "react-router-dom";
 import WorkflowInstalledView from "./WorkflowInstalledView";
-import { AgentAppsAuth } from "@/components/auth";
+import { AgentAppsAuth, AUTH_USER_CHANGE_EVENT } from "@/components/auth";
+import { principalFor } from "@/components/authPrincipal";
 import { isAdminRole } from "@/modules/dataSource/utils/role";
 import { useMemoryManagementOutletContext } from "../../context";
 import type { SkillViewMode, StructuredAsset } from "../../shared";
@@ -68,7 +69,27 @@ function describeSkillOrganizeError(
   return skillOrganizeErrorText(detail.code, detail.message, t);
 }
 
+function subscribeToSkillAccount(onChange: () => void) {
+  window.addEventListener(AUTH_USER_CHANGE_EVENT, onChange);
+  window.addEventListener("storage", onChange);
+  return () => {
+    window.removeEventListener(AUTH_USER_CHANGE_EVENT, onChange);
+    window.removeEventListener("storage", onChange);
+  };
+}
+
+function skillAccount() {
+  const user = AgentAppsAuth.getUserInfo();
+  return JSON.stringify([principalFor(user), user?.sessionId]);
+}
+
 export default function SkillManagementSection() {
+  // Remounting aborts the previous account's polls and clears its retry target.
+  const account = useSyncExternalStore(subscribeToSkillAccount, skillAccount);
+  return <SkillManagementContent key={account} />;
+}
+
+function SkillManagementContent() {
   const listContentRef = useRef<HTMLDivElement>(null);
   const marketRequestIdRef = useRef(0);
   const organizePollingControllerRef = useRef<AbortController | null>(null);
@@ -350,8 +371,9 @@ export default function SkillManagementSection() {
     organizeMode ||
     organizeSubmitting ||
     manualSkillReviewCount <= 0;
+  const statusUnavailable = organizeStatus === "unavailable";
   const manualSkillReviewDisabledReason = organizeSubmitting
-    ? t("admin.memorySkillReviewDisabledOrganizeRunning")
+    ? statusUnavailable ? organizeError : t("admin.memorySkillReviewDisabledOrganizeRunning")
     : organizeMode
       ? t("admin.memorySkillReviewDisabledOrganizeSelecting")
       : manualSkillReviewLoading
@@ -362,7 +384,7 @@ export default function SkillManagementSection() {
             ? t("admin.memorySkillReviewDisabledEmpty")
             : undefined;
   const organizeDisabledReason = organizeSubmitting
-    ? t("admin.memorySkillOrganizeTaskRunning")
+    ? statusUnavailable ? organizeError : t("admin.memorySkillOrganizeTaskRunning")
     : manualSkillReviewButtonBusy
       ? t("admin.memorySkillOrganizeDisabledReviewRunning")
       : !skillLoading && skillListTotal <= 0
@@ -520,6 +542,8 @@ export default function SkillManagementSection() {
   }, [t]);
 
   const applySkillOrganizeOutcome = useCallback((task: SkillOrganizeTaskRecord) => {
+    setOrganizeError("");
+    setOrganizeErrorCode("");
     if (task.status === "failed") {
       setOrganizeError(skillOrganizeErrorText(task.errorCode, task.error, organizeTranslateRef.current));
       setOrganizeErrorCode(task.errorCode);
@@ -550,6 +574,8 @@ export default function SkillManagementSection() {
       organizeRequestIdRef.current = requestId;
       setOrganizeSubmitting(true);
       setOrganizeStatus("running");
+      setOrganizeError("");
+      setOrganizeErrorCode("");
       const startedAt = seed?.startedAt ?? Date.now();
       organizeStartedAtRef.current = startedAt;
       setOrganizeElapsedMs(Math.max(0, Date.now() - startedAt));
@@ -561,8 +587,9 @@ export default function SkillManagementSection() {
           : "pending",
       );
 
+      let task: SkillOrganizeTaskRecord;
       try {
-        const task = await waitForSkillOrganize(
+        task = await waitForSkillOrganize(
           requestId,
           pollingController.signal,
           (progress) => {
@@ -578,32 +605,41 @@ export default function SkillManagementSection() {
             setOrganizeElapsedMs(Math.max(0, Date.now() - origin));
           },
         );
-        if (!isCurrent()) return;
-        applySkillOrganizeOutcome(task);
-        if (task.status === "completed" || task.status === "done") {
-          refreshAfterSkillOrganize(false);
-        }
       } catch (error) {
-        if (!isCurrent()) {
-          return;
-        }
-        console.error("Skill organize task failed:", error);
-        setOrganizeError(describeSkillOrganizeError(error, organizeTranslateRef.current));
-        setOrganizeErrorCode(skillOrganizeErrorDetails(error).code);
-        setOrganizeStatus("error");
-      } finally {
-        if (isCurrent()) {
-          organizePollingControllerRef.current = null;
-          organizeRequestIdRef.current = "";
-          setOrganizeSubmitting(false);
-          setOrganizeRunStatus("");
-          setOrganizeElapsedMs(0);
-          organizeStartedAtRef.current = null;
-        }
+        if (!isCurrent()) return;
+        // Core returns durable failures as task records. A rejected query
+        // leaves the outcome unknown, so keep this reservation for retry.
+        organizePollingControllerRef.current = null;
+        const status = (error as { response?: { status?: number } })?.response?.status;
+        setOrganizeError(organizeTranslateRef.current(status === 401 || status === 403
+          ? "admin.memorySkillOrganizeCheckAccess"
+          : "admin.memorySkillOrganizeCheckStatusHint"));
+        setOrganizeRunStatus("");
+        setOrganizeStatus("unavailable");
+        return;
+      }
+      if (!isCurrent()) return;
+      organizePollingControllerRef.current = null;
+      organizeRequestIdRef.current = "";
+      setOrganizeSubmitting(false);
+      setOrganizeRunStatus("");
+      setOrganizeElapsedMs(0);
+      organizeStartedAtRef.current = null;
+      applySkillOrganizeOutcome(task);
+      if (task.status === "completed" || task.status === "done") {
+        refreshAfterSkillOrganize(false);
       }
     },
     [applySkillOrganizeOutcome, refreshAfterSkillOrganize],
   );
+
+  const retrySkillOrganizeStatus = () => {
+    const requestId = organizeRequestIdRef.current;
+    if (!statusUnavailable || !requestId || organizePollingControllerRef.current) return;
+    const controller = new AbortController();
+    organizePollingControllerRef.current = controller;
+    void followSkillOrganize(requestId, controller, { startedAt: organizeStartedAtRef.current ?? undefined });
+  };
 
   useEffect(() => {
     const pollingController = new AbortController();
@@ -664,10 +700,9 @@ export default function SkillManagementSection() {
       setOrganizeElapsedMs(0);
       organizeStartedAtRef.current = null;
       refreshAfterSkillOrganize(true);
-    } catch (error) {
+    } catch {
       if (organizePollingControllerRef.current !== pollingController) return;
-      setOrganizeError(describeSkillOrganizeError(error, t));
-      setOrganizeErrorCode(skillOrganizeErrorDetails(error).code);
+      setOrganizeError(t("admin.memorySkillOrganizeCancelUnconfirmed"));
     } finally {
       organizeCancellingRef.current = false;
     }
@@ -1055,6 +1090,8 @@ export default function SkillManagementSection() {
             {organizeBlockingSkills.length ? <ul>{organizeBlockingSkills.map((path) => <li key={path}>{path}</li>)}</ul> : null}
           </> : undefined}
           action={<Space>
+            {statusUnavailable &&
+              <Button onClick={retrySkillOrganizeStatus}>{t("admin.memorySkillOrganizeCheckStatus")}</Button>}
             {["skill_organize_model_unavailable", "skill_organize_model_transport"].includes(organizeErrorCode) &&
               <Link to="/settings?section=model_defaults">{t("admin.memorySkillOrganizeConfigureModel")}</Link>}
             {(organizeDraftConflict || hasPendingOrganizeDrafts) &&

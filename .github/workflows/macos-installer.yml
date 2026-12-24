@@ -43,6 +43,10 @@ on:
       APPLE_TEAM_ID:
         required: false
     outputs:
+      build_attempt:
+        value: ${{ jobs.native_evidence_ready.outputs.build_attempt }}
+      evidence_attempt:
+        value: ${{ jobs.native_evidence_ready.outputs.evidence_attempt }}
       official_release:
         value: ${{ jobs.build-macos-installer.outputs.official_release }}
       tag_config_sha256:
@@ -140,6 +144,9 @@ jobs:
     if: needs['build-macos-installer'].outputs.verify_publication == 'true'
     runs-on: macos-15
     timeout-minutes: 90
+    outputs:
+      build_attempt: ${{ needs['build-macos-installer'].outputs.build_attempt }}
+      evidence_attempt: ${{ github.run_attempt }}
     steps:
       - uses: actions/checkout@v6
         with:
@@ -155,12 +162,12 @@ jobs:
       - uses: astral-sh/setup-uv@v6
       - uses: actions/download-artifact@v8
         with:
-          name: desktop-update-macos-${{ github.run_id }}-${{ github.run_attempt }}
+          name: desktop-update-macos-${{ github.run_id }}-${{ needs['build-macos-installer'].outputs.build_attempt }}
           path: publication
           digest-mismatch: error
       - uses: actions/download-artifact@v8
         with:
-          name: macos-rag-components-${{ github.run_id }}-${{ github.run_attempt }}
+          name: macos-rag-components-${{ github.run_id }}-${{ needs['build-macos-installer'].outputs.build_attempt }}
           path: components
           digest-mismatch: error
       - name: Prepare macOS publication metadata
@@ -200,6 +207,8 @@ jobs:
     uses: ./.github/workflows/desktop-update-publish.yml
     with:
       platform: macos
+      macos_build_attempt: ${{ needs.native_evidence_ready.outputs.build_attempt }}
+      macos_evidence_attempt: ${{ needs.native_evidence_ready.outputs.evidence_attempt }}
       update_track: ${{ needs.installer_ready && needs.installer_ready.outputs.release_tag && 'tag' || 'branch' }}
       unsigned_update_test: ${{ needs.installer_ready && needs.installer_ready.outputs.official_release == 'false' }}
     secrets:
@@ -214,6 +223,7 @@ jobs:
           '["self-hosted","macOS","ARM64","lazymind-mac-build"]' || '["macos-15"]') }}
     timeout-minutes: 360
     outputs:
+      build_attempt: ${{ github.run_attempt }}
       installer_artifact_name: ${{ steps.test_artifact.outputs.name }}
       installer_available: ${{ steps.test_artifact.outputs.available }}
       verified_component_catalog: ${{ steps.native_rag.outputs.catalog_sha256 }}
@@ -416,6 +426,7 @@ jobs:
           corepack enable
           corepack prepare pnpm@10.0.0 --activate
           pnpm --version
+          echo "npm_config_store_dir=${HOME}/.pnpm-store" >> "${GITHUB_ENV}"
 
       - name: Set up Go
         uses: actions/setup-go@v6
@@ -424,8 +435,10 @@ jobs:
           cache: true
           cache-dependency-path: |
             backend/core/go.sum
+            backend/feishu-credential-helper/go.sum
             backend/file-watcher/go.sum
             backend/scan-control-plane/go.sum
+            local/lazymind-cli/go.sum
             local/local-proxy/go.sum
             local/local-runtime-manager/go.sum
 
@@ -443,16 +456,13 @@ jobs:
         uses: actions/cache@v4
         with:
           path: |
-            ~/.pnpm-store
+            ${{ env.npm_config_store_dir }}
             ~/Library/Caches/electron
             ~/Library/Caches/electron-builder
             desktop/cache/history-injection
           key: macos-arm64-desktop-${{ hashFiles('frontend/pnpm-lock.yaml', 'desktop/electron/pnpm-lock.yaml', 'desktop/history-injection-package.json') }}
           restore-keys: |
             macos-arm64-desktop-
-
-      - name: Configure pnpm cache
-        run: pnpm config set store-dir "${HOME}/.pnpm-store"
 
       - name: Show build environment
         env:
@@ -1404,8 +1414,9 @@ jobs:
           persist-credentials: false
       - uses: actions/download-artifact@v8
         with:
-          name: macos-rag-components-${{ github.run_id }}-${{ github.run_attempt }}
+          name: macos-rag-components-${{ github.run_id }}-${{ needs['build-macos-installer'].outputs.build_attempt }}
           path: desktop/dist/python-components/
+          digest-mismatch: error
       - uses: astral-sh/setup-uv@v6
       - name: Publish labelled macOS RAG and tag catalog
         env:

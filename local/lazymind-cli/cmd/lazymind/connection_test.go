@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -58,6 +60,21 @@ func TestConnectionResolverReadsCurrentStateAndRejectsRevocation(t *testing.T) {
 		t.Fatal(err)
 	}
 	read(value.ServerURL)
+	// The paired API can be the runtime's proxy, which serves no UI.
+	proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/_local/healthz" || r.Header.Get("Authorization") != "" {
+			t.Errorf("unexpected discovery request on %s", r.URL.Path)
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		w.Header().Set("X-LazyMind-Frontend-Port", "19234")
+	}))
+	defer proxy.Close()
+	value.ServerURL = proxy.URL
+	if err := store.SaveDesktop(value, root); err != nil {
+		t.Fatal(err)
+	}
+	read("http://localhost:19234")
 	if err := workflowhost.Disable(home, pair.ConnectorID); err != nil {
 		t.Fatal(err)
 	}

@@ -22,8 +22,6 @@ func (m *LocalProxyManager) Run(ctx context.Context, cfg RuntimeConfig, paths Ru
 	if err := paths.EnsureAllDirs(); err != nil {
 		return err
 	}
-	registerLocalProcess(paths, localProxyProcessName, os.Getpid(), []int{cfg.LocalProxy.Port}, []string{paths.LocalProxyBin})
-	defer unregisterLocalProcess(paths, localProxyProcessName, os.Getpid())
 	if err := os.MkdirAll(filepath.Dir(paths.LocalProxyBin), 0o755); err != nil {
 		return err
 	}
@@ -33,6 +31,8 @@ func (m *LocalProxyManager) Run(ctx context.Context, cfg RuntimeConfig, paths Ru
 			return fmt.Errorf("desktop local-proxy binary not found: %s", paths.LocalProxyBin)
 		}
 	} else {
+		registerLocalProcess(paths, localProxyProcessName, os.Getpid(), []int{cfg.LocalProxy.Port}, []string{paths.LocalProxyBin})
+		defer unregisterLocalProcess(paths, localProxyProcessName, os.Getpid())
 		goBin := strings.TrimSpace(os.Getenv("GO"))
 		if goBin == "" {
 			goBin = "go"
@@ -53,6 +53,29 @@ func (m *LocalProxyManager) Run(ctx context.Context, cfg RuntimeConfig, paths Ru
 		Args: []string{"--config", paths.LocalProxyConfig},
 		Dir:  paths.RepoRoot,
 		Env:  localProxyEnv(cfg, paths),
+	}
+	if cfg.Profile == "desktop" {
+		// The stop command must find the service itself even if this wrapper exits.
+		cmd := execCommand(ctx, run)
+		configureChildProcess(cmd, false)
+		cmd.Stdout, cmd.Stderr = os.Stdout, os.Stderr
+		if err := cmd.Start(); err != nil {
+			return fmt.Errorf("start local-proxy: %w", err)
+		}
+		release, err := attachManagedProcess(paths, localProxyProcessName, cmd.Process)
+		if err != nil {
+			_ = cmd.Process.Kill()
+			_ = cmd.Wait()
+			return fmt.Errorf("attach local-proxy process: %w", err)
+		}
+		defer release()
+		pid := cmd.Process.Pid
+		registerLocalProcess(paths, localProxyProcessName, pid, []int{cfg.LocalProxy.Port}, []string{paths.LocalProxyBin})
+		defer unregisterLocalProcess(paths, "", pid)
+		if err := waitForServiceCommand(cmd); err != nil {
+			return fmt.Errorf("local-proxy exited: %w", err)
+		}
+		return nil
 	}
 	if res, err := m.runner.Run(ctx, run); err != nil {
 		return fmt.Errorf("local-proxy exited: %w (%s)", observedServiceCommandError(err), strings.TrimSpace(res.Stderr))

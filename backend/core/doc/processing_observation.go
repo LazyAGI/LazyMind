@@ -257,10 +257,29 @@ func (snapshot processingSnapshot) observe(document orm.Document) (orm.DocumentP
 	if ext.ProcessingLevel == ProcessingLevelStored {
 		return state, ""
 	}
+	// Older on-demand submissions recorded the rejection in processing
+	// state only. A local CREATING row is not evidence of an active retry.
+	if state.ParseStatus == "failed" && state.ParseErrorCode == "READER_SUBMIT_FAILED" &&
+		task.LazyllmTaskID == "" && ext.TaskState == string(TaskStateCreating) &&
+		!task.CreatedAt.After(state.UpdatedAt) {
+		return state, string(TaskStateFailed)
+	}
+	// A legacy publication with no DocServer task cannot finish. Only
+	// recover registered papers; queued preparation is still CREATING and
+	// index-only jobs can legitimately be RUNNING without a remote ID.
+	if snapshot.dataset.Scene == "academic_papers" && state.ParseStatus == "running" &&
+		document.LazyllmDocID != "" && task.LazyllmTaskID == "" && !ext.IndexRequested &&
+		ext.TaskState == string(TaskStateRunning) && ext.ProcessingLevel != "" &&
+		(task.TaskType == string(TaskTypeReparse) || task.TaskType == string(TaskTypeParse) && ext.MarketSubmission == "submitted") {
+		state.ParseStatus = "failed"
+		state.ParseErrorCode, state.ParseErrorMessage = "READER_SUBMIT_FAILED", missingParseReceiptMessage
+		return state, string(TaskStateFailed)
+	}
 	// An upload receipt for an original-only paper is not a parser result.
 	// Older receipts have no submitted level or remote task ID.
-	if snapshot.dataset.Scene == "academic_papers" && task.TaskType == string(TaskTypeParseUploaded) &&
-		task.LazyllmTaskID == "" && ext.ProcessingLevel == "" && ext.TaskState == string(TaskStateSucceeded) {
+	if snapshot.dataset.Scene == "academic_papers" && (task.TaskType == string(TaskTypeParseUploaded) || task.TaskType == string(TaskTypeParse)) &&
+		task.LazyllmTaskID == "" && ext.ProcessingLevel == "" &&
+		(ext.TaskState == string(TaskStateSucceeded) || ext.TaskState == string(TaskStateUploaded)) {
 		return state, ""
 	}
 	nativeIndexing := (state.ParseArtifactRef != "" || (state.EmbeddingVersion == embeddingVersionRebuildRequired && state.ParseStatus == "succeeded") || state.EmbeddingVersion == embeddingVersionReembedPending || (state.EmbeddingVersion == embeddingVersionReembedManual && state.ParseStatus == "succeeded")) && ext.ProcessingLevel == ProcessingLevelIndexed

@@ -80,7 +80,7 @@ func TestAdaptiveCommittedPlanKeepsItsAllowanceAfterOptimizationStops(t *testing
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := db.Model(&run).Update("execution_limit", 2).Error; err != nil {
+	if err := db.Model(&run).Updates(map[string]any{"execution_limit": 2, "final_evaluations": 1}).Error; err != nil {
 		t.Fatal(err)
 	}
 	proposal := insertProposal()
@@ -202,7 +202,7 @@ func TestAdaptiveRejectedRewindDoesNotCancelAnApprovedContinuation(t *testing.T)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := db.Model(&run).Update("execution_limit", 2).Error; err != nil {
+	if err := db.Model(&run).Updates(map[string]any{"execution_limit": 2, "final_evaluations": 1}).Error; err != nil {
 		t.Fatal(err)
 	}
 	changed, affected, err := applyAdaptivePatch(files, updateProposal())
@@ -284,6 +284,13 @@ func TestAdaptivePlanDoesNotCountUserAttemptsAsAutomaticRetries(t *testing.T) {
 		if err := db.Create(&orm.WorkflowTransitionCommand{CommandID: id, SessionID: s.ID, TargetStepID: "b", Operation: "retry", RetryOrigin: "user", Status: "accepted", ResponseJSON: json.RawMessage(`{}`)}).Error; err != nil {
 			t.Fatal(err)
 		}
+	}
+	// Test the automatic attempt cap with the full final repair pool available.
+	if _, err := ensureAdaptiveRun(db, s); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Model(&orm.WorkflowAdaptiveRun{}).Where("session_id=?", s.ID).Update("final_evaluations", 1).Error; err != nil {
+		t.Fatal(err)
 	}
 	proposal := updateProposal()
 	changed, affected, err := applyAdaptivePatch(files, proposal)

@@ -6,6 +6,8 @@ import (
 	"gorm.io/gorm"
 	"lazymind/core/common/orm"
 	"lazymind/core/workflow/graphengine"
+	"mime"
+	"net/http"
 	"reflect"
 	"strings"
 	"unicode/utf8"
@@ -149,7 +151,7 @@ func adaptiveRepairsUpstreamInput(request adaptiveEvaluation, op adaptiveOperati
 		// The report becomes an input of Before. That consumer must in turn
 		// supply a declared input of the observed defect, directly or transitively.
 		target = op.Before
-	} else if op.Kind != "update_step" && op.Kind != "rerun_step" && op.Kind != "replace_step" {
+	} else if op.Kind != "update_step" && op.Kind != "rerun_step" && op.Kind != "replace_step" && op.Kind != "repair_artifacts" && op.Kind != "repair_inputs" {
 		return false
 	}
 	compiled := graphengine.Compile(request.WorkflowYAML, request.StateYAML, "", graphengine.ProfileRuntimeLoad)
@@ -192,10 +194,17 @@ func adaptivePlanKey(ops []adaptiveOperation) string {
 		Kind, Step, After, Before, Instruction string
 		Outputs                                []adaptiveInsertedOutput
 		Acceptance                             []string
+		Edits                                  []adaptiveTextEdit
+		Consumers                              []string
+		Retained                               []adaptiveRetainedArtifact
 	}
 	actions := make([]action, 0, len(ops))
 	for _, op := range ops {
-		actions = append(actions, action{op.Kind, op.StepID, op.After, op.Before, strings.Join(strings.Fields(op.Instruction), " "), op.Outputs, op.AcceptanceCriteria})
+		instruction := strings.Join(strings.Fields(op.Instruction), " ")
+		if op.Kind == "repair_artifacts" || op.Kind == "repair_inputs" {
+			instruction = "" // The exact edit, not its description, defines this experiment.
+		}
+		actions = append(actions, action{op.Kind, op.StepID, op.After, op.Before, instruction, op.Outputs, op.AcceptanceCriteria, op.Edits, op.Consumers, op.RetainedArtifacts})
 	}
 	raw, _ := json.Marshal(actions)
 	return string(raw)
@@ -248,8 +257,8 @@ func adaptiveReferences(tx *gorm.DB, s orm.WorkflowSession) ([]adaptiveReference
 		if err := tx.Where("id=? AND owner_user_id=? AND revision=? AND content_hash=?", binding.ResourceID, s.CreateUserID, binding.ResourceRevision, binding.ContentHash).First(&resource).Error; err != nil {
 			return nil, err
 		}
-		ref.Name, ref.MimeType = resource.Name, resource.MimeType
-		textual := strings.HasPrefix(resource.MimeType, "text/") || resource.MimeType == "application/json"
+		ref.Name, ref.MimeType = resource.Name, adaptiveReferenceMIME(resource.MimeType, resource.Content)
+		textual := strings.HasPrefix(ref.MimeType, "text/") || ref.MimeType == "application/json"
 		if textual && utf8.Valid(resource.Content) {
 			content := resource.Content
 			limit := min(remaining, 32<<10)
@@ -264,7 +273,7 @@ func adaptiveReferences(tx *gorm.DB, s orm.WorkflowSession) ([]adaptiveReference
 			ref.Available = len(content) > 0
 			remaining -= len(content)
 		}
-		if (resource.MimeType == "image/png" || resource.MimeType == "image/jpeg" || resource.MimeType == "image/webp") && len(resource.Content) <= adaptiveContentMaxBytes && len(resource.Content) <= remainingImages {
+		if (ref.MimeType == "image/png" || ref.MimeType == "image/jpeg" || ref.MimeType == "image/webp") && len(resource.Content) <= adaptiveContentMaxBytes && len(resource.Content) <= remainingImages {
 			ref.ContentBase64 = append([]byte(nil), resource.Content...)
 			ref.Available = len(resource.Content) > 0
 			remainingImages -= len(resource.Content)
@@ -272,4 +281,21 @@ func adaptiveReferences(tx *gorm.DB, s orm.WorkflowSession) ([]adaptiveReference
 		refs = append(refs, ref)
 	}
 	return refs, nil
+}
+
+// Generic upload metadata does not make UTF-8 text unreadable. Inspect the
+// pinned bytes, never the filename or a mutable host path, and keep known
+// binary formats unavailable to the text evaluator.
+func adaptiveReferenceMIME(declared string, content []byte) string {
+	mediaType, _, err := mime.ParseMediaType(declared)
+	if err != nil {
+		return declared
+	}
+	if mediaType == "application/octet-stream" {
+		detected, _, _ := mime.ParseMediaType(http.DetectContentType(content))
+		if strings.HasPrefix(detected, "text/") && utf8.Valid(content) {
+			return detected
+		}
+	}
+	return mediaType
 }

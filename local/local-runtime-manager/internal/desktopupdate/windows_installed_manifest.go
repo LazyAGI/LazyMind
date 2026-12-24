@@ -9,6 +9,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 )
 
@@ -52,6 +53,62 @@ func VerifyWindowsInstalledManifest(ctx context.Context, root string, raw []byte
 		return failure("installed_manifest_file", err)
 	}
 	return nil
+}
+
+// VerifyWindowsStartupProvider authenticates the launcher reporting a pinned
+// installation. This is not a substitute for the launcher's full verification.
+func VerifyWindowsStartupProvider(ctx context.Context, app string, raw []byte, c Config, expected string) error {
+	if digestBytes(raw) != expected {
+		return failure("build_identity_mismatch", nil)
+	}
+	files, err := windowsManifestFiles(raw, c, nil)
+	if err != nil {
+		return err
+	}
+	// The signed list admits folded spellings. A case-sensitive directory
+	// may contain a different file under the name used by the launcher.
+	var launcher installedManifestEntry
+	for _, name := range []string{
+		"LazyMind.exe", "LazyMindApp.exe",
+		"resources/runtime/bin/local-runtime-manager.exe", "resources/runtime/bin/lazymind-update-helper.exe",
+	} {
+		i := slices.IndexFunc(files, func(e installedManifestEntry) bool { return strings.EqualFold(e.Path, name) })
+		if i < 0 {
+			return failure("build_identity_mismatch", nil)
+		}
+		signed := files[i].Path
+		if signed != name && !SameWindowsStartupFile(filepath.Join(app, filepath.FromSlash(signed)), filepath.Join(app, filepath.FromSlash(name))) {
+			return failure("build_identity_mismatch", nil)
+		}
+		if name == "LazyMind.exe" {
+			launcher = files[i]
+		}
+	}
+	return verifyWindowsInstalledFiles(ctx, app, []installedManifestEntry{launcher})
+}
+
+// SameWindowsStartupFile compares open file identities while the signed tree
+// is pinned. A matching path alone cannot authenticate a running image.
+func SameWindowsStartupFile(actual, expected string) bool {
+	if !strings.EqualFold(actual, expected) {
+		return false
+	}
+	a, err := os.Open(actual)
+	if err != nil {
+		return false
+	}
+	defer a.Close()
+	b, err := os.Open(expected)
+	if err != nil {
+		return false
+	}
+	defer b.Close()
+	left, err := a.Stat()
+	if err != nil {
+		return false
+	}
+	right, err := b.Stat()
+	return err == nil && left.Mode().IsRegular() && os.SameFile(left, right)
 }
 
 func windowsManifestFiles(raw []byte, c Config, target *Release) ([]installedManifestEntry, error) {

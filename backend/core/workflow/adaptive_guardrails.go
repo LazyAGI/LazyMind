@@ -50,6 +50,7 @@ type adaptiveVerdict struct {
 	Checks  []adaptiveCheck `json:"checks"`
 }
 type adaptiveArtifact struct {
+	InputFor  []string         `json:"inputFor,omitempty"`
 	Content   *adaptiveContent `json:"content,omitempty"`
 	ID        string           `json:"id"`
 	SlotID    string           `json:"slotId"`
@@ -143,6 +144,26 @@ func adaptiveSnapshot(ctx context.Context, tx *gorm.DB, s orm.WorkflowSession) (
 	if err != nil {
 		return "", err
 	}
+	// Corrected inputs are additional execution evidence, not replacements for
+	// selected published outputs. Both identities remain valid for later feedback
+	// and retention; hiding the source made real published IDs look nonexistent.
+	inputs, err := adaptiveInputView(tx, s, append([]orm.WorkflowSlotRevision(nil), rows...))
+	if err != nil {
+		return "", err
+	}
+	selected := map[string]bool{}
+	for _, row := range rows {
+		selected[row.ID] = true
+	}
+	for _, input := range inputs {
+		if !selected[input.ID] {
+			rows = append(rows, input)
+		}
+	}
+	repairs, err := adaptiveInputRevisions(tx, s)
+	if err != nil {
+		return "", err
+	}
 	artifacts := []adaptiveArtifact{}
 	remaining := int64(64 << 20)
 	contents := map[string]*adaptiveContent{}
@@ -176,7 +197,13 @@ func adaptiveSnapshot(ctx context.Context, tx *gorm.DB, s orm.WorkflowSession) (
 		if err := ctx.Err(); err != nil {
 			return "", err
 		}
-		artifacts = append(artifacts, adaptiveArtifact{Content: content, ID: row.ID, SlotID: row.SlotID, StepID: row.StepID, Attempt: row.Attempt, ListIndex: row.ListIndex, Value: append(json.RawMessage(nil), value...)})
+		artifact := adaptiveArtifact{Content: content, ID: row.ID, SlotID: row.SlotID, StepID: row.StepID, Attempt: row.Attempt, ListIndex: row.ListIndex, Value: append(json.RawMessage(nil), value...)}
+		for _, repair := range repairs {
+			if repair.RevisionID == row.ID {
+				artifact.InputFor = repair.Consumers
+			}
+		}
+		artifacts = append(artifacts, artifact)
 	}
 	raw, err := json.Marshal(artifacts)
 	return string(raw), err
@@ -253,7 +280,7 @@ func claimAdaptiveAssessment(ctx context.Context, tx *gorm.DB, s orm.WorkflowSes
 	}
 	expires, ok := ctx.Deadline()
 	if !ok {
-		expires = time.Now().Add(workflowEvaluationTimeout)
+		expires = time.Now().Add(adaptiveEvaluationTimeout)
 	}
 	expires = expires.UTC().Truncate(time.Microsecond)
 	assessment.LeaseExpiresAt = &expires
@@ -261,6 +288,11 @@ func claimAdaptiveAssessment(ctx context.Context, tx *gorm.DB, s orm.WorkflowSes
 		return run, assessment, false, err
 	}
 	if complete {
+		if run.FinalEvaluations == 0 {
+			// Intermediate unsuccessful trials must not consume the final
+			// delivery's independent no-improvement allowance.
+			run.NoImprovement = 0
+		}
 		run.FinalEvaluations++
 	} else if previous == 0 {
 		run.StepEvaluations++
@@ -439,6 +471,14 @@ func reserveAdaptiveAdjustment(tx *gorm.DB, s orm.WorkflowSession, p adaptivePro
 	}
 	if run.Adjustments >= run.AdjustmentLimit {
 		return adaptiveBudgetError{"adjustment_budget"}
+	}
+	allowance := adaptiveAvailableRepairs(s, run)
+	remaining := allowance.AdjustmentsRemaining
+	if len(p.Operations) == 1 && (p.Operations[0].Kind == "repair_artifacts" || p.Operations[0].Kind == "repair_inputs") {
+		remaining = allowance.RevisionOnlyAdjustmentsRemaining
+	}
+	if !allowance.FinalPhase && remaining == 0 {
+		return errAdaptiveRepairDeferred
 	}
 	if run.AddedNodes+added > run.AddedNodeLimit {
 		return adaptiveBudgetError{"added_node_budget"}

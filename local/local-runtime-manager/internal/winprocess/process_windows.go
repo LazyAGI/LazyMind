@@ -45,8 +45,10 @@ func Snapshot(ctx context.Context) ([]Info, error) {
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
-		fallback := windows.UTF16ToString(entry.ExeFile[:])
-		executable, startID := queryProcessDetails(entry.ProcessID, fallback)
+		executable, startID := ImageIdentity(entry.ProcessID)
+		if executable == "" {
+			executable = windows.UTF16ToString(entry.ExeFile[:])
+		}
 		sessionID := uint32(0)
 		_ = windows.ProcessIdToSessionId(entry.ProcessID, &sessionID)
 		processes = append(processes, Info{
@@ -66,13 +68,15 @@ func Snapshot(ctx context.Context) ([]Info, error) {
 	return processes, nil
 }
 
-func queryProcessDetails(pid uint32, fallback string) (string, uint64) {
+// ImageIdentity returns the full image path and creation time from one
+// handle. Missing values are left empty, never replaced with a basename.
+func ImageIdentity(pid uint32) (string, uint64) {
 	handle, err := windows.OpenProcess(windows.PROCESS_QUERY_LIMITED_INFORMATION, false, pid)
 	if err != nil {
-		return fallback, 0
+		return "", 0
 	}
 	defer windows.CloseHandle(handle)
-	executable := fallback
+	var executable string
 	buffer := make([]uint16, 32768)
 	size := uint32(len(buffer))
 	if err := windows.QueryFullProcessImageName(handle, 0, &buffer[0], &size); err == nil && size > 0 {

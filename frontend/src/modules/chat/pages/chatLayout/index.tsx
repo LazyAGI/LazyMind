@@ -171,7 +171,6 @@ const ChatLayout: FC<IChatLayoutProps> = (props) => {
     ? (conversationProfile?.id === activeConversationId ? conversationProfile.profile : undefined)
     : launchAgentProfile;
   const isTopicExplainer = activeAgentProfile === TOPIC_EXPLAINER_PROFILE;
-  const hasContextPanel = !isTopicExplainer;
   const [academicConversation, setAcademicConversation] = useState("");
   const [previewConversation, setPreviewConversation] = useState<{ id: string; title?: string }>();
   const [waitingForAcademicLaunch, setWaitingForAcademicLaunch] = useState(false);
@@ -183,6 +182,9 @@ const ChatLayout: FC<IChatLayoutProps> = (props) => {
   const messageDeliveries = useMemo(() => deliveryMessages && deliveryMessages.id === activeConversationId
     ? collectMessageDeliveries(deliveryMessages.id, deliveryMessages.items, activeAgentProfile)
     : undefined, [activeAgentProfile, activeConversationId, deliveryMessages]);
+  // Lessons live in the reply itself. Offer their list only once published,
+  // without depending on the task/workflow API or bringing back empty panels.
+  const hasContextPanel = !isTopicExplainer || Boolean(messageDeliveries?.length);
   const fork = useForkConversation(routeConversationId || sessionId);
   const location = useLocation();
   const anchorHistoryId = new URLSearchParams(location.search).get("anchor_history_id") || undefined;
@@ -471,7 +473,7 @@ const ChatLayout: FC<IChatLayoutProps> = (props) => {
     [developerModeActive, tasks, runTasks, runSteps, workflowMilestoneCount, workflowUI?.task_presentation?.hidden_steps],
   );
   const hasActiveSideChat = Boolean(sessionId && sideChats[sessionId]);
-  const overviewIsTask = isTaskConversation || hasConversationWorkflow;
+  const overviewIsTask = !isTopicExplainer && (isTaskConversation || hasConversationWorkflow);
   const showingSideChat = !workflowPanelExpanded &&
     !isTaskPanelCollapsed && panelView === "sidechat" && hasActiveSideChat;
   const workbenchHidden = railHidden && !floatingTranscript;
@@ -479,7 +481,7 @@ const ChatLayout: FC<IChatLayoutProps> = (props) => {
   const chatPaneHidden = workbenchHidden || tasksSelected;
   const showingTasks = !workflowPanelExpanded && !isTaskPanelCollapsed && panelView === "overview" && overviewIsTask;
   const showingArtifacts = !workflowPanelExpanded && !isTaskPanelCollapsed &&
-    panelView === "overview" && !overviewIsTask && workflowMetadataReady && taskSnapshotReady;
+    panelView === "overview" && !overviewIsTask && (isTopicExplainer || (workflowMetadataReady && taskSnapshotReady));
   const showOrdinaryRightBox = !workflowPanelExpanded && !isTaskPanelCollapsed;
 
   const openTaskPanel = useCallback(() => {
@@ -1281,7 +1283,7 @@ const ChatLayout: FC<IChatLayoutProps> = (props) => {
         >
           <span className="task-panel-restore-icon" aria-hidden="true">{showOrdinaryRightBox ? "›" : "‹"}</span>
           <span className="task-panel-restore-label">
-            {t(showOrdinaryRightBox ? "chat.sidebar.collapse" : "chat.sidebar.expand")}
+            {t(showOrdinaryRightBox ? "chat.sidebar.collapse" : isTopicExplainer ? "chat.sidebar.artifacts" : "chat.sidebar.expand")}
           </span>
         </button>
       )}
@@ -1293,7 +1295,7 @@ const ChatLayout: FC<IChatLayoutProps> = (props) => {
           aria-hidden={workflowPanelExpanded || !showOrdinaryRightBox}
         >
           <div className="right-box-resize-handle" onMouseDown={onPanelResizeStart} />
-          {!workflowPanelExpanded && (
+          {!workflowPanelExpanded && !isTopicExplainer && (
             <header className="context-workbench-header">
               <Dropdown trigger={["click"]} overlayClassName="context-workbench-menu" menu={{
                 selectedKeys: [panelView],
@@ -1315,7 +1317,7 @@ const ChatLayout: FC<IChatLayoutProps> = (props) => {
           )}
           {(showingTasks || showingArtifacts) && (
             <div className="context-workbench-overview">
-              {showingArtifacts && (
+              {showingArtifacts && !isTopicExplainer && (
                 <section className="context-workbench-intent">
                   <h3>{t("chat.sidebar.intent", "用户意图")}</h3>
                   {conversationIntent ? Object.entries(conversationIntent).filter(([, value]) => value != null && value !== "" && (!Array.isArray(value) || value.length)).map(([key, value]) => (
@@ -1333,7 +1335,7 @@ const ChatLayout: FC<IChatLayoutProps> = (props) => {
                   {taskCenter}
                 </details>
               )}
-              {showingArtifacts && <ArtifactPanel sessionId={sessionId} overview messageDeliveries={messageDeliveries} />}
+              {showingArtifacts && <ArtifactPanel sessionId={sessionId} overview repliesOnly={isTopicExplainer} messageDeliveries={messageDeliveries} />}
             </div>
           )}
           {hasActiveSideChat && sessionId && (

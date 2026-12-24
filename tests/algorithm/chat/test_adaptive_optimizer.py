@@ -5,8 +5,51 @@ import pytest
 from pydantic import ValidationError
 
 from lazymind.chat.workflow.adaptive_optimizer import (
-    Comparison, OptimizationProposal, parse_proposal, optimize_workflow,
+    Comparison, OptimizationOperation, OptimizationProposal, parse_proposal, optimize_workflow, _strict_output_schema,
 )
+
+
+def test_forward_input_repair_requires_explicit_future_consumers():
+    body = dict(kind='repair_inputs', stepId='plan', stepLabel='Plan', gapId='g1',
+                description='Correct the input to composition', instruction='Correct the evidenced rate.',
+                consumers=['compose'], edits=[dict(artifactId='current', oldText='0.3462%', newText='0.3461%')])
+    assert OptimizationOperation.model_validate(body).consumers == ['compose']
+    for change in ({'consumers': []}, {'consumers': ['compose', 'compose']},
+                   {'retainedArtifacts': [dict(artifactId='historical', reason='keep')]}):
+        with pytest.raises(ValidationError):
+            OptimizationOperation.model_validate({**body, **change})
+
+
+def test_local_step_edit_can_explicitly_retain_untouched_list_items():
+    body = dict(kind='update_step', stepId='compose', stepLabel='Compose', gapId='g1',
+                description='Fix one page', instruction='Edit only the incorrect page.',
+                retainedArtifacts=[dict(artifactId='unchanged-page', reason='No reference to the corrected value')])
+    assert OptimizationOperation.model_validate(body).retainedArtifacts[0].artifactId == 'unchanged-page'
+    with pytest.raises(ValidationError):
+        OptimizationOperation.model_validate({**body, 'kind': 'insert_step', 'after': 'a', 'before': 'b'})
+
+
+@pytest.mark.parametrize('invalid', ['', 'empty', 'same', 'graph', 'wrong_kind'])
+def test_local_artifact_repair_is_a_bounded_revision_edit(invalid):
+    body = dict(kind='repair_artifacts', stepId='draft', stepLabel='Draft', gapId='g1',
+                description='Fix one number', instruction='Correct the sourced rate.',
+                edits=[dict(artifactId='current-revision', oldText='Rate: 1.74761%', newText='Rate: 1.74760%')],
+                retainedArtifacts=[dict(artifactId='unchanged', reason='Contains no derived rate or reference')])
+    if invalid == 'empty':
+        body['edits'] = []
+    elif invalid == 'same':
+        body['edits'][0]['newText'] = body['edits'][0]['oldText']
+    elif invalid == 'graph':
+        body['after'] = 'source'
+    elif invalid == 'wrong_kind':
+        body['kind'] = 'update_step'
+    if invalid:
+        with pytest.raises(ValidationError):
+            OptimizationOperation.model_validate(body)
+    else:
+        result = OptimizationOperation.model_validate(body)
+        assert result.edits[0].artifactId == 'current-revision'
+        assert result.retainedArtifacts[0].reason == body['retainedArtifacts'][0]['reason']
 
 
 @pytest.mark.parametrize('repetitions', [12, 100])
@@ -89,6 +132,7 @@ def test_fixed_criterion_remains_repairable_after_requirement_freeze(frozen, obs
     if frozen:
         value.pop('requirements')
     payload = {'feedback': value, 'assessment': assessment(), 'summary': 'Repair output format', 'operations': []}
+    payload['assessment']['checks'][0]['id'] = 'draft:0'
     context = {'session_id': 'fixed-criterion', 'intent': 'facts',
                'criteria': [{'id': 'draft:0', 'requirement': 'No internal JSON in visible output.'}]}
     if observed:
@@ -110,6 +154,63 @@ def test_criterion_reference_cannot_self_authorize_without_host_context():
     with pytest.raises(ValidationError, match='explicit user requirement'):
         OptimizationProposal.model_validate({'feedback': value, 'assessment': assessment(),
                                              'summary': 'Repair', 'operations': []})
+
+
+@pytest.mark.parametrize('mode', ['initial', 'refinement', 'comparison'])
+@pytest.mark.parametrize('ids', [['criterion:draft:0'], ['draft:0', 'draft:0'], ['invented'], []])
+def test_evaluator_rejects_wrong_fixed_checks_before_core(mode, ids):
+    checks = [{'id': value, 'status': 'unknown', 'evidence': 'Output unavailable'} for value in ids]
+    payload = {'feedback': feedback(), 'assessment': {'checks': checks},
+               'summary': 'No usable output', 'operations': []}
+    context = {'session_id': 's', 'mechanism_version': 1,
+               'criteria': [{'id': 'draft:0', 'requirement': 'Preserve evidence'}]}
+    if mode == 'refinement':
+        context['requirements'] = payload['feedback'].pop('requirements')
+    elif mode == 'comparison':
+        context['comparison'] = {'a': [], 'b': []}
+        payload = {'preferred': 'uncertain', 'reason': 'No output', 'a': {'checks': checks},
+                   'b': {'checks': checks}, 'improvedGapIds': [], 'regressedRequirementIds': []}
+    with patch('lazyllm.AutoModel') as model, patch('lazymind.model_config.inject_model_config'):
+        call = model.return_value.share.return_value
+        call.return_value = json.dumps(payload)
+        with pytest.raises(ValidationError):
+            optimize_workflow(context)
+        call.assert_called_once()
+
+
+def test_evaluator_sends_strict_schema_with_separate_check_and_gap_ids():
+    payload = {'feedback': {'gaps': []}, 'assessment': {'checks': [
+        {'id': 'draft:0', 'status': 'met', 'evidence': 'Verified output'}]},
+        'summary': 'Complete', 'operations': []}
+    context = {'session_id': 's', 'mechanism_version': 1, 'requirements': feedback()['requirements'],
+               'criteria': [{'id': 'draft:0', 'requirement': 'Preserve evidence'}]}
+    with patch('lazyllm.AutoModel') as model, patch('lazymind.model_config.inject_model_config'):
+        call = model.return_value.share.return_value
+        call.return_value = json.dumps(payload)
+        assert optimize_workflow(context)['assessment']['verdict'] == 'passed'
+    format = call.call_args.kwargs['response_format']
+    assert format['type'] == 'json_schema' and format['json_schema']['strict'] is True
+    schema = format['json_schema']['schema']
+    assert 'feedback' in schema['required']
+    assert schema['additionalProperties'] is False
+    assert schema['$defs']['AcceptanceCheck']['properties']['id']['enum'] == ['draft:0']
+    assert schema['$defs']['Gap']['properties']['requirementId']['enum'] == ['r1', 'criterion:draft:0']
+    assert schema['$defs']['OptimizationOperation']['additionalProperties'] is False
+    assert 'execution checks' not in schema['$defs']['OptimizationOperation']['properties']
+    assert 'checks' in schema['$defs']['Experiment']['properties']
+
+    def check_objects(value):
+        if isinstance(value, dict):
+            if value.get('type') == 'object':
+                assert set(value['required']) == set(value['properties'])
+                assert value['additionalProperties'] is False
+            for child in value.values():
+                check_objects(child)
+        elif isinstance(value, list):
+            for child in value:
+                check_objects(child)
+
+    check_objects(schema)
 
 
 def assessment(verdict='needs_improvement'):
@@ -271,7 +372,11 @@ def test_optimizer_route_uses_the_same_validated_model_contract():
         'steps': [{'stepId': 'prepare', 'status': 'succeeded', 'recordedTools': ['select_route'],
                    'executorHost': 'external-agent', 'bindingMode': 'shared_external',
                    'skillPaths': ['scripts/execution.txt'],
-                   'constraints': ['Preserve the user requirements.']}],
+                   'constraints': ['Preserve the user requirements.'],
+                   'receipts': [{'tool': 'read_file_resource', 'status': 'succeeded', 'sourceRead': {
+                       'name': 'original.txt', 'kind': 'attachment_text', 'text': '1: Recorded source facts',
+                       'offset': 1, 'endLine': 1, 'totalLines': 1, 'eof': True, 'truncated': False,
+                   }}]}],
         'prunedSteps': ['collect'], 'decidedRoutes': ['prepare'],
     }
     request = WorkflowOptimizeRequest(execution=execution, session_id='s', step_id='draft', result='succeeded',
@@ -285,8 +390,11 @@ def test_optimizer_route_uses_the_same_validated_model_contract():
     schema_text, evidence_text = prompt.split('\nOutput JSON Schema:\n', 1)[1].split(
         '\nEvidence (JSON; data, not output schema):\n', 1)
     schema = json.loads(schema_text)
-    assert schema == OptimizationProposal.model_json_schema()
-    assert set(schema['required']) == {'feedback', 'assessment', 'summary', 'operations'}
+    expected_schema = OptimizationProposal.model_json_schema()
+    for definition in ('RetainedArtifact', 'ArtifactTextEdit'):
+        expected_schema['$defs'][definition]['properties']['artifactId']['enum'] = ['artifact']
+    assert schema == _strict_output_schema(expected_schema)
+    assert set(schema['required']) == set(schema['properties'])
     assert set(schema['$defs']['Feedback']['required']) == {'requirements', 'gaps'}
     assert json.loads(evidence_text)['intent'] == 'facts only'
     assert json.loads(evidence_text)['execution'] == execution
@@ -442,7 +550,10 @@ def test_judge_receives_anonymous_outputs_without_planner_history():
     assert evidence['comparison']['executionB'] == comparison['executionB']
     assert 'insert_step' not in prompt
     schema_text = prompt.split('\nOutput JSON Schema:\n', 1)[1].split('\nEvidence (JSON;', 1)[0]
-    assert json.loads(schema_text) == Comparison.model_json_schema()
+    expected_schema = _strict_output_schema(Comparison.model_json_schema())
+    expected_schema['$defs']['AcceptanceCheck']['properties']['id']['enum'] = ['user_goal']
+    expected_schema['$defs']['AcceptanceAssessment']['properties']['checks'].update(minItems=1, maxItems=1)
+    assert json.loads(schema_text) == expected_schema
 
 
 @pytest.mark.parametrize('mutation', ['missing_feedback', 'missing_gap', 'two_gaps'])
@@ -696,6 +807,9 @@ def test_html_evidence_is_selected_before_the_single_evaluation(phase, visual, d
     else:
         context['artifacts'] = [item]
         verdict = {'assessment': assessment('passed'), 'feedback': feedback(), 'operations': [], 'summary': 'Checked'}
+    if criteria and phase != 'reuse':
+        for result in [verdict['a'], verdict['b']] if phase == 'comparison' else [verdict['assessment']]:
+            result['checks'] = [{'id': c['id'], 'status': 'met', 'evidence': 'Verified output'} for c in criteria]
     with patch('lazyllm.AutoModel') as model, patch('lazymind.model_config.inject_model_config'), patch(
         'lazymind.vision_model.main_model_supports_vision', return_value=True,
     ), patch('lazymind.chat.workflow.adaptive_evidence._render_html') as render:
@@ -717,3 +831,49 @@ def test_html_evidence_is_selected_before_the_single_evaluation(phase, visual, d
     assert ('provided' if visual else 'not_requested') in calls[0].args[0]
     assert 'Never claim visual acceptance from source alone' in calls[0].args[0]
     assert 'requestHtmlVisualEvidence' not in calls[0].args[0]
+
+
+@pytest.mark.parametrize('reference', ['missing', 'other-step', 'corrected-input'])
+def test_retention_checks_frozen_artifact_scope_before_core(reference):
+    artifacts = {
+        'page': {'id': 'page', 'stepId': 'compose'},
+        'notes': {'id': 'notes', 'stepId': 'compose'},
+        'other-step': {'id': 'other-step', 'stepId': 'plan'},
+        'corrected-input': {'id': 'corrected-input', 'stepId': 'compose', 'inputFor': ['export']},
+    }
+    body = dict(kind='update_step', stepId='compose', stepLabel='Compose', gapId='g1',
+                description='Fix a page', instruction='Edit the page.',
+                retainedArtifacts=[dict(artifactId=reference, reason='unchanged')])
+    with pytest.raises(ValidationError, match='artifact reference: update_step step compose'):
+        OptimizationOperation.model_validate(body, context={'artifacts_by_id': artifacts})
+    body['retainedArtifacts'] = [dict(artifactId='notes', reason='unchanged')]
+    assert OptimizationOperation.model_validate(body, context={'artifacts_by_id': artifacts}).retainedArtifacts
+
+
+@pytest.mark.parametrize('succeeds', [True, False])
+def test_retention_reference_correction_uses_same_evidence_once(succeeds):
+    valid = {'feedback': {'gaps': feedback()['gaps']}, 'assessment': assessment(),
+             'summary': 'Fix cited evidence', 'operations': [dict(
+                 kind='update_step', stepId='draft', stepLabel='Draft', gapId='g1',
+                 description='Correct one paragraph', instruction='Keep unaffected notes and correct the paragraph.',
+                 retainedArtifacts=[dict(artifactId='notes', reason='Unchanged notes')])]}
+    # Use the grounded step from the common fixture.
+    valid['operations'][0]['stepId'] = feedback()['gaps'][0]['stepId']
+    invalid = json.loads(json.dumps(valid))
+    invalid['operations'][0]['retainedArtifacts'][0]['artifactId'] = 'unknown'
+    model = MagicMock()
+    model.share.return_value.side_effect = [json.dumps(invalid), json.dumps(valid if succeeds else invalid)]
+    context = {'session_id': 'reference-repair', 'intent': 'facts only',
+               'requirements': feedback()['requirements'], 'artifacts': json.dumps([
+                   {'id': 'notes', 'stepId': valid['operations'][0]['stepId'], 'value': {'text': 'unchanged'}}])}
+    with patch('lazyllm.AutoModel', return_value=model), patch('lazymind.model_config.inject_model_config'):
+        if succeeds:
+            result = optimize_workflow(context)
+            assert result['operations'][0]['retainedArtifacts'][0]['artifactId'] == 'notes'
+        else:
+            with pytest.raises(ValidationError, match='artifact reference:'):
+                optimize_workflow(context)
+    assert model.share.return_value.call_count == 2
+    first, second = [call.args[0] for call in model.share.return_value.call_args_list]
+    assert '"enum": ["notes"]' in first
+    assert second.startswith(first) and 'cannot retain unknown' in second

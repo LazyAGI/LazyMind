@@ -82,6 +82,7 @@ interface RenderPdfProps {
   savedNoteHighlights?: PdfNoteHighlight[];
   onNoteHighlightClick?: (id:string) => void;
   pdfIRTarget?: PdfIRTarget;
+  pdfIRController?: ReturnType<typeof usePdfIR>;
   pdfSourceHash?: string;
   onPreviewError?: () => void;
   fileData: string | ArrayBuffer | File | null;
@@ -179,6 +180,7 @@ export default function RenderPdf({
   savedNoteHighlights = [],
   onNoteHighlightClick,
   pdfIRTarget,
+  pdfIRController,
   pdfSourceHash,
   fileData,
   metadata,
@@ -236,7 +238,8 @@ export default function RenderPdf({
   const readerFrame=useRef<HTMLDivElement>(null);
   const [visualPreview,setVisualPreview]=useState<string>();
   const lastRequestedNavigation=useRef("");
-  const pdfIR = usePdfIR(pdfIRTarget);
+  const standalonePdfIR = usePdfIR(pdfIRController ? undefined : pdfIRTarget);
+  const pdfIR = pdfIRController ?? standalonePdfIR;
   const formulaDocument = usablePdfIR(pdfIR.state, pdfSourceHash);
   useEffect(()=>{onPdfIRDocumentChange?.(formulaDocument);return()=>onPdfIRDocumentChange?.(undefined);},[formulaDocument,onPdfIRDocumentChange]);
   const imageBlocks=useMemo(()=>(formulaDocument?.blocks || []).filter(block=>isPaperFigure(block.type)),[formulaDocument]);

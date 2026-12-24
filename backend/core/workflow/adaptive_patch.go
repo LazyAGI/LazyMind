@@ -12,18 +12,21 @@ import (
 // Declarative changes retain material contracts, acceptance criteria and permissions.
 // Execution-only operations are validated and applied against locked runtime facts.
 type adaptiveOperation struct {
-	GapID                string                   `json:"gapId,omitempty"`
-	Kind                 string                   `json:"kind"`
-	StepID               string                   `json:"stepId"`
-	StepLabel            string                   `json:"stepLabel"`
-	Description          string                   `json:"description"`
-	Instruction          string                   `json:"instruction"`
-	ExecutionInstruction string                   `json:"executionInstruction,omitempty"`
-	After                string                   `json:"after,omitempty"`
-	Before               string                   `json:"before,omitempty"`
-	Question             string                   `json:"question,omitempty"`
-	Outputs              []adaptiveInsertedOutput `json:"outputs,omitempty"`
-	AcceptanceCriteria   []string                 `json:"acceptanceCriteria,omitempty"`
+	GapID                string                     `json:"gapId,omitempty"`
+	Kind                 string                     `json:"kind"`
+	StepID               string                     `json:"stepId"`
+	StepLabel            string                     `json:"stepLabel"`
+	Description          string                     `json:"description"`
+	Instruction          string                     `json:"instruction"`
+	ExecutionInstruction string                     `json:"executionInstruction,omitempty"`
+	After                string                     `json:"after,omitempty"`
+	Before               string                     `json:"before,omitempty"`
+	Question             string                     `json:"question,omitempty"`
+	Outputs              []adaptiveInsertedOutput   `json:"outputs,omitempty"`
+	AcceptanceCriteria   []string                   `json:"acceptanceCriteria,omitempty"`
+	Edits                []adaptiveTextEdit         `json:"edits,omitempty"`
+	RetainedArtifacts    []adaptiveRetainedArtifact `json:"retainedArtifacts,omitempty"`
+	Consumers            []string                   `json:"consumers,omitempty"`
 }
 
 type adaptiveInsertedOutput struct {
@@ -83,6 +86,20 @@ func adaptiveInsertionContract(op adaptiveOperation) ([]adaptiveInsertedOutput, 
 func applyAdaptivePatch(files map[string]string, proposal adaptiveProposal) (map[string]string, []string, error) {
 	if len(proposal.Operations) == 0 || len(proposal.Operations) > 3 || strings.TrimSpace(proposal.Summary) == "" {
 		return nil, nil, fmt.Errorf("optimization requires a summary and 1–3 operations")
+	}
+	for _, op := range proposal.Operations {
+		if op.Kind == "repair_artifacts" || op.Kind == "repair_inputs" {
+			if len(proposal.Operations) != 1 || len(op.Edits) == 0 || len(op.Edits) > 32 || len(op.RetainedArtifacts) > 128 || !adaptiveIdentifier.MatchString(op.StepID) {
+				return nil, nil, fmt.Errorf("artifact repair requires one bounded revision edit bundle")
+			}
+			if strings.TrimSpace(op.Description) == "" || strings.TrimSpace(op.Instruction) == "" || op.After != "" || op.Before != "" || op.Question != "" || len(op.Outputs) > 0 || len(op.AcceptanceCriteria) > 0 {
+				return nil, nil, fmt.Errorf("artifact repair cannot alter the graph or output contract")
+			}
+			return files, nil, nil // No graph, prompt or permission change.
+		}
+		if len(op.Edits) > 0 || len(op.Consumers) > 0 || (len(op.RetainedArtifacts) > 0 && op.Kind != "update_step") {
+			return nil, nil, fmt.Errorf("artifact edits require repair_artifacts")
+		}
 	}
 	var workflow, state map[string]any
 	if err := yaml.Unmarshal([]byte(files["workflow.yaml"]), &workflow); err != nil {

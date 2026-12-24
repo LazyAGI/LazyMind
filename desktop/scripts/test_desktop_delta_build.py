@@ -22,6 +22,38 @@ def run_builder(request):
 
 
 class DesktopDeltaBuild(unittest.TestCase):
+    def test_windows_index_is_invisible_to_pre_handoff_clients(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            app = folder / 'app'
+            archive = app / 'resources/runtime/python-runtime.zip'
+            archive.parent.mkdir(parents=True)
+            with zipfile.ZipFile(archive, 'w') as bundle:
+                bundle.writestr('runtimes/python/base/python.exe', b'python')
+                bundle.writestr('deps/python/algorithm/Lib/site-packages/dependency.py', b'package')
+            release = dict(updaterProtocol=2, platform='windows', arch='amd64',
+                           releaseId='r2', package={'sha256': 'a' * 64})
+            tree = {archive.relative_to(app).as_posix(): dict(type='file', sha256=hashlib.sha256(archive.read_bytes()).hexdigest())}
+            feed = {}
+            run = subprocess.run
+            proofs = []
+
+            def capture_proof(command, **kwargs):
+                result = run(command, **kwargs)
+                output = Path(command[command.index('--output') + 1])
+                proofs.append((output / 'python-inventory.sha256').read_text('ascii'))
+                return result
+
+            builder = runpy.run_path(str(SCRIPT))['build_cdc']
+            with patch.object(subprocess, 'run', capture_proof):
+                builder(dict(directory=tmp, release=release), app, tree, None, feed)
+            self.assertNotIn('cdc', feed)
+            self.assertNotIn('windowsPythonSHA256', feed)
+            index = (folder / 'cdc-manifest.json.gz').read_bytes()
+            self.assertEqual(feed['windowsCDC']['index'], dict(version=1, size=len(index), sha256=hashlib.sha256(index).hexdigest()))
+            self.assertRegex(feed['windowsCDC']['pythonSHA256'], r'^[0-9a-f]{64}$')
+            self.assertEqual(proofs, [feed['windowsCDC']['pythonSHA256']])
+
     def test_windows_trial_uses_signed_metadata_without_downloading_old_installer(self):
         for count, revoked in [(1, None), (6, None), (6, 'r4')]:
             with self.subTest(source_count=count, revoked=revoked):

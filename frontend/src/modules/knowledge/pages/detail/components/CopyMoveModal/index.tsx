@@ -1,18 +1,19 @@
 import {
-  DocumentServiceApi,
   TaskServiceApi,
 } from "@/modules/knowledge/utils/request";
 import { CommonModal } from "@/components/ui";
-import { message, TreeSelect, TreeSelectProps } from "antd";
+import { message, TreeSelect } from "antd";
 import { DefaultOptionType } from "antd/es/select";
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import { useTranslation } from "react-i18next";
 import { localizeErrorCode } from "@/components/request";
 import { getImportErrorMessage } from "@/modules/knowledge/utils/importError";
+import type { LibraryFolder } from "../DocumentFolders";
 import { TreeNode } from "../KnowledgeTable";
 
 type ITreeData = Omit<DefaultOptionType, "label">;
 interface CopyMoveModalProps {
+  folders: LibraryFolder[];
   cancelFn: () => void;
   currentData: TreeNode;
   action: "copy" | "move";
@@ -27,89 +28,7 @@ function CopyMoveModal(props: CopyMoveModalProps) {
     data_source_type = "DATA_SOURCE_TYPE_UNSPECIFIED",
     document_id = "",
   } = currentData ?? {};
-  const [treeData, setTreeData] = useState<ITreeData[]>([]);
   const [selectTreeData, setSelectTreeData] = useState<ITreeData>({});
-
-  function updateTreeData(
-    list: ITreeData[],
-    key: React.Key,
-    children: ITreeData[],
-  ): ITreeData[] {
-    return list.map((node) => {
-      if (node.value === key) {
-        return { ...node, children };
-      }
-      if (node.children) {
-        return {
-          ...node,
-          children: updateTreeData(node.children, key, children),
-        };
-      }
-      return node;
-    });
-  }
-
-  function getKnowledgeDetailFn(params: ITreeData) {
-    const isRoot = params.value === dataset_id;
-    return DocumentServiceApi()
-      .documentServiceSearchDocuments({
-        dataset: dataset_id,
-        searchDocumentsRequest: {
-          parent: isRoot ? "" : (params.value as string),
-          page_size: 10000,
-        },
-      })
-      .then((res) => {
-        const folderArr = res?.data?.documents
-          ?.filter((it) => it.type === "FOLDER")
-          ?.map((k) => ({
-            ...k,
-            title: k.display_name,
-            value: k?.document_id,
-            isLeaf: true,
-            dataset_id,
-          }));
-
-        setTreeData((origin) =>
-          updateTreeData(origin, params.value as React.Key, folderArr ?? []),
-        );
-      });
-  }
-
-  useEffect(() => {
-    if (!dataset_id) return;
-    const rootNode: ITreeData = {
-      title: t("knowledge.currentKnowledgeBase"),
-      value: dataset_id,
-      key: dataset_id,
-      dataset_id: dataset_id,
-      isLeaf: false, // Ensure root is expandable
-      children: [],
-    };
-    // Fetch root docs
-    DocumentServiceApi()
-      .documentServiceSearchDocuments({
-        dataset: dataset_id,
-        searchDocumentsRequest: { parent: "", page_size: 10000 },
-      })
-      .then((docRes) => {
-        const folderArr = docRes?.data?.documents
-          ?.filter((it) => it.type === "FOLDER")
-          ?.map((k) => ({
-            ...k,
-            title: k.display_name,
-            value: k?.document_id,
-            isLeaf: true,
-            dataset_id,
-          }));
-        rootNode.children = folderArr;
-        setTreeData([rootNode]);
-      });
-  }, [dataset_id]);
-
-  const onLoadData: TreeSelectProps["loadData"] = async (params) => {
-    return await getKnowledgeDetailFn(params);
-  };
 
   function successFn() {
     const taskType = action === "move" ? "TASK_TYPE_MOVE" : "TASK_TYPE_COPY";
@@ -175,9 +94,11 @@ function CopyMoveModal(props: CopyMoveModalProps) {
           popup: { root: { maxHeight: 400, overflow: "auto" } },
         }}
         placeholder={t("knowledge.selectPlease")}
-        onSelect={(_id, opt) => setSelectTreeData(opt)}
-        loadData={onLoadData}
-        treeData={treeData}
+        onSelect={(_id: string, opt: ITreeData) => setSelectTreeData(opt)}
+        treeData={[{
+          title: t("knowledge.currentKnowledgeBase"), value: dataset_id, key: dataset_id,
+          dataset_id, children: props.folders,
+        }]}
       />
     );
   }

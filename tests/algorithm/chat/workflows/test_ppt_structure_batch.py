@@ -1,5 +1,6 @@
 """Real HTML patch paths: scoped batches and publication recovery."""
 import importlib.util
+import json
 from pathlib import Path
 
 import pytest
@@ -86,6 +87,38 @@ def test_cross_page_batch_validates_before_any_write_and_publication(tools, deck
     assert len(published) == 1
     assert (deck / 'pages/page_003.html').read_text() == HTML
     assert 'Updated' in (deck / 'pages/page_001.html').read_text()
+
+
+def test_model_schema_distinguishes_style_targets_and_executes_local_publication(tools, deck, monkeypatch):
+    from jsonschema import ValidationError, validate
+    from lazyllm.tools.agent import ToolManager
+
+    published = []
+    monkeypatch.setattr(tools, '_publish_pages_from_disk', lambda *a, **kw:
+                        published.append(a[1]) or {'published_count': 1, 'failed': []})
+    manager = ToolManager([tools.ppt_edit_pages_html, tools.ppt_edit_page_html])
+    schemas = {x['function']['name']: x['function']['parameters'] for x in manager.tools_description}
+    args = {'deck_dir': str(deck), 'edits_json': [{
+        'page': 1, 'expected_sha256': tools._html_sha256(HTML),
+        'ops': [{'op': 'set_style', 'class': 'table', 'styles': {'width': '100%'}}],
+    }]}
+    with pytest.raises(ValidationError):
+        validate(args, schemas['ppt_edit_pages_html'])
+    with pytest.raises(RuntimeError, match='set_style requires el'):
+        tools.ppt_edit_pages_html(**args)
+    assert published == []
+    assert (deck / 'pages/page_001.html').read_text() == HTML
+
+    op = args['edits_json'][0]['ops'][0]
+    op['el'] = op.pop('class')
+    validate(args, schemas['ppt_edit_pages_html'])
+    validate({'deck_dir': str(deck), 'page': 1, 'ops_json': [op]}, schemas['ppt_edit_page_html'])
+    result = manager({'function': {'name': 'ppt_edit_pages_html', 'arguments': json.dumps(args)}})
+    assert 'published_count' in str(result)
+    assert published == [[1]]
+    assert 'width: 100%' in (deck / 'pages/page_001.html').read_text()
+    assert (deck / 'pages/page_002.html').read_text() == HTML
+    assert (deck / 'pages/page_003.html').read_text() == HTML
 
 
 def test_failed_publish_restores_both_pages_and_reports_rollback_failure(tools, deck, monkeypatch):

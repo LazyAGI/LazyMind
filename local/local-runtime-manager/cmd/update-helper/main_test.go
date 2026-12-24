@@ -72,4 +72,7 @@ func TestWindowsGuardedFullCapabilityAndCDCOnly(t *testing.T) {
 	if _, ok := response["windowsFileDelta"]; ok {
 		t.Fatal("advertised retired file delta")
 	}
+	if response["windowsCDCGuard"] != float64(1) {
+		t.Fatal("missing guarded CDC capability")
+	}
 }
