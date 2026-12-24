@@ -363,12 +363,10 @@ jobs:
           $env:LAZYMIND_TEST_DISPOSABLE_ACCOUNT_SID = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
           go test ./... -count=1 -v
           exit $LASTEXITCODE
-      - name: Test Core schema compatibility during desktop upgrade
+      - name: Test Core migrations before desktop upgrade readiness
         if: runner.os == 'macOS' || runner.os == 'Windows'
         working-directory: backend/core
-        run: >-
-          go test -count=1 -run '^Test(DesktopUpdateCoreFormatFixtureMatchesSchemaOwner|CoreSchemaQuotedLineEndings)$'
-          update_bootstrap.go update_format_recipe.go core_schema_sql.go desktop_update_format_producer_test.go
+        run: go test -count=1 -run '^TestDesktopUpdateForwardCoreMigratesBeforeReady$' .
       - name: Test external conversation sync and workflow results
         if: runner.os == 'macOS' || runner.os == 'Windows'
         working-directory: backend/core
@@ -478,7 +476,6 @@ jobs:
           desktop/scripts/test_macos_release_coordination.py
           desktop/scripts/test_shared_update_signing_key.py
           desktop/scripts/test_update_ci_plan.py
-          desktop/scripts/test_core_schema_line_endings.py
           desktop/scripts/test_desktop_delta_build.py
           desktop/scripts/test_update_evidence_artifacts.py
           desktop/scripts/test_update_historical_evidence.py

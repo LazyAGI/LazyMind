@@ -31,6 +31,8 @@ type UpdateStorageSnapshot struct {
 	OptionalAbsent []string          `json:"optionalAbsent,omitempty"`
 }
 
+var updateDatabaseFamilies = [...]string{"core", "auth", "lazyllm", "segments", "channel", "scan", "core-state", "auth-state", "scan-state"}
+
 func captureUpdateStorage(paths RuntimePaths, authURL string) *UpdateStorageSnapshot {
 	files := map[string]string{
 		"core": paths.CoreDBPath, "auth": updateAuthSQLitePath(authURL), "lazyllm": paths.LazyLLMDBPath,
@@ -46,14 +48,13 @@ func captureUpdateStorage(paths RuntimePaths, authURL string) *UpdateStorageSnap
 	}
 	snapshot := &UpdateStorageSnapshot{Version: 1, Databases: files, SegmentStore: localSegmentStoreType()}
 	if raw, err := os.ReadFile(filepath.Join(paths.ResourcesRoot, "config", "update-format-v2.json")); err == nil {
-		var supplied, compiled localFormatRecipe
-		if json.Unmarshal(raw, &supplied) == nil && json.Unmarshal(updateFormatRecipe, &compiled) == nil {
-			a, _ := json.Marshal(supplied)
-			b, _ := json.Marshal(compiled)
-			if bytes.Equal(a, b) {
-				snapshot.Version = 2
-			}
+		if bytes.Equal(bytes.TrimSpace(raw), bytes.TrimSpace(updateFormatRecipe)) {
+			snapshot.Version = 2
+		} else {
+			snapshot.Version = 0 // A malformed V2 marker must not select the V1 measurement path.
 		}
+	} else if !os.IsNotExist(err) {
+		snapshot.Version = 0
 	}
 	return snapshot
 }
@@ -169,7 +170,7 @@ func measureDesktopUpdateStateForRelease(ctx context.Context, cfg RuntimeConfig,
 		return empty, updateStateFailure("data_unknown")
 	}
 	storage := persisted.Config.UpdateStorage
-	if storage == nil || (storage.Version != 1 && storage.Version != 2) || len(storage.Databases) != 9 {
+	if storage == nil || (storage.Version != 1 && storage.Version != 2) || len(storage.Databases) != len(updateDatabaseFamilies) {
 		return empty, updateStateFailure("data_unknown")
 	}
 	if !strings.EqualFold(storage.SegmentStore, "SQLiteStore") || persisted.Config.Algorithm.EnableEvo || persisted.Config.ModeProfile.VectorStore.Engine != "milvus-lite" {
@@ -179,36 +180,17 @@ func measureDesktopUpdateStateForRelease(ctx context.Context, cfg RuntimeConfig,
 	if authPath == "" || !sameRuntimePath(authPath, storage.Databases["auth"]) {
 		return empty, updateStateFailure("unsupported_storage")
 	}
-	// All nine SQLite checks share one budget. Any subsequent package
-	// identity check uses the caller's context and its own native timeout.
-	dbCtx, cancelDB := context.WithTimeout(ctx, 25*time.Second)
-	defer cancelDB()
-	shapes := map[string]updateDatabaseShape{}
-	seen := map[string]bool{}
-	for _, family := range []string{"core", "auth", "lazyllm", "segments", "channel", "scan", "core-state", "auth-state", "scan-state"} {
-		shape, dirty, err := inspectBoundUpdateDatabase(dbCtx, storage.Databases[family], family, persisted.Config.Algorithm.RAGDisabled, seen)
-		if err != nil {
-			return empty, err
-		}
-		if dirty {
-			return desktopupdate.LocalState{Dirty: true, Components: map[string]string{}}, nil
-		}
-		shapes[family] = shape
-	}
-	if err := dbCtx.Err(); err != nil {
-		return empty, err
-	}
 	components := map[string]string{}
-	if includeComponents || storage.Version == 1 {
-		components, err = measureInstalledComponents(ctx, paths, persisted.Config.Algorithm.RAGDisabled, verifiedRelease)
+	if storage.Version == 2 {
+		profile, _, err := inspectStoredUpdateFormat(ctx, storage, persisted.Config.Algorithm.RAGDisabled)
 		if err != nil {
 			return empty, err
 		}
-	}
-	if storage.Version == 2 {
-		profile, err := stableUpdateFormat(shapes)
-		if err != nil {
-			return empty, err
+		if includeComponents {
+			components, err = measureInstalledComponents(ctx, paths, persisted.Config.Algorithm.RAGDisabled, verifiedRelease)
+			if err != nil {
+				return empty, err
+			}
 		}
 		metadata, err := measuredComponentMetadata(paths, components)
 		if err != nil {
@@ -219,6 +201,40 @@ func measureDesktopUpdateStateForRelease(ctx context.Context, cfg RuntimeConfig,
 			return empty, updateStateFailure("data_unknown")
 		}
 		return desktopupdate.LocalState{DataProfile: profile, Components: components, ComponentMetadata: metadata}, ctx.Err()
+	}
+	// All nine SQLite checks share one budget. Any subsequent package
+	// identity check uses the caller's context and its own native timeout.
+	dbCtx, cancelDB := context.WithTimeout(ctx, 25*time.Second)
+	defer cancelDB()
+	shapes := map[string]updateDatabaseShape{}
+	seen := map[string]bool{}
+	for _, family := range updateDatabaseFamilies {
+		file, err := boundUpdateDatabasePath(storage.Databases[family], family, persisted.Config.Algorithm.RAGDisabled, seen)
+		if err != nil {
+			return empty, err
+		}
+		if file == "" {
+			shapes[family] = updateDatabaseShape{}
+			continue
+		}
+		shape, dirty, err := inspectUpdateSQLite(dbCtx, file, family == "core")
+		if dbCtx.Err() != nil {
+			return empty, dbCtx.Err()
+		}
+		if err != nil {
+			return empty, updateStateFailure("data_unknown")
+		}
+		if dirty {
+			return desktopupdate.LocalState{Dirty: true, Components: map[string]string{}}, nil
+		}
+		shapes[family] = shape
+	}
+	if err := dbCtx.Err(); err != nil {
+		return empty, err
+	}
+	components, err = measureInstalledComponents(ctx, paths, persisted.Config.Algorithm.RAGDisabled, verifiedRelease)
+	if err != nil {
+		return empty, err
 	}
 	// This versioned encoding is a fingerprint, not a compatibility assertion.
 	// Only signed policy edges explicitly accepting it may authorize an upgrade.
@@ -416,17 +432,17 @@ func measuredComponentsFromCatalog(paths RuntimePaths, ragDisabled bool, catalog
 	return result, nil
 }
 
-func inspectBoundUpdateDatabase(ctx context.Context, file, family string, ragDisabled bool, seen map[string]bool) (updateDatabaseShape, bool, error) {
+func boundUpdateDatabasePath(file, family string, ragDisabled bool, seen map[string]bool) (string, error) {
 	if !filepath.IsAbs(file) {
-		return updateDatabaseShape{}, false, updateStateFailure("data_unknown")
+		return "", updateStateFailure("data_unknown")
 	}
 	canonical, err := filepath.EvalSymlinks(file)
 	optional := family == "core-state" || family == "auth-state" || ((family == "scan" || family == "scan-state") && ragDisabled)
 	if os.IsNotExist(err) && optional {
-		return updateDatabaseShape{}, false, nil
+		return "", nil
 	}
 	if err != nil {
-		return updateDatabaseShape{}, false, updateStateFailure("data_unknown")
+		return "", updateStateFailure("data_unknown")
 	}
 	canonical = filepath.Clean(canonical)
 	key := canonical
@@ -434,15 +450,8 @@ func inspectBoundUpdateDatabase(ctx context.Context, file, family string, ragDis
 		key = strings.ToLower(key)
 	}
 	if seen[key] {
-		return updateDatabaseShape{}, false, updateStateFailure("unsupported_storage")
+		return "", updateStateFailure("unsupported_storage")
 	}
 	seen[key] = true
-	shape, dirty, err := inspectUpdateSQLite(ctx, canonical, family == "core")
-	if ctx.Err() != nil {
-		return updateDatabaseShape{}, false, ctx.Err()
-	}
-	if err != nil {
-		return updateDatabaseShape{}, false, updateStateFailure("data_unknown")
-	}
-	return shape, dirty, nil
+	return canonical, nil
 }

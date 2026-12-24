@@ -116,9 +116,13 @@ type NativeRecord struct {
 	WantedComponents []string                         `json:"wantedComponents,omitempty"`
 }
 
-// ForwardMigration is authorized only for the original, signed target of the transaction.
+// The protocol marker stays constant across schema changes. Both an upgrade
+// and a separately authorized repair can require migrations before readiness.
 func (r *NativeRecord) ForwardMigration() bool {
-	return r.RepairTarget == nil && r.SourceDataProfile != r.TargetDataProfile
+	if r.RepairTarget != nil {
+		return r.RepairTarget.DataProfile == ServiceMigrationProfile()
+	}
+	return r.SourceDataProfile != r.TargetDataProfile || r.TargetDataProfile == ServiceMigrationProfile()
 }
 
 func (r *NativeRecord) EffectiveTarget() (string, string, string, *ComponentDescriptor) {

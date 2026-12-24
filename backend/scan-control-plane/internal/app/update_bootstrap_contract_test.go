@@ -97,7 +97,8 @@ func setScanBootstrap(t *testing.T, cfg config.Config) config.Config {
 	return loaded
 }
 
-func TestUpdateBootstrapAppRejectsUnknownSchemaBeforeBuildCanMigrate(t *testing.T) {
+func TestUpdateBootstrapAppProtectsUnapprovedStorage(t *testing.T) {
+	t.Setenv("LAZYMIND_UPDATE_BOOTSTRAP_FORWARD", "1")
 	cfg := bootstrapScanConfig(t)
 	db, err := sql.Open("sqlite", cfg.DBDSN)
 	if err != nil {
@@ -109,6 +110,7 @@ func TestUpdateBootstrapAppRejectsUnknownSchemaBeforeBuildCanMigrate(t *testing.
 	_ = db.Close()
 	before := scanSchemaForBootstrap(t, cfg.DBDSN)
 	cfg = setScanBootstrap(t, cfg)
+	t.Setenv("LAZYMIND_STATE_SQLITE_PATH", filepath.Join(t.TempDir(), "wrong.db"))
 	app, err := NewWithConfig(cfg)
 	if app != nil {
 		_ = app.server.Close()
@@ -116,6 +118,32 @@ func TestUpdateBootstrapAppRejectsUnknownSchemaBeforeBuildCanMigrate(t *testing.
 	after := scanSchemaForBootstrap(t, cfg.DBDSN)
 	if err == nil || !reflect.DeepEqual(before, after) {
 		t.Fatalf("target Build repaired/migrated unverified source schema: err=%v before=%d after=%d", err, len(before), len(after))
+	}
+}
+
+func TestUpdateBootstrapScanMigrationWithExtraTable(t *testing.T) {
+	t.Setenv("LAZYMIND_UPDATE_BOOTSTRAP_FORWARD", "1")
+	cfg := bootstrapScanConfig(t)
+	db, err := sql.Open("sqlite", cfg.DBDSN)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if _, err := db.Exec("CREATE TABLE saved_data(id INTEGER); INSERT INTO saved_data VALUES (42)"); err != nil {
+		t.Fatal(err)
+	}
+	cfg = setScanBootstrap(t, cfg)
+	application, err := NewWithConfig(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer application.server.Close()
+	var id int
+	if err := db.QueryRow("SELECT id FROM saved_data").Scan(&id); err != nil || id != 42 {
+		t.Fatalf("lost existing data: id=%d err=%v", id, err)
+	}
+	if _, err := db.Exec("SELECT * FROM source_bindings LIMIT 0"); err != nil {
+		t.Fatalf("service started without migrating: %v", err)
 	}
 }
 

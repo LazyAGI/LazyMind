@@ -295,7 +295,7 @@ def prepare(current, history, evidence, validator, output, *, repo=None, verify_
     metadata_only = (release_metadata or trial_branch) and (evidence is None or core_forward) and not verify_source_only
     windows_forward = None
     if metadata_only and core_forward and mode == 'windows-policy':
-        windows_forward = runpy.run_path(str(Path(__file__).with_name('desktop_delta_feed.py')))['windows_core_change']
+        windows_forward = runpy.run_path(str(Path(__file__).with_name('desktop_delta_feed.py')))['windows_service_migration']
     if expected_config := os.environ.get('LAZYMIND_EXPECTED_UPDATE_CONFIG_JSON'):
         validate_publication_identity(records, expected_config)
     source = re.match(rf'^https://modelscope\.cn/datasets/({REPOSITORY})/resolve/master/', policy_url)
@@ -389,9 +389,10 @@ def prepare(current, history, evidence, validator, output, *, repo=None, verify_
                     prior = loaded[0]
                     validate_record(prior, config)
                     # A supplied native index report still has to match both packages.
-                    windows_core_only = (windows_forward is not None and (source_id, target_id) not in reports
-                                         and windows_forward(prior['formatProfile'], target['formatProfile']))
-                    if metadata_only and prior['formatProfile'] != target['formatProfile'] and not windows_core_only:
+                    changed = prior['formatProfile'] != target['formatProfile']
+                    windows_migration = windows_forward is not None and windows_forward(
+                        prior['formatProfile'], target['formatProfile'])
+                    if metadata_only and ((changed and not windows_migration) or (source_id, target_id) in reports):
                         if core_forward:
                             report = reports.pop((source_id, target_id), None)
                             if report is None and not baseline and not trial_branch:

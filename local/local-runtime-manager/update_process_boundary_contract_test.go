@@ -41,12 +41,12 @@ func bootstrapRecord(t *testing.T, f *updateStateFixture, root, phase string, ta
 	return bootstrapRecordForPlatform(t, f, root, phase, targetCatalog, runtime.GOOS, runtime.GOARCH)
 }
 
-func bootstrapRecordForPlatform(t *testing.T, f *updateStateFixture, root, phase string, targetCatalog []byte, platform, arch string, targetProfile ...string) map[string]any {
+func bootstrapRecordForPlatform(t *testing.T, f *updateStateFixture, root, phase string, targetCatalog []byte, platform, arch string, legacySource ...string) map[string]any {
 	t.Helper()
-	return bootstrapRecordForMode(t, f, root, phase, targetCatalog, platform, arch, "official", targetProfile...)
+	return bootstrapRecordForMode(t, f, root, phase, targetCatalog, platform, arch, "official", legacySource...)
 }
 
-func bootstrapRecordForMode(t *testing.T, f *updateStateFixture, root, phase string, targetCatalog []byte, platform, arch, mode string, targetProfile ...string) map[string]any {
+func bootstrapRecordForMode(t *testing.T, f *updateStateFixture, root, phase string, targetCatalog []byte, platform, arch, mode string, legacySource ...string) map[string]any {
 	t.Helper()
 	pub, private, err := ed25519.GenerateKey(rand.Reader)
 	if err != nil {
@@ -79,6 +79,10 @@ func bootstrapRecordForMode(t *testing.T, f *updateStateFixture, root, phase str
 		t.Fatal(err)
 	}
 	state := bootstrapPolicyLocalState(f.measure(t))
+	targetProfile := state.DataProfile
+	if len(legacySource) != 0 {
+		state.DataProfile = legacySource[0]
+	}
 	sourceComponent := bootstrapSelectedComponent(t, f, state.Components["rag"])
 	if sourceComponent != nil && (platform != runtime.GOOS || arch != runtime.GOARCH) {
 		// The on-disk source was measured by the host. The signed Desktop
@@ -94,7 +98,7 @@ func bootstrapRecordForMode(t *testing.T, f *updateStateFixture, root, phase str
 		"sourceReleaseId": "source", "sourceVersion": "1.0.0", "targetReleaseId": "target", "targetVersion": "1.1.0",
 		"trustDomain": configuration.TrustDomain, "audience": configuration.Audience, "channel": "stable", "signingIdentity": configuration.SigningIdentity,
 		"platform": platform, "arch": arch, "runtimeRoot": f.paths.RuntimeRoot, "installationRoot": f.paths.ResourcesRoot, "scope": scope,
-		"sourceDataProfile": state.DataProfile, "targetDataProfile": state.DataProfile, "sourceStorage": storage,
+		"sourceDataProfile": state.DataProfile, "targetDataProfile": targetProfile, "sourceStorage": storage,
 		"sourceHadRAG": sourceComponent != nil, "componentMode": "absent", "expectedPeers": bootstrapPeerNames(f.cfg),
 		"policyDigest": strings.Repeat("c", 64), "policySequence": 42, "sourceOwnerDigest": hexDigest([]byte(f.cfg.OwnerToken)), "sourceActor": actor, "handoffActor": actor}
 	if targetCatalog == nil {
@@ -137,21 +141,18 @@ func bootstrapRecordForMode(t *testing.T, f *updateStateFixture, root, phase str
 			record["windowsInstallVerified"], record["targetActor"], record["owner"] = true, actor, "fixture-target-owner"
 		}
 	}
-	if len(targetProfile) != 0 {
-		record["targetDataProfile"] = targetProfile[0]
-	}
 	now := time.Now().UTC()
 	policy := bootstrapPolicyPayload(configuration, record, 42, now)
 	envelope := signBootstrapPolicy(t, private, policy)
 	reader := configuration
-	if len(targetProfile) != 0 {
+	if len(legacySource) != 0 {
 		reader.ReleaseID, reader.Version = "source", "1.0.0"
 	}
 	decision, err := desktopupdate.Check(t.Context(), envelope, reader, state, root, false, now)
-	if len(targetProfile) != 0 && (decision.Status != "direct" || decision.Edge == nil ||
+	if len(legacySource) != 0 && (decision.Status != "direct" || decision.Edge == nil ||
 		decision.Edge.SourceID != reader.ReleaseID || decision.Edge.TargetID != "target" ||
 		decision.Edge.MigrationProfile != "forward-v2" || len(decision.Edge.SourceDataProfiles) != 1 ||
-		decision.Edge.SourceDataProfiles[0] != state.DataProfile || decision.Edge.TargetDataProfile != targetProfile[0]) {
+		decision.Edge.SourceDataProfiles[0] != state.DataProfile || decision.Edge.TargetDataProfile != targetProfile) {
 		t.Fatalf("source did not select the signed forward transition: %+v %v", decision, err)
 	}
 	if err != nil || (decision.Status != "direct" && decision.Status != "up_to_date") {

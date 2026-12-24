@@ -10,51 +10,33 @@ import (
 	"testing"
 )
 
-func TestForwardBootstrapAdmitsSourceBeforeServicesAndChecksTargetAfterwards(t *testing.T) {
+func TestForwardBootstrapRunsMigrations(t *testing.T) {
+	t.Run("same profile", func(t *testing.T) { checkForwardBootstrap(t) })
+	t.Run("signed historical source", func(t *testing.T) {
+		checkForwardBootstrap(t, "format-v2-cda9ed767532e675d6967317e9a543365e8faf968d462e54d03f3a638d5d19fa")
+	})
+}
+
+func checkForwardBootstrap(t *testing.T, legacySource ...string) {
+	t.Helper()
 	if runtime.GOOS != "darwin" {
 		t.Skip("exercises the packaged macOS CLI identity fixture")
 	}
 	t.Setenv(desktopAppVersionEnvVar, "1.1.0")
 	f := actualUpdateFormatFixture(t, 2)
 	root := t.TempDir()
-	beforeRoot, beforeRecipe := resolveRuntimeRecoveryRoot, updateFormatRecipe
-	t.Cleanup(func() { resolveRuntimeRecoveryRoot, updateFormatRecipe = beforeRoot, beforeRecipe })
+	beforeRoot := resolveRuntimeRecoveryRoot
+	t.Cleanup(func() { resolveRuntimeRecoveryRoot = beforeRoot })
 	resolveRuntimeRecoveryRoot = func() (string, error) { return root, nil }
-
-	// Supply two real, distinct schema measurements to the same updater binary,
-	// just as the separately installed A and B embed their respective recipes.
-	var recipe localFormatRecipe
-	requireOwnerFixture(t, json.Unmarshal(beforeRecipe, &recipe))
-	bindFamily := func(family string) {
-		t.Helper()
-		shape, dirty, err := inspectUpdateSQLite(t.Context(), f.cfg.UpdateStorage.Databases[family], family == "core")
-		if err != nil || dirty {
-			t.Fatalf("measure %s: dirty=%v err=%v", family, dirty, err)
-		}
-		recipe.Families[family] = shapeDigest(shape, family == "core")
-	}
-	bindFamily("core")
-	bindFamily("auth")
-	sourceRecipe, err := json.Marshal(recipe)
-	requireOwnerFixture(t, err)
-	updateFormatRecipe = sourceRecipe
-	auth := f.databases["auth"]
-	_, err = auth.Exec("CREATE TABLE forward_fixture (id INTEGER)")
-	requireOwnerFixture(t, err)
-	bindFamily("auth")
-	targetRecipe, err := json.Marshal(recipe)
-	requireOwnerFixture(t, err)
-	target := "format-v2-" + hexDigest(targetRecipe)
-	_, err = auth.Exec("DROP TABLE forward_fixture")
-	requireOwnerFixture(t, err)
+	target := f.measure(t).DataProfile
 	configDir := filepath.Join(f.paths.ResourcesRoot, "config")
 	requireOwnerFixture(t, os.MkdirAll(configDir, 0700))
 	snapshot := filepath.Join(configDir, "update-format-v2.json")
-	requireOwnerFixture(t, os.WriteFile(snapshot, sourceRecipe, 0600))
+	requireOwnerFixture(t, os.WriteFile(snapshot, updateFormatRecipe, 0600))
 	state := defaultRuntimeState(f.cfg, f.cfg.ProcessComposePort, f.paths.RunDirTokenFile)
 	state.OverallStatus, state.ProcessCompose.APIPort = "stopped", 0
 	requireOwnerFixture(t, writeRuntimeState(f.paths.StateFile, state))
-	record := bootstrapRecordForPlatform(t, f, root, "installing", nil, runtime.GOOS, runtime.GOARCH, target)
+	record := bootstrapRecordForPlatform(t, f, root, "installing", nil, runtime.GOOS, runtime.GOARCH, legacySource...)
 	catalog, err := os.ReadFile(record["componentsPath"].(string))
 	requireOwnerFixture(t, err)
 	requireOwnerFixture(t, os.WriteFile(filepath.Join(configDir, "python-components.json"), catalog, 0600))
@@ -69,8 +51,8 @@ func TestForwardBootstrapAdmitsSourceBeforeServicesAndChecksTargetAfterwards(t *
 	requireOwnerFixture(t, os.MkdirAll(filepath.Dir(f.paths.CoreBin), 0700))
 	requireOwnerFixture(t, os.WriteFile(f.paths.CoreBin, []byte(script), 0700))
 	const owner = "fixture-forward-owner"
-	updateFormatRecipe = targetRecipe
-	requireOwnerFixture(t, os.WriteFile(snapshot, targetRecipe, 0600))
+	_, err = f.databases["auth"].Exec("CREATE TABLE new_auth_feature (id INTEGER)")
+	requireOwnerFixture(t, err)
 	var out bytes.Buffer
 	cli := NewCLI(&out, &out, &fakeRunner{t: t}, "fixture-manager")
 	action := func(name string) map[string]any {
@@ -93,24 +75,20 @@ func TestForwardBootstrapAdmitsSourceBeforeServicesAndChecksTargetAfterwards(t *
 		t.Fatal("target did not authorize migration in bound service environment")
 	}
 	released := serveCompletionPeers(t, &cfg, tx, 0)
-	state.OverallStatus, state.OwnerToken, state.Config = "ready", owner, snapshotRuntimeConfig(cfg)
+	state.OverallStatus, state.OwnerToken, state.Config = "starting", owner, snapshotRuntimeConfig(cfg)
 	requireOwnerFixture(t, writeRuntimeState(f.paths.StateFile, state))
 	for _, name := range []string{"verify", "complete"} {
 		if v := action(name); v["status"] != "blocked" {
-			t.Fatalf("%s accepted unmigrated storage: %v", name, v)
+			t.Fatalf("%s accepted an unready service: %v", name, v)
 		}
 	}
 	persisted, err := readRuntimeState(f.paths.StateFile)
 	requireOwnerFixture(t, err)
 	if persisted.Config.NativeCommittedTx != "" || released.Load() != 0 {
-		t.Fatal("old schema was marked committed")
+		t.Fatal("an incomplete startup was committed")
 	}
-	_, err = auth.Exec("CREATE TABLE forward_fixture (id INTEGER)")
-	requireOwnerFixture(t, err)
-	profile, dirty, err := inspectStoredUpdateFormat(t.Context(), cfg.UpdateStorage, cfg.Algorithm.RAGDisabled)
-	if err != nil || dirty || profile != target {
-		t.Fatalf("post-migration profile %s dirty=%v err=%v", profile, dirty, err)
-	}
+	state.OverallStatus = "ready"
+	requireOwnerFixture(t, writeRuntimeState(f.paths.StateFile, state))
 	if proof := action("verify"); proof["status"] != "ready" || proof["dataProfile"] != target || proof["transactionId"] != tx {
 		t.Fatalf("verified target proof: %v", proof)
 	}

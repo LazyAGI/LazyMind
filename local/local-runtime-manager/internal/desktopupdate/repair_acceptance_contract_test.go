@@ -53,6 +53,38 @@ func TestRepairAcceptanceAuthorizesOnlyExplicitFixedForwardTarget(t *testing.T) 
 	}
 }
 
+func TestServiceMigrationRequiresTheSignedRepairTarget(t *testing.T) {
+	f, request := repairPolicyFixture(t)
+	profile := ServiceMigrationProfile()
+	acceptance := f.policy["repairAcceptances"].([]any)[0].(map[string]any)
+	acceptance["sourceDataProfile"], acceptance["targetDataProfile"] = profile, profile
+	request["dataProfile"] = profile
+	decision, err := CheckRepairAcceptance(t.Context(), f.envelope(t), f.config, nativeJSON(t, request), f.root, policyTime)
+	if err != nil || decision.Status != "accepted" || decision.Next == nil {
+		t.Fatalf("accept repair: %+v %v", decision, err)
+	}
+	next := decision.Next
+	repair := &NativeRepairTarget{ReleaseID: next.ID, Version: next.Version, DataProfile: profile, AcceptanceDigest: decision.PolicyDigest,
+		PackageSHA256: next.Package.SHA256, ComponentsSHA256: next.Components.SHA256, ComponentsSize: next.Components.Size}
+	record := &NativeRecord{SourceReleaseID: "r1", TargetReleaseID: "r2", SourceDataProfile: profile, TargetDataProfile: profile, RepairTarget: repair}
+	if !record.ForwardMigration() {
+		t.Fatal("service migration would be deferred past repair readiness")
+	}
+	verify := func() error { return VerifyForwardInstall(t.Context(), f.root, f.config, record, policyTime) }
+	if err := verify(); err != nil {
+		t.Fatal(err)
+	}
+	record.TargetReleaseID = "other"
+	if err := verify(); err == nil {
+		t.Fatal("repair authorized for a different failed target")
+	}
+	record.TargetReleaseID = "r2"
+	repair.PackageSHA256 = strings.Repeat("f", 64)
+	if err := verify(); err == nil {
+		t.Fatal("repair authorized for a different package")
+	}
+}
+
 func TestRepairAcceptanceKeepsRAGOptionalWithCluster(t *testing.T) {
 	f, request := repairPolicyFixture(t)
 	setV2ComponentState(t, f, false)

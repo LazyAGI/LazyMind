@@ -23,6 +23,12 @@ const MaxEnvelopeBytes = 1024 * 1024
 // ForwardMigrationProfile permits the target services to apply their packaged migrations.
 const ForwardMigrationProfile = "forward-v2"
 
+// ServiceMigrationProfile identifies the V2 protocol, independent of local SQLite contents.
+func ServiceMigrationProfile() string {
+	digest := sha256.Sum256([]byte(`{"version":2,"migration":"service"}`))
+	return "format-v2-" + hex.EncodeToString(digest[:])
+}
+
 func validV2Migration(edge Edge) bool {
 	if len(edge.SourceDataProfiles) != 1 || edge.SourceDataProfiles[0] == "" {
 		return false

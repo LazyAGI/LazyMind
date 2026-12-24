@@ -655,14 +655,9 @@ func main() {
 		log.Logger.Info().Msg("OpenAPI artifacts exported")
 		return
 	}
-	if b, err := loadCoreBootstrap(); err != nil {
+	if _, err := loadCoreBootstrap(); err != nil {
 		log.Logger.Error().Msg("update_bootstrap_invalid")
 		os.Exit(1)
-	} else if b != nil && !b.forwardMigration() {
-		if err := verifyOwnBootstrapStorage(context.Background(), b); err != nil {
-			log.Logger.Error().Msg("update_bootstrap_invalid")
-			os.Exit(1)
-		}
 	}
 	if err := loadInternalServiceTokenEnvironment(); err != nil {
 		log.Logger.Fatal().Msg("invalid Core internal service token file")
@@ -858,9 +853,6 @@ func run(ctx context.Context) error {
 	}
 	if bootstrap.forwardMigration() {
 		if err := migrateSchema(); err != nil {
-			return err
-		}
-		if err := verifyOwnBootstrapStorage(ctx, bootstrap); err != nil {
 			return err
 		}
 	} else if err := initializeWriteStage(migrateSchema); err != nil {

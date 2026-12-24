@@ -112,18 +112,18 @@ def snapshot(filename, family):
         return shape
 
 
-def check_fixture(repo, family):
+def check_fixture(repo, family, table):
     with tempfile.TemporaryDirectory(prefix='lazymind-format-owner-') as directory:
         filename = Path(directory) / (family + '.db')
         subprocess.run(
             [sys.executable, '-I', '-B', str(Path(__file__).resolve()), str(repo), family, str(filename)],
             check=True, capture_output=True, text=True, timeout=60,
         )
-        expected = json.loads((Path(__file__).parent / (family + '.json')).read_text())['shape']
-        actual = snapshot(filename, family)
-        assert actual == expected, (
-            family + ' schema owner changed; review the supported data-format recipe and fixture'
-        )
+        objects = snapshot(filename, family)['schema']
+        if table is None:
+            assert not objects, f'{family} should start empty'
+        else:
+            assert any(item['type'] == 'table' and item['name'] == table for item in objects), table
 
 
 if __name__ == '__main__':
