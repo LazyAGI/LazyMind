@@ -50,6 +50,19 @@ for (const platform of ["win32", "darwin"]) test("one startup inspection restore
   assert.equal(controller.getState().releaseId, "target");
   assert.equal(store.read(), null);
   assert.deepEqual(calls, ["inspect", "inspect-store"]);
+
+  const commands = [];
+  context.runSidecar = async (cmd, args) => {
+    commands.push([cmd, ...args]);
+    return JSON.stringify({ status: args[1] });
+  };
+  const installing = { ...pending, phase: "installing", epoch: 7, selectedReleaseId: "target" };
+  await store.write(installing);
+  await store.write(installing, true);
+  await store.write({ ...installing, phase: "repair" }, true);
+  const command = ["update-bootstrap", "--action", "installing", "--transaction-id", tx, "--epoch", "7", "--selected-release-id", "target"];
+  assert.deepEqual(commands, [command, [...command, "--task-wait-expired"],
+    ["update-bootstrap", "--action", "repair", "--transaction-id", tx, "--epoch", "7"]]);
 });
 
 const pin = digit => ({ size: 4, sha256: digit.repeat(64), url: "https://fixture.invalid/data" });

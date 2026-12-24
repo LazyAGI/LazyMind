@@ -216,6 +216,48 @@ func requireScanBootstrap(t *testing.T, gate *desktopUpdateGate) scanBootstrapPa
 	return participant
 }
 
+func TestUpdateBootstrapScanSubmittedTaskDoesNotBlockStartup(t *testing.T) {
+	db, err := sql.Open("sqlite", filepath.Join(t.TempDir(), "scan.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	for _, query := range []string{`CREATE TABLE parse_tasks (status TEXT)`, `CREATE TABLE source_sync_runs (status TEXT)`, `INSERT INTO parse_tasks VALUES ('SUBMITTED')`} {
+		if _, err := db.Exec(query); err != nil {
+			t.Fatal(err)
+		}
+	}
+	gate := &desktopUpdateGate{token: "fixture-token", count: sourcestore.NewSQLRepositoryWithDriver("sqlite", db).CountDesktopUpdateWork}
+	tx := strings.Repeat("a", 32)
+	if err := gate.BeginUpdateBootstrap(tx, "owner"); err != nil {
+		t.Fatal(err)
+	}
+	status := func(wantCode int, wantActive int64) {
+		t.Helper()
+		r := httptest.NewRequest("POST", "/internal/desktop-update", strings.NewReader(`{"action":"status","transactionId":"`+tx+`","owner":"owner"}`))
+		r.RemoteAddr = "127.0.0.1:1234"
+		r.Header.Set("X-LazyMind-Internal-Token", gate.token)
+		w := httptest.NewRecorder()
+		gate.control(w, r)
+		var state struct{ Active *int64 }
+		if w.Code != wantCode || wantCode == 200 && (json.Unmarshal(w.Body.Bytes(), &state) != nil || state.Active == nil || *state.Active != wantActive) {
+			t.Fatalf("expected HTTP %d, active %d, got %d %s", wantCode, wantActive, w.Code, w.Body.String())
+		}
+	}
+	status(200, 0)
+	gate.active++
+	status(200, 1)
+	gate.active--
+	count := gate.count
+	gate.count = func(context.Context) (int64, error) { return 0, sql.ErrConnDone }
+	status(503, 0)
+	gate.count = count
+	if err := gate.CompleteUpdateBootstrap(tx, "owner"); err != nil {
+		t.Fatal(err)
+	}
+	status(200, 1)
+}
+
 func TestUpdateBootstrapScanBlocksFirstLoopAndDoesNotExpire(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		gate := &desktopUpdateGate{token: "fixture-token", count: func(context.Context) (int64, error) { return 0, nil }}

@@ -913,6 +913,7 @@ func (c *CLI) updateBootstrapCommand(ctx context.Context, manager *RuntimeManage
 	componentsPath := flags.String("components", "", "")
 	manifestPath := flags.String("installed-manifest", "", "")
 	epoch := flags.Uint64("epoch", 0, "")
+	taskWaitExpired := flags.Bool("task-wait-expired", false, "")
 	controlStdin := flags.Bool("control-stdin", false, "")
 	if err := flags.Parse(args); err != nil {
 		return err
@@ -937,7 +938,7 @@ func (c *CLI) updateBootstrapCommand(ctx context.Context, manager *RuntimeManage
 			manifestSupplied = true
 		}
 	})
-	if len(flags.Args()) != 0 || manifestSupplied && (*action != "prepare-components" || *manifestPath == "") {
+	if len(flags.Args()) != 0 || manifestSupplied && (*action != "prepare-components" || *manifestPath == "") || (*taskWaitExpired && *action != "installing") {
 		return blocked(updateStateFailure("update_request_invalid"))
 	}
 	if *controlStdin {
@@ -1106,14 +1107,17 @@ func (c *CLI) updateBootstrapCommand(ctx context.Context, manager *RuntimeManage
 			if err != nil {
 				return blocked(err)
 			}
-			if paused.Active != 0 || !paused.Paused {
+			if !paused.readyForInstall(*epoch, *taskWaitExpired) {
 				return blocked(updateStateFailure("tasks_active"))
 			}
 			boot, err := currentUpdateBootID(ctx)
 			if err != nil {
 				return blocked(err)
 			}
-			if err := nativeCommand(ctx, root, "installing", map[string]any{"transactionId": *tx, "dataProfile": local.DataProfile, "componentMode": record.ComponentMode, "sourcePaused": true, "sourceActive": 0, "bootId": boot}); err != nil {
+			if err := nativeCommand(ctx, root, "installing", map[string]any{
+				"transactionId": *tx, "dataProfile": local.DataProfile, "componentMode": record.ComponentMode,
+				"sourcePaused": paused.Paused, "sourceActive": paused.Active, "taskWaitExpired": *taskWaitExpired, "bootId": boot,
+			}); err != nil {
 				return blocked(err)
 			}
 		}

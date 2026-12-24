@@ -543,6 +543,7 @@ func runNativeUpdateState(ctx context.Context, root, action string, input []byte
 		ComponentMode         string            `json:"componentMode"`
 		SourcePaused          bool              `json:"sourcePaused"`
 		SourceActive          int64             `json:"sourceActive"`
+		TaskWaitExpired       bool              `json:"taskWaitExpired"`
 		Dirty                 bool              `json:"dirty"`
 		BootID                string            `json:"bootId,omitempty"`
 		Components            map[string]string `json:"components"`
@@ -675,7 +676,9 @@ func runNativeUpdateState(ctx context.Context, root, action string, input []byte
 		r.ComponentStage = req.Stage
 		status = "prepared"
 	case "installing":
-		if r.Phase != "pending" || req.DataProfile != r.SourceDataProfile || req.ComponentMode != r.ComponentMode || !req.SourcePaused || req.SourceActive != 0 || len(r.WantedComponents) == 0 && len(targets) != 0 && r.ComponentStage == nil {
+		if r.Phase != "pending" || req.DataProfile != r.SourceDataProfile || req.ComponentMode != r.ComponentMode ||
+			!req.SourcePaused || req.SourceActive < 0 || (req.SourceActive != 0 && !req.TaskWaitExpired) ||
+			len(r.WantedComponents) == 0 && len(targets) != 0 && r.ComponentStage == nil {
 			return blocked("update_transaction_conflict")
 		}
 		r.Phase = "installing"
