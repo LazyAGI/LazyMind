@@ -372,6 +372,12 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           go test ./... -count=1 -v -skip $updateTests
           exit $LASTEXITCODE
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Prepare the model catalog for Core startup tests
+        if: runner.os == 'macOS' || runner.os == 'Windows'
+        run: python frontend/scripts/generate_upstream_model_catalog.py --backend-out backend/core/config/upstream_model_catalog.json
       - name: Test Core migrations before desktop upgrade readiness
         if: runner.os == 'macOS' || runner.os == 'Windows'
         working-directory: backend/core
@@ -392,10 +398,6 @@ jobs:
           go test -tags lazymind_unsigned_test -count=1 -v
           -run '^(TestInPlace|TestCachedUnsignedHelper|TestUnsignedV2|TestVerifyUnsignedV2MacBundle|TestCompletedUnsignedInstall|TestUnsignedWorkspace|TestUnsignedRuntime)'
           . ./internal/desktopupdate ./cmd/update-helper ./cmd/unsigned-update-helper
-      - uses: actions/setup-python@v5
-        if: runner.os == 'Linux'
-        with:
-          python-version: '3.11'
       - name: Test signed update history
         if: runner.os == 'Linux'
         run: >-
