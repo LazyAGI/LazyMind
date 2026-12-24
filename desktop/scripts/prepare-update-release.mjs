@@ -124,11 +124,11 @@ async function stageRelease(directory, { resources, packagePath, minimumSystemVe
   const record = { config, release, manifestSHA256: manifestHash };
   if (config.updaterProtocol === 2) {
     const recipe = JSON.parse(fs.readFileSync(path.join(runtime, "config", "update-format-v2.json"), "utf8"));
-    const normalized = { version: recipe.version,
-      families: Object.fromEntries(Object.entries(recipe.families).sort(([a], [b]) => a.localeCompare(b))),
-      segments: recipe.segments.map(entry => ({ type: entry.type, name: entry.name, table: entry.table, sql: entry.sql })),
-      lazyllmVariants: recipe.lazyllmVariants ?? null };
-    record.formatProfile = "format-v2-" + createHash("sha256").update(JSON.stringify(normalized)).digest("hex");
+    if (recipe?.version !== 2 || recipe.migration !== "service" || Object.keys(recipe).length !== 2) {
+      throw new Error("Unsupported update format or migration protocol");
+    }
+    const marker = JSON.stringify({ version: recipe.version, migration: recipe.migration });
+    record.formatProfile = "format-v2-" + createHash("sha256").update(marker).digest("hex");
     // Build metadata stays in the pinned catalog, outside the strict protocol descriptor.
     record.componentDescriptor = { ...catalog.components.rag };
     delete record.componentDescriptor.schemaVersion;

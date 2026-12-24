@@ -72,50 +72,26 @@ func TestUpdateFormatV2LazyLLMLifecycle(t *testing.T) {
 			if got.DataProfile != profile {
 				t.Fatalf("normal LazyLLM initialization changed format: %s -> %s", profile, got.DataProfile)
 			}
-			target, dirty, err := inspectStoredUpdateFormat(context.Background(), f.cfg.UpdateStorage, ragDisabled)
-			if err != nil || dirty || target != profile {
-				t.Fatalf("target startup rejected original storage: format=%s dirty=%v err=%v", target, dirty, err)
+			target, err := inspectStoredUpdateFormat(context.Background(), f.cfg.UpdateStorage, ragDisabled)
+			if err != nil || target != profile {
+				t.Fatalf("target startup rejected original storage: format=%s err=%v", target, err)
 			}
 		})
 	}
 }
 
-func TestUpdateFormatV2LazyLLMLifecycleRejectsUnknownShapes(t *testing.T) {
-	for _, scenario := range []string{"extra-table", "changed-processor-column", "missing-processor-table", "empty-nonzero-version", "missing-file"} {
-		t.Run(scenario, func(t *testing.T) {
-			f := actualUpdateFormatFixture(t, 2)
-			initializeLifecycleProcessor(t, f)
-			var statement string
-			switch scenario {
-			case "extra-table":
-				statement = "CREATE TABLE unexpected_table(id TEXT)"
-			case "changed-processor-column":
-				statement = "ALTER TABLE lazyllm_algorithm ADD COLUMN unexpected TEXT"
-			case "missing-processor-table":
-				statement = "DROP TABLE lazyllm_waiting_task_queue"
-			case "empty-nonzero-version":
-				emptyLifecycleLazyLLM(t, f)
-				statement = "PRAGMA user_version=1"
-			case "missing-file":
-				if err := f.databases["lazyllm"].Close(); err != nil {
-					t.Fatal(err)
-				}
-				if err := os.Remove(f.cfg.UpdateStorage.Databases["lazyllm"]); err != nil {
-					t.Fatal(err)
-				}
-			}
-			if statement != "" {
-				if _, err := f.databases["lazyllm"].Exec(statement); err != nil {
-					t.Fatal(err)
-				}
-			}
-			got, err := measureDesktopUpdateState(context.Background(), f.cfg, f.paths)
-			if err == nil || got.DataProfile != "" {
-				t.Fatalf("unknown/damaged LazyLLM authorized an update: %+v err=%v", got, err)
-			}
-			if target, _, err := inspectStoredUpdateFormat(context.Background(), f.cfg.UpdateStorage, true); err == nil || target != "" {
-				t.Fatalf("target accepted unknown/damaged LazyLLM: %s err=%v", target, err)
-			}
-		})
+func TestUpdateFormatV2LazyLLMLifecycleRejectsMissingFile(t *testing.T) {
+	f := actualUpdateFormatFixture(t, 2)
+	if err := f.databases["lazyllm"].Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(f.cfg.UpdateStorage.Databases["lazyllm"]); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := measureDesktopUpdateState(t.Context(), f.cfg, f.paths); err == nil || got.DataProfile != "" {
+		t.Fatalf("authorized a missing storage path: %+v err=%v", got, err)
+	}
+	if target, err := inspectStoredUpdateFormat(t.Context(), f.cfg.UpdateStorage, true); err == nil || target != "" {
+		t.Fatalf("target accepted missing storage path: %s err=%v", target, err)
 	}
 }

@@ -121,8 +121,8 @@ def windows_metadata_pairs(tools, plan, output, target, target_components, resou
     direct_trial = defer_format_change and config['policyURL'] == tools['load_script'](
         'publish-desktop-update.py').WINDOWS_TRIAL_BRANCH_POLICY_URL
     feed = tools['load_script']('desktop_delta_feed.py')
-    known_recipes = {digest: name for name, entry in feed.windows_formats().items()
-                     for digest in entry['fileSHA256']} if core_forward else {}
+    known_recipes = {digest: name for name, digests in feed.windows_formats().items()
+                     for digest in digests} if core_forward else {}
     for pair in pairs:
         old = pair['sourceRelease']
         sid = old['releaseId']
@@ -143,7 +143,7 @@ def windows_metadata_pairs(tools, plan, output, target, target_components, resou
             raise ValueError('Windows installed format conflicts with signed history')
         if source_profile is None and len(historical) == 1:
             source_profile = next(iter(historical))
-        supported = source_profile == profile or (core_forward and feed.windows_core_change(source_profile, profile))
+        supported = source_profile == profile or (core_forward and feed.windows_service_migration(source_profile, profile))
         if defer_format_change and not supported and (pair['baseline'] or direct_trial):
             print(f'Windows update publication deferred: {sid} has an unsupported data format.', flush=True)
             return False
@@ -229,11 +229,14 @@ def prepare_macos_metadata(plan, current, output, unsigned_test, *, core_forward
                 if pair['baseline']:
                     raise ValueError('The latest macOS release has no trusted evidence for the new data format and components')
                 continue
-            if compatible:
+            # A stable service marker no longer indicates whether a database changed.
+            # Keep the native index check on the latest migration path.
+            if pair['baseline'] and core_forward and (not compatible or profile == tools['recipe_profile'](
+                    {'version': 2, 'migration': 'service'})):
+                verify_macos_index(tools, output, target_dir, old, scratch, unsigned_test, target_components_dir)
+            elif compatible:
                 write_source_record(tools, output, 'macos', config, old, profile, component,
                                     (prior or {}).get('manifestSHA256', ''))
-            elif pair['baseline'] and core_forward:
-                verify_macos_index(tools, output, target_dir, old, scratch, unsigned_test, target_components_dir)
             elif pair['baseline']:
                 raise ValueError('The latest macOS release has no trusted evidence for the new data format and components')
             else:

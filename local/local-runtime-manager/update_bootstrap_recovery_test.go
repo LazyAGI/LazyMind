@@ -369,6 +369,9 @@ func TestNativeRepairCommittedBootstrapRecoversThroughActualInspect(t *testing.T
 	resolveRuntimeRecoveryRoot = func() (string, error) { return root, nil }
 	t.Cleanup(func() { resolveRuntimeRecoveryRoot = old })
 	record := bootstrapRecord(t, f, root, "activated", nil)
+	if _, err := f.databases["scan"].Exec("CREATE TABLE new_feature (id INTEGER)"); err != nil {
+		t.Fatal(err)
+	}
 	bound, err := desktopupdate.ReadNativeRecord(root)
 	if err != nil {
 		t.Fatal(err)

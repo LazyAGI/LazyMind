@@ -373,7 +373,9 @@ class PerPlatformPublication(unittest.TestCase):
             with self.subTest(platform=platform):
                 url = BASE + f'updates/{platform}/policy.json'
                 old = 'format-v2-cda9ed767532e675d6967317e9a543365e8faf968d462e54d03f3a638d5d19fa'
-                new = 'format-v2-091d08ced0f12378a8fb635b50f42767da111decb01bbdadf92f3b3de0d1ba51'
+                if platform == 'windows':
+                    old = 'format-v2-e5f1ba46c439f67bda43648758f5e860cb9df417a634f789da7f7176c71fa5fc'
+                new = 'format-v2-' + hashlib.sha256(b'{"version":2,"migration":"service"}').hexdigest()
                 src = self.build('0.5.99', platform, url, profile=old)
                 dst = self.build('0.5.106', platform, url, profile=new)
                 for record in (src, dst):

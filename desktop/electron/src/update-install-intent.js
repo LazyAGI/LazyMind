@@ -78,11 +78,12 @@ function createCLIInstallIntentStore(filename, { invokeSync, invoke }) {
       const result = typeof raw === "string" ? JSON.parse(raw) : raw;
       if (result?.status !== "cancelled") throw new Error("update_record_write");
     },
-    write(record) {
+    write(record, taskWaitExpired = false) {
       if (record.version !== 2 && !record.transactionId) return legacy.write(record);
       if (!record.transactionId || !["installing", "repair"].includes(record.phase)) return;
-      const selection = record.phase === "installing" && record.selectedReleaseId ? [record.selectedReleaseId] : [];
-      return invoke(record.phase, record.transactionId, record.epoch, ...selection).then(raw => {
+      const installing = record.phase === "installing";
+      return invoke(record.phase, record.transactionId, record.epoch,
+        installing ? record.selectedReleaseId : undefined, installing && taskWaitExpired).then(raw => {
         const result = typeof raw === "string" ? JSON.parse(raw) : raw;
         if (result?.status !== record.phase) throw new Error("update_record_write");
       });

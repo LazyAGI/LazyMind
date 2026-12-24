@@ -72,14 +72,10 @@ class DesktopDeltaBuild(unittest.TestCase):
         base_url = policy_url.rsplit('/', 1)[0]
         # These Core fingerprints came from the shipped 5b039ad84 and 3ee9911dd recipes.
         source_profile = 'format-v2-cda9ed767532e675d6967317e9a543365e8faf968d462e54d03f3a638d5d19fa'
-        spec = json.loads((SCRIPT.parents[2] / 'local/local-runtime-manager/update-format-v2.json').read_bytes())
-        def recipe_bytes(core):
-            spec['families']['core'] = core
-            return (json.dumps(spec, sort_keys=True, indent=2) + '\n').encode()
-        recipe = recipe_bytes('9e7c37fb7536fcd52a48b6e9f4e516f72f4b25396e7c2a138a3290a628772934')
-        old_recipe = recipe_bytes('401746bd5db0693d80f0363b521d35efab4eee39f963cd72b919c9fd68cf4aab')
-        self.assertEqual(hashlib.sha256(old_recipe.replace(b'\n', b'\r\n')).hexdigest(),
-                         '62311f48ccd5c8e42c4c61eea03cd34065c3c654c044c3e11defdc3d0a0ca8fa')
+        recipe = (SCRIPT.parents[2] / 'local/local-runtime-manager/update-format-v2.json').read_bytes()
+        # Historical installed manifests contain only the file digest, including line endings.
+        old_hash = ('62311f48ccd5c8e42c4c61eea03cd34065c3c654c044c3e11defdc3d0a0ca8fa' if case == 'crlf'
+                    else 'a0d5baf44bd720c249eaaaf3cb266e3373a4787dbe6ea0cc21796b7d3b2fae26')
         files = {'resources/runtime/config/update-format-v2.json': recipe,
                  'resources/runtime/python-runtime.zip': b'the same Python runtime',
                  'resources/runtime/manifest.json': b'the runtime manifest'}
@@ -103,10 +99,6 @@ class DesktopDeltaBuild(unittest.TestCase):
                 release_files = {**files, 'LazyMind.exe': rid.encode()}
                 rag_class = rid
                 if rid in changed:
-                    path = 'resources/runtime/config/update-format-v2.json'
-                    release_files[path] = old_recipe.replace(b'\n', b'\r\n') if case == 'crlf' else old_recipe
-                    if case == 'unknown' and rid == 'r2':
-                        release_files[path] = b'unknown format'
                     if case == 'python_runtime' and rid in ('r3', 'r4'):
                         release_files['resources/runtime/python-runtime.zip'] = b'older Python runtime'
                     if case == 'rag_catalog':
@@ -115,6 +107,10 @@ class DesktopDeltaBuild(unittest.TestCase):
                 if case == 'removed_component' and rid == 'r7':
                     catalog['cluster'] = {'id': 'cluster'}
                 inventory = [{'path': name, 'sha256': digest(data)} for name, data in release_files.items()]
+                if rid in changed:
+                    for item in inventory:
+                        if item['path'] == 'resources/runtime/config/update-format-v2.json':
+                            item['sha256'] = digest(b'unknown format') if case == 'unknown' and rid == 'r2' else old_hash
                 payload = json.dumps(dict(**identity, schemaVersion=1, kind='windows-installed-manifest', files=inventory)).encode()
                 manifest = json.dumps({'payload': base64.b64encode(payload).decode()}).encode()
                 package_hash = digest(rid.encode() * 32768)
@@ -199,25 +195,6 @@ class DesktopDeltaBuild(unittest.TestCase):
                     self.assertEqual(stored['formatProfile'], source_profile)
                     self.assertNotEqual(source_profile, target['formatProfile'])
                     self.assertEqual(stored['componentDescriptor']['tag'], 'older-rag' if case == 'rag_catalog' else sid)
-
-    def test_generated_formats_allow_new_core_but_keep_other_data_protected(self):
-        generate = runpy.run_path(str(SCRIPT.with_name('generate-update-format.py')))
-        with tempfile.TemporaryDirectory() as temp:
-            root = Path(temp)
-            history = root / 'windows-formats.json'
-            recipe = root / 'update-format-v2.json'
-            for core, auth in [('1', 'a'), ('2', 'a'), ('3', 'b')]:
-                spec = dict(version=2, families={'core': core * 64, 'auth': auth * 64}, segments=[], lazyllmVariants=[])
-                recipe.write_text(json.dumps(spec, sort_keys=True, indent=2) + '\n')
-                generate['record_windows_format'](recipe, history)
-            known = json.loads(history.read_bytes())
-            self.assertEqual(len(known), 3)
-            def other(core, auth):
-                spec = dict(version=2, families={'auth': auth * 64, 'core': core * 64}, segments=[], lazyllmVariants=[])
-                profile = 'format-v2-' + hashlib.sha256(json.dumps(spec, separators=(',', ':')).encode()).hexdigest()
-                return known[profile]['nonCoreSHA256']
-            self.assertEqual(other('1', 'a'), other('2', 'a'))
-            self.assertNotEqual(other('2', 'a'), other('3', 'b'))
 
     def test_builder_refuses_an_otherwise_valid_retired_source(self):
         with tempfile.TemporaryDirectory() as tmp:

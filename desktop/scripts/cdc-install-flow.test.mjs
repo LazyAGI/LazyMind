@@ -8,7 +8,7 @@ const transactionId = "a".repeat(32);
 const dataProfile = "known-v1";
 const artifact = digit => ({ sha256: digit.repeat(64), size: 100, url: "https://fixture.invalid/" + digit });
 
-function setup(t, platform, scenario) {
+function setup(t, platform, scenario = "idle") {
   const win = platform === "windows";
   const config = { mode: win ? "windows-policy" : "official", platform, arch: win ? "amd64" : "arm64",
     releaseId: "r10", version: "1.0.10", updaterProtocol: 2, channel: "stable" };
@@ -24,7 +24,8 @@ function setup(t, platform, scenario) {
     feedPath: cache(next.feed.sha256 + ".feed.json"), componentsPath: cache("components.json"),
     ...(win && { installedManifestPath: cache("installed-manifest.json") }) };
   const events = [];
-  let saved, checks = 0, pauses = 0, active = false, interrupted = false;
+  let saved, checks = 0, pauses = 0, active = false, interrupted = false, elapsed = 0;
+  const busy = scenario.startsWith("expired");
   const updater = createDesktopUpdater({
     currentVersion: config.version, readLocalState: async () => ({ dataProfile, dirty: false, components: {} }),
     invokeHelper: async (command, request) => {
@@ -46,9 +47,12 @@ function setup(t, platform, scenario) {
       return fresh;
     },
     downloadIntent: { read() {}, clear() {}, write(record) { if (record.transactionId) events.push("bound-" + record.transactionId); } },
-    installIntent: { read: () => saved, clear() { saved = undefined; }, write(record) { saved = record; },
+    installIntent: { read: () => saved, clear() { saved = undefined; }, write(record, expired) {
+        if (record.phase === "installing") assert.equal(Boolean(expired), busy);
+        saved = record;
+      },
       cancelFailedStop(id) { assert.equal(id, transactionId); events.push("cancel-stop"); saved = undefined; } },
-    clock: { setTimeout: fn => setImmediate(fn), clearTimeout: clearImmediate },
+    clock: { now: () => elapsed, setTimeout: (fn, ms) => setImmediate(() => { elapsed += ms; fn(); }), clearTimeout: clearImmediate },
     nativeInstaller: { capability: () => ({ supported: true, cdc: true }), dispose() {},
       async prepare(input) {
         events.push("prepared");
@@ -60,6 +64,7 @@ function setup(t, platform, scenario) {
       async prepareComponents() { return { status: "prepared", transactionId, dataProfile, sourceHadRAG: false, componentMode: "absent" }; },
       async verifyComponents() { events.push("verified"); return { dataProfile }; },
       async status() {
+        if (busy) return { active: 1 };
         if (scenario === "busy" && events.includes(9) && !interrupted) {
           interrupted = true;
           events.push("new task");
@@ -69,17 +74,17 @@ function setup(t, platform, scenario) {
       },
       async pause(epoch) {
         events.push("pause");
-        active = scenario === "race" && !pauses++;
-        return { active: Number(active), paused: true, epoch };
+        active = busy || (scenario === "race" && !pauses++);
+        return { active: Number(active), paused: scenario !== "expired unpaused", epoch };
       },
       async resume() { events.push("resume"); active = false; },
-      async stop(epoch) {
+      async stop(epoch, expired) {
         events.push("stop");
-        assert.equal(active, false);
+        assert.equal(Boolean(expired), active);
         assert.equal(saved.phase, "installing");
         assert.equal(saved.epoch, epoch);
         assert.equal(saved.transactionId, transactionId);
-        if (scenario === "stop failure") throw Object.assign(new Error(), { code: "stop_failed" });
+        if (scenario.endsWith("stop failure")) throw Object.assign(new Error(), { code: "stop_failed" });
       },
     },
   });
@@ -89,12 +94,12 @@ function setup(t, platform, scenario) {
 }
 
 for (const platform of ["windows", "darwin"]) {
-  for (const scenario of ["idle", "busy", "race", "later", "stop failure", "revoked", "feed", "digest", "sequence", "bridge"]) {
+  for (const scenario of ["idle", "busy", "race", "later", "stop failure", "expired", "expired unpaused", "expired stop failure", "revoked", "feed", "digest", "sequence", "bridge"]) {
     test("CDC " + platform + " admission and handoff / " + scenario, async t => {
       const { updater, events, saved } = setup(t, platform, scenario);
       assert.equal((await updater.check()).phase, "available");
       await updater.install("r100");
-      for (let n = 0; n < 100; n++) {
+      for (let n = 0; n < 130; n++) {
         await new Promise(resolve => setImmediate(resolve));
         if (scenario === "later" && events.includes(9)) { await updater.later(); break; }
         if (events.includes("disposed") || ["error", "repair"].includes(updater.getState().phase)) break;
@@ -112,13 +117,18 @@ for (const platform of ["windows", "darwin"]) {
       const countdown = [10, 9, 8, 7, 6, 5, 4, 3, 2, 1];
       const seen = events.slice(events.indexOf("prepared"));
       const attempt = [...countdown, "recheck", "verified", "pause"];
-      if (scenario === "stop failure") {
+      if (scenario === "expired unpaused") {
+        assert.equal(state.reason, "task_state_unknown");
+        assert.ok(!events.includes("stop") && !events.includes("handoff"));
+        return;
+      }
+      if (scenario.endsWith("stop failure")) {
         assert.deepEqual(seen, ["prepared", ...attempt, "stop", "cancel-stop", "disposed", "resume"]);
         assert.equal(saved(), undefined);
         assert.equal(state.reason, "stop_failed");
         return;
       }
-      if (!["idle", "busy", "race"].includes(scenario)) {
+      if (!["idle", "busy", "race", "expired"].includes(scenario)) {
         assert.equal(state.reason, "offer_changed");
         assert.deepEqual(seen, ["prepared", ...countdown, "recheck", "disposed"]);
         return;

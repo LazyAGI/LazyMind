@@ -261,7 +261,7 @@ func bindStartup(ctx context.Context, cfg *RuntimeConfig, paths *RuntimePaths, t
 	if err := compareNativeStorage(*cfg, record); err != nil {
 		return err
 	}
-	if err := checkBootstrapInput(ctx, root, identity, record, service); err != nil {
+	if err := checkBootstrapInput(ctx, root, identity, record); err != nil {
 		return err
 	}
 	cfg.UpdateStorage = nativeStorageSnapshot(record)
@@ -269,39 +269,20 @@ func bindStartup(ctx context.Context, cfg *RuntimeConfig, paths *RuntimePaths, t
 	return nil
 }
 
-// Before services start, a forward update may contain both migrated and unmigrated
-// databases. Keep ownership, path, readable-storage and dirty-state checks here;
-// verifyNativeStartup measures the complete target profile before completion.
-func checkBootstrapInput(ctx context.Context, root string, identity desktopupdate.Config, record *desktopupdate.NativeRecord, service bool) error {
+// Verify the signed upgrade before authorizing service migrations, even when
+// both packages use the same protocol. Repair has its own signed acceptance.
+func checkBootstrapInput(ctx context.Context, root string, identity desktopupdate.Config, record *desktopupdate.NativeRecord) error {
 	_, _, target, _ := record.EffectiveTarget()
 	if record.ForwardMigration() {
-		if err := desktopupdate.VerifyForwardInstall(root, identity, record, time.Now().UTC()); err != nil {
+		if err := desktopupdate.VerifyForwardInstall(ctx, root, identity, record, time.Now().UTC()); err != nil {
 			return err
 		}
-		recipe, err := packagedFormatRecipe()
-		if err != nil || recipe.profile() != target {
-			return updateStateFailure("update_startup_failed")
-		}
-		if service {
-			// The supervisor already admitted the bound files. A sibling service
-			// may now be writing migration history; measure again after readiness.
-			return nil
-		}
-		storage := nativeStorageSnapshot(record)
-		_, dirty, err := inspectStorageShapes(ctx, storage, recordedOptionalDatabases(record, storage))
-		if err != nil {
-			return err
-		}
-		if dirty {
-			return updateStateFailure("data_dirty")
-		}
-		return nil
 	}
-	measured, dirty, err := inspectRecordedUpdateFormat(ctx, record)
+	measured, err := inspectRecordedUpdateFormat(ctx, record)
 	if err != nil {
 		return err
 	}
-	if dirty || measured != target {
+	if measured != target {
 		return updateStateFailure("update_startup_failed")
 	}
 	return nil
@@ -932,6 +913,7 @@ func (c *CLI) updateBootstrapCommand(ctx context.Context, manager *RuntimeManage
 	componentsPath := flags.String("components", "", "")
 	manifestPath := flags.String("installed-manifest", "", "")
 	epoch := flags.Uint64("epoch", 0, "")
+	taskWaitExpired := flags.Bool("task-wait-expired", false, "")
 	controlStdin := flags.Bool("control-stdin", false, "")
 	if err := flags.Parse(args); err != nil {
 		return err
@@ -956,7 +938,7 @@ func (c *CLI) updateBootstrapCommand(ctx context.Context, manager *RuntimeManage
 			manifestSupplied = true
 		}
 	})
-	if len(flags.Args()) != 0 || manifestSupplied && (*action != "prepare-components" || *manifestPath == "") {
+	if len(flags.Args()) != 0 || manifestSupplied && (*action != "prepare-components" || *manifestPath == "") || (*taskWaitExpired && *action != "installing") {
 		return blocked(updateStateFailure("update_request_invalid"))
 	}
 	if *controlStdin {
@@ -1125,14 +1107,17 @@ func (c *CLI) updateBootstrapCommand(ctx context.Context, manager *RuntimeManage
 			if err != nil {
 				return blocked(err)
 			}
-			if paused.Active != 0 || !paused.Paused {
+			if !paused.readyForInstall(*epoch, *taskWaitExpired) {
 				return blocked(updateStateFailure("tasks_active"))
 			}
 			boot, err := currentUpdateBootID(ctx)
 			if err != nil {
 				return blocked(err)
 			}
-			if err := nativeCommand(ctx, root, "installing", map[string]any{"transactionId": *tx, "dataProfile": local.DataProfile, "componentMode": record.ComponentMode, "sourcePaused": true, "sourceActive": 0, "bootId": boot}); err != nil {
+			if err := nativeCommand(ctx, root, "installing", map[string]any{
+				"transactionId": *tx, "dataProfile": local.DataProfile, "componentMode": record.ComponentMode,
+				"sourcePaused": paused.Paused, "sourceActive": paused.Active, "taskWaitExpired": *taskWaitExpired, "bootId": boot,
+			}); err != nil {
 				return blocked(err)
 			}
 		}
@@ -1167,7 +1152,7 @@ func (c *CLI) updateBootstrapCommand(ctx context.Context, manager *RuntimeManage
 		if err := compareNativeStorage(cfg, record); err != nil {
 			return blocked(err)
 		}
-		if err := checkBootstrapInput(ctx, root, identity, record, false); err != nil {
+		if err := checkBootstrapInput(ctx, root, identity, record); err != nil {
 			return blocked(err)
 		}
 		artifact := desktopupdate.Artifact{SHA256: record.ComponentsSHA256, Size: record.ComponentsSize}
@@ -1360,11 +1345,11 @@ func verifyNativeStartup(ctx context.Context, root string, cfg RuntimeConfig, pa
 	if err := compareNativeStorage(running, record); err != nil {
 		return nil, err
 	}
-	profile, dirty, err := inspectRecordedUpdateFormat(ctx, record)
+	profile, err := inspectRecordedUpdateFormat(ctx, record)
 	if err != nil {
 		return nil, err
 	}
-	if dirty || profile != want {
+	if profile != want {
 		return nil, updateStateFailure("update_startup_failed")
 	}
 	proof, err := desktopupdate.NativeComponentProof(record)
@@ -1482,11 +1467,11 @@ func adoptNativeRepair(ctx context.Context, cfg RuntimeConfig, paths RuntimePath
 	if err := compareNativeStorage(cfg, record); err != nil {
 		return nil, err
 	}
-	profile, dirty, err := inspectRecordedUpdateFormat(ctx, record)
+	profile, err := inspectRecordedUpdateFormat(ctx, record)
 	if err != nil {
 		return nil, err
 	}
-	if dirty || profile != record.SourceDataProfile {
+	if profile != record.SourceDataProfile {
 		return nil, updateStateFailure("repair_target_not_accepted")
 	}
 	metadata := record.SourceComponents()
@@ -1503,8 +1488,7 @@ func adoptNativeRepair(ctx context.Context, cfg RuntimeConfig, paths RuntimePath
 	if err != nil {
 		return nil, err
 	}
-	request, _ := json.Marshal(map[string]any{"sourceReleaseId": record.SourceReleaseID, "failedTargetReleaseId": record.TargetReleaseID, "currentReleaseId": identity.ReleaseID, "dataProfile": profile})
-	accepted, err := desktopupdate.CheckRepairAcceptance(ctx, envelope, identity, request, root, time.Now().UTC())
+	accepted, err := desktopupdate.AcceptedRepair(ctx, envelope, identity, root, record, time.Now().UTC())
 	if err != nil {
 		return nil, err
 	}
@@ -1793,10 +1777,8 @@ func recoverCommittedBootstrap(ctx context.Context, manager *RuntimeManager, cfg
 		if _, err := readNativeConfiguration(ctx, *paths); err != nil {
 			return err
 		}
-		if _, dirty, err := inspectStoredUpdateFormat(ctx, storage, state.Config.Algorithm.RAGDisabled); err != nil {
+		if _, err := inspectStoredUpdateFormat(ctx, storage, state.Config.Algorithm.RAGDisabled); err != nil {
 			return err
-		} else if dirty {
-			return updateStateFailure("update_startup_failed")
 		}
 		if err := resolveRuntimeStorage(cfg, paths, storage); err != nil {
 			return err
@@ -1814,11 +1796,11 @@ func recoverCommittedBootstrap(ctx context.Context, manager *RuntimeManager, cfg
 	if identity.ReleaseID != bootstrap.ReleaseID || !sameRuntimePath(state.ResourcesRoot, paths.ResourcesRoot) || !sameRuntimePath(state.RuntimeRoot, paths.RuntimeRoot) {
 		return updateStateFailure("runtime_owner_mismatch")
 	}
-	profile, dirty, err := inspectStoredUpdateFormat(ctx, bootstrap.Storage, state.Config.Algorithm.RAGDisabled)
+	profile, err := inspectStoredUpdateFormat(ctx, bootstrap.Storage, state.Config.Algorithm.RAGDisabled)
 	if err != nil {
 		return err
 	}
-	if dirty || profile != bootstrap.DataProfile {
+	if profile != bootstrap.DataProfile {
 		return updateStateFailure("update_startup_failed")
 	}
 	owned := applyStateConfig(*cfg, state)

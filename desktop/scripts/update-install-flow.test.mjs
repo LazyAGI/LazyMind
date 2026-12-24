@@ -22,14 +22,16 @@ function fixture(t, options = {}) {
   const packagePath = path.join(dir, "fixture.zip"); writeFileSync(packagePath, "fake");
   let active = options.active || 0, paused = false;
   const calls = [], timers = new Set();
-  const clock = { setTimeout(fn, ms) { const timer = { fn, ms }; timers.add(timer); return timer; }, clearTimeout(timer) { timers.delete(timer); } };
-  const tick = async () => { const timer = [...timers].find(item => item.ms <= 2000); assert.ok(timer, "a waiting/countdown tick is scheduled"); timers.delete(timer); await timer.fn(); await settle(); };
+  let elapsed = 0;
+  const clock = { now: () => elapsed, setTimeout(fn, ms) { const timer = { fn, ms }; timers.add(timer); return timer; }, clearTimeout(timer) { timers.delete(timer); } };
+  const tick = async () => { const timer = [...timers].find(item => item.ms <= 2000); assert.ok(timer, "a waiting/countdown tick is scheduled"); timers.delete(timer); elapsed += timer.ms; await timer.fn(); await settle(); };
   const runtime = {
+    maintenanceActive: () => options.maintenance,
     async verifyComponents() { return { dataProfile: "same-v1" }; },
     async status() { calls.push("status"); if (options.statusError) throw Object.assign(new Error(), { code: "task_state_unknown" }); return { active, paused, epoch: 0 }; },
     async pause(epoch) { calls.push("pause"); paused = true; return options.pause ? options.pause(epoch) : { active, paused, epoch }; },
     async resume() { calls.push("resume"); paused = false; },
-    async stop() { calls.push("stop"); assert.equal(paused, true); assert.equal(store.read().phase, "installing", "intent must precede shutdown"); if (options.stopError) throw Object.assign(new Error(), { code: "runtime_stop_failed" }); },
+    async stop(epoch, expired) { calls.push("stop"); if (expired) calls.push("wait expired"); assert.equal(paused, true); assert.equal(store.read().phase, "installing", "intent must precede shutdown"); if (options.stopError) throw Object.assign(new Error(), { code: "runtime_stop_failed" }); },
     async verifyStartup() { calls.push("verify"); if (options.healthError) throw Object.assign(new Error(), { code: "update_startup_failed" }); return { configuration: { releaseId: options.bootRelease || release.releaseId, version: "1.1.0" }, local: { dataProfile: "same-v1", dirty: false } }; },
   };
   const make = (extra = {}) => {
@@ -52,6 +54,54 @@ function fixture(t, options = {}) {
 }
 async function begin(f) { const u = f.make(); await u.check(); assert.equal(u.getState().canInstall, true); await u.install(release.releaseId); await settle(); return u; }
 async function finishCountdown(f) { for (let i = 0; i < 10; i++) await f.tick(); }
+
+test("busy tasks get three minutes after preparation, then the normal cancellable countdown", async t => {
+  const f = fixture(t, { active: 2 });
+  const u = await begin(f);
+  for (let i = 0; i < 89; i++) await f.tick();
+  assert.equal(u.getState().phase, "waiting");
+  assert.equal(f.paused(), false);
+  f.setActive(9);
+  await f.tick();
+  assert.equal(u.getState().secondsRemaining, 10);
+  assert.equal(f.calls.includes("stop"), false);
+  await u.later();
+  assert.equal(f.paused(), false);
+  assert.equal(f.calls.includes("install"), false);
+  await u.install(release.releaseId); await settle();
+  assert.equal(u.getState().phase, "waiting", "a new install has its own wait budget");
+  await u.later();
+});
+
+test("a task interrupting the countdown does not restart the three-minute budget", async t => {
+  const f = fixture(t, { active: 1 });
+  const u = await begin(f);
+  for (let i = 0; i < 88; i++) await f.tick();
+  f.setActive(0); await f.tick(); // 178s
+  assert.equal(u.getState().phase, "countdown");
+  f.setActive(1); await f.tick(); // 179s
+  assert.equal(u.getState().phase, "waiting");
+  await f.tick();
+  assert.equal(u.getState().secondsRemaining, 10);
+  await finishCountdown(f);
+  assert.deepEqual(f.calls.slice(-3), ["stop", "wait expired", "install"]);
+});
+
+test("expiry does not override runtime maintenance or an unknown task count", async t => {
+  const options = { active: 1, maintenance: true };
+  const f = fixture(t, options);
+  const u = await begin(f);
+  for (let i = 0; i < 90; i++) await f.tick();
+  assert.equal(u.getState().phase, "waiting");
+  options.maintenance = false;
+  await f.tick();
+  assert.equal(u.getState().phase, "countdown");
+  f.setActive(-1);
+  await f.tick();
+  assert.equal(u.getState().reason, "task_state_unknown");
+  assert.equal(f.paused(), false);
+  assert.equal(f.calls.includes("stop"), false);
+});
 
 test("one click downloads while work continues; newly started tasks delay the ten second countdown", async t => {
   const transfer = deferred(); const f = fixture(t, { active: 1, transfer: () => transfer.promise });
@@ -179,4 +229,19 @@ test("runtime bridge locks local admission before remote pause and validates all
   assert.equal((await client.status()).active, 2); remote = { active: 1, paused: true, epoch: 4 }; assert.equal((await client.pause(4)).active, 3); assert.equal(calls.at(-1)[2], false);
   await assert.rejects(client.stop(4), { code: "tasks_active" }); remote = { active: 0, paused: false, epoch: 0 }; await client.resume(4); assert.equal(open, true);
   remote = {}; await assert.rejects(client.status(), { code: "task_state_unknown" });
+});
+
+test("expired wait only affects the matching paused stop", async () => {
+  const calls = [];
+  const runtime = createUpdateRuntimeClient({ localWork: () => 1, setAdmission() {}, stopAuxiliary: async () => {},
+    runSidecar: async (cmd, args) => {
+      calls.push([cmd, args]);
+      return JSON.stringify(args[1] === "stop" ? { status: "stopped" } : { active: 5, paused: true, epoch: 4 });
+    } });
+  await runtime.pause(4);
+  await assert.rejects(runtime.stop(5, true), { code: "tasks_active" });
+  await assert.rejects(runtime.stop(4), { code: "tasks_active" });
+  await runtime.stop(4, true);
+  assert.deepEqual(calls, [["update-control", ["--action", "pause", "--epoch", "4"]],
+    ["update-control", ["--action", "stop", "--epoch", "4", "--task-wait-expired"]]]);
 });

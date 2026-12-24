@@ -13,15 +13,14 @@ HASH = re.compile(r'[0-9a-f]{64}\Z')
 
 @cache
 def windows_formats():
-    # Generated with update-format-v2.json. The offline signer embeds this same file.
+    # Frozen historical package identities shared with the offline signer.
     path = Path(__file__).resolve().parents[2] / 'local/local-runtime-manager/cmd/update-publisher/windows-formats.json'
     return json.loads(path.read_bytes())
 
 
-def windows_core_change(source, target):
-    formats = windows_formats()
-    other = formats.get(source, {}).get('nonCoreSHA256', '')
-    return bool(source != target and HASH.fullmatch(other) and other == formats.get(target, {}).get('nonCoreSHA256'))
+def windows_service_migration(source, target):
+    marker = 'format-v2-' + hashlib.sha256(b'{"version":2,"migration":"service"}').hexdigest()
+    return source in windows_formats() and target == marker
 
 
 def windows_uninstaller(metadata):

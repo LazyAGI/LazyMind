@@ -97,7 +97,8 @@ func setScanBootstrap(t *testing.T, cfg config.Config) config.Config {
 	return loaded
 }
 
-func TestUpdateBootstrapAppRejectsUnknownSchemaBeforeBuildCanMigrate(t *testing.T) {
+func TestUpdateBootstrapAppProtectsUnapprovedStorage(t *testing.T) {
+	t.Setenv("LAZYMIND_UPDATE_BOOTSTRAP_FORWARD", "1")
 	cfg := bootstrapScanConfig(t)
 	db, err := sql.Open("sqlite", cfg.DBDSN)
 	if err != nil {
@@ -109,6 +110,7 @@ func TestUpdateBootstrapAppRejectsUnknownSchemaBeforeBuildCanMigrate(t *testing.
 	_ = db.Close()
 	before := scanSchemaForBootstrap(t, cfg.DBDSN)
 	cfg = setScanBootstrap(t, cfg)
+	t.Setenv("LAZYMIND_STATE_SQLITE_PATH", filepath.Join(t.TempDir(), "wrong.db"))
 	app, err := NewWithConfig(cfg)
 	if app != nil {
 		_ = app.server.Close()
@@ -116,6 +118,32 @@ func TestUpdateBootstrapAppRejectsUnknownSchemaBeforeBuildCanMigrate(t *testing.
 	after := scanSchemaForBootstrap(t, cfg.DBDSN)
 	if err == nil || !reflect.DeepEqual(before, after) {
 		t.Fatalf("target Build repaired/migrated unverified source schema: err=%v before=%d after=%d", err, len(before), len(after))
+	}
+}
+
+func TestUpdateBootstrapScanMigrationWithExtraTable(t *testing.T) {
+	t.Setenv("LAZYMIND_UPDATE_BOOTSTRAP_FORWARD", "1")
+	cfg := bootstrapScanConfig(t)
+	db, err := sql.Open("sqlite", cfg.DBDSN)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if _, err := db.Exec("CREATE TABLE saved_data(id INTEGER); INSERT INTO saved_data VALUES (42)"); err != nil {
+		t.Fatal(err)
+	}
+	cfg = setScanBootstrap(t, cfg)
+	application, err := NewWithConfig(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer application.server.Close()
+	var id int
+	if err := db.QueryRow("SELECT id FROM saved_data").Scan(&id); err != nil || id != 42 {
+		t.Fatalf("lost existing data: id=%d err=%v", id, err)
+	}
+	if _, err := db.Exec("SELECT * FROM source_bindings LIMIT 0"); err != nil {
+		t.Fatalf("service started without migrating: %v", err)
 	}
 }
 
@@ -186,6 +214,48 @@ func requireScanBootstrap(t *testing.T, gate *desktopUpdateGate) scanBootstrapPa
 		t.Fatal("Scan has no transaction-bound, non-expiring startup fence")
 	}
 	return participant
+}
+
+func TestUpdateBootstrapScanSubmittedTaskDoesNotBlockStartup(t *testing.T) {
+	db, err := sql.Open("sqlite", filepath.Join(t.TempDir(), "scan.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	for _, query := range []string{`CREATE TABLE parse_tasks (status TEXT)`, `CREATE TABLE source_sync_runs (status TEXT)`, `INSERT INTO parse_tasks VALUES ('SUBMITTED')`} {
+		if _, err := db.Exec(query); err != nil {
+			t.Fatal(err)
+		}
+	}
+	gate := &desktopUpdateGate{token: "fixture-token", count: sourcestore.NewSQLRepositoryWithDriver("sqlite", db).CountDesktopUpdateWork}
+	tx := strings.Repeat("a", 32)
+	if err := gate.BeginUpdateBootstrap(tx, "owner"); err != nil {
+		t.Fatal(err)
+	}
+	status := func(wantCode int, wantActive int64) {
+		t.Helper()
+		r := httptest.NewRequest("POST", "/internal/desktop-update", strings.NewReader(`{"action":"status","transactionId":"`+tx+`","owner":"owner"}`))
+		r.RemoteAddr = "127.0.0.1:1234"
+		r.Header.Set("X-LazyMind-Internal-Token", gate.token)
+		w := httptest.NewRecorder()
+		gate.control(w, r)
+		var state struct{ Active *int64 }
+		if w.Code != wantCode || wantCode == 200 && (json.Unmarshal(w.Body.Bytes(), &state) != nil || state.Active == nil || *state.Active != wantActive) {
+			t.Fatalf("expected HTTP %d, active %d, got %d %s", wantCode, wantActive, w.Code, w.Body.String())
+		}
+	}
+	status(200, 0)
+	gate.active++
+	status(200, 1)
+	gate.active--
+	count := gate.count
+	gate.count = func(context.Context) (int64, error) { return 0, sql.ErrConnDone }
+	status(503, 0)
+	gate.count = count
+	if err := gate.CompleteUpdateBootstrap(tx, "owner"); err != nil {
+		t.Fatal(err)
+	}
+	status(200, 1)
 }
 
 func TestUpdateBootstrapScanBlocksFirstLoopAndDoesNotExpire(t *testing.T) {

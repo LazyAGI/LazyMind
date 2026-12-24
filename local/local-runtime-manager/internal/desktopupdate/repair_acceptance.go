@@ -4,8 +4,15 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"time"
 )
+
+// AcceptedRepair checks the original source and failed target against the installed repair release.
+func AcceptedRepair(ctx context.Context, envelope []byte, c Config, root string, record *NativeRecord, now time.Time) (Decision, error) {
+	request, _ := json.Marshal(map[string]string{"sourceReleaseId": record.SourceReleaseID, "failedTargetReleaseId": record.TargetReleaseID, "currentReleaseId": c.ReleaseID, "dataProfile": record.SourceDataProfile})
+	return CheckRepairAcceptance(ctx, envelope, c, request, root, now)
+}
 
 func CheckRepairAcceptance(ctx context.Context, envelope []byte, c Config, request []byte, root string, now time.Time) (Decision, error) {
 	if err := ctx.Err(); err != nil {

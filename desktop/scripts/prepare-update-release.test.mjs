@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -129,7 +130,7 @@ test("Mac native signature identity must match the embedded release identity", {
   assert.equal(fs.existsSync(f.output), false);
 });
 
-test("v2 publication binds the supported LazyLLM lifecycle shapes into its format", { skip: process.platform === "win32" }, async t => {
+test("v2 publication uses the service migration protocol independently of SQLite schemas", { skip: process.platform === "win32" }, async t => {
   const f = fixture(t, "https://fixture.invalid", 2);
   const catalogFile = path.join(f.runtime, "config/python-components.json");
   const catalog = JSON.parse(fs.readFileSync(catalogFile));
@@ -140,12 +141,12 @@ test("v2 publication binds the supported LazyLLM lifecycle shapes into its forma
   fs.writeFileSync(recipeFile, JSON.stringify(recipe));
   f.repack();
   const supported = await prepare(f);
-  recipe.lazyllmVariants = [];
-  fs.writeFileSync(recipeFile, JSON.stringify(recipe));
+  const marker = { version: 2, migration: "service" };
+  assert.deepEqual(recipe, marker);
+  assert.equal(supported.formatProfile, "format-v2-" + createHash("sha256").update(JSON.stringify(marker)).digest("hex"));
+  fs.writeFileSync(recipeFile, JSON.stringify({ ...marker, migration: "unknown" }));
   f.repack();
-  const restricted = await prepare({ ...f, output: f.output + "-restricted" });
-  assert.notEqual(supported.formatProfile, restricted.formatProfile,
-    "published format must include exactly the lifecycle shapes recognized by the runtime");
+  await assert.rejects(() => prepare({ ...f, output: f.output + "-invalid" }), /format|migration/i);
 });
 
 test("v2 publication projects real catalog build metadata into the protocol descriptor", { skip: process.platform === "win32" }, async t => {

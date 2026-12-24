@@ -123,9 +123,14 @@ func (g *desktopUpdateGate) control(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
 	defer cancel()
 	n, err := g.count(ctx)
-	if err != nil {
+	if err != nil || n < 0 {
 		w.WriteHeader(http.StatusServiceUnavailable)
 		return
+	}
+	if g.bootstrapTx != "" && req.Action == "status" && req.TransactionID == g.bootstrapTx && req.Owner == g.bootstrapOwner {
+		// The sealed target can only process the persisted queue after release.
+		// Its startup proof still counts live requests and scan loops below.
+		n = 0
 	}
 	w.Header().Set("Content-Type", "application/json")
 	w.Header().Set("Cache-Control", "no-store")
