@@ -4317,7 +4317,7 @@ const enUS = {
     runInBackgroundTooltip: "Run as an async task; track progress and results in the Task Center",
     taskModeNotice: "Task mode is on. Complex requests will run as background tasks; view progress and results in Task Center.",
     taskModeNoticeAction: "Open Task Center to view task progress and results",
-    inputPlaceholder: "Enter your question. Use @ to reference resources and / to invoke skills or workflows",
+    inputPlaceholder: "Enter your question. Use @ to reference resources and / to invoke skills, workflows, or tools",
     inputPlaceholderWithoutMentions: "Ask a question, supports multi-turn conversation and image understanding",
     mentionKnowledgeBase: "Knowledge bases",
     mentionSkill: "Skills",

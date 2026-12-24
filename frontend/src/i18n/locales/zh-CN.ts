@@ -4243,7 +4243,7 @@ const zhCN = {
     runInBackgroundTooltip: "以异步任务方式执行，可在任务中心查看进度和结果",
     taskModeNotice: "任务模式已开启，复杂请求将以后台任务方式执行，可在任务中心查看进度与结果",
     taskModeNoticeAction: "前往任务中心查看任务进度与结果",
-    inputPlaceholder: "输入你的问题，使用 @ 引用资料，使用 / 调用技能或工作流",
+    inputPlaceholder: "输入你的问题，使用 @ 引用资料，使用 / 调用技能、工作流或工具",
     inputPlaceholderWithoutMentions: "请输入您的问题，支持多轮对话、图文理解等",
     mentionKnowledgeBase: "知识库",
     mentionSkill: "技能",
