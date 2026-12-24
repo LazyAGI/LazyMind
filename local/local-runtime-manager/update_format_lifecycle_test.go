@@ -72,9 +72,9 @@ func TestUpdateFormatV2LazyLLMLifecycle(t *testing.T) {
 			if got.DataProfile != profile {
 				t.Fatalf("normal LazyLLM initialization changed format: %s -> %s", profile, got.DataProfile)
 			}
-			target, dirty, err := inspectStoredUpdateFormat(context.Background(), f.cfg.UpdateStorage, ragDisabled)
-			if err != nil || dirty || target != profile {
-				t.Fatalf("target startup rejected original storage: format=%s dirty=%v err=%v", target, dirty, err)
+			target, err := inspectStoredUpdateFormat(context.Background(), f.cfg.UpdateStorage, ragDisabled)
+			if err != nil || target != profile {
+				t.Fatalf("target startup rejected original storage: format=%s err=%v", target, err)
 			}
 		})
 	}
@@ -91,7 +91,7 @@ func TestUpdateFormatV2LazyLLMLifecycleRejectsMissingFile(t *testing.T) {
 	if got, err := measureDesktopUpdateState(t.Context(), f.cfg, f.paths); err == nil || got.DataProfile != "" {
 		t.Fatalf("authorized a missing storage path: %+v err=%v", got, err)
 	}
-	if target, _, err := inspectStoredUpdateFormat(t.Context(), f.cfg.UpdateStorage, true); err == nil || target != "" {
+	if target, err := inspectStoredUpdateFormat(t.Context(), f.cfg.UpdateStorage, true); err == nil || target != "" {
 		t.Fatalf("target accepted missing storage path: %s err=%v", target, err)
 	}
 }

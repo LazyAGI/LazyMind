@@ -13,14 +13,12 @@ import (
 var updateFormatRecipe []byte
 
 // V2 binds storage locations. Each service owns its schema and migration history.
-func inspectStoredUpdateFormat(ctx context.Context, storage *UpdateStorageSnapshot, ragDisabled bool) (string, bool, error) {
+func inspectStoredUpdateFormat(ctx context.Context, storage *UpdateStorageSnapshot, ragDisabled bool) (string, error) {
 	var optional []string
 	if ragDisabled {
 		optional = []string{"scan", "scan-state"}
 	}
-	profile, err := inspectStorageWithOptionalScan(ctx, storage, optional)
-	// Only the service migration runner decides whether its database is dirty.
-	return profile, false, err
+	return inspectStorageWithOptionalScan(ctx, storage, optional)
 }
 
 func recordedOptionalDatabases(record *desktopupdate.NativeRecord, storage *UpdateStorageSnapshot) []string {

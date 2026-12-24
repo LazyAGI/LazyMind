@@ -182,7 +182,7 @@ func measureDesktopUpdateStateForRelease(ctx context.Context, cfg RuntimeConfig,
 	}
 	components := map[string]string{}
 	if storage.Version == 2 {
-		profile, _, err := inspectStoredUpdateFormat(ctx, storage, persisted.Config.Algorithm.RAGDisabled)
+		profile, err := inspectStoredUpdateFormat(ctx, storage, persisted.Config.Algorithm.RAGDisabled)
 		if err != nil {
 			return empty, err
 		}

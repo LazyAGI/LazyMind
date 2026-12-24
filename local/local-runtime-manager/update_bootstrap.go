@@ -1773,7 +1773,7 @@ func recoverCommittedBootstrap(ctx context.Context, manager *RuntimeManager, cfg
 		if _, err := readNativeConfiguration(ctx, *paths); err != nil {
 			return err
 		}
-		if _, _, err := inspectStoredUpdateFormat(ctx, storage, state.Config.Algorithm.RAGDisabled); err != nil {
+		if _, err := inspectStoredUpdateFormat(ctx, storage, state.Config.Algorithm.RAGDisabled); err != nil {
 			return err
 		}
 		if err := resolveRuntimeStorage(cfg, paths, storage); err != nil {
@@ -1792,7 +1792,7 @@ func recoverCommittedBootstrap(ctx context.Context, manager *RuntimeManager, cfg
 	if identity.ReleaseID != bootstrap.ReleaseID || !sameRuntimePath(state.ResourcesRoot, paths.ResourcesRoot) || !sameRuntimePath(state.RuntimeRoot, paths.RuntimeRoot) {
 		return updateStateFailure("runtime_owner_mismatch")
 	}
-	profile, _, err := inspectStoredUpdateFormat(ctx, bootstrap.Storage, state.Config.Algorithm.RAGDisabled)
+	profile, err := inspectStoredUpdateFormat(ctx, bootstrap.Storage, state.Config.Algorithm.RAGDisabled)
 	if err != nil {
 		return err
 	}

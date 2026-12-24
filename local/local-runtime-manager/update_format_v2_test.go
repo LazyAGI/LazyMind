@@ -335,9 +335,9 @@ func TestUpdateFormatV2ServiceOwnedSchemas(t *testing.T) {
 			if err != nil || state.Dirty || state.DataProfile != before {
 				t.Errorf("discovery blocked by local structure: %+v %v", state, err)
 			}
-			got, dirty, err := inspectStoredUpdateFormat(t.Context(), f.cfg.UpdateStorage, true)
-			if err != nil || dirty || got != before {
-				t.Errorf("target blocked by local structure: %q %v %v", got, dirty, err)
+			got, err := inspectStoredUpdateFormat(t.Context(), f.cfg.UpdateStorage, true)
+			if err != nil || got != before {
+				t.Errorf("target blocked by local structure: %q %v", got, err)
 			}
 			var value string
 			if err := db.QueryRow("SELECT note FROM extra WHERE id=42").Scan(&value); err != nil || value != "saved" {
@@ -362,9 +362,9 @@ func TestUpdateFormatV2LeavesMigrationHistoryToCore(t *testing.T) {
 			if err != nil || state.Dirty || state.DataProfile != profile {
 				t.Errorf("discovery inspected migration state: %+v %v", state, err)
 			}
-			got, dirty, err := inspectStoredUpdateFormat(t.Context(), f.cfg.UpdateStorage, true)
-			if err != nil || dirty || got != profile {
-				t.Errorf("target inspected migration state: %q %v %v", got, dirty, err)
+			got, err := inspectStoredUpdateFormat(t.Context(), f.cfg.UpdateStorage, true)
+			if err != nil || got != profile {
+				t.Errorf("target inspected migration state: %q %v", got, err)
 			}
 			var unchanged bool
 			if err := db.QueryRow(tc.probe).Scan(&unchanged); err != nil || !unchanged {
@@ -378,7 +378,7 @@ func TestUpdateFormatV2StorageBinding(t *testing.T) {
 	f := actualUpdateFormatFixture(t, 2)
 	storage := cloneUpdateStorage(f.cfg.UpdateStorage)
 	storage.Databases["auth"] = storage.Databases["core"]
-	if value, _, err := inspectStoredUpdateFormat(t.Context(), storage, true); err == nil || value != "" {
+	if value, err := inspectStoredUpdateFormat(t.Context(), storage, true); err == nil || value != "" {
 		t.Fatal("accepted overlapping database paths")
 	}
 }
