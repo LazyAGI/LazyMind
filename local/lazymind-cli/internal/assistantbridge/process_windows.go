@@ -176,11 +176,6 @@ func bridgeBootstrapConfig(command *exec.Cmd, directory string) map[string]any {
 	// MAX_PATH. The staged executable is within the known working directory.
 	if relative, err := filepath.Rel(directory, executable); err == nil && filepath.IsLocal(relative) {
 		launchFile = ".\\" + relative
-		if len(utf16.Encode([]rune(executable))) >= windows.MAX_PATH {
-			if shortened := bridgeShortLaunchPath(directory, relative, executable); shortened != "" {
-				launchFile = shortened
-			}
-		}
 	}
 	arguments := make([]string, 0, len(command.Args)-1)
 	for _, argument := range command.Args[1:] {
@@ -190,47 +185,6 @@ func bridgeBootstrapConfig(command *exec.Cmd, directory string) map[string]any {
 		"launchFile": launchFile, "arguments": strings.Join(arguments, " "),
 		"environment": command.Env, "directory": directory,
 	}
-}
-
-func bridgeShortLaunchPath(directory, relative, executable string) string {
-	long := directory
-	if !strings.HasPrefix(long, `\\?\`) {
-		if tail, unc := strings.CutPrefix(long, `\\`); unc {
-			long = `\\?\UNC\` + tail
-		} else {
-			long = `\\?\` + long
-		}
-	}
-	input, err := windows.UTF16PtrFromString(long)
-	if err != nil {
-		return ""
-	}
-	var output [windows.MAX_PATH]uint16
-	count, err := windows.GetShortPathName(input, &output[0], uint32(len(output)))
-	if err != nil || count >= uint32(len(output)) {
-		return ""
-	}
-	alias := windows.UTF16ToString(output[:count])
-	if tail, unc := strings.CutPrefix(alias, `\\?\UNC\`); unc {
-		alias = `\\` + tail
-	} else {
-		alias = strings.TrimPrefix(alias, `\\?\`)
-	}
-	// Keep the staged build directory and file name intact for launchers and
-	// sidecar lookup. The child keeps the original working directory and home.
-	shortened := filepath.Join(alias, relative)
-	if len(utf16.Encode([]rune(shortened))) >= windows.MAX_PATH {
-		return ""
-	}
-	longInfo, err := os.Stat(executable)
-	if err != nil {
-		return ""
-	}
-	shortInfo, err := os.Stat(shortened)
-	if err != nil || !os.SameFile(longInfo, shortInfo) {
-		return ""
-	}
-	return shortened
 }
 
 const bridgeBootstrapScript = `
@@ -248,11 +202,6 @@ try {
     $stage = 'set working directory'
     Set-Location -LiteralPath $config.directory
     [Environment]::CurrentDirectory = (Get-Location).ProviderPath
-    $stage = 'prepare executable'
-    if (-not [IO.File]::Exists([string]$config.launchFile)) {
-        throw [IO.FileNotFoundException]::new('Assistant Bridge executable unavailable')
-    }
-
     $stage = 'start executable'
     $start = [Diagnostics.ProcessStartInfo]::new([string]$config.launchFile, [string]$config.arguments)
     $start.UseShellExecute = $false

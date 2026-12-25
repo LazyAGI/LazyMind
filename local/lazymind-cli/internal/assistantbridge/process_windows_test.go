@@ -25,7 +25,7 @@ func TestBridgeBootstrapInWindowsPowerShell(t *testing.T) {
 	}{
 		{name: "valid environment and literal path", want: "bootstrap environment verified"},
 		{name: "executable path beyond MAX_PATH", want: "bootstrap environment verified", long: true},
-		{name: "missing executable reports its stage", want: "bootstrap failed during prepare executable", fail: true},
+		{name: "missing executable reports its stage", want: "bootstrap failed during start executable", fail: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := filepath.Join(t.TempDir(), "O'Brien [资料]")
@@ -52,7 +52,11 @@ func TestBridgeBootstrapInWindowsPowerShell(t *testing.T) {
 			command.Env = []string{
 				"LAZYMIND_BRIDGE_BOOTSTRAP_TEST=one=two", "LAZYMIND_BRIDGE_BOOTSTRAP_DIR=" + dir, "=C:=C:\\temp",
 			}
-			payload, err := json.Marshal(bridgeBootstrapConfig(command, dir))
+			config := bridgeBootstrapConfig(command, dir)
+			if tc.long && !filepath.IsLocal(config["launchFile"].(string)) {
+				t.Fatalf("expected a relative launch path, got %q", config["launchFile"])
+			}
+			payload, err := json.Marshal(config)
 			if err != nil {
 				t.Fatal(err)
 			}
