@@ -324,3 +324,91 @@ func TestTextIndexRejectsReceiptFromClearedEmbeddingGeneration(t *testing.T) {
 		t.Fatalf("stale receipt changed the cleared index: %+v (%v)", state, err)
 	}
 }
+
+func TestManualIndexProvisionsStoredLibraryBeforeSubmission(t *testing.T) {
+	for _, mode := range []string{"missing", "unbound", "bound", "unavailable"} {
+		t.Run(mode, func(t *testing.T) {
+			t.Setenv("LAZYMIND_RAG_ENABLED", "true")
+			t.Setenv("LAZYMIND_RUNTIME_MODE", "local")
+			db := newDocumentTestDB(t)
+			migrateTaskSubmissionSettings(t, db)
+			seedSelectedEmbeddingForDocTest(t, db, "owner")
+			ds := orm.Dataset{ID: "ds", KbID: "kb", DisplayName: "stored", ProcessingLevel: ProcessingLevelStored, ProcessingRevision: 3, Ext: mustJSON(map[string]any{"custom": "keep"}), BaseModel: orm.BaseModel{CreateUserID: "owner"}}
+			doc := orm.Document{ID: "doc", DatasetID: "ds", DisplayName: "notes.md", Ext: mustJSON(documentExt{StoredPath: "/fixtures/notes.md"})}
+			state := newDocumentProcessingState("ds", "doc", time.Now().UTC().Add(-time.Hour))
+			state.ParseStatus, state.ParseErrorCode, state.ParseErrorMessage = "failed", "READER_SUBMIT_FAILED", "no tasks submitted successfully"
+			state.EmbeddingVersion = embeddingVersionRebuildRequired
+			for _, row := range []any{&ds, &doc, &state} {
+				if err := db.Create(row).Error; err != nil {
+					t.Fatal(err)
+				}
+			}
+			bound, adds := false, 0
+			installDocumentServiceTransport(t, func(r *http.Request) (int, string) {
+				switch r.Method + " " + r.URL.Path {
+				case "GET /v1/kbs/kb":
+					switch mode {
+					case "missing":
+						return 404, `{}`
+					case "unavailable":
+						return 503, `{}`
+					case "bound":
+						bound = true
+						return 200, `{"data":{"algo_ids":["general_algo"]}}`
+					}
+					return 200, `{"data":{"algo_ids":[]}}`
+				case "GET /v1/algo/list":
+					return 200, `{"data":{"items":[{"algo_id":"general_algo"}]}}`
+				case "POST /v1/kbs", "POST /v1/kbs/kb":
+					var body kbCreateRequest
+					if json.NewDecoder(r.Body).Decode(&body) != nil || body.AlgoID != "general_algo" || bound || (mode == "missing") != (r.URL.Path == "/v1/kbs") {
+						t.Fatalf("unexpected binding %s %+v", r.URL.Path, body)
+					}
+					bound = true
+					return 200, `{}`
+				case "POST /v1/docs/add":
+					adds++
+					if !bound {
+						t.Fatal("submitted without algorithm binding")
+					}
+					return 200, `{"items":[{"doc_id":"remote-doc","task_id":"remote-task","core_document_id":"doc"}]}`
+				}
+				return 200, `{"model_type":"embed","is_dynamic":false,"data":{"is_dynamic":false}}`
+			})
+			r := httptest.NewRequest(http.MethodPost, "/api/core/datasets/ds/text-index", strings.NewReader(`{"document_ids":["doc"]}`))
+			r = mux.SetURLVars(r, map[string]string{"dataset": "ds"})
+			r.Header.Set("X-User-Id", "owner")
+			w := httptest.NewRecorder()
+			ReindexText(w, r)
+			var result StartTasksResponse
+			if json.Unmarshal(w.Body.Bytes(), &result) != nil || len(result.Tasks) != 1 {
+				t.Fatalf("response %s", w.Body.String())
+			}
+			if mode == "unavailable" {
+				if adds != 0 || result.Tasks[0].Status != "FAILED" || result.Tasks[0].Message == "" {
+					t.Fatalf("unexpected submission %s", w.Body.String())
+				}
+				return
+			}
+			if adds != 1 || result.Tasks[0].Status != "STARTED" {
+				t.Fatalf("submission %s", w.Body.String())
+			}
+			w = httptest.NewRecorder()
+			GetTextIndex(w, r)
+			var inventory struct {
+				Documents []struct {
+					Parse string `json:"parse_status"`
+					Index string `json:"index_status"`
+					Error string `json:"error"`
+				} `json:"documents"`
+			}
+			if json.Unmarshal(w.Body.Bytes(), &inventory) != nil || len(inventory.Documents) != 1 || inventory.Documents[0].Parse != "running" || inventory.Documents[0].Index != "queued" || inventory.Documents[0].Error != "" {
+				t.Fatalf("stale retry status: %s", w.Body.String())
+			}
+			var saved orm.Dataset
+			if db.First(&saved, "id=?", "ds").Error != nil || saved.ProcessingLevel != ProcessingLevelStored || saved.ProcessingRevision != 3 || parseDatasetAlgo(saved.Ext).AlgoID != "general_algo" || knowledgeExt(saved.Ext)["custom"] != "keep" {
+				t.Fatalf("stored library changed: %+v", saved)
+			}
+		})
+	}
+}

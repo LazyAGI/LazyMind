@@ -1,7 +1,9 @@
 package doc
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"strconv"
 	"strings"
@@ -97,6 +99,38 @@ func GetTextIndex(w http.ResponseWriter, r *http.Request) {
 	common.ReplyJSON(w, map[string]any{"documents": rows, "total": total})
 }
 
+// Prepare the remote KB once per selection without promoting the default
+// processing level. Merge into fresh metadata after the network calls.
+func prepareTextIndex(ctx context.Context, ds *orm.Dataset) error {
+	previous := parseDatasetAlgo(ds.Ext).AlgoID
+	if effectiveProcessingLevel(ds.ProcessingLevel) != ProcessingLevelStored && previous != "" {
+		return nil
+	}
+	if err := ensureDatasetRAG(ctx, ds); err != nil {
+		return err
+	}
+	algo := parseDatasetAlgo(ds.Ext).AlgoID
+	if algo == "" {
+		return errors.New("missing dataset algorithm binding")
+	}
+	if previous == algo {
+		return nil
+	}
+	return store.DB().WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		var current orm.Dataset
+		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("id = ? AND deleted_at IS NULL", ds.ID).Take(&current).Error; err != nil {
+			return err
+		}
+		existing := parseDatasetAlgo(current.Ext).AlgoID
+		if current.ProcessingRevision != ds.ProcessingRevision || current.KbID != ds.KbID || (existing != previous && existing != algo) {
+			return errors.New("dataset configuration changed during index preparation")
+		}
+		ext := knowledgeExt(current.Ext)
+		ext["algo_id"] = algo
+		return tx.Model(&current).Update("ext", mustJSON(ext)).Error
+	})
+}
+
 // ReindexText is explicit and does not promote a parse-only library to indexed.
 func ReindexText(w http.ResponseWriter, r *http.Request) {
 	id := datasetIDFromPath(r)
@@ -136,6 +170,13 @@ func ReindexText(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	results := []StartTaskResult{}
+	if err := prepareTextIndex(r.Context(), dataset); err != nil {
+		for _, document := range documents {
+			results = append(results, StartTaskResult{DocumentID: document.ID, DisplayName: document.DisplayName, Status: "FAILED", SubmitStatus: "REJECTED", Message: "索引未提交，无法确认资料库的解析算法绑定。请检查 RAG 服务和解析算法配置后重试。"})
+		}
+		common.ReplyJSON(w, map[string]any{"tasks": results})
+		return
+	}
 	for _, document := range documents {
 		kind := string(TaskTypeReparse)
 		if strings.TrimSpace(document.LazyllmDocID) == "" {
