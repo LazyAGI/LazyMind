@@ -89,7 +89,9 @@ runtime:
         - name: image_generator
           source: global
       caption_static:
-        tools: []
+        tools:
+        - name: meme_add_caption
+          source: package
       plan_dynamic:
         tools: []
       render_keyframes:
@@ -131,6 +133,8 @@ runtime:
   publisher_owned_slots: [route_plan, material_summary, ordinary_prompt, ordinary_output, authoritative_image, edit_contract, edit_candidate]
 
 tool_scripts:
+  - path: scripts/caption_tools.py
+    functions: [meme_add_caption]
   - path: scripts/external_image_tools.py
     functions: [classify_image_request, save_validated_meme_brief]
   - path: scripts/baoyu.py
@@ -148,7 +152,6 @@ tool_scripts:
       - image_media_preflight
       - compose_character_anchor_sheet
       - select_meme_delivery_route
-      - meme_add_caption
       - meme_video_to_captioned_gif
 
 steps:

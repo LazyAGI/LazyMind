@@ -58,7 +58,7 @@ def test_meme_route_keeps_native_media_toolchain_and_validated_brief():
     support_tools = set().union(*(
         set(entry['functions'])
         for entry in workflow['tool_scripts']
-        if entry['path'] in {'scripts/tools.py', 'scripts/external_image_tools.py'}
+        if entry['path'] in {'scripts/tools.py', 'scripts/external_image_tools.py', 'scripts/caption_tools.py'}
     ))
     assert {
         'save_validated_meme_brief',
@@ -125,5 +125,5 @@ def test_declared_tool_scripts_load_from_an_immutable_package():
         {'files': files}, names, 'image-workflow-v2', 'test-revision',
     )
     assert set(tools) == set(names)
-    base_tools = tools['meme_add_caption'].__globals__['_legacy_image_tools']()
-    assert callable(base_tools.meme_add_caption)
+    from lazymind.chat.engine.tools.infra.image_workflow_support import meme_add_caption
+    assert tools['meme_add_caption'] is meme_add_caption
