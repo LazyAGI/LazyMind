@@ -55,6 +55,25 @@ describe("external execution identity", () => {
   });
 });
 
+describe("workflow questions after history reload", () => {
+  it.each([
+    ["question-chat", "owner", false, false, true],
+    ["question-chat", "unrelated", false, false, false],
+    ["unbound-chat", "owner", false, false, false],
+    ["question-chat", "owner", true, false, false],
+    ["question-chat", "owner", false, true, false],
+  ] as const)("checks session %s, history %s, answered %s, superseded %s", (sessionId, id, answered, later, expected) => {
+    const messages = buildChatMessageListFromHistory([{
+      id, query: "制作演示文稿", result: "请补充素材", ask_answered: answered,
+      ask_pending: { ask_id: "materials", questions: [{ id: "q1", type: "text", text: "还有哪些素材？", choices: [] }] },
+    }]);
+    render(<AssistantMessage sessionId={sessionId} item={messages[1]} index={1} length={2}
+      hasLaterUserMessage={later} sendMessage={vi.fn()} regenerate={vi.fn()} regenerateDisabled={false}
+      stopGeneration={vi.fn()} updateMessage={vi.fn()} renderText={() => null} />);
+    expect(screen.getByTestId("workflow-question")).toHaveTextContent(String(expected));
+  });
+});
+
 describe("mail draft lifecycle", () => {
   const draft = { draft_id: "mail-one", revision: 1, status: "draft", to: ["test@example.com"],
     subject: "Mail receipt", body: "Review body", attachments: ["report.pdf"] };
@@ -149,11 +168,15 @@ vi.mock("react-i18next", () => ({
 }));
 
 vi.mock("@/modules/chat/store/workflowPanel", () => ({
-  useWorkflowStore: () => null,
+  useWorkflowStore: (select: (state: unknown) => unknown) => select({
+    sessionByConversation: { "question-chat": { projection: { display: { chat_history_id: "owner" } } },
+      "unbound-chat": { projection: { display: {} } } },
+  }),
 }));
 
 vi.mock("@/modules/chat/components/WorkflowPanel", () => ({
-  WorkflowPanel: () => null,
+  WorkflowPanel: ({ pendingChatQuestion }: { pendingChatQuestion?: boolean }) =>
+    <span data-testid="workflow-question">{String(pendingChatQuestion)}</span>,
 }));
 
 vi.mock("@/modules/identityAvatar", () => ({

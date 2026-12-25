@@ -13599,6 +13599,9 @@ components:
                 waiting:
                     format: int64
                     type: integer
+                waiting_input:
+                    format: int64
+                    type: integer
                 waiting_inputs:
                     format: int64
                     type: integer

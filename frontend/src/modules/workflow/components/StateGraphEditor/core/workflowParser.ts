@@ -259,6 +259,8 @@ function parseUiTabs(raw: unknown): { tabs: WorkflowUiTab[]; slots?: Record<stri
     return [{
       id,
       step_id: t.step_id !== undefined ? String(t.step_id) : undefined,
+      status_step_ids: Array.isArray(t.status_step_ids) ? t.status_step_ids.map(String) : undefined,
+      label_source: t.label_source === 'tab' ? 'tab' : undefined,
       slot_scope: slotScope,
       label: t.label !== undefined ? String(t.label) : undefined,
       layout,

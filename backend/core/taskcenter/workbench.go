@@ -22,9 +22,10 @@ type workbenchGroup struct {
 }
 
 func workbenchCategory(task orm.TaskCenterTask, now time.Time) string {
-	switch task.Status {
-	case "pending", "waiting", "waiting_inputs":
+	if taskNeedsAttention(task.Status) {
 		return "attention"
+	}
+	switch task.Status {
 	case "running", "paused", "canceled":
 		return task.Status
 	case "failed", "interrupted":

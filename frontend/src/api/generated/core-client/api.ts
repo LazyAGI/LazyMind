@@ -9918,6 +9918,7 @@ export interface TaskCenterStatusCounts {
     'running'?: number;
     'succeeded'?: number;
     'waiting'?: number;
+    'waiting_input'?: number;
     'waiting_inputs'?: number;
 }
 export interface TaskCenterStepInfo {

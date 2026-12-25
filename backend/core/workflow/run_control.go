@@ -102,7 +102,11 @@ func guardRunAdvance(tx *gorm.DB, session orm.WorkflowSession, recovery ...runAd
 			return err
 		}
 		if !authorized {
-			return controlstore.Reject("EDITS_PENDING_CONTINUE", "continue explicitly to regenerate results from the updated inputs")
+			notice := display.UserNotice
+			if notice == "" {
+				notice = "输入已更新，请在工作流面板查看当前步骤。"
+			}
+			return controlstore.Reject("EDITS_PENDING_CONTINUE", notice)
 		}
 	}
 	if display.Status == "paused" || session.Status == "stopped" {

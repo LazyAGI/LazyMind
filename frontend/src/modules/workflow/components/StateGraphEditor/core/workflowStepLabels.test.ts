@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { parseYaml } from './parser';
+import { serializeModel } from './serializer';
 import { parseWorkflowYaml } from './workflowParser';
 import { serializeWorkflowModel } from './workflowSerializer';
 import { syncWorkflowStepLabels } from './workflowStepLabels';
@@ -43,6 +44,32 @@ i18n:
 }
 
 describe('authored step display labels', () => {
+  it.each(['id: register, step_id: publish_risk_register', 'id: publish_risk_register'])(
+    'uses the graph ID through a save without a rename, even with an older terminal title (%s)', binding => {
+      const graph = parseYaml(`steps:
+  publish_risk_register: {outputs: [register]}
+transitions:
+  __start__: [{to: publish_risk_register}]
+  publish_risk_register: [{to: __end__}]
+`)!;
+      const model = parseWorkflowYaml(`id: risk
+name: Risk
+steps: [{id: publish_risk_register, label: Publish Risk Register}]
+slots: [{id: register, type: text}]
+ui:
+  tabs: [{${binding}, label: 风险登记册, slots: [{id: register}]}]
+`)!;
+      expect(graph.nodes[0].label).toBe('publish_risk_register');
+      const saved = parseWorkflowYaml(serializeWorkflowModel(model, graph))!;
+      expect(parseYaml(serializeModel(graph, false))!.nodes[0].label).toBe('publish_risk_register');
+      expect(saved.steps[0].label).toBe('publish_risk_register');
+      expect(saved.ui?.tabs[0].label).toBe('publish_risk_register');
+      if (binding === 'id: publish_risk_register') expect(saved.ui?.tabs[0].step_id).toBeUndefined();
+      const ui = hydrateWorkflowUI({ ...saved, source_type: 'user' });
+      expect(workflowStageLabels(ui).publish_risk_register).toBe('publish_risk_register');
+      expect(ui.tabs?.[0].label).toBe('publish_risk_register');
+    });
+
   it.each(['id: result, step_id: write', 'id: write', 'id: result'])('saves the new step name for its %s tab and runtime graph', binding => {
     const model = workflow(binding);
     const original = structuredClone(model);
@@ -65,6 +92,17 @@ describe('authored step display labels', () => {
     expect(model).toEqual(original);
   });
 
+  it.each(['label_source: tab', 'status_step_ids: [write, prepare]', 'slot_scope: selected'])(
+    'preserves independent and shared titles over a graph rename and reload (%s)', binding => {
+      const model = workflow('id: result, step_id: write, ' + binding);
+      const graph = { ...state, nodes: state.nodes.map(node => node.id === 'write' ? { ...node, label: '测试' } : node) };
+      const saved = parseWorkflowYaml(serializeWorkflowModel(syncWorkflowStepLabels(model, state, graph), graph))!;
+      expect(saved.ui?.tabs[0]).toEqual(model.ui?.tabs[0]);
+      expect(saved.ui?.tabs[0].label).toBe('New step');
+      expect(workflowStageLabels(hydrateWorkflowUI({ ...saved, source_type: 'ai' })).write).toBe('测试');
+    },
+  );
+
   it('keeps presentation titles and translations when only execution details change', () => {
     const model = workflow('id: result, step_id: write');
     const graph = { ...state, nodes: state.nodes.map(node => ({ ...node, prompt: 'Updated instructions' })) };
@@ -77,6 +115,9 @@ describe('authored step display labels', () => {
     const model = workflow('id: result, step_id: prepare');
     const graph = { ...state, nodes: state.nodes.map(node => node.id === 'write' ? { ...node, label: '客户验收' } : node) };
     expect(syncWorkflowStepLabels(model, state, graph).ui?.tabs[0].label).toBe('New step');
+    const independent = workflow('id: result, label_source: tab');
+    independent.ui!.tabs[0].label = '独立结果页';
+    expect(syncWorkflowStepLabels(independent, state, graph).ui?.tabs[0].label).toBe('独立结果页');
     const shared = { ...state, nodes: state.nodes.map(node => ({ ...node, outputs: [{ material: 'report' }] })) };
     expect(syncWorkflowStepLabels(workflow('id: result'), shared, graph).ui?.tabs[0].label).toBe('New step');
   });

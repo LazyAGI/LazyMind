@@ -265,9 +265,7 @@ func activeNotificationRuns(tx *gorm.DB, userID string) ([]string, error) {
 		if err != nil {
 			return nil, err
 		}
-		switch task.Status {
-		case "pending", "running", "waiting", "waiting_inputs":
-		default:
+		if task.Status != "running" && !taskNeedsAttention(task.Status) {
 			continue
 		}
 		if task.TaskType != "scheduled" || task.NotificationConfig == nil {
