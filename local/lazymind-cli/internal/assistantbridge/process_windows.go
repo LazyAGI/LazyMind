@@ -169,20 +169,48 @@ func bridgeBootstrapWMICommand(configPath, logPath string) string {
 	}, "; "))
 }
 
-func bridgeBootstrapConfig(command *exec.Cmd, directory string) map[string]any {
-	executable := command.Path
-	launchFile := executable
-	// CreateProcess limits the executable portion of its command line to
-	// MAX_PATH. The staged executable is within the known working directory.
-	if relative, err := filepath.Rel(directory, executable); err == nil && filepath.IsLocal(relative) {
-		launchFile = ".\\" + relative
+func bridgeLaunchFile(directory, executable string) string {
+	relative, err := filepath.Rel(directory, executable)
+	if err != nil || !filepath.IsLocal(relative) {
+		return executable
 	}
+	fallback := ".\\" + relative
+	if len(utf16.Encode([]rune(executable))) < windows.MAX_PATH {
+		return fallback
+	}
+	// Process.Start can still fail with error 206 after resolving a relative
+	// path. Shorten only the working directory to preserve the build ID and sidecars.
+	input, err := windows.UTF16PtrFromString(directory)
+	if err != nil {
+		return fallback
+	}
+	var buf [windows.MAX_PATH]uint16
+	n, err := windows.GetShortPathName(input, &buf[0], uint32(len(buf)))
+	if err != nil || n == 0 || n >= uint32(len(buf)) {
+		return fallback
+	}
+	short := filepath.Join(windows.UTF16ToString(buf[:n]), relative)
+	if len(utf16.Encode([]rune(short))) >= windows.MAX_PATH {
+		return fallback
+	}
+	original, err := os.Stat(executable)
+	if err != nil {
+		return fallback
+	}
+	if alias, err := os.Stat(short); err == nil && os.SameFile(original, alias) {
+		return short
+	}
+	return fallback
+}
+
+func bridgeBootstrapConfig(command *exec.Cmd, directory string) map[string]any {
 	arguments := make([]string, 0, len(command.Args)-1)
 	for _, argument := range command.Args[1:] {
 		arguments = append(arguments, syscall.EscapeArg(argument))
 	}
 	return map[string]any{
-		"launchFile": launchFile, "arguments": strings.Join(arguments, " "),
+		"launchFile":  bridgeLaunchFile(directory, command.Path),
+		"arguments":   strings.Join(arguments, " "),
 		"environment": command.Env, "directory": directory,
 	}
 }

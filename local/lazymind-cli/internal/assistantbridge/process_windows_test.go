@@ -45,16 +45,18 @@ func TestBridgeBootstrapInWindowsPowerShell(t *testing.T) {
 				}
 				executable = staged
 			}
-			if tc.long && len(utf16.Encode([]rune(executable))) < 260 {
-				t.Fatalf("staged path is too short to exercise MAX_PATH: %s", executable)
-			}
 			command := exec.Command(executable, "-test.run=^TestBridgeBootstrapFixture$", "-test.v", "--", `argument with spaces`, `quotes & [" ]`)
 			command.Env = []string{
 				"LAZYMIND_BRIDGE_BOOTSTRAP_TEST=one=two", "LAZYMIND_BRIDGE_BOOTSTRAP_DIR=" + dir, "=C:=C:\\temp",
 			}
 			config := bridgeBootstrapConfig(command, dir)
-			if tc.long && !filepath.IsLocal(config["launchFile"].(string)) {
-				t.Fatalf("expected a relative launch path, got %q", config["launchFile"])
+			if tc.long {
+				launch := config["launchFile"].(string)
+				fullLen, launchLen := len(utf16.Encode([]rune(executable))), len(utf16.Encode([]rune(launch)))
+				t.Logf("staged path: %d UTF-16 units, launch path: %d, relative: %t", fullLen, launchLen, filepath.IsLocal(launch))
+				if fullLen < windows.MAX_PATH || launchLen >= windows.MAX_PATH {
+					t.Fatal("expected only the staged path to reach MAX_PATH")
+				}
 			}
 			payload, err := json.Marshal(config)
 			if err != nil {
