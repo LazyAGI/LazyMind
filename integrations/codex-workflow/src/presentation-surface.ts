@@ -8,11 +8,24 @@ export async function prepareCodexBrowser(loadModule = (url: string): Promise<Re
   if (previous?.retryAfter > Date.now()) throw Error('Codex browser discovery is cooling down')
   const state = {pending: undefined as Promise<void> | undefined, retryAfter: 0, reason: undefined as string | undefined}
   let reason = 'runtime-not-found'
+  let numericStop: 'discovery-timeout' | 'discovery-limit' | undefined
+  let wrapperTimeout: AbortSignal | undefined
   host[key] = state
   state.pending = (async () => {
     const capable = (value: any) => {
       try { return value && typeof value === 'object' && typeof value.pages?.getWebview === 'function'
         && typeof value.pages?.disposeHost === 'function' && typeof value.getSnapshot === 'function' } catch { return false }
+    }
+    const load = async (url: string, deadline: number) => {
+      const remaining = deadline - Date.now()
+      if (remaining <= 0) return
+      let timer: ReturnType<typeof setTimeout> | undefined
+      try {
+        return await Promise.race([
+          loadModule(url),
+          new Promise<undefined>(resolve => { timer = setTimeout(() => resolve(undefined), remaining) }),
+        ])
+      } finally { clearTimeout(timer) }
     }
     // Rspack desktops expose their existing module cache from a loaded numeric
     // entry. Inspect only initialized modules; calling a factory would create a
@@ -21,37 +34,28 @@ export async function prepareCodexBrowser(loadModule = (url: string): Promise<Re
       .map(element => element.src).filter(url => /^app:\/\/-\/assets\/\d+\.[a-zA-Z0-9_-]+\.js$/.test(url))
     // Chunks can precede the runtime in any order. Bound the whole numeric
     // scan, including imports, instead of assuming a fixed number of chunks.
-    const deadline = Date.now() + 2000
+    const timeoutMs = 2000
+    const deadline = Date.now() + timeoutMs
     let count = 0, sourceSize = 0
     const runtimes = new Set<unknown>()
     numeric: for (const url of new Set(entries)) {
-      const remaining = deadline - Date.now()
-      if (remaining <= 0) { reason = 'discovery-timeout'; break }
-      let timer: ReturnType<typeof setTimeout> | undefined
       let exports: Record<string, any> | undefined
-      try {
-        exports = await Promise.race([
-          loadModule(url),
-          new Promise<undefined>(resolve => { timer = setTimeout(() => resolve(undefined), remaining) }),
-        ])
-      } catch {
-        reason = 'module-load-failed'
-        continue
-      } finally { clearTimeout(timer) }
-      if (!exports) { reason = 'discovery-timeout'; break }
+      try { exports = await load(url, deadline) }
+      catch { reason = 'module-load-failed'; continue }
+      if (!exports) { numericStop = 'discovery-timeout'; break }
       const runtime = exports.__webpack_require__
       if (typeof runtime !== 'function' || !runtime.c || !runtime.m || runtimes.has(runtime)) continue
       runtimes.add(runtime)
       reason = 'browser-service-not-found'
       for (const id of Object.keys(runtime.c)) {
-        if (++count > 16384) { reason = 'discovery-limit'; break numeric }
+        if (++count > 16384) { numericStop = 'discovery-limit'; break numeric }
         if (count % 128 === 0) await new Promise(resolve => setTimeout(resolve, 0))
-        if (Date.now() >= deadline) { reason = 'discovery-timeout'; break numeric }
+        if (Date.now() >= deadline) { numericStop = 'discovery-timeout'; break numeric }
         const factory = runtime.m[id]
         if (typeof factory !== 'function') continue
         const source = Function.prototype.toString.call(factory)
         sourceSize += source.length
-        if (sourceSize > 32 * 1024 * 1024) { reason = 'discovery-limit'; break numeric }
+        if (sourceSize > 32 * 1024 * 1024) { numericStop = 'discovery-limit'; break numeric }
         if (!source.includes('getWebview') || !source.includes('disposeHost') || !source.includes('getSnapshot')) continue
         // ES module export getters return live bindings. Only inspect them for
         // a cached factory carrying all three browser capability markers.
@@ -69,18 +73,20 @@ export async function prepareCodexBrowser(loadModule = (url: string): Promise<Re
       .map(element => 'href' in element ? element.href : element.src).filter(url => asset.test(url))
     const queue = [...new Set(urls)].sort((a, b) => Number(!a.includes('/app-initial-')) - Number(!b.includes('/app-initial-')))
     const seen = new Set<string>()
+    // Give the fallback its own budget even if the numeric scan timed out.
+    const namedDeadline = Date.now() + timeoutMs
     // Only inspect entry wrappers, never recursively scan the full module graph.
     for (let count = 0; queue.length && count < 4; count++) {
       const url = queue.shift()!
       if (seen.has(url)) continue
       seen.add(url)
-      {
-        reason = 'module-load-failed'
-        const exports = await loadModule(url)
-        const manager = Object.values(exports).find(capable)
-        if (manager) { host.__lazymindCodexBrowser = manager; return }
-      }
-      const response = await fetch(url, {signal: AbortSignal.timeout(2000), redirect: 'error'})
+      reason = 'module-load-failed'
+      const exports = await load(url, namedDeadline)
+      if (!exports) { reason = 'discovery-timeout'; break }
+      const manager = Object.values(exports).find(capable)
+      if (manager) { host.__lazymindCodexBrowser = manager; return }
+      wrapperTimeout = AbortSignal.timeout(Math.max(0, namedDeadline - Date.now()))
+      const response = await fetch(url, {signal: wrapperTimeout, redirect: 'error'})
       if (!response.ok) throw Error('Codex browser entry module is unavailable')
       const reader = response.body?.getReader()
       if (!reader) throw Error('Codex browser entry module is unreadable')
@@ -91,10 +97,14 @@ export async function prepareCodexBrowser(loadModule = (url: string): Promise<Re
           const {done, value} = await reader.read()
           if (done) break
           size += value.byteLength
-          if (size > 64 * 1024) throw Error('Codex browser entry module exceeds discovery limit')
+          if (size > 64 * 1024) {
+            reason = 'discovery-limit'
+            throw Error('Codex browser entry module exceeds discovery limit')
+          }
           source += decoder.decode(value, {stream: true})
         }
       } finally { await reader.cancel().catch(() => {}); reader.releaseLock() }
+      wrapperTimeout = undefined
       reason = 'browser-service-not-found'
       // Resolve only quoted, same-directory desktop entry dependencies.
       for (const match of source.matchAll(/["'`](\.\/app-(?:main|initial)-[a-zA-Z0-9_-]+\.js)["'`]/g)) {
@@ -105,7 +115,7 @@ export async function prepareCodexBrowser(loadModule = (url: string): Promise<Re
     throw Error('Codex browser module is unavailable')
   })()
   try { await state.pending } catch (error) {
-    state.reason = reason
+    state.reason = numericStop ?? (wrapperTimeout?.aborted ? 'discovery-timeout' : reason)
     state.retryAfter = Date.now() + 5000
     throw error
   } finally { state.pending = undefined }

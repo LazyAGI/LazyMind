@@ -11,7 +11,7 @@ function fixture(html: string) {
   vi.stubGlobal('window', dom.window)
   vi.stubGlobal('document', dom.window.document)
 }
-afterEach(() => {dom?.window.close();vi.unstubAllGlobals();vi.useRealTimers()})
+afterEach(() => {dom?.window.close();vi.unstubAllGlobals();vi.restoreAllMocks();vi.useRealTimers()})
 it('uses the existing preloaded browser module without fetching wrappers', async () => {
   fixture('<link href="app://-/assets/app-initial-old.js">')
   const fetcher = vi.fn(); vi.stubGlobal('fetch', fetcher)
@@ -51,6 +51,15 @@ it('bounds legacy wrapper source size before discovering further modules', async
   const load = vi.fn(async () => ({}))
   await expect(prepareCodexBrowser(load)).rejects.toThrow('exceeds discovery limit')
   expect(load).toHaveBeenCalledOnce()
+  await expectReported('discovery-limit')
+})
+it('reports the wrapper read timeout even when the module imported successfully', async () => {
+  fixture('<script type="module" src="/assets/index-old.js"></script>')
+  const timer = new AbortController()
+  vi.spyOn(AbortSignal, 'timeout').mockReturnValue(timer.signal)
+  vi.stubGlobal('fetch', async () => { timer.abort(); throw timer.signal.reason })
+  await expect(prepareCodexBrowser(async () => ({}))).rejects.toThrow()
+  await expectReported('discovery-timeout')
 })
 
 it('finds the initialized browser in a loaded Rspack runtime without executing factories', async () => {
@@ -84,15 +93,26 @@ it('ignores remote numeric entries and uninitialized browser factories', async (
   expect(runtime).not.toHaveBeenCalled()
 })
 
-it('keeps legacy discovery available when a numeric entry cannot be imported', async () => {
-  fixture('<script type="module" src="app://-/assets/123.stale.js"></script><link href="app://-/assets/app-initial-old.js">')
+it.each([
+  ['rejection', true],
+  ['timeout', true],
+  ['timeout', false],
+] as const)('tries named entries after a numeric %s (found=%s)', async (failure, found) => {
+  fixture('<script type="module" src="/assets/123.stale.js"></script><link href="/assets/app-initial-old.js">')
+  vi.useFakeTimers()
+  vi.stubGlobal('fetch', async () => new Response(''))
   const load = vi.fn(async (url:string) => {
-    if (url.includes('/123.')) throw Error('entry replaced')
-    return {minified:manager}
+    if (url.includes('/app-initial-')) return found ? {manager} : {}
+    if (failure === 'rejection') throw Error('entry replaced')
+    return new Promise<never>(() => {})
   })
-  await prepareCodexBrowser(load)
-  expect((window as any).__lazymindCodexBrowser).toBe(manager)
+  const result = prepareCodexBrowser(load)
+  const check = found ? expect(result).resolves.toBeUndefined() : expect(result).rejects.toThrow('module is unavailable')
+  await vi.advanceTimersByTimeAsync(2000)
+  await check
   expect(load).toHaveBeenCalledTimes(2)
+  if (found) expect((window as any).__lazymindCodexBrowser).toBe(manager)
+  else await expectReported('discovery-timeout')
 })
 
 it('skips duplicate URLs, failed imports and already inspected runtimes', async () => {
@@ -114,22 +134,28 @@ it('skips duplicate URLs, failed imports and already inspected runtimes', async 
   expect((window as any).__lazymindCodexBrowser).toBe(manager)
 })
 
-it('shares the deadline across imports and can retry after a stalled import', async () => {
-  fixture('<script type="module" src="/assets/1.first.js"></script><script type="module" src="/assets/2.stalled.js"></script>')
+it.each([
+  ['1.first', '2.stalled'],
+  ['index-first', 'app-main-stalled'],
+])('shares a deadline starting at %s and retries after a stalled import', async (first, stalled) => {
+  fixture([first, stalled].map(name => '<script type="module" src="/assets/' + name + '.js"></script>').join(''))
+  vi.stubGlobal('fetch', async () => new Response(''))
   vi.useFakeTimers()
   const load = vi.fn(async (url:string) => {
     if (url.includes('first')) return new Promise<Record<string, never>>(resolve => setTimeout(() => resolve({}), 1500))
     return new Promise<never>(() => {})
   })
-  const failure = expect(prepareCodexBrowser(load)).rejects.toThrow('module is unavailable')
+  const failures = [prepareCodexBrowser(load), prepareCodexBrowser(load)]
+    .map(attempt => expect(attempt).rejects.toThrow('module is unavailable'))
   await vi.advanceTimersByTimeAsync(2000)
-  await failure
+  expect((window as any).__lazymindCodexBrowserDiscovery.pending).toBeUndefined()
+  await Promise.all(failures)
   expect(load).toHaveBeenCalledTimes(2)
-  expect((window as any).__lazymindCodexBrowserDiscovery.reason).toBe('discovery-timeout')
+  await expectReported('discovery-timeout')
   await expect(prepareCodexBrowser(load)).rejects.toThrow('cooling down')
   await vi.advanceTimersByTimeAsync(5000)
   const runtime = Object.assign(vi.fn(), {c:{b:{exports:{manager}}},m:{b:()=>'getWebview disposeHost getSnapshot'}})
-  await prepareCodexBrowser(async () => ({__webpack_require__:runtime}))
+  await prepareCodexBrowser(async () => ({__webpack_require__:runtime, manager}))
   expect((window as any).__lazymindCodexBrowser).toBe(manager)
 })
 
@@ -140,6 +166,10 @@ it.each([
 ] as const)('reports %s through the panel loop during discovery cooldown', async (reason, load) => {
   fixture('<script type="module" src="/assets/1.app.js"></script>')
   await expect(prepareCodexBrowser(load)).rejects.toThrow('module is unavailable')
+  await expectReported(reason)
+})
+
+async function expectReported(reason: string) {
   const stop = new AbortController()
   const reports: PresentationStatus[] = []
   const cdp = {async evaluate<T>(expression:string, signal:AbortSignal): Promise<T> {
@@ -154,7 +184,7 @@ it.each([
     stop.abort()
   })
   expect(reports[0]).toMatchObject({status:'renderer-unavailable', page_status:reason, run_id:'run'})
-})
+}
 
 it('shares the cached factory source limit across runtimes and backs off after failure', async () => {
   fixture('<script type="module" src="/assets/1.abc.js"></script><script type="module" src="/assets/2.xyz.js"></script>')
@@ -171,7 +201,7 @@ it('shares the cached factory source limit across runtimes and backs off after f
   const load = vi.fn(async (url:string) => ({__webpack_require__:url.includes('/1.') ? first : second}))
   await expect(prepareCodexBrowser(load)).rejects.toThrow('module is unavailable')
   await expect(prepareCodexBrowser(load)).rejects.toThrow('cooling down')
-  expect((window as any).__lazymindCodexBrowserDiscovery.reason).toBe('discovery-limit')
+  await expectReported('discovery-limit')
   expect(getter).not.toHaveBeenCalled()
   expect(load).toHaveBeenCalledTimes(2)
 })

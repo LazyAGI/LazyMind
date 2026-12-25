@@ -42,7 +42,7 @@ it('the shipped panel discovers indirectly loaded browser modules', async () => 
   const manager = {pages:{getWebview(){},disposeHost(){}},getSnapshot(){}}
   await runInNewContext(`${bundle.slice(start,end)};prepareCodexBrowser(load)`, {
     window:host, document:{querySelectorAll:()=>[{src:'app://-/assets/index-current.js'}]},
-    URL, AbortSignal, TextDecoder,
+    URL, AbortSignal, TextDecoder, setTimeout, clearTimeout,
     fetch: async (url:string) => {
       fetched.push(url)
       return new Response(url.includes('/index-') ? 'import("./app-main-current.js")' : 'import{a}from"./app-initial-current.js"')
@@ -62,7 +62,8 @@ it.each([1, 8, 9, 24, 64, 65, 129])('the shipped panel finds the cached browser 
   expect(end).toBeGreaterThan(start)
   const host: any = {}
   const manager = {pages:{getWebview(){},disposeHost(){}},getSnapshot(){}}
-  const factory = () => {throw Error('Unloaded factory must not execute')}
+  let executions = 0
+  const factory = () => { executions++ }
   const foreignWindow = {get pages(): any {throw new Error('Blocked cross-origin property access')}}
   const pending = {get value(): any {throw new Error('Module export is not initialized')}}
   const runtime = Object.assign(factory, {c:{foreign:{exports:{foreignWindow}},pending:{exports:pending},
@@ -77,6 +78,7 @@ it.each([1, 8, 9, 24, 64, 65, 129])('the shipped panel finds the cached browser 
     },
   }, {timeout:250})
   expect(imported).toEqual(urls.slice(0, position))
+  expect(executions).toBe(0)
   expect(host.__lazymindCodexBrowser).toBe(manager)
 })
 
@@ -109,25 +111,4 @@ it('the shipped RPC reports host ownership and refuses an unfenced interruption'
   expect(result.read).toMatchObject({owner:true, ownerScope:'host', ready:true})
   expect(result.stop.rejected).toContain('Stop the current response in Codex')
   expect(result.interrupts).toBe(0)
-})
-
-it('the shipped panel discovers the cached browser in numeric Rspack entries', async () => {
-  const bundle = readFileSync(new URL('../dist/connector/presentation-surface.mjs', import.meta.url), 'utf8')
-  const start = bundle.indexOf('async function prepareCodexBrowser(')
-  const end = bundle.indexOf('\nfunction createCodexSurface(', start)
-  expect(start).toBeGreaterThanOrEqual(0)
-  expect(end).toBeGreaterThan(start)
-  const host: any = {}
-  const manager = {pages:{getWebview(){},disposeHost(){}},getSnapshot(){}}
-  let executions = 0
-  const runtime = Object.assign(() => {executions++}, {
-    c:{browser:{exports:{instance:manager}}},
-    m:{browser:()=>'getWebview disposeHost getSnapshot'},
-  })
-  await runInNewContext(`${bundle.slice(start,end)};prepareCodexBrowser(load)`, {
-    window:host, document:{querySelectorAll:()=>[{src:'app://-/assets/348410.fcfef000d0.js'}]},
-    load:async () => ({__webpack_require__:runtime}), setTimeout, clearTimeout,
-  }, {timeout:250})
-  expect(host.__lazymindCodexBrowser).toBe(manager)
-  expect(executions).toBe(0)
 })
