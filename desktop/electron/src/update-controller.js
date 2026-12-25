@@ -7,8 +7,9 @@ const reasonFor = (error) => /^[a-z_]{1,64}$/.test(error?.code || "") ? error.co
 const minimumCheckInterval = 25 * 60_000;
 const focusRetryDelay = 60_000;
 
-function noticeIdFor({ phase, currentVersion, nextVersion, targetVersion, pendingDownload, pendingUpdate, updating }) {
+function noticeIdFor({ phase, reason, releaseId, currentVersion, nextVersion, targetVersion, pendingDownload, pendingUpdate, updating }) {
   if (pendingDownload || pendingUpdate || updating) return;
+  if (phase === "blocked" || (phase === "error" && !releaseId)) return `check:${reason || "check_failed"}`;
   if (phase === "installed") return `installed:${currentVersion}`;
   if (phase === "available" && nextVersion) return `available:${nextVersion}:${targetVersion || nextVersion}`;
 }

@@ -81,6 +81,24 @@ test("dismisses the displayed version until a new version or a new app run", asy
   restarted.dispose();
 });
 
+test("closing a failed or blocked check hides only the same warning", async () => {
+  let reason;
+  const { updater } = fixture({ helper: async command => {
+    if (command === "config") return { status: "enabled", config: {} };
+    if (reason === "check_failed") throw new Error();
+    return { status: "blocked", reason };
+  } });
+
+  for (reason of ["data_unknown", "data_dirty", "check_failed"]) {
+    const state = await updater.check();
+    assert.equal(state.notice?.dismissed, false);
+    const closed = updater.dismissNotice(state.notice.id);
+    assert.equal(closed.notice.dismissed, true);
+    assert.equal(closed.reason, reason);
+    assert.equal((await updater.check()).notice?.dismissed, true);
+  }
+});
+
 test("unconfigured and failed checks are distinguishable from up to date", async () => {
   const disabled = fixture({ helper: async () => ({ status: "disabled", reason: "not_configured" }) });
   await disabled.updater.check();
