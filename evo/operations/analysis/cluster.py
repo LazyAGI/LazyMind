@@ -6,14 +6,20 @@ from importlib import metadata
 from typing import Any
 
 import numpy as np
-from apted import APTED
-from apted.helpers import Tree
 from rapidfuzz.distance import Levenshtein
 from sklearn.cluster import AgglomerativeClustering
 from sklearn.feature_extraction import DictVectorizer
 from sklearn.metrics import pairwise_distances
 from sklearn.neighbors import LocalOutlierFactor
 from sklearn.preprocessing import StandardScaler
+
+try:
+    # The same distances from a compiled kernel; apted is used when lynxteds is not installed.
+    from lynxteds.apted import APTED
+    from lynxteds.apted.helpers import Tree
+except ImportError:
+    from apted import APTED
+    from apted.helpers import Tree
 
 TRACE_FEATURES = (
     'node_count', 'edge_count', 'max_depth', 'branching_factor_avg', 'error_span_count', 'trace_latency_ms',
