@@ -80,7 +80,31 @@ func loadWorkflowCatalogSpec(r *http.Request, refOrID, revisionID string, includ
 		spec["scenario_raw"] = string(pkg.Files["scenario/scenario.md"])
 		spec["scripts_raw"] = workflowScriptsRaw(pkg.Files)
 	}
+	// A pinned user revision may predate step/tab synchronization. Read the
+	// authored names before localization, then restore only its stage labels.
+	var stages []workflowStepTabCandidate
+	if strings.HasPrefix(pkg.WorkflowRef, "user:") {
+		stages = workflowStepMetadata(spec, string(pkg.Files["scenario/state.yml"]))
+	}
 	applyWorkflowCatalogLocale(spec, r.Header.Get("Accept-Language"))
+	if len(stages) > 0 {
+		byID := make(map[string]workflowStepTabCandidate, len(stages))
+		for _, stage := range stages {
+			byID[stage.ID] = stage
+		}
+		for _, raw := range listValue(spec["steps"]) {
+			step := catalogStringMap(raw)
+			if stage, ok := byID[scalarAny(step["id"])]; ok {
+				step["label"] = stage.displayName()
+			}
+		}
+		for _, raw := range listValue(catalogStringMap(spec["ui"])["tabs"]) {
+			tab := catalogStringMap(raw)
+			if stage, ok := byID[stepTabID(tab)]; ok {
+				stage.applyTabLabel(tab)
+			}
+		}
+	}
 	return spec, nil
 }
 

@@ -162,6 +162,9 @@ export function collectCompositeSlotIds(node?: CompositePanelNode): string[] {
 export interface WorkflowUiTab {
   id: string;
   step_id?: string;
+  status_step_ids?: string[];
+  /** A result page can keep its own title after it is linked to a producer. */
+  label_source?: 'tab';
   /** Artifact producer scope. `selected` allows cross-step result composites. */
   slot_scope?: 'step' | 'selected';
   label?: string;

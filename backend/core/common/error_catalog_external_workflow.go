@@ -16,6 +16,7 @@ func init() {
 	registerAdditionalError("workflow recovery requires a single Chat run", http.StatusConflict, 2004907)
 	registerAdditionalErrorAlias("workflow recovery requires a fresh single chat run", "workflow recovery requires a single Chat run", http.StatusConflict, 2004907)
 	registerAdditionalError("failed to acquire native controller lease", http.StatusServiceUnavailable, 2004908)
+	registerAdditionalError("workflow controls require a new user turn", http.StatusBadRequest, 2004909)
 	for _, source := range []string{
 		"native controller no longer owns this run", "native controller run has ended",
 		"native controller lease expired", "native controller run changed during recovery",

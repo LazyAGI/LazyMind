@@ -290,6 +290,35 @@ describe('shared workflow compact layout', () => {
     }));
   });
 
+  it.each([true, false])('restores a terminal stage after reload (explicit step binding: %s)', async explicit => {
+    const snapshot = {
+      source_type: 'user', steps: [explicit ? { id: 'write_document', label: 'write_document' } : { id: 'write_document' }],
+      ui: { tabs: fixture.ui.tabs!.map((tab, index) => index === 1
+        ? { ...tab, id: 'write_document', step_id: explicit ? 'write_document' : undefined, label: '风险登记册' } : tab) },
+    };
+    for (let load = 0; load < 2; load++) {
+      fixture.ui = hydrateWorkflowUI(JSON.parse(JSON.stringify(snapshot)));
+      const view = render(<WorkflowPanel conversationId='layout-test' />);
+      expect(await screen.findByRole('tab', { name: 'write_document' })).toBeVisible();
+      expect(screen.queryByRole('tab', { name: '风险登记册' })).not.toBeInTheDocument();
+      view.unmount();
+    }
+  });
+
+  it('uses the graph ID in a custom rerun while preserving the separate result page title', async () => {
+    fixture.ui.source_type = 'ai';
+    fixture.ui.stepLabels = { write_document: 'write_document' };
+    fixture.ui.tabs![1].label_source = 'tab';
+    fixture.ui.tabs![1].label = '独立结果页';
+    fixture.ui = hydrateWorkflowUI({ source_type: 'ai', ui: fixture.ui });
+    const send = vi.fn();
+    render(<WorkflowPanel conversationId='layout-test' onSendMessage={send} />);
+    expect(await screen.findByRole('tab', { name: '独立结果页' })).toBeVisible();
+    fireEvent.click(screen.getByRole('button', { name: '重新执行' }));
+    await waitFor(() => expect(send).toHaveBeenCalledWith('从「write_document」开始重新执行，并继续执行后续步骤。',
+      expect.objectContaining({ step_id: 'write_document' })));
+  });
+
   it('reruns the current step of a workflow with no stage tabs', async () => {
     fixture.ui.tabs = [];
     const send = vi.fn();
@@ -1658,6 +1687,20 @@ describe('shared workflow compact layout', () => {
     expect(send).toHaveBeenCalledOnce();
     expect(screen.getByRole('button', { name: '继续' })).toBeEnabled();
     expect(screen.queryByRole('button', { name: '停止' })).not.toBeInTheDocument();
+  });
+
+  it.each(['next_step_required', 'inputs_changed'])('prioritizes a live question over a delayed %s snapshot', async reason => {
+    fixture.session.status = 'waiting';
+    fixture.session.projection = {
+      display: { status: 'waiting', reason, approval_step_id: '' },
+      current: [], ready: ['refine_topic'], nodes: {},
+    };
+    const view = render(<WorkflowPanel conversationId='layout-test' pendingChatQuestion />);
+    expect(await screen.findByText('等待用户输入')).toBeVisible();
+    expect(screen.queryByText('等待下一步')).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: '继续' })).not.toBeInTheDocument();
+    view.rerender(<WorkflowPanel conversationId='layout-test' />);
+    expect(await screen.findByText('等待下一步')).toBeVisible();
   });
 
   it('shows a successful dynamic yield without failed or approval controls', async () => {

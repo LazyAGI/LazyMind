@@ -27,10 +27,20 @@ func isExactWorkflowContinue(query string) bool {
 	}
 }
 
+// Regenerate is specific to edited inputs, never consent to a review or resume.
+func isExactWorkflowRegenerate(query string) bool {
+	switch strings.TrimSpace(query) {
+	case "重新生成", "Regenerate", "regenerate":
+		return true
+	}
+	return false
+}
+
 // This only prepares a command; BeginNativeControlTurn rechecks ownership,
 // version and checkpoint atomically after the Chat turn has been admitted.
 func exactWorkflowContinueCommand(query string, session orm.WorkflowSession, view displaystate.View) *workflow.NativeControlCommand {
-	if !isExactWorkflowContinue(query) || session.Dismissed || controlstore.Controlled(session) {
+	regenerate := view.Status == "waiting" && view.Reason == "inputs_changed" && isExactWorkflowRegenerate(query)
+	if (!isExactWorkflowContinue(query) && !regenerate) || session.Dismissed || controlstore.Controlled(session) {
 		return nil
 	}
 	command := &workflow.NativeControlCommand{SessionID: session.ID, ExpectedStateVersion: session.StateVersion}
