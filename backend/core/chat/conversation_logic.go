@@ -2520,11 +2520,8 @@ func handleStreamChat(
 		// Only an admitted control may authorize recovery. A parallel failure's
 		// retry action also resumes the workflow, unlike an ordinary resume.
 		retryResume := control.Kind == "resume" && reqBody["query"] == query && (query == "重试" || query == "Retry")
-		if control.Kind == "retry" || control.Kind == "rewind" || retryResume {
-			workflowContext, _ := reqBody["workflow_context"].(map[string]any)
-			if workflowContext["session_id"] == control.SessionID && syntheticSourceFromChatReq(reqBody) == "" {
-				workflowContext["user_authorized_retry"] = true
-			}
+		if (control.Kind == "retry" || control.Kind == "rewind" || retryResume) && syntheticSourceFromChatReq(reqBody) == "" {
+			grantBoundWorkflowRetry(reqBody, control.SessionID)
 		}
 		defer func() {
 			finishCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)

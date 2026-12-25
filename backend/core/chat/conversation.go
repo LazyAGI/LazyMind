@@ -859,11 +859,7 @@ func ChatConversations(w http.ResponseWriter, r *http.Request) {
 			// It is deliberately not exposed as a model-fillable Workflow parameter.
 			if workflowControl == nil && !dualReply && !target.IsRegeneration && interactiveWorkflowTurn && activeSess.CreateUserID == userID &&
 				userRequestedWorkflowRecovery(activeSess, retryQuery, histories, askAnswersStructuredFromRaw(raw)) {
-				// Authorization belongs only to the context bound by the host.
-				retryContext, _ := reqBody["workflow_context"].(map[string]any)
-				if retryContext["session_id"] == activeSess.ID {
-					retryContext["user_authorized_retry"] = true
-				}
+				grantBoundWorkflowRetry(reqBody, activeSess.ID)
 			}
 		} else if existing, hasPC := reqBody["workflow_context"].(map[string]any); hasPC {
 			// No request-addressable session in DB but the frontend sent a
@@ -1135,6 +1131,14 @@ func workflowExplicitTaskContinuation(session *orm.WorkflowSession, raw map[stri
 	value := strings.TrimSpace(query)
 	return isExactWorkflowContinue(value) || previousWorkflowTaskContinuation.MatchString(value) ||
 		currentWorkflowTaskContinuation.MatchString(value)
+}
+
+// The caller checks user intent and origin. Only grant the session bound by the host.
+func grantBoundWorkflowRetry(reqBody map[string]any, sessionID string) {
+	wc, _ := reqBody["workflow_context"].(map[string]any)
+	if wc["session_id"] == sessionID {
+		wc["user_authorized_retry"] = true
+	}
 }
 
 // AskCard has no semantic action ID. Accept a standalone retry action or a

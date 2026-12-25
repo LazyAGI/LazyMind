@@ -432,3 +432,32 @@ func failBackgroundAttempt(ctx context.Context, db *orm.DB, id, origin string, b
 	}
 	return workflow.FinalizeHostAttempt(ctx, db.DB, id, step, row.ID, "failed")
 }
+
+func TestGrantBoundWorkflowRetry(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		body map[string]any
+		want bool
+	}{
+		{"matched", map[string]any{"workflow_context": map[string]any{"session_id": "active"}}, true},
+		{"other session", map[string]any{"workflow_context": map[string]any{"session_id": "other"}}, false},
+		{"missing session", map[string]any{"workflow_context": map[string]any{}}, false},
+		{"missing context", map[string]any{}, false},
+		{"null context", map[string]any{"workflow_context": nil}, false},
+		{"typed nil", map[string]any{"workflow_context": map[string]any(nil)}, false},
+		{"invalid context", map[string]any{"workflow_context": "active"}, false},
+		{"nil body", nil, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			before, _ := json.Marshal(tc.body)
+			grantBoundWorkflowRetry(tc.body, "active")
+			wc, _ := tc.body["workflow_context"].(map[string]any)
+			if (wc["user_authorized_retry"] == true) != tc.want {
+				t.Fatalf("unexpected retry authorization: %v", tc.body)
+			}
+			if after, _ := json.Marshal(tc.body); !tc.want && string(after) != string(before) {
+				t.Fatalf("unbound request changed from %s to %s", before, after)
+			}
+		})
+	}
+}
