@@ -1888,6 +1888,7 @@ const enUS = {
     embeddingIndexResetTitle: "Switch model and clear old text vectors?",
     embeddingIndexResetRequired: "The model vectors differ, or the existing vectors are unverified. Continuing clears text vectors across all knowledge bases, preserving originals, parsed text, chunks and image vectors. Select documents in Index management to reindex them; vector retrieval remains unavailable for documents until then.",
     embeddingSignatureCheckFailedTitle: "Unable to verify embedding model",
+    embeddingQuotaExceeded: "The provider account has insufficient funds or quota to verify this embedding model. Add funds or check your quota and try again. The current model has not changed.",
     embeddingSignatureCheckFailed: "The candidate's vector signature check did not complete. Check the provider connection and model configuration, then try again. The current model was not changed.",
     confirmSwitch: "Switch Anyway",
     cancelSwitch: "Not Now",

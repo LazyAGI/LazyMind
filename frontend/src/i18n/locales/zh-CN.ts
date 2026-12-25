@@ -1851,6 +1851,7 @@ const zhCN = {
     embeddingIndexResetTitle: "切换模型并清除旧文本向量？",
     embeddingIndexResetRequired: "新旧模型的向量不一致，或现有向量尚未验证。继续将清除所有知识库的文本向量，保留原文件、解析文本、切片和图像向量。切换后请在索引管理中选择文档重新索引；未重新索引的文档暂不参与向量检索。",
     embeddingSignatureCheckFailedTitle: "无法验证向量模型",
+    embeddingQuotaExceeded: "供应商账户余额或可用额度不足，无法验证向量模型。请充值或检查额度后重试。当前模型未更改。",
     embeddingSignatureCheckFailed: "候选模型的向量签名检测未完成。请检查供应商连接和模型配置后重试；当前模型未更改。",
     confirmSwitch: "确认切换",
     cancelSwitch: "暂不切换",
