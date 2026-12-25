@@ -740,7 +740,8 @@ func manualSchemas() map[string]any {
 		),
 		"TaskCenterStatusCounts": obj(
 			prop("all", int64Schema()), prop("pending", int64Schema()), prop("waiting", int64Schema()),
-			prop("waiting_inputs", int64Schema()), prop("running", int64Schema()), prop("succeeded", int64Schema()),
+			prop("waiting_input", int64Schema()), prop("waiting_inputs", int64Schema()),
+			prop("running", int64Schema()), prop("succeeded", int64Schema()),
 			prop("failed", int64Schema()), prop("canceled", int64Schema()),
 		),
 		"TaskRemovalPreview": objReq([]string{"task_id", "task_count", "conversation_count", "active_task_count", "impact_version"}, prop("task_id", strSchema()), prop("task_count", intSchema()), prop("conversation_count", intSchema()), prop("active_task_count", intSchema()), prop("impact_version", strSchema())),

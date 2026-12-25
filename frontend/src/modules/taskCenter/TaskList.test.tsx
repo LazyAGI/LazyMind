@@ -52,6 +52,21 @@ it.each(['pending', 'running', 'paused', 'failed', 'succeeded', 'canceled'])('us
   expect(screen.queryByText('1/1 个步骤已完成')).not.toBeInTheDocument();
 });
 
+it('counts input and dependency waits once each under attention and shows distinct labels', async () => {
+  mocks.listTasks.mockResolvedValue({
+    items: [
+      { ...task, status: 'waiting_input', task_type: 'workflow_run' },
+      { ...task, id: 'dependency', status: 'waiting_inputs', task_type: 'scheduled' },
+    ],
+    total: 2,
+    status_counts: { all: 2, pending: 0, waiting: 0, waiting_input: 1, waiting_inputs: 1 },
+  });
+  render(<TaskList active status='attention' page={1} onStatusChange={vi.fn()} onPageChange={vi.fn()} />);
+  expect(await screen.findByText('taskCenter.statusWaitingInput')).toBeInTheDocument();
+  expect(screen.getByText('taskCenter.statusWaitingInputs')).toBeInTheDocument();
+  expect(screen.getByText('taskCenter.statusAttention').parentElement?.querySelector('b')).toHaveTextContent(/^2$/);
+});
+
 it('keeps the original six status categories and uses the grouped attention filter', async () => {
   mocks.listTasks.mockResolvedValue({
     items: [], total: 0,

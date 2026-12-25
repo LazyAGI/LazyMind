@@ -28,6 +28,7 @@ export function taskStatusDescription(task: Task, t: TFunction) {
   if (status === 'running') {
     return t('taskCenter.taskStateRunning', { task: subject });
   }
+  if (status === 'waiting_input') return t('taskCenter.taskStateWaitingInput', { task: subject });
   if (status === 'waiting_inputs') {
     return naturalizeRatio(
       cleanText(task.waiting_reason) || t('taskCenter.taskStateWaitingInputs', { task: subject }),

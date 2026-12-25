@@ -555,8 +555,6 @@ func resolveTaskForResponse(ctx context.Context, db *gorm.DB, t orm.TaskCenterTa
 				status := display.Status
 				if status == "completed" {
 					status = "succeeded"
-				} else if status == "waiting_input" {
-					status = "waiting_inputs"
 				} else if status == "waiting" && display.Reason == "next_step_required" {
 					// An ordinary hand-off needs attention, but is not an approval.
 					// Keep the panel-only description out of task/node status enums.
@@ -631,10 +629,20 @@ func waitingDependencyReason(ctx context.Context, db *gorm.DB, t orm.TaskCenterT
 
 // ── API handlers ─────────────────────────────────────────────────────────────
 
+// waiting_input is a live workflow question. Only scheduled dependencies use
+// the persisted waiting_inputs status. Both belong to the attention group.
+func taskNeedsAttention(status string) bool {
+	switch status {
+	case "pending", "waiting", "waiting_input", "waiting_inputs":
+		return true
+	}
+	return false
+}
+
 func taskMatchesStatusFilter(taskStatus, filter string) bool {
 	switch filter {
 	case "attention":
-		return taskStatus == "pending" || taskStatus == "waiting" || taskStatus == "waiting_inputs"
+		return taskNeedsAttention(taskStatus)
 	case "failed":
 		return taskStatus == "failed" || taskStatus == "interrupted"
 	case "succeeded":
@@ -693,7 +701,7 @@ func taskListResponse(ctx context.Context, db *gorm.DB, row taskListRow, task or
 		steps = loadStepsForConversation(ctx, db, task.ConversationID)
 	}
 	item := toResponse(task, row.ConvDisplayName, row.ConversationState, row.ScheduleName, steps)
-	item.WaitingReason = waitingDependencyReason(ctx, db, row.TaskCenterTask)
+	item.WaitingReason = waitingDependencyReason(ctx, db, task)
 	return item
 }
 
@@ -746,6 +754,7 @@ func ListTasks(w http.ResponseWriter, r *http.Request) {
 		"all":            0,
 		"pending":        0,
 		"waiting":        0,
+		"waiting_input":  0,
 		"waiting_inputs": 0,
 		"running":        0,
 		"succeeded":      0,
