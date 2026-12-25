@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import { DownOutlined, RightOutlined } from "@ant-design/icons";
 import { Button, Checkbox, Empty } from "antd";
 import {
   listSkillOrganizeApprovals,
@@ -56,6 +57,7 @@ export default function SkillOrganizeApprovalPanel({
   const [requestErrors, setRequestErrors] = useState(new Map<string, { status: string; message: string }>());
   const reloadSequence = useRef(0);
   const applying = useRef(false);
+  const [openItems, setOpenItems] = useState<Set<string>>(new Set());
   const [selectedPending, setSelectedPending] = useState<Set<string>>(new Set());
   const [selectedAccepted, setSelectedAccepted] = useState<Set<string>>(new Set());
 
@@ -172,6 +174,10 @@ export default function SkillOrganizeApprovalPanel({
 
   const renderItem = (task: SkillOrganizeApprovalTask, item: SkillOrganizeApprovalItem, bucket: "pending" | "accepted") => {
     const key = rowKey(task, item);
+    const name = item.targetName || item.sourceKeys[0] || item.id;
+    const hasContent = bucket === "pending" && Boolean(item.content);
+    const open = openItems.has(key);
+    const label = t(open ? "common.collapse" : "common.expand");
     const stale = item.status === "stale";
     const failure = requestErrors.get(key);
     const reason = item.error || (failure?.status === item.status ? failure.message || t(requestFailed) : "");
@@ -180,21 +186,43 @@ export default function SkillOrganizeApprovalPanel({
       <article key={key} className="skill-draft-review__package">
         <header>
           <Checkbox
-            aria-label={item.targetName || item.sourceKeys[0] || item.id}
+            aria-label={name}
             checked={!stale && selected.has(key)}
             disabled={busy || loading || stale}
             onChange={(event) => toggle(bucket, key, event.target.checked)}
           >
-            {item.targetName || item.sourceKeys[0] || item.id}
+            {name}
           </Checkbox>
           <StatusMark kind={typeKind(item.type)}>{t(typeLabel(item.type))}</StatusMark>
           {stale ? <StatusMark kind="failed">{t("admin.memorySkillOrganizeApprovalStale")}</StatusMark> : null}
           {item.deleteKeys.length ? <span>{t("admin.memorySkillOrganizeApprovalSources", { keys: item.deleteKeys.join("、") })}</span> : null}
           {item.dependsOn.length ? <span>{t("admin.memorySkillOrganizeApprovalDepends", { ids: item.dependsOn.join("、") })}</span> : null}
+          {hasContent && (
+            <Button
+              type="text"
+              size="small"
+              className="skill-draft-review__toggle"
+              aria-expanded={open}
+              aria-label={`${label} ${name}`}
+              icon={open ? <DownOutlined /> : <RightOutlined />}
+              onClick={() => setOpenItems((previous) => {
+                const next = new Set(previous);
+                if (next.has(key)) next.delete(key);
+                else next.add(key);
+                return next;
+              })}
+            >
+              {label}
+            </Button>
+          )}
         </header>
         {stale ? <SkillModuleState tone="warning">{t("admin.memorySkillOrganizeApprovalStaleHint")}</SkillModuleState> :
           reason ? <SkillModuleState tone="warning">{reason}</SkillModuleState> : null}
-        {bucket === "pending" && item.content ? <pre className="skill-draft-review__file"><code>{item.content}</code></pre> : null}
+        {hasContent && open && (
+          <div className="skill-draft-review__file">
+            <pre><code>{item.content}</code></pre>
+          </div>
+        )}
       </article>
     );
   };
