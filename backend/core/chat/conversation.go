@@ -23,6 +23,7 @@ import (
 
 	"lazymind/core/acl"
 	"lazymind/core/common"
+	"lazymind/core/common/askuser"
 	"lazymind/core/common/orm"
 	"lazymind/core/conversationgroup"
 	"lazymind/core/evolution"
@@ -206,9 +207,12 @@ func ChatConversations(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	dualReply := stream && len(modelStrs) >= 2
+	rawWorkflow, _ := raw["workflow_context"].(map[string]any)
+	interactiveWorkflowTurn := workflow.IsWorkflowUserControlRequest(r) && rawWorkflow["recovery"] == nil &&
+		(rawWorkflow["synthetic_source"] == nil || rawWorkflow["synthetic_source"] == "")
 	var workflowControl *workflow.NativeControlCommand
 	if value, present := raw["workflow_control"]; present {
-		if !stream || dualReply || basicChatOnly || !workflow.IsWorkflowUserControlRequest(r) {
+		if !stream || dualReply || basicChatOnly || !interactiveWorkflowTurn || raw["ask_answers_structured"] != nil {
 			common.ReplyErr(w, "workflow controls require an interactive single Chat run", http.StatusBadRequest)
 			return
 		}
@@ -256,12 +260,17 @@ func ChatConversations(w http.ResponseWriter, r *http.Request) {
 	// is used only for persisted/rendered chat history.
 	// Preserve the complete user text before any display/resource rewriting.
 	continueQuery := query
-	if len(fusionInput) > 1 || raw["artifact_refs"] != nil || raw["user_files"] != nil {
+	if len(fusionInput) > 1 || raw["artifact_refs"] != nil || raw["user_files"] != nil || raw["ask_answers_structured"] != nil {
 		continueQuery = "" // New material needs the normal LLM interpretation path.
 	}
 	displayQuery := query
 	if v, ok := raw["display_query"].(string); ok && strings.TrimSpace(v) != "" {
 		displayQuery = strings.TrimSpace(v)
+	}
+	// Display aliases and automated aggregate prompts are not user commands.
+	retryQuery := query
+	if displayQuery != query {
+		retryQuery = ""
 	}
 
 	userID := store.UserID(r)
@@ -471,6 +480,10 @@ func ChatConversations(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	target := resolvePersistTarget(histories, raw, seq)
+	if workflowControl != nil && target.IsRegeneration {
+		common.ReplyErr(w, "workflow controls require a new user turn", http.StatusBadRequest)
+		return
+	}
 	if isPaperAssistantTurn(raw) {
 		document := raw["document_context"].(map[string]any)
 		if conversationRecord.SourceType != "pdf_preview" || isSidechat ||
@@ -730,9 +743,6 @@ func ChatConversations(w http.ResponseWriter, r *http.Request) {
 		if existingWorkflowContext == nil {
 			existingWorkflowContext = map[string]any{}
 		}
-		// Never trust caller-provided recovery authorization; derive it below from
-		// the normalized user query for this turn.
-		delete(existingWorkflowContext, "user_authorized_retry")
 		existingWorkflowContext["workflow_mode"] = workflowMode
 		reqBody["workflow_context"] = existingWorkflowContext
 		if preflight := loadWorkflowPreflightContext(r.Context(), db, convID); len(preflight) > 0 {
@@ -779,7 +789,7 @@ func ChatConversations(w http.ResponseWriter, r *http.Request) {
 			// Exact plain-text consent uses the same admission/CAS path as the
 			// Continue button. All other text remains available to the Chat LLM.
 			if workflowControl == nil && workflowEnabled && stream && !dualReply && !basicChatOnly &&
-				!target.IsRegeneration && workflow.IsWorkflowUserControlRequest(r) &&
+				!target.IsRegeneration && interactiveWorkflowTurn &&
 				!isExternalChatProvider(conversationRecord.ChatExecutor) &&
 				activeSess.CreateUserID == userID && isExactWorkflowContinue(continueQuery) {
 				if view, viewErr := displaystate.Read(db, *activeSess); viewErr == nil {
@@ -847,12 +857,9 @@ func ChatConversations(w http.ResponseWriter, r *http.Request) {
 			}
 			// Recovery authorization is derived from the real user turn by the Host.
 			// It is deliberately not exposed as a model-fillable Workflow parameter.
-			retryContext, _ := reqBody["workflow_context"].(map[string]any)
-			syntheticSource, _ := retryContext["synthetic_source"].(string)
-			if retryContext != nil && syntheticSource == "" && (userExplicitlyRequestedWorkflowRetry(displayQuery) ||
-				userRequestedFailedWorkflowContinuation(activeSess, displayQuery)) {
-				retryContext["user_authorized_retry"] = true
-				reqBody["workflow_context"] = retryContext
+			if workflowControl == nil && !dualReply && !target.IsRegeneration && interactiveWorkflowTurn && activeSess.CreateUserID == userID &&
+				userRequestedWorkflowRecovery(activeSess, retryQuery, histories, askAnswersStructuredFromRaw(raw)) {
+				existing["user_authorized_retry"] = true
 			}
 		} else if existing, hasPC := reqBody["workflow_context"].(map[string]any); hasPC {
 			// No request-addressable session in DB but the frontend sent a
@@ -1053,8 +1060,10 @@ func ChatConversations(w http.ResponseWriter, r *http.Request) {
 					return
 				}
 				target.WorkflowAsk = &workflowAskAnswer{history: histories[matched], structured: answer}
-			} else {
-				markLastAskPendingAnswered(r.Context(), db, histories, structured)
+			} else if appErr := markLastAskPendingAnswered(r.Context(), db, histories, structured); appErr != nil {
+				// Do not forward a second recovery grant if another submit consumed the card.
+				common.ReplyAppErr(w, appErr)
+				return
 			}
 		}
 	}
@@ -1124,15 +1133,99 @@ func workflowExplicitTaskContinuation(session *orm.WorkflowSession, raw map[stri
 		currentWorkflowTaskContinuation.MatchString(value)
 }
 
-func userExplicitlyRequestedWorkflowRetry(query string) bool {
-	value := strings.ToLower(strings.TrimSpace(query))
-	if value == "" {
+// AskCard has no semantic action ID. Accept a standalone retry action or a
+// single imperative with an optional target after 一次, never arbitrary prose.
+var retryChoice = regexp.MustCompile(`(?i)^(?:(?:请)?(?:再重试|重试|再试|重新执行)(?:一次[\p{L}\p{N}_ -]*)?|retry|try again|rerun)[。.!！]?$`)
+
+// AskCard renders "question: answer" as the query. Only an unambiguous
+// selection on the current validated card can authorize recovery, never its
+// prompt, unselected suggestions, edited labels or a free-form "other" field.
+func userRequestedWorkflowRecovery(session *orm.WorkflowSession, query string, histories []orm.ChatHistory, submission map[string]any) bool {
+	if submission == nil {
+		return userExplicitlyRequestedWorkflowRetry(query) || userRequestedFailedWorkflowContinuation(session, query)
+	}
+	if session.Status != workflow.SessionStatusFailed || len(histories) == 0 ||
+		submittedAskHistoryIndex(histories, submission) != len(histories)-1 {
 		return false
 	}
-	for _, denied := range []string{"不要重试", "别重试", "无需重试", "不重试", "do not retry", "don't retry"} {
-		if strings.Contains(value, denied) {
+	// validAskSubmission has already matched IDs, types, choices and values
+	// against the persisted card. Only selected, unchanged options count.
+	questions, _ := submission["questions"].([]any)
+	found := false
+	for _, raw := range questions {
+		question, _ := raw.(map[string]any)
+		answer, _ := question["answer"].(map[string]any)
+		if answer == nil { // unanswered optional question
+			continue
+		}
+		kind, _ := question["type"].(string)
+		value, _ := answer["value"].(string)
+		if kind == "text" {
+			// A separate parameter can accompany the action. Free-form
+			// instructions never supply permission or override a refusal.
+			if !neutralRetryParameter(value) {
+				return false
+			}
+			continue
+		}
+		if kind != "single" && kind != "multiple" {
 			return false
 		}
+		if other, _ := answer["otherText"].(string); strings.TrimSpace(other) != "" {
+			return false
+		}
+		originals := askStringSlice(question["choices"])
+		if !sameStrings(originals, askStringSlice(question["custom_choices"])) {
+			return false
+		}
+		selected := []string{value}
+		if kind == "multiple" {
+			selected = askStringSlice(answer["value"])
+		}
+		for _, choice := range selected {
+			if choice == askuser.Other || deniesWorkflowRetry(choice) {
+				return false
+			}
+			if retryChoice.MatchString(strings.TrimSpace(choice)) {
+				if found || len(selected) != 1 || ambiguousRetryAnswer.MatchString(choice) {
+					return false
+				}
+				found = true
+			} else if !neutralRetryParameter(choice) {
+				return false
+			}
+		}
+	}
+	return found
+}
+
+// Other answers can veto a grant, never create one. Keep the accepted
+// parameter shape narrow (e.g. a preset name or an aspect ratio).
+var retryParameter = regexp.MustCompile(`^[\p{L}\p{N}_ ./#:%+-]{1,64}$`)
+var ambiguousRetryAnswer = regexp.MustCompile(`(?i)不|否|别|勿|拒绝|中止|终止|暂缓|暂停|稍后|等待|稍等|先等|只要|仅|改用|改为|改成|换成|换用|其他|保留原|维持|延后|推迟|再说|仅解释|吗|是否|原因|为什么|能否|如何|说明|放着|\b(no|not|never|stop|skip|wait|later|pause|abort|decline|change|switch|only|why|how)\b`)
+
+func neutralRetryParameter(value string) bool {
+	value = strings.TrimSpace(value)
+	return value == "" || (retryParameter.MatchString(value) && !deniesWorkflowRetry(value) &&
+		!ambiguousRetryAnswer.MatchString(value) && !retryMention.MatchString(value))
+}
+
+var retryMention = regexp.MustCompile(`(?i)重试|再试|重新执行|重新生成|retry|try again|rerun`)
+
+func deniesWorkflowRetry(query string) bool {
+	value := strings.ToLower(query)
+	for _, denied := range []string{"不要", "不用", "先不", "暂不", "不再", "不重试", "不执行", "别重试", "别再", "先别", "无需", "取消", "算了", "放弃", "跳过", "停止", "？", "?", "do not", "don't", " not ", "cancel", "instead"} {
+		if strings.Contains(value, denied) {
+			return true
+		}
+	}
+	return false
+}
+
+func userExplicitlyRequestedWorkflowRetry(query string) bool {
+	value := strings.ToLower(strings.TrimSpace(query))
+	if value == "" || deniesWorkflowRetry(value) {
+		return false
 	}
 	for _, prefix := range []string{"重试", "再试", "重新执行", "请重新执行步骤 ", "请重试", "帮我重试", "retry", "try again", "rerun", "please re-run step "} {
 		if strings.HasPrefix(value, prefix) {
@@ -1148,10 +1241,10 @@ var failedWorkflowContinuation = regexp.MustCompile(`(?i)^(?:(?:请)?(?:继续|�
 // an ordinary active/completed/paused turn into permission to rerun work, nor
 // change the native pause, approval or admission checks.
 func userRequestedFailedWorkflowContinuation(session *orm.WorkflowSession, query string) bool {
-	if session == nil || session.Dismissed || session.Status != workflow.SessionStatusFailed {
+	if session == nil || session.Dismissed || session.Status != workflow.SessionStatusFailed || deniesWorkflowRetry(query) {
 		return false
 	}
-	for _, denied := range []string{"不要", "别", "先不", "但", "do not", "don't", " but "} {
+	for _, denied := range []string{"别", "但", " but "} {
 		if strings.Contains(strings.ToLower(query), denied) {
 			return false
 		}

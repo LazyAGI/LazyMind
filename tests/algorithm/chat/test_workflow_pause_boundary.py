@@ -209,3 +209,20 @@ def test_rerun_control_does_not_reach_downstream_but_content_amendments_do(
     # A new question or another session must not inherit this turn's classification.
     assert manager._step_request_input('改为三页', 'session') == '改为三页'
     assert manager._step_request_input(query, 'other-session') == query
+
+
+@pytest.mark.parametrize('handoff', [False, True])
+def test_accepted_failed_retry_consumes_user_grant_once(monkeypatch, handoff):
+    client, tools = session_tools(monkeypatch, 'failed')
+    cfg = {'user_authorized_workflow_retry': True}
+    monkeypatch.setattr(manager, '_agentic_config', lambda: cfg)
+    client.advance.return_value.result = {
+        'accepted': True, 'attempt_statuses': {'task': 'failed'},
+        'projection': {'retryable': ['generate']},
+        'automatic_retry_remaining': 0, 'user_retry_available': True,
+    }
+    tool = tools['advance_step_and_hand_off' if handoff else 'advance_step']
+    for _ in range(2):
+        tool('generate' if handoff else ['generate'])
+    assert [call.args[0].retry_origin for call in client.advance.call_args_list] == ['user', 'automatic']
+    assert 'user_authorized_workflow_retry' not in cfg
