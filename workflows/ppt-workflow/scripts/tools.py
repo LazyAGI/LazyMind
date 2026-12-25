@@ -9020,7 +9020,9 @@ def ppt_publish_pages(
             detail=json.dumps(result, ensure_ascii=False)[:1500],
         )
     if not result['failed_count'] and with_notes:
-        result['fully_published'] = _page_publication_state(deck)['fully_published']
+        publication = _page_publication_state(deck)
+        result['fully_published'] = publication['fully_published']
+        result['expected_pages'] = publication['expected_pages']
     return _tool_success('ppt_publish_pages', result)
 
 

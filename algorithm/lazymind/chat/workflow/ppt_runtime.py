@@ -34,6 +34,22 @@ def _deck_key(path: str | None) -> str:
     return os.path.normcase(os.path.realpath(os.path.expanduser(path.strip())))
 
 
+def _publication_covers(target: tuple[str, ...], pages: set[str], expected: list[int]) -> bool:
+    if target[0] == 'ppt_generate_pages':
+        return True
+    if target[2] == 'page-html':
+        return target[3] in pages
+    try:
+        start, end = map(int, target[3:])
+    except (TypeError, ValueError):
+        return False
+    if not start and not end:
+        return True
+    # A complete deck may still contain old versions inside the requested range.
+    requested = {str(n) for n in expected if isinstance(n, int) and n >= start and (not end or n <= end)}
+    return bool(requested) and requested <= pages
+
+
 def _record_tool_step(step: dict[str, Any], state: dict[str, Any]) -> None:
     """Track failed render targets without treating their published placeholders as success."""
     pending = state.setdefault('pending', {})
@@ -84,7 +100,7 @@ def _record_tool_step(step: dict[str, Any], state: dict[str, Any]) -> None:
                 for key in list(failures):
                     if key[1] != deck or key[0] not in ('ppt_generate_pages', 'ppt_run_stage'):
                         continue
-                    if key[0] == 'ppt_generate_pages' or key[2] == 'batch-page-html' or key[3] in pages:
+                    if _publication_covers(key, pages, publication.get('expected_pages') or []):
                         failures.pop(key)
             continue
         if name == 'ppt_replace_deck_fonts':

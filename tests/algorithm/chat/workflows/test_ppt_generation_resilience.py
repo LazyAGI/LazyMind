@@ -860,19 +860,21 @@ def test_republication_clears_render_failure_only_after_all_pages_match(monkeypa
 
     # A later failed redraw leaves the old page intact. Listing it or publishing
     # another page must not make the redraw appear successful.
-    args = {'deck_dir': str(deck), 'stage': 'page-html', 'page': 2}
-    _record_tool_step({
-        'tool_calls': [{'id': 'b', 'name': 'ppt_run_stage', 'args': args}],
-        'tool_results': [{'id': 'b', 'name': 'ppt_run_stage', 'result': {'ok': False}}],
-    }, state)
-    for name, result, complete in [
-        ('ppt_list_pages', tools.ppt_list_pages(str(deck)), False),
-        ('ppt_publish_pages', tools.ppt_publish_pages(str(deck), pages=[1]), False),
-        ('ppt_publish_pages', tools.ppt_publish_pages(str(deck), pages=[2]), True),
+    for stage in [{'stage': 'page-html', 'page': 2},
+                  {'stage': 'batch-page-html', 'start_page': 2, 'end_page': 3}]:
+        _record_tool_step({
+            'tool_calls': [{'id': 'b', 'name': 'ppt_run_stage', 'args': {'deck_dir': str(deck), **stage}}],
+            'tool_results': [{'id': 'b', 'name': 'ppt_run_stage', 'result': {'ok': False}}],
+        }, state)
+    for name, result, remaining in [
+        ('ppt_list_pages', tools.ppt_list_pages(str(deck)), 2),
+        ('ppt_publish_pages', tools.ppt_publish_pages(str(deck), pages=[1]), 2),
+        ('ppt_publish_pages', tools.ppt_publish_pages(str(deck), pages=[2]), 1),
+        ('ppt_publish_pages', tools.ppt_publish_pages(str(deck), pages=[3]), 0),
     ]:
         assert result['fully_published']
         _record_tool_step({'tool_results': [{'name': name, 'result': {'ok': True, 'value': result}}]}, state)
-        assert (_completion_failure(state) is None) is complete
+        assert len(state['failures']) == remaining
 
     # With no explicit deck, only matching metadata can identify the failed deck.
     for path in (deck, tmp_path / 'other', None):
