@@ -72,7 +72,9 @@ vi.mock('@/modules/chat/utils/sse', () => ({
   },
 }));
 vi.mock('@/modules/chat/hooks/useWorkflow', () => ({
-  useWorkflowSession: () => ({ session: fixture.session, loading: false, refresh: fixture.refresh }),
+  useWorkflowSession: (id: string) => ({
+    session: id === fixture.session.conversation_id ? fixture.session : null, loading: false, refresh: fixture.refresh,
+  }),
 }));
 vi.mock('@/modules/chat/store/workflowPanel', async (original) => {
   const actual = await original<typeof import('@/modules/chat/store/workflowPanel')>();
@@ -1878,6 +1880,13 @@ describe('shared workflow compact layout', () => {
 
 
 describe('external workflow surface boundary', () => {
+  it('renders the embedded panel once its session is available', async () => {
+    const view = render(<WorkflowPanel conversationId='pending' embedded />);
+    expect(view.container).toBeEmptyDOMElement();
+    view.rerender(<WorkflowPanel conversationId='layout-test' embedded />);
+    expect(await screen.findByText('正文 document')).toBeVisible();
+  });
+
   it.each(['pending', 'dispatching', 'accepted', 'unknown'])(
     'does not add a host delivery lock to native approval: %s', async status => {
       fixture.session.status = 'waiting';
