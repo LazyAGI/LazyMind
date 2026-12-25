@@ -8,7 +8,7 @@ import {
   type MouseEvent,
   type ReactNode,
 } from "react";
-import { Alert, Button, Input, Modal, Select, Spin, Tag } from "antd";
+import { Tooltip, Alert, Button, Input, Modal, Select, Spin, Tag } from "antd";
 import {
   AuditOutlined,
   BankOutlined,
@@ -285,9 +285,9 @@ export default function KnowledgeSquare({
                     {formatDate(item.updated)}
                   </span>
                   {item.installed ? (
-                    <span title={t("knowledge.installedVersion")}>
+                    <Tooltip title={t("knowledge.installedVersion")}><span>
                       {installedVersion}
-                    </span>
+                    </span></Tooltip>
                   ) : null}
                 </div>
                 <div className="knowledge-square-card-actions">
@@ -325,12 +325,11 @@ export default function KnowledgeSquare({
                         {t("knowledge.onlineQuery")}
                       </Button>
                     ) : null}
-                    {item.catalogSource === "cloud" ? <Button size="small" onClick={(event: MouseEvent<HTMLElement>) => { event.stopPropagation(); openDetail(item) }}>{t("admin.memoryCloudViewDetail")}</Button> : <Button
+                    {item.catalogSource === "cloud" ? <Button size="small" onClick={(event: MouseEvent<HTMLElement>) => { event.stopPropagation(); openDetail(item) }}>{t("admin.memoryCloudViewDetail")}</Button> : <Tooltip title={actionDisabled ? String(actionDisabledReason || "") : undefined}><Button
                       size="small"
                       type="primary"
                       loading={active}
                       disabled={active || actionDisabled}
-                      title={actionDisabled ? String(actionDisabledReason || "") : undefined}
                       onClick={(event: MouseEvent<HTMLElement>) => {
                         event.stopPropagation();
                         if (item.installed) onUpdate(item);
@@ -338,7 +337,7 @@ export default function KnowledgeSquare({
                       }}
                     >
                       {actionLabel(item, active)}
-                    </Button>}
+                    </Button></Tooltip>}
                   </div>
                 </div>
               </article>
@@ -380,11 +379,10 @@ export default function KnowledgeSquare({
                   {t("common.open")}
                 </Button>
               ) : null}
-              {detailItem.catalogSource !== "cloud" ? <Button
+              {detailItem.catalogSource !== "cloud" ? <Tooltip title={actionDisabled ? String(actionDisabledReason || "") : undefined}><Button
                 type="primary"
                 loading={detailActive}
                 disabled={detailActive || actionDisabled}
-                title={actionDisabled ? String(actionDisabledReason || "") : undefined}
                 onClick={() => {
                   if (!detailItem.installed || detailItem.prebuiltInstalled) detailAction.current = detailItem;
                   else onUpdate(detailItem);
@@ -392,7 +390,7 @@ export default function KnowledgeSquare({
                 }}
               >
                 {actionLabel(detailItem, detailActive)}
-              </Button> : null}
+              </Button></Tooltip> : null}
             </>
           ) : null
         }

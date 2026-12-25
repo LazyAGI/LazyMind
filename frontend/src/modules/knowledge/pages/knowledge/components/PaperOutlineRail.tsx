@@ -67,7 +67,7 @@ export function PaperOutlineRail({document:source,nativeOutline=[],currentPage,o
  return <div ref={root} className="paper-outline-rail" onKeyDown={onKeyDown}
   onMouseLeave={()=>{if(!root.current?.contains(window.document.activeElement))close();}}
   onBlur={event=>{if(!event.currentTarget.contains(event.relatedTarget as Node))close();}}>
-  <button ref={trigger} type="button" className="paper-outline-rail__trigger" aria-label={title} title={outline.length?title:empty}
+  <button ref={trigger} type="button" className="paper-outline-rail__trigger" aria-label={title} aria-description={outline.length ? undefined : empty}
    aria-expanded={open&&!disabled} aria-controls={`${id}-outline`} disabled={disabled}
    onMouseEnter={()=>{if(!disabled)setOpen(true);}} onFocus={()=>{if(!suppressFocus.current&&!disabled)setOpen(true);}}
    onClick={()=>setOpen(true)}>

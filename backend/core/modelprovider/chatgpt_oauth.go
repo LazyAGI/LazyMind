@@ -59,7 +59,8 @@ type chatGPTRuntimeGrant struct {
 type chatGPTService struct {
 	// Serialize profile writes and rotating refresh tokens per local owner.
 	// mu only protects the listener, host ID and runtime handle registry.
-	profileLocks sync.Map // user ID -> *sync.Mutex
+	storageMu    sync.Mutex // Serialize first-read migration with saves, including during status polling.
+	profileLocks sync.Map   // user ID -> *sync.Mutex
 	mu           sync.Mutex
 	baseURL      string
 	callbackURL  string

@@ -12,7 +12,7 @@ it('shows only folders, preserves nesting and counts, and allows folder selectio
     expect(screen.queryByText('A study')).not.toBeInTheDocument();
     expect(screen.queryByRole('button',{name:/拖动目录论文/})).not.toBeInTheDocument();
     expect(screen.getAllByRole('treeitem')).toHaveLength(2);
-    expect(screen.getAllByTitle('含子目录共 1 篇论文')).toHaveLength(2);
+    expect(document.querySelectorAll('[aria-description="含子目录共 1 篇论文"]')).toHaveLength(2);
     fireEvent.click(screen.getByText('子目录')); expect(select).toHaveBeenLastCalledWith('child');
     fireEvent.click(screen.getByRole('button',{name:'在「父目录」中新建文件夹'})); expect(create).toHaveBeenLastCalledWith('parent');
     fireEvent.click(screen.getByRole('button',{name:'删除文件夹「子目录」'})); expect(remove).toHaveBeenLastCalledWith('child');

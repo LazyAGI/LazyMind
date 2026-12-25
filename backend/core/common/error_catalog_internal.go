@@ -788,7 +788,7 @@ func init() {
 	for _, source := range []string{
 		"no chat model configured", "failed to deliver tool-limit decision", "update search config failed",
 		"marshal writerdocument artifact failed", "artifact save failed", "decrypt api key failed",
-		"encrypt api key failed", "failed to create waiting task", "save approval preference failed",
+		"encrypt api key failed", "missing local model provider key", "failed to create waiting task", "save approval preference failed",
 		"query approval preference failed", "decode post-step check evidence",
 		"load bound image workflow routing", "read bound image workflow routing",
 		"copy failed",

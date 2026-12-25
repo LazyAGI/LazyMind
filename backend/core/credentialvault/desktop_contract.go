@@ -63,6 +63,11 @@ func (manager *LocalKeyManager) RootKey(ctx context.Context, scope AccountScope)
 	})
 }
 
+// ExistingRootKey never creates a replacement when reading existing ciphertext.
+func (manager *LocalKeyManager) ExistingRootKey(ctx context.Context, scope AccountScope) ([]byte, error) {
+	return manager.loadOrCreate(ctx, scope, LocalRootKey, 32, nil)
+}
+
 func (manager *LocalKeyManager) SigningKey(ctx context.Context, scope AccountScope) (ed25519.PrivateKey, error) {
 	value, err := manager.loadOrCreate(ctx, scope, RecordSigningKey, ed25519.PrivateKeySize, func() ([]byte, error) {
 		_, privateKey, err := ed25519.GenerateKey(manager.random)
@@ -91,6 +96,9 @@ func (manager *LocalKeyManager) loadOrCreate(ctx context.Context, scope AccountS
 	}
 	if !errors.Is(err, ErrLocalKeyNotFound) {
 		return nil, ErrLocalSecureStoreUnavailable
+	}
+	if generate == nil {
+		return nil, ErrLocalKeyNotFound
 	}
 	value, err = generate()
 	if err != nil || len(value) != size {

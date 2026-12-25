@@ -203,7 +203,7 @@ export default function KnowledgeMineFilterPopover({
         className={`knowledge-mine-filter-trigger ${activeCount > 0 ? "is-active" : ""}`}
         aria-expanded={open}
         aria-haspopup="dialog"
-        title={
+        aria-description={
           activeCount > 0
             ? t("knowledge.filterAndSortActive", { count: activeCount })
             : t("knowledge.filterAndSortHint")

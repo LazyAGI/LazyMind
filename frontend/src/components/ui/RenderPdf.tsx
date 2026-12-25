@@ -23,7 +23,7 @@ import {PdfFigureLayer} from "./PdfFigureLayer";
 import { isPaperFigure, paperVisualLabel, usePaperReaderLabels} from "./paperReaderLabels";
 import "./PdfPaperReader.css";
 import { useTranslation } from "react-i18next";
-import { message } from "antd";
+import { Tooltip, message } from "antd";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Document, Page, pdfjs } from "react-pdf";
 import { pdfDocumentOptions } from "./pdfDocumentOptions";
@@ -1454,8 +1454,8 @@ export default function RenderPdf({
       <div className="pdf-reader-header-end">
         {pdfToolbarMode === "navigation" ? <>{pdfHeaderEnd}{pageControls}</> : <>
         {pageControls}
-        <button type="button" className="pdf-reader-hand-trigger" aria-label={readerLabel("panPaper")} title={readerLabel("panPaper")} aria-pressed={handPan.active} disabled={!pdfLoaded} onClick={toggleHandPan}><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M8 13.5V7a1.5 1.5 0 0 1 3 0v4.5-7a1.5 1.5 0 0 1 3 0v7-5a1.5 1.5 0 0 1 3 0v5-3a1.5 1.5 0 0 1 3 0V16a6 6 0 0 1-6 6h-1.5a6 6 0 0 1-5-2.7l-3.3-4.8a1.6 1.6 0 0 1 2.6-1.8L8 13.5Z"/></svg></button>
-        <button type="button" className="pdf-reader-pin-trigger" aria-label={captureLabel} title={captureLabel} aria-pressed={pinCaptureActive} disabled={!pdfLoaded||!pinBoardReady} onClick={()=>{handPan.disable();setPinCaptureActive(active=>!active);}}><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M6 3v12a3 3 0 0 0 3 3h12"/><path d="M18 21V9a3 3 0 0 0-3-3H3"/></svg></button>
+        <Tooltip title={readerLabel("panPaper")}><button type="button" className="pdf-reader-hand-trigger" aria-label={readerLabel("panPaper")} aria-pressed={handPan.active} disabled={!pdfLoaded} onClick={toggleHandPan}><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M8 13.5V7a1.5 1.5 0 0 1 3 0v4.5-7a1.5 1.5 0 0 1 3 0v7-5a1.5 1.5 0 0 1 3 0v5-3a1.5 1.5 0 0 1 3 0V16a6 6 0 0 1-6 6h-1.5a6 6 0 0 1-5-2.7l-3.3-4.8a1.6 1.6 0 0 1 2.6-1.8L8 13.5Z"/></svg></button></Tooltip>
+        <Tooltip title={captureLabel}><button type="button" className="pdf-reader-pin-trigger" aria-label={captureLabel} aria-pressed={pinCaptureActive} disabled={!pdfLoaded||!pinBoardReady} onClick={()=>{handPan.disable();setPinCaptureActive(active=>!active);}}><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M6 3v12a3 3 0 0 0 3 3h12"/><path d="M18 21V9a3 3 0 0 0-3-3H3"/></svg></button></Tooltip>
         {pdfIRTarget && <ReadingPreparationAction key={JSON.stringify([readerSession,pdfIRTarget.dataset,pdfIRTarget.document])} target={pdfIRTarget} structureSource={formulaDocument?.source_sha256} onPrepared={pdfIR.refresh}
           observe={!!onOpenStudyResults} resultsOpen={!!studyResultsHost} onStatusError={setStudyStatusError} onState={setReadingState} onRead={onOpenStudyResults} />}
         {pdfHeaderEnd}

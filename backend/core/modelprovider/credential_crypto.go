@@ -113,7 +113,7 @@ func decryptModelProviderAPIKeyForGroup(userID, groupID string, revision int64, 
 	if manager == nil {
 		return "", credentialvault.ErrLocalSecureStoreUnavailable
 	}
-	rootKey, err := manager.RootKey(context.Background(), wantScope)
+	rootKey, err := manager.ExistingRootKey(context.Background(), wantScope)
 	if err != nil {
 		return "", err
 	}

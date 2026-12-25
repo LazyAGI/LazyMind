@@ -902,6 +902,18 @@ describe("default capability configuration groups", () => {
     await waitFor(() => expect(mocks.saveModel).toHaveBeenCalledOnce());
   });
 
+  it("explains an exhausted provider balance without switching models", async () => {
+    mocks.selections.mockResolvedValue({ data: { selections: [selectedEmbedding] } });
+    mocks.models.mockResolvedValue({ data: { models: [candidateEmbedding] } });
+    mocks.previewEmbeddingSwitch.mockResolvedValue({
+      outcome: "probe_failed", signature_status: "quota_exceeded", can_switch: false,
+    });
+    renderPanel();
+    await chooseCandidateEmbedding();
+    await expectLocalizedWarning("modelProvider.embeddingQuotaExceeded");
+    expect(mocks.saveModel).not.toHaveBeenCalled();
+  });
+
   it("fails closed when the embedding switch preview request fails", async () => {
     mocks.selections.mockResolvedValue({ data: { selections: [selectedEmbedding] } });
     mocks.models.mockResolvedValue({ data: { models: [candidateEmbedding] } });

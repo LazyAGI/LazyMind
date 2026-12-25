@@ -86,7 +86,7 @@ it("deletes only the confirmed history row and keeps it on failure", async () =>
 
 it("exposes the full title and searches titles and summaries across all pages", async () => {
   const title = "论文研读".repeat(40);
-  const first = { ...row, display_name: title };
+  const first = { ...row, display_name: title, summary: title };
   const older = { ...row, conversation_id: "older", display_name: "早期实验", summary: "GPU profiling" };
   let resolveOlder!: (value: { rows: typeof row[]; nextPageToken: undefined }) => void;
   vi.mocked(getDocumentConversationsPage)
@@ -98,9 +98,9 @@ it("exposes the full title and searches titles and summaries across all pages", 
   const heading = await screen.findByText(title);
   expect(heading).not.toHaveAttribute("title");
   fireEvent.mouseOver(heading);
-  // The history popover itself also has role="tooltip".
-  const tooltip = await screen.findByText(title, { selector: '[role="tooltip"]' });
-  expect(heading).toHaveAttribute("aria-describedby", tooltip.id);
+  await act(async () => { await new Promise(resolve => setTimeout(resolve, 200)); });
+  expect(heading).not.toHaveAttribute("aria-describedby");
+  expect(screen.getAllByText(title)).toHaveLength(1);
   fireEvent.mouseOut(heading);
   const search = screen.getByRole("searchbox", { name: "搜索历史对话" });
   fireEvent.change(search, { target: { value: " gpu " } });

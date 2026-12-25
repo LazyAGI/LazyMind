@@ -499,7 +499,7 @@ const DragUpload = (props: IDragUploadProps) => {
                 ) : (
                   <PaperClipOutlined />
                 )}
-                <div title={file.path} className="fileName">
+                <div className="fileName">
                   <span className={classNames("filePath", { error })}>
                     {file.path}
                   </span>

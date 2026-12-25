@@ -1,3 +1,4 @@
+import OverflowTooltip from "@/modules/knowledge/components/OverflowTooltip";
 import { externalWebURL, openExternalUrl } from '@/runtime/externalNavigation';
 import DocumentPdfParseStatus from './DocumentPdfParseStatus';
 import { requestPdfIR, pdfIRQuotaWaiting, pdfIRSubmissionMessage } from '../api/pdfIR';
@@ -705,7 +706,7 @@ function PaperLibraryContent({ userId, datasetId, onUploadPdf, title = "论文�
     <section className="paper-library">
       <header className="paper-library-head">
         <div className="paper-library-heading">
-          {onBack && <Button className="paper-library-back" type="text" icon={<ArrowLeftOutlined />} aria-label={backLabel} title={backLabel} onClick={onBack} />}
+          {onBack && <Tooltip title={backLabel}><Button className="paper-library-back" type="text" icon={<ArrowLeftOutlined />} aria-label={backLabel} onClick={onBack} /></Tooltip>}
           <PaperBreadcrumb libraryName={title} onKnowledgeClick={onBack} listHref={listHref} listLabel={listLabel} backLabel={backLabel} />
 
         </div>
@@ -728,7 +729,7 @@ function PaperLibraryContent({ userId, datasetId, onUploadPdf, title = "论文�
                         onClick: () => withSavedPapers(exportPapers, (papers, library) => downloadPaperCitations({ papers, folders: library.folders }, exportFormat, title)),
                     })), { key: 'csl', label: 'CSL JSON（.json）', onClick: () => withSavedPapers(exportPapers, (papers, library) => downloadLibraryJson({ ...library, papers }, title)) }],
                 }, { type: 'divider' }, { key: 'backup', label: '完整数据备份（JSON，不含 PDF 文件）', onClick: () => downloadLibraryJson(data, title, true, datasetId) }] }}>
-            <Button type="text" className="paper-library-tool" icon={<ExportOutlined />} aria-label="导出" title="导出题录或包含笔记、批注与附件引用的数据备份" disabled={!snapshotReady}>导出</Button>
+            <Button type="text" className="paper-library-tool" icon={<ExportOutlined />} aria-label="导出" disabled={!snapshotReady}>导出</Button>
           </Dropdown>
           <Tooltip title="预设 / AI 阅读准备"><Button type="text" className="paper-library-tool" icon={<SettingOutlined />} aria-label="预设 / AI 阅读准备" onClick={() => { setActiveTool(null); setReadingPreferencesOpen(true); }}>预设</Button></Tooltip>
           <ReadingPreferencesModal open={readingPreferencesOpen} onClose={() => setReadingPreferencesOpen(false)} />
@@ -820,7 +821,7 @@ function PaperLibraryContent({ userId, datasetId, onUploadPdf, title = "论文�
             })()}
                 {(item.metadata.year || venueName(item) || item.associationConflict) && <div className="paper-library-meta">
                   {!!item.metadata.year && <span className="paper-library-year">{item.metadata.year}</span>}
-                  {!!venueName(item) && <span className="paper-library-venue" title={venueName(item)}>{venueName(item)}</span>}
+                  {!!venueName(item) && <OverflowTooltip title={venueName(item)}><span className="paper-library-venue">{venueName(item)}</span></OverflowTooltip>}
                   {item.associationConflict && <button type="button" className="paper-library-warn" onClick={() => openDetail(item.id, 'attachments')}>附件归属待核对</button>}
                 </div>}
                 <div className="paper-library-materials">
@@ -888,7 +889,7 @@ function PaperDragHandle({ item, disabled }: {
     disabled: boolean;
 }) {
     const { attributes, listeners, setNodeRef } = useDraggable({ id: item.id, disabled });
-    return <button {...attributes} {...listeners} ref={setNodeRef} type="button" className="paper-library-drag-handle" disabled={disabled} aria-label={`拖动 ${item.metadata.title}`} title="拖到左侧文件夹" onClick={event => event.stopPropagation()}><HolderOutlined /></button>;
+    return <Tooltip title="拖到左侧文件夹"><button {...attributes} {...listeners} ref={setNodeRef} type="button" className="paper-library-drag-handle" disabled={disabled} aria-label={`拖动 ${item.metadata.title}`} onClick={event => event.stopPropagation()}><HolderOutlined /></button></Tooltip>;
 }
 function FolderButton({ name, icon, count, current, onClick }: {
     name: string;
@@ -897,5 +898,5 @@ function FolderButton({ name, icon, count, current, onClick }: {
     current: boolean;
     onClick: () => void;
 }) {
-    return <div className={`paper-library-folder ${current ? 'current' : ''}`}><button className="paper-library-folder-select" type="button" aria-current={current ? 'true' : undefined} onClick={onClick}><span className="paper-library-folder-name">{icon}<span title={name}>{name}</span></span><span className="paper-library-folder-count">{count}</span></button></div>;
+    return <div className={`paper-library-folder ${current ? 'current' : ''}`}><button className="paper-library-folder-select" type="button" aria-current={current ? 'true' : undefined} onClick={onClick}><span className="paper-library-folder-name">{icon}<OverflowTooltip title={name}><span>{name}</span></OverflowTooltip></span><span className="paper-library-folder-count">{count}</span></button></div>;
 }

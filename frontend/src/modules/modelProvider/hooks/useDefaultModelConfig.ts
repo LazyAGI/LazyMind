@@ -1246,7 +1246,9 @@ export function useDefaultModelConfig({
         ...indexManagementDialog,
         content: t(preview.outcome === "clear_required"
           ? "modelProvider.embeddingIndexResetRequired"
-          : "modelProvider.embeddingSignatureCheckFailed"),
+          : preview.outcome === "probe_failed" && preview.signature_status === "quota_exceeded"
+            ? "modelProvider.embeddingQuotaExceeded"
+            : "modelProvider.embeddingSignatureCheckFailed"),
         okText: t("common.confirm"),
       });
     }).catch(() => {

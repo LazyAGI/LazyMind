@@ -2,6 +2,7 @@ package modelprovider
 
 import (
 	"context"
+	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -21,6 +22,7 @@ import (
 
 	"lazymind/core/common"
 	"lazymind/core/common/orm"
+	"lazymind/core/common/secretcrypto"
 	"lazymind/core/store"
 )
 
@@ -163,7 +165,25 @@ func isChatGPTProviderID(id string) bool {
 	return strings.HasPrefix(id, chatGPTProviderPrefix)
 }
 
+// Compose has a persistent vault but no runtime-manager device key.
+func chatGPTUsesDeviceKey() bool {
+	return chatGPTComposePort() == "" && strings.EqualFold(os.Getenv("LAZYMIND_RUNTIME_MODE"), "local")
+}
+
+// Keep subscriptions bound to their local owner even if profile files are swapped.
+func chatGPTDeviceKey(id string) (string, error) {
+	key := configuredModelProviderKey()
+	if key == "" {
+		return "", errors.New("missing local model provider key")
+	}
+	mac := hmac.New(sha256.New, []byte(key))
+	mac.Write([]byte("lazymind/chatgpt/v1\x00" + id))
+	return hex.EncodeToString(mac.Sum(nil)), nil
+}
+
 func (s *chatGPTService) load(user string) (chatGPTProfiles, error) {
+	s.storageMu.Lock()
+	defer s.storageMu.Unlock()
 	profiles := chatGPTProfiles{Accounts: make(map[string]chatGPTAccount)}
 	dir := s.directory()
 	if dir == "" {
@@ -177,15 +197,39 @@ func (s *chatGPTService) load(user string) (chatGPTProfiles, error) {
 	if err != nil {
 		return profiles, err
 	}
-	decoded, err := decryptModelProviderAPIKeyForGroup(user, id, 1, string(ciphertext))
-	if err != nil {
+	var data []byte
+	var deviceFormat bool
+	local := chatGPTUsesDeviceKey()
+	if local {
+		key, err := chatGPTDeviceKey(id)
+		if err != nil {
+			return profiles, err
+		}
+		data, deviceFormat, err = secretcrypto.DecodeAESGCM(ciphertext, key)
+		if err != nil {
+			return profiles, err
+		}
+	}
+	if !deviceFormat {
+		decoded, err := decryptModelProviderAPIKeyForGroup(user, id, 1, string(ciphertext))
+		if err != nil {
+			return profiles, err
+		}
+		data = []byte(decoded)
+	}
+	defer clear(data)
+	if err := json.Unmarshal(data, &profiles); err != nil {
 		return profiles, err
 	}
-	err = json.Unmarshal([]byte(decoded), &profiles)
+	if local && !deviceFormat {
+		// Preserve the original JSON (including unknown fields). An unsuccessful
+		// atomic replacement leaves the old profile readable for the next attempt.
+		_ = s.writeProfiles(id, data)
+	}
 	if profiles.Accounts == nil {
 		profiles.Accounts = make(map[string]chatGPTAccount)
 	}
-	return profiles, err
+	return profiles, nil
 }
 
 func writeChatGPTFile(dir, name string, value []byte) error {
@@ -231,12 +275,29 @@ func (s *chatGPTService) save(user string, profiles chatGPTProfiles) error {
 		return err
 	}
 	defer clear(data)
+	s.storageMu.Lock()
+	defer s.storageMu.Unlock()
 	id := chatGPTProviderID(user)
+	if chatGPTUsesDeviceKey() {
+		return s.writeProfiles(id, data)
+	}
 	ciphertext, err := encryptModelProviderAPIKeyBytes(credentialKeyManager(), user, id, 1, data)
 	if err != nil {
 		return err
 	}
 	return writeChatGPTFile(s.directory(), id+".json", []byte(ciphertext))
+}
+
+func (s *chatGPTService) writeProfiles(id string, data []byte) error {
+	key, err := chatGPTDeviceKey(id)
+	if err != nil {
+		return err
+	}
+	ciphertext, err := secretcrypto.EncodeAESGCM(data, key)
+	if err != nil {
+		return err
+	}
+	return writeChatGPTFile(s.directory(), id+".json", ciphertext)
 }
 
 func ensureChatGPTProvider(db *gorm.DB, user, name string) error {
