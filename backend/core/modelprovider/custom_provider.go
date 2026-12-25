@@ -99,6 +99,10 @@ func CreateCustomProvider(w http.ResponseWriter, r *http.Request) {
 		common.ReplyErr(w, "source model provider not found", 404)
 		return
 	}
+	if isChatGPTProviderID(source.ID) {
+		common.ReplyErr(w, "ChatGPT Plan cannot be used as a supplier template", http.StatusBadRequest)
+		return
+	}
 	if !validCustomProviderURL(RuntimeProviderName(source), req.BaseURL) {
 		common.ReplyErr(w, "base_url must be an HTTP(S) API root", 400)
 		return

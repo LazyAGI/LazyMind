@@ -16,6 +16,30 @@ import (
 	"lazymind/core/common/orm"
 )
 
+func TestRepairModelLookupFailureReleasesDraft(t *testing.T) {
+	db := newHandlerTestDB(t) // No model tables. Fail before calling the algorithm service.
+	draft := orm.WorkflowDraft{ID: uuid.NewString(), CreatedBy: "owner", Version: 4, GenerateStatus: generateStatusRepairing}
+	run := orm.WorkflowRepairRun{ID: uuid.NewString(), DraftID: draft.ID, UserID: draft.CreatedBy, Status: "queued", Target: "node_integration"}
+	if err := db.Create(&draft).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Create(&run).Error; err != nil {
+		t.Fatal(err)
+	}
+	body, _ := json.Marshal(workflowDraftRepairPayload{DraftID: draft.ID, UserID: draft.CreatedBy, DraftVersion: draft.Version,
+		PrevStatus: "done", Target: run.Target, RepairRunID: run.ID})
+	result, err := handleWorkflowDraftRepairJob(t.Context(), asyncjob.Job{PayloadJSON: body}, nil)
+	if err == nil || result.ErrorCode != "MODEL_CONFIG_LOAD_FAILED" {
+		t.Fatalf("unexpected result: %+v, %v", result, err)
+	}
+	if err := db.First(&draft).Error; err != nil || draft.GenerateStatus != "done" {
+		t.Fatalf("draft still locked: status=%q, %v", draft.GenerateStatus, err)
+	}
+	if err := db.First(&run).Error; err != nil || run.Status != "failed" || !strings.Contains(run.DiagnosticsAfterJSON, result.ErrorCode) {
+		t.Fatalf("missing model diagnostic: status=%q, %v", run.Status, err)
+	}
+}
+
 func TestRepairCallFailureIsPersistedWithoutChangingDraft(t *testing.T) {
 	for _, tc := range []struct {
 		target   string
@@ -31,7 +55,7 @@ func TestRepairCallFailureIsPersistedWithoutChangingDraft(t *testing.T) {
 			name = tc.target + "/current"
 		}
 		t.Run(name, func(t *testing.T) {
-			db := newHandlerTestDB(t)
+			db := newRepairTestDB(t)
 			base, candidate := nodeIntegrationFixture()
 			draft := orm.WorkflowDraft{ID: uuid.NewString(), CreatedBy: "owner", Version: 4, GenerateStatus: generateStatusRepairing,
 				WorkflowYAMLContent: base.WorkflowYAML, StateYAMLContent: base.StateYAML, ScenarioContent: base.ScenarioMD, ScriptsContent: "{}"}
@@ -48,9 +72,17 @@ func TestRepairCallFailureIsPersistedWithoutChangingDraft(t *testing.T) {
 				calls++
 				var request struct {
 					Options map[string]float64 `json:"options"`
+					Config  struct {
+						LLM struct {
+							Model string `json:"model"`
+						} `json:"llm"`
+					} `json:"llm_config"`
 				}
 				if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
 					t.Error(err)
+				}
+				if request.Config.LLM.Model != "Qwen/owner" {
+					t.Error("repair must use the current owner selection")
 				}
 				budget := request.Options["total_timeout_seconds"]
 				if budget <= 0 || budget > lastBudget {
@@ -71,9 +103,15 @@ func TestRepairCallFailureIsPersistedWithoutChangingDraft(t *testing.T) {
 			}))
 			defer server.Close()
 			t.Setenv("LAZYMIND_CHAT_SERVICE_URL", server.URL)
-			body, _ := json.Marshal(workflowDraftRepairPayload{DraftID: draft.ID, UserID: "owner", DraftVersion: 4,
-				PrevStatus: "done", Target: tc.target, PreserveCurrentWorkflow: tc.preserve, RepairRunID: run.ID,
-				LLMConfig: map[string]any{"llm": map[string]any{"model": "test"}}})
+			// Jobs queued by an older version may carry obsolete runtime credentials.
+			body, _ := json.Marshal(struct {
+				workflowDraftRepairPayload
+				LegacyConfig json.RawMessage `json:"llm_config"`
+			}{
+				workflowDraftRepairPayload{DraftID: draft.ID, UserID: "owner", DraftVersion: 4,
+					PrevStatus: "done", Target: tc.target, PreserveCurrentWorkflow: tc.preserve, RepairRunID: run.ID},
+				json.RawMessage(`{"llm":{"model":"stale"}}`),
+			})
 			ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
 			defer cancel()
 			_, err := handleWorkflowDraftRepairJob(ctx, asyncjob.Job{PayloadJSON: body}, nil)

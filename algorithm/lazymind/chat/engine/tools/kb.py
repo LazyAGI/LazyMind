@@ -628,6 +628,9 @@ class KBToolkit:
         Returns:
             Matching nodes with content snippets.
         """
+        # Tool calls may supply blank strings instead of omitting optional arguments.
+        group = (group or '').strip() or 'block'
+        sort_by = (sort_by or '').strip() or 'score'
         index_name = resolve_index(group)
         size = max(1, min(int(size), _MAX_RESULT_ITEMS))
         doc = DOCUMENT

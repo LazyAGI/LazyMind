@@ -73,6 +73,13 @@ func ListUserProviders(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if chatGPTDirectory() != "" {
+		if err := ensureChatGPTProvider(db.WithContext(r.Context()), userID, userName); err != nil {
+			common.ReplyErr(w, "initialize ChatGPT supplier failed", http.StatusInternalServerError)
+			return
+		}
+	}
+
 	category := strings.TrimSpace(r.URL.Query().Get("category"))
 	excludeCategory := strings.TrimSpace(r.URL.Query().Get("exclude_category"))
 	keyword := strings.TrimSpace(r.URL.Query().Get("keyword"))

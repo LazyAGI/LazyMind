@@ -20,7 +20,6 @@ import (
 	"lazymind/core/modelprovider"
 	"lazymind/core/store"
 	"lazymind/core/subagent"
-	"lazymind/core/workflow"
 
 	"gorm.io/gorm"
 )
@@ -357,35 +356,14 @@ func estimateContext(w http.ResponseWriter, r *http.Request, exportPrompt bool) 
 				workflowContext["workflow_preflight"] = preflight
 			}
 		}
-		if convID != "" {
-			if active, activeErr := workflow.GetLatestSession(r.Context(), db, convID); activeErr == nil &&
-				!workflowSessionTerminal(active) {
-				workflowContext["session_id"] = active.ID
-				workflowContext["workflow_id"] = active.WorkflowID
-				workflowContext["current_step"] = active.CurrentStepID
-				workflowContext["workflow_ref"] = active.WorkflowRef
-				workflowContext["revision_id"] = active.WorkflowRevisionID
-				workflowContext["revision_no"] = active.WorkflowRevisionNo
-				workflowContext["tree_hash"] = active.WorkflowTreeHash
-				workflowContext["remote_root"] = active.WorkflowRemoteRoot
-				refOrID := active.WorkflowRef
-				if refOrID == "" {
-					refOrID = active.WorkflowID
-				}
-				delete(workflowContext, "runtime")
-				if runtimePolicy, ok := workflow.RuntimePolicyForRevision(r.Context(), db, userID, refOrID, active.WorkflowRevisionID); ok {
-					workflowContext["runtime"] = runtimePolicy
-				}
-			}
-		}
 		reqBody["workflow_context"] = workflowContext
 		workflowEnabled, _ := reqBody["enable_workflow"].(bool)
 		effectiveWorkflowRefs, bindingErr := resolveConversationWorkflowBinding(
-			r.Context(), db, convID, mentioned.WorkflowRefs, mentioned.ExcludedWorkflowRefs,
+			r.Context(), db, userID, convID, mentioned.WorkflowRefs, mentioned.ExcludedWorkflowRefs,
 			workflowEnabled, false,
 		)
 		if bindingErr != nil {
-			if errors.Is(bindingErr, errConversationWorkflowsDisabled) {
+			if errors.Is(bindingErr, errConversationWorkflowsDisabled) || errors.Is(bindingErr, errPrivateWorkflow) {
 				common.ReplyErr(w, bindingErr.Error(), http.StatusForbidden)
 				return
 			}
@@ -396,6 +374,10 @@ func estimateContext(w http.ResponseWriter, r *http.Request, exportPrompt bool) 
 			r.Context(), db, userID, reqBody, effectiveWorkflowRefs, mentioned.ExcludedWorkflowRefs,
 		); err != nil {
 			common.ReplyErr(w, err.Error(), http.StatusForbidden)
+			return
+		}
+		if _, err := bindWorkflowSessionContext(r.Context(), db, userID, convID, query, raw, reqBody, mentioned, effectiveWorkflowRefs); err != nil {
+			common.ReplyErr(w, errPrivateWorkflow.Error(), http.StatusForbidden)
 			return
 		}
 	}

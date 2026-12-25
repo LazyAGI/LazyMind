@@ -208,6 +208,9 @@ func exportOpenAPIArtifacts(openAPIJSON []byte) {
 // handleAPI textPermissiontext。perms text extract_api_permissions.py text api_permissions.json（Kong RBAC），
 // text core text（text Kong + auth-service Authorization）。text gorilla/mux，text path text，text ":action" text。
 func handleAPI(r *mux.Router, method, path string, perms []string, h http.HandlerFunc) *mux.Route {
+	if strings.HasPrefix(path, "/model_providers/{model_provider_id}") {
+		h = modelprovider.GuardChatGPTProviderMutation(h)
+	}
 	return r.HandleFunc(path, withMutationRequestAudit(method, path,
 		withExternalAgentLease(withInvocationConversationScope(h)))).Methods(method)
 }

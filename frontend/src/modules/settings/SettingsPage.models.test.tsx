@@ -1,4 +1,5 @@
 import {
+  cleanup,
   fireEvent,
   render,
   screen,
@@ -42,9 +43,16 @@ vi.mock("@/modules/user/uiPreferencesApi", () => ({
   patchUserUiPreferences: vi.fn(),
 }));
 vi.mock("@/modules/modelProvider/pages/ModelProvidersPage", () => ({
-  default: ({ onBack, highlightProviderId, highlightModelTypes }: { onBack?: () => void; highlightProviderId?: string; highlightModelTypes?: readonly string[] }) => (
+  default: ({ onBack, highlightProviderId, highlightModelTypes, onProviderSelect }: {
+    onBack?: () => void;
+    highlightProviderId?: string;
+    highlightModelTypes?: readonly string[];
+    onProviderSelect?: (id: string) => void;
+  }) => (
     <div>
       <nav aria-label="suppliers" data-provider-id={highlightProviderId} data-model-types={highlightModelTypes?.join(",")}>Existing suppliers</nav>
+      <button onClick={() => onProviderSelect?.("chatgpt-plan-fixture")}>ChatGPT Plan</button>
+      <button onClick={() => onProviderSelect?.("openai")}>OpenAI</button>
       <ProviderDraft />
       {onBack ? <button onClick={onBack}>Back to settings</button> : null}
     </div>
@@ -184,6 +192,30 @@ describe("separate supplier and default model settings", () => {
         screen.queryByText("Default model choices"),
       ).not.toBeInTheDocument(),
     );
+  });
+  it("restores the selected supplier on reload and replaces the selection without remounting", async () => {
+    const url = "/settings?section=models&view=providers&target=vlm&supplier_capability=embed_main&return_to=%2Fagent%2Fchat%2Fexample";
+    const router = renderAt(url);
+    const suppliers = await screen.findByRole("navigation", { name: "suppliers" });
+    expect(router.state.location.search).toBe(url.slice("/settings".length));
+    fireEvent.click(screen.getByRole("button", { name: "ChatGPT Plan" }));
+    await waitFor(() => expect(suppliers).toHaveAttribute("data-provider-id", "chatgpt-plan-fixture"));
+    const { pathname, search, key } = router.state.location;
+    expect(pathname + search).toBe(url + "&provider_id=chatgpt-plan-fixture");
+    expect(router.state.historyAction).toBe("REPLACE");
+    expect(screen.getByRole("navigation", { name: "suppliers" })).toBe(suppliers);
+    fireEvent.click(screen.getByRole("button", { name: "ChatGPT Plan" }));
+    expect(router.state.location.key).toBe(key);
+
+    cleanup();
+    router.dispose();
+    const refreshed = renderAt(pathname + search);
+    const restored = await screen.findByRole("navigation", { name: "suppliers" });
+    expect(restored).toHaveAttribute("data-provider-id", "chatgpt-plan-fixture");
+    fireEvent.click(screen.getByRole("button", { name: "OpenAI" }));
+    await waitFor(() => expect(restored).toHaveAttribute("data-provider-id", "openai"));
+    expect(refreshed.state.location.pathname + refreshed.state.location.search).toBe(url + "&provider_id=openai");
+    expect(refreshed.state.historyAction).toBe("REPLACE");
   });
   it.each([
     { url: "/settings?section=models&view=providers", providerId: null },
