@@ -99,6 +99,8 @@ func GetTextIndex(w http.ResponseWriter, r *http.Request) {
 	common.ReplyJSON(w, map[string]any{"documents": rows, "total": total})
 }
 
+var errIndexPreparationConflict = errors.New("version conflict")
+
 // Prepare the remote KB once per selection without promoting the default
 // processing level. Merge into fresh metadata after the network calls.
 func prepareTextIndex(ctx context.Context, ds *orm.Dataset) error {
@@ -111,7 +113,7 @@ func prepareTextIndex(ctx context.Context, ds *orm.Dataset) error {
 	}
 	algo := parseDatasetAlgo(ds.Ext).AlgoID
 	if algo == "" {
-		return errors.New("missing dataset algorithm binding")
+		return errors.New("algorithm_id required")
 	}
 	if previous == algo {
 		return nil
@@ -123,7 +125,7 @@ func prepareTextIndex(ctx context.Context, ds *orm.Dataset) error {
 		}
 		existing := parseDatasetAlgo(current.Ext).AlgoID
 		if current.ProcessingRevision != ds.ProcessingRevision || current.KbID != ds.KbID || (existing != previous && existing != algo) {
-			return errors.New("dataset configuration changed during index preparation")
+			return errIndexPreparationConflict
 		}
 		ext := knowledgeExt(current.Ext)
 		ext["algo_id"] = algo
@@ -171,8 +173,12 @@ func ReindexText(w http.ResponseWriter, r *http.Request) {
 	}
 	results := []StartTaskResult{}
 	if err := prepareTextIndex(r.Context(), dataset); err != nil {
+		reason := "索引未提交，无法确认资料库的解析算法绑定。请检查 RAG 服务和解析算法配置后重试。"
+		if errors.Is(err, errIndexPreparationConflict) {
+			reason = "索引未提交，资料库配置已更改。请刷新后重试。"
+		}
 		for _, document := range documents {
-			results = append(results, StartTaskResult{DocumentID: document.ID, DisplayName: document.DisplayName, Status: "FAILED", SubmitStatus: "REJECTED", Message: "索引未提交，无法确认资料库的解析算法绑定。请检查 RAG 服务和解析算法配置后重试。"})
+			results = append(results, StartTaskResult{DocumentID: document.ID, DisplayName: document.DisplayName, Status: "FAILED", SubmitStatus: "REJECTED", Message: reason})
 		}
 		common.ReplyJSON(w, map[string]any{"tasks": results})
 		return

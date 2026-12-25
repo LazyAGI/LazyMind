@@ -326,7 +326,7 @@ func TestTextIndexRejectsReceiptFromClearedEmbeddingGeneration(t *testing.T) {
 }
 
 func TestManualIndexProvisionsStoredLibraryBeforeSubmission(t *testing.T) {
-	for _, mode := range []string{"missing", "unbound", "bound", "unavailable"} {
+	for _, mode := range []string{"missing", "unbound", "bound", "unavailable", "changed"} {
 		t.Run(mode, func(t *testing.T) {
 			t.Setenv("LAZYMIND_RAG_ENABLED", "true")
 			t.Setenv("LAZYMIND_RUNTIME_MODE", "local")
@@ -352,6 +352,11 @@ func TestManualIndexProvisionsStoredLibraryBeforeSubmission(t *testing.T) {
 						return 404, `{}`
 					case "unavailable":
 						return 503, `{}`
+					case "changed":
+						if err := db.Model(&ds).Update("processing_revision", 4).Error; err != nil {
+							t.Fatal(err)
+						}
+						fallthrough
 					case "bound":
 						bound = true
 						return 200, `{"data":{"algo_ids":["general_algo"]}}`
@@ -383,6 +388,12 @@ func TestManualIndexProvisionsStoredLibraryBeforeSubmission(t *testing.T) {
 			var result StartTasksResponse
 			if json.Unmarshal(w.Body.Bytes(), &result) != nil || len(result.Tasks) != 1 {
 				t.Fatalf("response %s", w.Body.String())
+			}
+			if mode == "changed" {
+				if adds != 0 || result.Tasks[0].Status != "FAILED" || !strings.Contains(result.Tasks[0].Message, "配置已更改") {
+					t.Fatalf("stale configuration submitted: %s", w.Body.String())
+				}
+				return
 			}
 			if mode == "unavailable" {
 				if adds != 0 || result.Tasks[0].Status != "FAILED" || result.Tasks[0].Message == "" {
