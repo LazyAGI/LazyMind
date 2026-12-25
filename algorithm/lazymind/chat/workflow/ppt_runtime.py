@@ -35,16 +35,14 @@ def _deck_key(path: str | None) -> str:
 
 
 def _publication_covers(target: tuple[str, ...], pages: set[str], expected: list[int]) -> bool:
-    if target[0] == 'ppt_generate_pages':
-        return True
-    if target[2] == 'page-html':
-        return target[3] in pages
-    try:
-        start, end = map(int, target[3:])
-    except (TypeError, ValueError):
-        return False
-    if not start and not end:
-        return True
+    start = end = 0
+    if target[0] == 'ppt_run_stage':
+        if target[2] == 'page-html':
+            return target[3] in pages
+        try:
+            start, end = map(int, target[3:])
+        except (TypeError, ValueError):
+            return False
     # A complete deck may still contain old versions inside the requested range.
     requested = {str(n) for n in expected if isinstance(n, int) and n >= start and (not end or n <= end)}
     return bool(requested) and requested <= pages
@@ -138,7 +136,7 @@ def _record_tool_step(step: dict[str, Any], state: dict[str, Any]) -> None:
             value = payload.get('value', payload)
             if isinstance(value, str) and payload.get('ok') is False:
                 value = value.rpartition('; meta=')[2]
-            target = (name, _deck_key(_json_object(value).get('deck_dir')))
+            target = (name, _deck_key(payload.get('deck_dir') or _json_object(value).get('deck_dir')))
         if payload.get('ok') is False:
             reason = payload.get('value') or payload.get('error') or 'generation failed'
         else:
@@ -147,7 +145,10 @@ def _record_tool_step(step: dict[str, Any], state: dict[str, Any]) -> None:
             if payload.get('status') == 'ok' and not payload.get('failed'):
                 failures.pop(target, None)
                 if name == 'ppt_run_stage' and target[2] == 'page-html' and payload.get('auto_published'):
-                    republished.setdefault(target[1], set()).add(target[3])
+                    pages = republished.setdefault(target[1], set())
+                    pages.add(target[3])
+                    pages.update(str(p['page']) for p in payload.get('recovered_published') or []
+                                 if isinstance(p, dict) and p.get('page'))
                 continue
             if payload.get('status') not in ('failed', 'partial', 'skipped') and not payload.get('failed'):
                 continue

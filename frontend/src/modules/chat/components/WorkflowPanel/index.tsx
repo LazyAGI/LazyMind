@@ -28,7 +28,7 @@ import { useNavigate } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import { useAppVersion } from '@/runtime/useAppVersion';
 import WorkflowIcon from '@/modules/workflow/components/WorkflowIcon';
-import { message as antdMessage, Popconfirm, Popover, Tooltip, Dropdown, Collapse, Alert, Modal } from 'antd';
+import { message as antdMessage, Popconfirm, Popover, Tooltip, Dropdown, Collapse, Alert, Modal, Checkbox } from 'antd';
 import {
   ArrowLeftOutlined,
   ClockCircleOutlined,
@@ -2076,6 +2076,7 @@ export function WorkflowPanel({
   }, [session, dismissing, anySlotEditing, refresh, t, onDismissed, bumpDismissedRefresh, conversationId]);
   const [intentOpen, setIntentOpen] = useState(false);
   const logExport = useWorkflowLogExport(session?.session_id ?? '');
+  const [logOptions, setLogOptions] = useState<{ runId: string; includeConversation: boolean }>();
 
   const handleSlotEditingChange = useCallback((key: string, editing: boolean) => {
     if (editing) {
@@ -2608,6 +2609,20 @@ export function WorkflowPanel({
           </div>
         </div>
         <div className='workflow-panel__window-actions'>
+          {logOptions?.runId === session.session_id && (
+            <Modal open title={t('chat.workflowLogsExport')} okText={t('chat.workflowLogsExport')}
+              onCancel={() => setLogOptions(undefined)}
+              onOk={() => {
+                setLogOptions(undefined);
+                void logExport.exportLogs(logOptions.includeConversation);
+              }}>
+              <Checkbox checked={logOptions.includeConversation}
+                onChange={e => setLogOptions({ ...logOptions, includeConversation: e.target.checked })}>
+                {t('chat.workflowLogsIncludeConversation')}
+              </Checkbox>
+              {logOptions.includeConversation && <p>{t('chat.workflowLogsConversationConfirmation')}</p>}
+            </Modal>
+          )}
           <Popover open={intentOpen} trigger={[]} placement='bottomRight' arrow={false} destroyOnHidden
             getPopupContainer={() => document.body} rootClassName='workflow-panel-intent-overlay'
             content={intentOpen && <IntentPopover session={session} tabs={tabs} onClose={() => {
@@ -2619,14 +2634,8 @@ export function WorkflowPanel({
                 items: [
                   { key: 'logs', label: t('chat.workflowLogsExport'),
                     icon: logExport.busy ? <LoadingOutlined /> : <DownloadOutlined />,
-                    disabled: logExport.busy, onClick: () => void logExport.exportLogs() },
-                  { key: 'logs-with-conversation', label: t('chat.workflowLogsExportWithConversation'),
-                    icon: <DownloadOutlined />,
-                    disabled: logExport.busy, onClick: () => Modal.confirm({
-                      title: t('chat.workflowLogsExportWithConversation'),
-                      content: t('chat.workflowLogsConversationConfirmation'),
-                      onOk: () => logExport.exportLogs(true),
-                    }) },
+                    disabled: logExport.busy,
+                    onClick: () => setLogOptions({ runId: session.session_id, includeConversation: false }) },
                   { key: 'intent', label: t('chat.workflowIntentBtn'), icon: <InfoCircleOutlined />, onClick: () => setIntentOpen(true) },
                 ],
               }}>

@@ -8093,6 +8093,8 @@ def ppt_generate_pages(
             deck_dir_s, stage='batch-page-html', concurrency=conc,
         )
         if _tool_failed(html_res):
+            if isinstance(html_res, dict) and html_res.get('retryable') is False:
+                return html_res
             return _tool_error(
                 'ppt_generate_pages',
                 f'batch-page-html failed: {_tool_fail_reason(html_res)}',
@@ -8331,6 +8333,11 @@ def ppt_run_stage(
             end_page=ep, insert_before=insertion, sample=selected_sample,
             edit_instruction=_coerce_str(edit_instruction),
         )
+        # The batch already exhausted its per-page retries and locked this attempt.
+        if stage_name == 'batch-page-html' and payload.get('unpublished_pages'):
+            detail = json.dumps(payload.get('failed_detail') or payload['unpublished_pages'], ensure_ascii=False)
+            return {'ok': False, 'retryable': False, 'deck_dir': str(deck),
+                    'value': f'batch-page-html failed: {detail[:2000]}'}
         if stage_name == 'page-html' and insertion and payload.get('status') == 'ok':
             published = payload.get('published') if isinstance(payload, dict) else None
             if isinstance(published, dict) and published.get('ok'):

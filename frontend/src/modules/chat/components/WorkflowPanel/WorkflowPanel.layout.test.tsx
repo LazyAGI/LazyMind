@@ -1173,6 +1173,17 @@ describe('shared workflow compact layout', () => {
     expect(dialog).not.toHaveTextContent(/已确认的配置|Clarification answers/);
   });
 
+  it('requires opt-in to include conversation text in the log export', async () => {
+    render(<WorkflowPanel conversationId='layout-test' embedded />);
+    fireEvent.click(screen.getByRole('button', { name: '工作流操作' }));
+    fireEvent.click(await screen.findByRole('menuitem', { name: /导出日志/ }));
+    const checkbox = await screen.findByRole('checkbox', { name: '包含对话内容' });
+    expect(checkbox).not.toBeChecked();
+    fireEvent.click(checkbox);
+    expect(checkbox).toBeChecked();
+    expect(screen.getByRole('dialog', { name: '导出日志' })).toHaveTextContent(/分享前请检查是否包含敏感信息/);
+  });
+
   it('opens user intent from the menu and returns focus when dismissed with Escape', async () => {
     fixture.session.intent_context = JSON.stringify({ text: '保留原文和图片' });
     render(<WorkflowPanel conversationId='layout-test' />);
@@ -1180,10 +1191,7 @@ describe('shared workflow compact layout', () => {
     fireEvent.click(trigger);
     const intentItem = await screen.findByRole('menuitem', { name: /用户意图/ });
     const exportItem = screen.getByRole('menuitem', { name: /导出日志$/ });
-    const conversationExport = screen.getByRole('menuitem', { name: /导出日志（含对话内容）/ });
-    for (const item of [exportItem, conversationExport]) {
-      expect(within(item).getByRole('img', { name: 'download' })).toBeInTheDocument();
-    }
+    expect(within(exportItem).getByRole('img', { name: 'download' })).toBeInTheDocument();
     expect(exportItem.compareDocumentPosition(intentItem) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     expect(screen.queryByRole('button', { name: '导出日志' })).not.toBeInTheDocument();
     fireEvent.click(intentItem);

@@ -5029,7 +5029,7 @@ const zhCN = {
     workflowExportModeEditable: "可编辑 PPTX",
     workflowPanelLoading: "正在加载工作流面板",
     workflowLogsExport: "导出日志",
-    workflowLogsExportWithConversation: "导出日志（含对话内容）",
+    workflowLogsIncludeConversation: "包含对话内容",
     workflowLogsConversationConfirmation: "导出包将包含与本次运行明确关联的对话文本。分享前请检查是否包含敏感信息。",
     workflowLogsPartial: "部分日志已导出。{{reason}}",
     workflowLogsUntimedSteering: "部分追加指令缺少时间戳，已从对话日志中省略。",

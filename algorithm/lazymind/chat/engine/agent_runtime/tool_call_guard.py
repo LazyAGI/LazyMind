@@ -821,9 +821,9 @@ class ToolExecutionMiddleware:
         for result, record in executed:
             if record.index in decision.blocked_results or record.index in decision.duplicate_sources:
                 continue
-            # ToolsManager wraps a returned image error as a successful invocation.
-            # Expose the image tool's failure to retry policy and workflow completion.
-            if (record.tool_name in {'image_generator', 'image_editor', 'ppt_generate_background_images'}
+            # ToolsManager wraps returned failures as successful invocations.
+            if (record.tool_name in {'image_generator', 'image_editor', 'ppt_generate_background_images',
+                                     'ppt_generate_pages', 'ppt_run_stage'}
                     and isinstance(result, dict) and result.get('ok') is True
                     and isinstance(result.get('value'), dict) and result['value'].get('ok') is False):
                 result = result['value']

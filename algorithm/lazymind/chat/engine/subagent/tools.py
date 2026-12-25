@@ -1094,12 +1094,14 @@ def _extract_text_from_value(ctx: Any, value: Dict[str, Any], original_type: str
     # File-stored large artifact.
     rel_path = value.get('path', '')
     if rel_path and ctx.workspace_path:
+        if is_chat_image_file(rel_path):
+            return None
         abs_path = os.path.join(ctx.workspace_path, rel_path)
         if os.path.exists(abs_path):
             try:
                 with open(abs_path, 'r', encoding='utf-8') as fh:
                     return fh.read()
-            except OSError:
+            except (OSError, UnicodeDecodeError):
                 pass
     return None
 

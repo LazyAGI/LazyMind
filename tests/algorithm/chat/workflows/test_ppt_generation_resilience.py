@@ -7,7 +7,6 @@ from types import SimpleNamespace
 import lazyllm
 import pytest
 from PIL import Image
-from lazyllm.tools.agent import ToolExecutionError
 
 from lazyllm.module.llms.onlinemodule.base.model_outcome import (
     ModelCallError, ModelCallTerminal, ModelFailure, ModelFailureCode, ModelFailureOrigin, ModelFinish,
@@ -338,8 +337,10 @@ def test_generate_pages_repairs_only_page_with_unknown_icon(
     original_asset = catalog_file.read_bytes()
     if outcome == 'checksum-failed':
         catalog_file.write_bytes(b'corrupted icon resource')
-        with pytest.raises(ToolExecutionError, match=r'batch-page-html failed.*checksum mismatch'):
-            tools.ppt_generate_pages(str(deck))
+        from lazymind.chat.engine.subagent.runner import WorkflowToolFailure, _record_workflow_tool_failures
+        result = tools.ppt_generate_pages(str(deck))
+        with pytest.raises(WorkflowToolFailure, match=r'batch-page-html failed.*checksum mismatch'):
+            _record_workflow_tool_failures({'tool_results': [{'name': 'ppt_generate_pages', 'result': result}]}, {})
         partial = tools.ppt_list_pages(str(deck))
         assert partial['fully_published'] is False
         assert partial['missing_pages'] == partial['placeholder_pages'] == [2]
@@ -860,27 +861,33 @@ def test_republication_clears_render_failure_only_after_all_pages_match(monkeypa
 
     # A later failed redraw leaves the old page intact. Listing it or publishing
     # another page must not make the redraw appear successful.
-    for stage in [{'stage': 'page-html', 'page': 2},
+    for stage in [{'stage': 'batch-page-html'}, {'stage': 'page-html', 'page': 2},
                   {'stage': 'batch-page-html', 'start_page': 2, 'end_page': 3}]:
         _record_tool_step({
             'tool_calls': [{'id': 'b', 'name': 'ppt_run_stage', 'args': {'deck_dir': str(deck), **stage}}],
             'tool_results': [{'id': 'b', 'name': 'ppt_run_stage', 'result': {'ok': False}}],
         }, state)
     for name, result, remaining in [
-        ('ppt_list_pages', tools.ppt_list_pages(str(deck)), 2),
-        ('ppt_publish_pages', tools.ppt_publish_pages(str(deck), pages=[1]), 2),
-        ('ppt_publish_pages', tools.ppt_publish_pages(str(deck), pages=[2]), 1),
-        ('ppt_publish_pages', tools.ppt_publish_pages(str(deck), pages=[3]), 0),
+        ('ppt_list_pages', tools.ppt_list_pages(str(deck)), 3),
+        ('ppt_publish_pages', tools.ppt_publish_pages(str(deck), pages=[1]), 3),
+        ('ppt_publish_pages', tools.ppt_publish_pages(str(deck), pages=[2]), 2),
+        ('ppt_publish_pages', tools.ppt_publish_pages(str(deck), pages=[3]), 1),
+        ('ppt_publish_pages', tools.ppt_publish_pages(str(deck), pages=[4]), 0),
     ]:
         assert result['fully_published']
         _record_tool_step({'tool_results': [{'name': name, 'result': {'ok': True, 'value': result}}]}, state)
         assert len(state['failures']) == remaining
 
     # With no explicit deck, only matching metadata can identify the failed deck.
+    partial = tools.ppt_publish_pages(str(deck), pages=[1])
+    receipt = {'name': 'ppt_publish_pages', 'result': {'ok': True, 'value': tools.ppt_publish_pages(str(deck))}}
     for path in (deck, tmp_path / 'other', None):
         state = {}
         failure = {'ok': False, 'value': 'failed; meta=' + json.dumps({'deck_dir': str(path)}) if path else 'failed'}
-        _record_tool_step({'tool_results': [{'name': 'ppt_generate_pages', 'result': failure}, receipt]}, state)
+        _record_tool_step({'tool_results': [{'name': 'ppt_generate_pages', 'result': failure},
+                                           {'name': 'ppt_publish_pages', 'result': {'ok': True, 'value': partial}}]}, state)
+        assert _completion_failure(state) is not None
+        _record_tool_step({'tool_results': [receipt]}, state)
         assert (_completion_failure(state) is None) == (path == deck)
 
 

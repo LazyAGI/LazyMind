@@ -5109,7 +5109,7 @@ const enUS = {
     workflowExportModeEditable: "Editable PPTX",
     workflowPanelLoading: "Loading workflow panel",
     workflowLogsExport: "Export logs",
-    workflowLogsExportWithConversation: "Export logs with conversation",
+    workflowLogsIncludeConversation: "Include conversation content",
     workflowLogsConversationConfirmation: "The export will include conversation text explicitly linked to this run. Check it for sensitive information before sharing.",
     workflowLogsPartial: "Some logs were exported. {{reason}}",
     workflowLogsUntimedSteering: "Steering messages with no recorded time were omitted.",

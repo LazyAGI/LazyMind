@@ -250,7 +250,8 @@ export async function codexOperation(input: any, readEvidence = workflowTurnEvid
         const tool = item?.type === 'mcpToolCall' || item?.type === 'dynamicToolCall' ? item.tool
           : ['commandExecution', 'fileChange', 'webSearch', 'collabAgentToolCall'].includes(item?.type) ? item.type : undefined
         if (!tool) continue
-        const status = item.error || item.result?.isError === true || (typeof item.exitCode === 'number' && item.exitCode !== 0)
+        const status = item.error || item.result?.isError === true || (lazyMindTool && item.result?.structuredContent?.ok === false)
+          || (typeof item.exitCode === 'number' && item.exitCode !== 0)
           ? 'failed' : item.status
         const began = item.startedAtMs ?? timing?.startedAtMs
         const reportedDuration = typeof item.durationMs === 'number' && item.durationMs >= 0 ? item.durationMs : undefined
@@ -274,22 +275,24 @@ export async function codexOperation(input: any, readEvidence = workflowTurnEvid
             || (activeRun === input.run_id && callTime >= input.started_ms)
           const failed = row.status === 'failed' && boundCall
           const result = failed ? item.result : undefined
-          let failure = failed ? result?.structuredContent?.error ?? item.error : undefined
+          let payload = result?.structuredContent
+          let failure = failed ? payload?.error ?? item.error : undefined
           // MCP may return an error as a single text block without structuredContent.
           if (!failure && lazyMindTool && result?.isError === true && result.content?.length === 1) {
             const block = result.content[0]
             if (block?.type === 'text' && typeof block.text === 'string') {
               try {
-                const parsed = JSON.parse(block.text)
-                failure = parsed?.error ?? parsed
+                payload = JSON.parse(block.text)
+                failure = payload?.error ?? payload
               } catch {
                 failure = block.text
               }
             }
           }
           const detail = typeof failure === 'string' ? failure : failure?.message ?? failure?.error_message
+            ?? payload?.error_detail ?? payload?.message ?? (payload?.ok === false ? payload.value : undefined)
             ?? (failed && Number.isInteger(item.exitCode) ? `Process exited with code ${item.exitCode}` : undefined)
-          const stack = failure?.stack ?? failure?.stack_trace ?? result?.structuredContent?.stack_trace
+          const stack = failure?.stack ?? failure?.stack_trace ?? payload?.error_stack ?? payload?.stack_trace ?? payload?.stack
           const receipt: CodexHostLogEntry = { ...row, turn_id: logId(turn.id), item_id: logId(item.id), attempt_id: attempt }
           limitField(receipt, 'error_detail', detail, 2048)
           limitField(receipt, 'error_stack', stack, 8192)
