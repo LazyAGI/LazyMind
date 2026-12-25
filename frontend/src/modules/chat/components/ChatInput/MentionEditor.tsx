@@ -18,9 +18,11 @@ import {
   DatabaseOutlined,
   FileTextOutlined,
   StopOutlined,
+  ThunderboltOutlined,
 } from "@ant-design/icons";
 import { axiosInstance, BASE_URL } from "@/components/request";
 import { listSkillAssetsPage } from "@/modules/memory/skillApi";
+import { listToolAssetsPage } from "@/modules/memory/toolApi";
 import { listShowcaseCases } from "@/modules/showcase/api";
 import { rememberWorkflowMentionNames, useWorkflowMentionNames, workflowMentionLabel } from "../../store/workflowMentionNames";
 import { getWorkflowPriority } from "@/modules/workflow/workflowPresentation";
@@ -49,7 +51,7 @@ export interface ChatMention {
   end?: number;
 }
 
-type CandidateType = Exclude<MentionType, "tool">;
+type CandidateType = Exclude<MentionType, "document_directory">;
 type Candidate = {
   id: string;
   type: CandidateType;
@@ -99,6 +101,7 @@ const groups: Array<{
   { type: "knowledge_base", trigger: "@", shortcut: "kb", labelKey: "chat.mentionKnowledgeBase", icon: <DatabaseOutlined /> },
   { type: "skill", trigger: "/", shortcut: "skill", labelKey: "chat.mentionSkill", icon: <BulbOutlined /> },
   { type: "workflow", trigger: "/", shortcut: "workflow", labelKey: "chat.mentionWorkflow", icon: <AppstoreOutlined /> },
+  { type: "tool", trigger: "/", shortcut: "tool", labelKey: "chat.mentionTool", icon: <ThunderboltOutlined /> },
   { type: "file", trigger: "@", shortcut: "file", labelKey: "chat.mentionFile", icon: <FileTextOutlined /> },
   { type: "conversation", trigger: "@", shortcut: "chat", labelKey: "chat.mentionConversation", icon: <CommentOutlined /> },
 ];
@@ -114,7 +117,7 @@ const MENU_VIEWPORT_OFFSET = 16;
 
 
 const bypassCandidateCache = (type: CandidateType) =>
-  type === "skill" || type === "workflow" || type === "conversation" || type === "file";
+  type === "skill" || type === "workflow" || type === "tool" || type === "conversation" || type === "file";
 
 function escapeHtml(value: string) {
   return value.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
@@ -125,7 +128,8 @@ function escapeAttribute(value: string) {
 }
 
 function mentionHtml(mention: ChatMention, removeLabel: string, label: string) {
-  return `<span class="chat-mention-chip" contenteditable="false" data-mention-id="${escapeAttribute(mention.mention_id)}" data-mention-type="${mention.type}" data-resource-id="${escapeAttribute(mention.resource_id)}" data-display-name="${escapeAttribute(mention.display_name)}" data-trigger="${mention.type === "skill" || mention.type === "workflow" ? "/" : "@"}">${escapeHtml(label)}<button type="button" class="chat-mention-remove" data-remove-mention aria-label="${escapeAttribute(removeLabel + " " + label)}"></button></span>&#8203;`;
+  const trigger = groups.find(group => group.type === mention.type)?.trigger ?? "@";
+  return `<span class="chat-mention-chip" contenteditable="false" data-mention-id="${escapeAttribute(mention.mention_id)}" data-mention-type="${mention.type}" data-resource-id="${escapeAttribute(mention.resource_id)}" data-display-name="${escapeAttribute(mention.display_name)}" data-trigger="${trigger}">${escapeHtml(label)}<button type="button" class="chat-mention-remove" data-remove-mention aria-label="${escapeAttribute(removeLabel + " " + label)}"></button></span>&#8203;`;
 }
 
 function serializeEditor(editor: HTMLElement) {
@@ -230,7 +234,8 @@ async function loadSkillCandidates(keyword: string, page = 1): Promise<Candidate
 function filterCandidates(items: Candidate[], keyword: string) {
   const search = keyword.trim().toLocaleLowerCase();
   return items.filter(item => item.id && item.name && (
-    item.type === "conversation" || `${item.name} ${item.description || ""}`.toLocaleLowerCase().includes(search)
+    item.type === "conversation" || (item.type === "tool" && item.id.toLocaleLowerCase().includes(search)) ||
+    `${item.name} ${item.description || ""}`.toLocaleLowerCase().includes(search)
   ));
 }
 
@@ -245,6 +250,12 @@ async function loadCandidates(type: CandidateType, keyword: string, runInBackgro
   }
   if (type === "skill") {
     return (await loadSkillCandidates(keyword)).items;
+  }
+  if (type === "tool") {
+    const { records } = await listToolAssetsPage({ keyword, silentError: true });
+    return records
+      .filter(item => item.isEnabled && item.isAvailable !== false)
+      .map(item => ({ type, id: item.id, name: item.name, description: item.description }));
   }
   if (type === "workflow") {
     const response = await axiosInstance.get(`${BASE_URL}/api/core/chat/settings/workflows`, { params: { keyword }, signal });
@@ -502,7 +513,7 @@ const MentionEditor = forwardRef<MentionEditorRef, {
 
   useEffect(() => {
     const controller = new AbortController();
-    availableGroups.filter(group => group.type !== 'file').forEach(group => {
+    availableGroups.filter(group => group.type !== 'file' && group.type !== 'tool').forEach(group => {
       void loadCandidates(group.type, '', runInBackground, locale, controller.signal).then(items => {
         if (!controller.signal.aborted) candidateCache.current.set(`${group.type}:`, items);
       }).catch(() => undefined);

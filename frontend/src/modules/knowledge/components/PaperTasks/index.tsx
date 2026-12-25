@@ -2,6 +2,7 @@ import { fulltextFailureKey } from './fulltextFailure';
 import { externalLinkProps } from '@/runtime/externalNavigation';
 import { useCallback, useEffect, useId, useRef, useState, type ChangeEvent, type Key } from 'react';
 import { createPortal } from 'react-dom';
+import { useSessionStorageState } from 'ahooks';
 import { Alert, Button, Drawer, Dropdown, Input, List, Modal, Space, Switch, Table, Tag, Tooltip, Typography, message } from 'antd';
 import { BranchesOutlined, DownOutlined, EditOutlined, FundProjectionScreenOutlined, HistoryOutlined, LoadingOutlined, ReadOutlined, ReloadOutlined, CheckOutlined, MinusOutlined } from '@ant-design/icons';
 import axios from 'axios';
@@ -27,6 +28,7 @@ import type { PaperNotification } from '../../paper/usePaperNotifications';
 const pendingReviewMaterialStatuses = new Set(['preparing', 'processing', 'pending']);
 
 interface Props {
+    userId: string;
     dataset: string;
     selected: string[];
     selectedTitles?: string[];
@@ -80,7 +82,7 @@ function reviewInstruction(topic: string, additional: string) {
     return [topic.trim() && `综述主题：${topic.trim()}`, additional.trim() && `补充要求：${additional.trim()}`].filter(Boolean).join('\n\n');
 }
 
-export default function PaperTasks({ dataset, selected, selectedTitles = [], selectionError, canImport, onImportSubmitted, historyContainer, onNotification, onNotificationResolved }: Props) {
+export default function PaperTasks({ userId, dataset, selected, selectedTitles = [], selectionError, canImport, onImportSubmitted, historyContainer, onNotification, onNotificationResolved }: Props) {
     const { t } = useTranslation();
     const paperDetailsId = useId();
     const navigate = useNavigate();
@@ -130,6 +132,7 @@ export default function PaperTasks({ dataset, selected, selectedTitles = [], sel
     const [busy, setBusy] = useState(false);
     const [retryingContents, setRetryingContents] = useState(false);
     const [history, setHistory] = useState(false);
+    const [unreadRecordIds, setUnreadRecordIds] = useSessionStorageState<string[]>(`paper-research-unread-ids/${userId}/${dataset}`, { defaultValue: [] });
     const [historyError, setHistoryError] = useState(false);
     const [historyLoading, setHistoryLoading] = useState(false);
     const [records, setRecords] = useState<Expansion[]>([]);
@@ -204,7 +207,11 @@ export default function PaperTasks({ dataset, selected, selectedTitles = [], sel
         return () => { window.removeEventListener('focus', refresh); window.clearInterval(timer); };
     }, [history, historyActive, refreshHistory]);
     useEffect(() => () => { pendingHistory.current = undefined; }, [dataset]);
+    const markRecordUnread = (id: string) => {
+        setUnreadRecordIds((ids = []) => ids.includes(id) ? ids : [...ids, id]);
+    };
     const openHistory = () => {
+        setUnreadRecordIds([]);
         setHistory(true);
         void refreshHistory().catch(() => {});
     };
@@ -359,7 +366,10 @@ export default function PaperTasks({ dataset, selected, selectedTitles = [], sel
             const result = await launchPaperTask({ ...body, request_key: requestKey.current }, !!onNotification);
             onNotificationResolved?.('paper-task-launch');
             setLaunch(undefined);
-            if (result.expansion_id && ['expansion', 'review'].includes(launch.kind)) await openDetail(result.expansion_id);
+            const isResearch = launch.kind === 'expansion' || launch.kind === 'review';
+            const recordId = result.expansion_id || result.conversation_id;
+            if (isResearch && recordId) markRecordUnread(recordId);
+            if (result.expansion_id && isResearch) await openDetail(result.expansion_id);
             else if (result.conversation_id) goChat(result.conversation_id);
             else throw new Error('任务未返回有效记录，请重试');
         } catch (error) {
@@ -505,6 +515,7 @@ export default function PaperTasks({ dataset, selected, selectedTitles = [], sel
             if (!result.conversation_id) throw new Error('任务未返回 Chat，请重试');
             setConfirmation(undefined);
             setSelection(current => current ? { ...current, requestKey: crypto.randomUUID() } : current);
+            markRecordUnread(result.conversation_id);
             goChat(result.conversation_id);
         } catch (error) {
             setActionError(onNotification ? '提交尚未完成，请重试或查看通知。' : t('paperTasks.submitFailed'));
@@ -610,13 +621,24 @@ export default function PaperTasks({ dataset, selected, selectedTitles = [], sel
             <Tooltip title={[t('paperTasks.reflectionHint'), selectedPaperTaskError].filter(Boolean).join(' ')} trigger={['hover', 'focus']}><span tabIndex={selectedPaperTaskError ? 0 : undefined}><Button type="text" className={`paper-library-task-action ${activeTask === 'reflection' ? 'is-active' : ''}`} icon={<EditOutlined aria-hidden />} aria-pressed={activeTask === 'reflection'} disabled={!!selectedPaperTaskError} onClick={() => openLaunch('reflection', false)}>{taskLabel('reflection')}</Button></span></Tooltip>
             <Tooltip title={[t('paperTasks.pptHint'), selectedPaperTaskError].filter(Boolean).join(' ')} trigger={['hover', 'focus']}><span tabIndex={selectedPaperTaskError ? 0 : undefined}><Button type="text" className={`paper-library-task-action ${activeTask === 'ppt' ? 'is-active' : ''}`} icon={<FundProjectionScreenOutlined aria-hidden />} aria-pressed={activeTask === 'ppt'} disabled={!!selectedPaperTaskError} onClick={() => openLaunch('ppt', false)}>{taskLabel('ppt')}</Button></span></Tooltip>
         </div>;
-    const historyAction = <Button type="text" className="paper-library-task-action" icon={<HistoryOutlined aria-hidden />} onClick={openHistory}>{t('paperTasks.records')}</Button>;
+    const hasNewRecords = !detail && unreadRecordIds.length > 0;
+    const historyAction = <Button type="text" className="paper-library-task-action" icon={<HistoryOutlined aria-hidden />} onClick={openHistory}
+        aria-description={hasNewRecords ? t('paperTasks.newRecords') : undefined}>
+        {t('paperTasks.records')}
+        {hasNewRecords && <span className="paper-library-records-badge" aria-hidden="true">{t('paperTasks.newBadge')}</span>}
+    </Button>;
     const confirmDeleteExpansion = () => {
         if (!detail) return;
         Modal.confirm({
             title: t('paperTasks.deleteTitle'), content: t('paperTasks.deleteHint'), okText: t('paperTasks.confirmDelete'), cancelText: t('paperTasks.cancel'), okButtonProps: { danger: true },
             onOk: async () => {
-                try { await deleteExpansion(detail.record.id, !!onNotification); onNotificationResolved?.(`expansion-delete:${detail.record.id}`); closeDetail(); await refreshHistory(); }
+                try {
+                    await deleteExpansion(detail.record.id, !!onNotification);
+                    setUnreadRecordIds((ids = []) => ids.filter(id => id !== detail.record.id));
+                    onNotificationResolved?.(`expansion-delete:${detail.record.id}`);
+                    closeDetail();
+                    await refreshHistory();
+                }
                 catch (error) { onNotification?.({ id: `expansion-delete:${detail.record.id}`, title: '论文扩展记录删除失败', message: error instanceof Error ? error.message : '删除失败，请重试' }); throw error; }
             },
         });

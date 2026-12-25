@@ -17,6 +17,7 @@ setupAntdStaticCleanup();
 vi.mock('../../api/paperWorkflows', () => ({ launchPaperTask: vi.fn(), getExpansion: vi.fn(), listResearchRecords: vi.fn(), resolvePaperSelection: vi.fn(), retryPaperContent: vi.fn(), deleteExpansion: vi.fn(), setPaperImportance: vi.fn(), getExpansionCapabilities: vi.fn().mockResolvedValue({ openalex_key: true, sciverse: true, web_search: true }), submitPreparation: vi.fn(), confirmExpansion: vi.fn() }));
 vi.mock('../../api/academicReferences', () => ({ previewPaperImport: vi.fn(), startReferenceImport: vi.fn(), getPaperImportStatus: vi.fn(), isImportPreviewExpired: () => false }));
 const importsChanged = vi.fn();
+const recordsBadge = () => within(screen.getByRole('button', { name: '研究记录' })).queryByText('新');
 const i18n = createInstance();
 void i18n.init({ lng: 'zh-CN', resources: { 'zh-CN': { translation: zhCN }, 'en-US': { translation: enUS } }, initImmediate: false });
 const input = { user_instruction: 'agent research', candidate_directions: ['tools'], selected_directions: ['tools'], papers: [{ paper: { paper_id: 'a', abstract: null, title: 'A' }, is_seed: true, is_important: false }, { paper: { paper_id: 'b', abstract: null, title: 'B' }, is_seed: false, is_important: false }] };
@@ -28,12 +29,13 @@ const preview = (id: string, disposition: ImportPreviewItem['disposition'] = 'do
 function Harness({ selected = ['a'], canImport = true, selectionError, onNotification, onNotificationResolved }: { selected?: string[]; canImport?: boolean; selectionError?: string; onNotification?: React.ComponentProps<typeof PaperTasks>["onNotification"]; onNotificationResolved?: (id: string) => void }) {
     const [actionsContainer, setActionsContainer] = useState<HTMLDivElement | null>(null);
     const location = useLocation();
-    return <><aside aria-label="论文工具栏"><div ref={setActionsContainer} /></aside><main><PaperTasks dataset="d" selected={selected} selectedTitles={selected.map(id => id.toUpperCase())} selectionError={selectionError} canImport={canImport} onImportSubmitted={importsChanged} historyContainer={actionsContainer} onNotification={onNotification} onNotificationResolved={onNotificationResolved} /></main><div data-testid="location">{location.pathname}</div></>;
+    return <><aside aria-label="论文工具栏"><div ref={setActionsContainer} /></aside><main><PaperTasks userId="u" dataset="d" selected={selected} selectedTitles={selected.map(id => id.toUpperCase())} selectionError={selectionError} canImport={canImport} onImportSubmitted={importsChanged} historyContainer={actionsContainer} onNotification={onNotification} onNotificationResolved={onNotificationResolved} /></main><div data-testid="location">{location.pathname}</div></>;
 }
 function mount(selected?: string[], query = '', canImport = true, options: { selectionError?: string; initialMode?: PaperTask; onNotification?: React.ComponentProps<typeof PaperTasks>["onNotification"]; onNotificationResolved?: (id: string) => void } = {}) {
     return render(<I18nextProvider i18n={i18n}><MemoryRouter initialEntries={['/knowledge' + query]}><ConfigProvider theme={{ token: { motion: false } }}><Harness selected={selected} canImport={canImport} {...options} /></ConfigProvider></MemoryRouter></I18nextProvider>);
 }
 beforeEach(() => {
+    sessionStorage.clear();
     vi.clearAllMocks();
     useConversationRunningStore.setState({ entries: {}, watchers: {} });
     vi.mocked(retryPaperContent).mockReset().mockResolvedValue(undefined);
@@ -206,6 +208,7 @@ describe('paper task startup routes', () => {
         expect(launchPaperTask).toHaveBeenLastCalledWith(expect.objectContaining({ user_instruction: 'Keep this instruction' }), true);
         await submit();
         expect(onNotificationResolved).toHaveBeenCalledWith('paper-task-launch');
+        expect(recordsBadge()).not.toBeInTheDocument();
     });
 
     it.each([
@@ -220,6 +223,51 @@ describe('paper task startup routes', () => {
         fireEvent.mouseEnter(button);
         expect(await screen.findByRole('tooltip')).toHaveTextContent(hint);
         expect(within(screen.getByRole('complementary')).getByRole('button', { name: '研究记录' })).toBeVisible();
+    });
+
+    it('points to research records only when leaving the new expansion, not when revisiting it', async () => {
+        vi.mocked(launchPaperTask).mockResolvedValue({ expansion_id: 'r' });
+        mount();
+        fireEvent.click(screen.getByRole('button', { name: /自动扩展/ }));
+        fireEvent.click(await screen.findByText('基于选中论文扩展'));
+        fireEvent.click(screen.getByRole('button', { name: '开始扩展' }));
+        const closeResult = async () => {
+            const result = (await screen.findByRole('button', { name: '删除扩展结果' })).closest('[role=dialog]') as HTMLElement;
+            expect(recordsBadge()).not.toBeInTheDocument();
+            fireEvent.click(within(result).getByRole('button', { name: /close/i }));
+            await waitFor(() => expect(screen.queryByRole('button', { name: '删除扩展结果' })).not.toBeInTheDocument());
+        };
+        await closeResult();
+        await waitFor(() => expect(recordsBadge()).toBeVisible());
+        expect(document.querySelector('.ant-message-notice')).not.toBeInTheDocument();
+        fireEvent.click(screen.getByRole('button', { name: '研究记录' }));
+        await waitFor(() => expect(recordsBadge()).not.toBeInTheDocument());
+        fireEvent.click(await screen.findByRole('button', { name: /^查看扩展成果:/ }));
+        await closeResult();
+        expect(recordsBadge()).not.toBeInTheDocument();
+    });
+
+    it('does not flag an existing result opened from a chat link as new', async () => {
+        mount(undefined, '?expansion_id=r');
+        const result = (await screen.findByRole('button', { name: '删除扩展结果' })).closest('[role=dialog]') as HTMLElement;
+        fireEvent.click(within(result).getByRole('button', { name: /close/i }));
+        await waitFor(() => expect(screen.queryByRole('button', { name: '删除扩展结果' })).not.toBeInTheDocument());
+        expect(recordsBadge()).not.toBeInTheDocument();
+    });
+
+    it('keeps the new record badge when opening a fast expansion chat directly from its result', async () => {
+        vi.mocked(launchPaperTask).mockResolvedValue({ expansion_id: 'r', conversation_id: 'expansion-chat' });
+        vi.mocked(getExpansion).mockResolvedValue({ ...detail, record: { ...record, budget_mode: 'fast' } });
+        const page = mount();
+        fireEvent.click(screen.getByRole('button', { name: /自动扩展/ }));
+        fireEvent.click(await screen.findByText('基于选中论文扩展'));
+        fireEvent.click(screen.getByRole('radio', { name: /^快速扩展/ }));
+        fireEvent.click(screen.getByRole('button', { name: '开始扩展' }));
+        fireEvent.click(await screen.findByRole('button', { name: '打开拓展会话' }));
+        await waitFor(() => expect(screen.getByTestId('location')).toHaveTextContent('/agent/chat/home/expansion-chat'));
+        page.unmount();
+        mount();
+        expect(recordsBadge()).toBeVisible();
     });
 
     it('opens selected-paper expansion directly with the current selection', async () => {
@@ -339,7 +387,7 @@ describe('paper task startup routes', () => {
             { paper_id: 'a', status: 'ready', eligible: true }, { paper_id: 'b', status: 'ready', eligible: true },
             { paper_id: 'c', status: 'failed', eligible: false, reason: '全文解析失败' },
         ] });
-        mount(['a', 'b', 'c']);
+        const page = mount(['a', 'b', 'c']);
         fireEvent.click(screen.getByRole('button', { name: /论文综述/ }));
         expect(await screen.findByRole('menuitem', { name: '指定方向生成' })).toHaveAttribute('aria-disabled', 'true');
         fireEvent.click(screen.getByText('基于选中论文生成综述'));
@@ -361,6 +409,10 @@ describe('paper task startup routes', () => {
         fireEvent.click(screen.getByRole('button', { name: '生成综述' }));
         await waitFor(() => expect(launchPaperTask).toHaveBeenCalledWith(expect.objectContaining({ skip_expansion: true, review_scope: 'selected', paper_ids: ['a', 'b'], document_ids: ['a', 'b', 'c'], user_instruction: '综述主题：工具学习方法比较' }), false));
         expect(vi.mocked(launchPaperTask).mock.calls[0][0]).not.toHaveProperty('budget_mode');
+        await waitFor(() => expect(screen.getByTestId('location')).toHaveTextContent('/agent/chat/home/new-chat'));
+        page.unmount();
+        mount();
+        expect(recordsBadge()).toBeVisible();
     });
     it.each([['自动扩展', '基于选中论文扩展'], ['论文综述', '基于选中论文生成综述']])('uses a collapsed title-only paper list in %s', async (task, entry) => {
         const papers = ['a', 'b', 'c', 'd', 'e'].map(id => ({ paper: { paper_id: id, title: id.toUpperCase(), abstract: null }, is_seed: true, is_important: false }));
@@ -382,6 +434,7 @@ describe('paper task startup routes', () => {
         fireEvent.click(screen.getByRole('button', { name: /取\s*消/ }));
         fireEvent.click(screen.getByRole('button', { name: new RegExp(task) }));
         fireEvent.click(await screen.findByText(entry));
+        expect(recordsBadge()).not.toBeInTheDocument();
         expect(within(screen.getByRole('region', { name: '已选论文' })).getByRole('list')).not.toBeVisible();
     });
     it('preserves the selection on a failed material check and lets the user retry', async () => {
@@ -453,6 +506,7 @@ describe('paper task startup routes', () => {
         expect(within(drawer).getByText('选择综述关注的方向')).toBeVisible();
         expect(within(drawer).queryByText('正式拓展')).not.toBeInTheDocument();
         fireEvent.click(within(drawer).getByRole('button', { name: /close/i }));
+        await waitFor(() => expect(recordsBadge()).toBeVisible());
         fireEvent.click(screen.getByRole('button', { name: '研究记录' }));
         fireEvent.click(await screen.findByRole('button', { name: /^查看扩展成果:/ }));
         expect(await screen.findByText('论文综述 · 资料准备')).toBeVisible();
@@ -1083,14 +1137,24 @@ describe('result list actions', () => {
         confirmReview();
         await waitFor(() => expect(launchPaperTask).toHaveBeenCalled());
     });
-    it('uses expansion-result wording and keeps deletion confirmation semantics', async () => {
+    it.each(['new', 'existing'])('keeps deletion confirmation semantics and clears the badge for a %s result', async source => {
         vi.mocked(deleteExpansion).mockResolvedValue(undefined);
-        mount(undefined, '?expansion_id=r');
+        if (source === 'new') {
+            vi.mocked(launchPaperTask).mockResolvedValue({ expansion_id: 'r' });
+            mount();
+            fireEvent.click(screen.getByRole('button', { name: /自动扩展/ }));
+            fireEvent.click(await screen.findByText('基于选中论文扩展'));
+            fireEvent.click(screen.getByRole('button', { name: '开始扩展' }));
+        } else {
+            mount(undefined, '?expansion_id=r');
+        }
         fireEvent.click(await screen.findByRole('button', { name: '删除扩展结果' }));
         expect((await screen.findAllByText('删除扩展结果？')).length).toBeGreaterThan(0);
         expect(screen.getByText('将删除本次扩展结果及对应论文扩展，并停止相关任务。已入库论文与已生成综述保留。')).toBeInTheDocument();
         fireEvent.click(screen.getByRole('button', { name: '确认删除' }));
         await waitFor(() => expect(deleteExpansion).toHaveBeenCalledWith('r', false));
+        await waitFor(() => expect(screen.queryByRole('button', { name: '删除扩展结果' })).not.toBeInTheDocument());
+        expect(recordsBadge()).not.toBeInTheDocument();
     });
     it('renders result actions in English', async () => {
         await i18n.changeLanguage('en-US');

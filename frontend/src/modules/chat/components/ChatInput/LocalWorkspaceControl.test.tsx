@@ -171,17 +171,25 @@ describe("LocalWorkspaceControl task binding and request lifetime", () => {
   });
   afterAll(() => vi.restoreAllMocks());
 
-  it("keeps the chosen project name next to authorization management", async () => {
-    mocks.listWorkspaces.mockResolvedValue([alpha]);
+  it("keeps a project draft bound and puts grant management inside the workspace menu", async () => {
+    mocks.listWorkspaces.mockResolvedValue([alpha, beta]);
     const project = { id: "qa", name: "Downloads", workspace_id: alpha.workspace_id, kind: "project", path: alpha.path,
       scope: "", collapsed: false, created_at: "", created_by: "user", is_task_conv: true, member_count: 0, updated_at: "", version: 1 } as const;
     render(<LocalWorkspaceControl initialProject={project} onChange={vi.fn()} />);
     await waitFor(() => expect(screen.queryByText("conversationProject.directoryUnavailable")).toBeNull());
-    expect(screen.getByText("Downloads")).toBeVisible();
-    fireEvent.click(screen.getByRole("button", { name: "chat.workspace.manage" }));
+    const trigger = screen.getByRole("button", { name: /Downloads/ });
+    expect(trigger).toHaveClass("local-workspace-trigger");
+    expect(screen.getByText("chat.workspace.askAsNeeded")).toBeVisible();
+    expect(screen.queryByText("chat.workspace.manage")).not.toBeInTheDocument();
+    fireEvent.click(trigger);
+    const manage = await screen.findByRole("button", { name: /chat\.workspace\.manage/ });
+    expect(screen.queryByText(beta.display_name)).not.toBeInTheDocument();
+    expect(screen.queryByText("chat.workspace.openFolder")).not.toBeInTheDocument();
+    expect(screen.queryByText("chat.workspace.none")).not.toBeInTheDocument();
+    fireEvent.click(manage);
     const dialog = await screen.findByRole("dialog");
     fireEvent.click(within(dialog).getByRole("button", { name: "Close" }));
-    expect(screen.getByText("Downloads")).toBeVisible();
+    expect(trigger).toBeVisible();
   });
 
   it("inherits full trust without a workspace or another confirmation", async () => {

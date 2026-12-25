@@ -29,6 +29,19 @@ it("shows the next version and bridge steps and binds download to the displayed 
   unmount(); expect(bridge.unsubscribe).toHaveBeenCalledOnce(); expect(bridge.cancel).not.toHaveBeenCalled();
 });
 
+it("hides build suffixes in details and notices without changing the selected release", async () => {
+  bridge.status.mockResolvedValue(state({
+    currentVersion: "1.0.0-alpha.3", nextVersion: "1.1.0-beta.2", targetVersion: "2.0.0-rc.1",
+  }));
+  render(<MemoryRouter><DesktopUpdateSettings /><DesktopUpdateNotice /></MemoryRouter>);
+  expect(await screen.findByText("desktopUpdates.availableVia 1.1.0 2.0.0")).toBeInTheDocument();
+  expect(screen.getByText("desktopUpdates.currentVersion 1.0.0")).toBeInTheDocument();
+  expect(screen.getByText("desktopUpdates.nextVersion 1.1.0")).toBeInTheDocument();
+  expect(screen.queryByText(/alpha|beta|rc\.1/)).not.toBeInTheDocument();
+  fireEvent.click(screen.getAllByRole("button", { name: "desktopUpdates.download" })[0]);
+  await waitFor(() => expect(bridge.download).toHaveBeenCalledWith("r2"));
+});
+
 it("exposes cancel during progress and never labels a download as a completed update", async () => {
   bridge.status.mockResolvedValue(state({ phase: "downloading", downloadedBytes: 25, totalBytes: 100 }));
   render(<DesktopUpdateSettings />);

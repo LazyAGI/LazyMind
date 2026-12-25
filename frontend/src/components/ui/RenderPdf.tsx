@@ -334,24 +334,37 @@ export default function RenderPdf({
     setSelectionAction(null);
   }, []);
   const hasTextSelectionAction = Boolean(selectionAction && !selectionAction.referenceHover);
+  const canComposeSelection = Boolean(onAskSelection || onNoteSelection);
   useEffect(() => {
     if (!hasTextSelectionAction) return;
     const onSelectionChange = () => {
       if (document.activeElement?.closest("[data-pdf-selection-toolbar]")) return;
       if (window.getSelection()?.isCollapsed !== false) dismissSelection();
     };
-    const onEscape = (event: KeyboardEvent) => {
+    const onSelectionKeyDown = (event: KeyboardEvent) => {
       const focused = document.activeElement;
-      if (event.defaultPrevented || event.key !== "Escape" || focused?.closest("[data-pdf-selection-toolbar]")) return;
-      if (focused === document.body || containerRef.current?.contains(focused)) dismissSelection();
+      const container = containerRef.current;
+      if (event.defaultPrevented || event.isComposing || event.keyCode === 229 || !container || focused?.closest("[data-pdf-selection-toolbar]")) return;
+      if (event.key === "Escape" && (focused === document.body || container.contains(focused))) {
+        dismissSelection();
+        return;
+      }
+      if (!canComposeSelection || event.key !== "Enter" || event.repeat || event.shiftKey || event.ctrlKey || event.metaKey || event.altKey) return;
+      if (focused !== document.body && focused !== container) return;
+      const selection = window.getSelection();
+      if (!selection?.rangeCount || selection.isCollapsed || !container.contains(selection.getRangeAt(0).commonAncestorContainer)) return;
+      const input = container.querySelector<HTMLTextAreaElement>("[data-pdf-selection-toolbar] textarea");
+      if (!input || input.disabled) return;
+      event.preventDefault();
+      input.focus({ preventScroll: true });
     };
     document.addEventListener("selectionchange", onSelectionChange);
-    document.addEventListener("keydown", onEscape);
+    document.addEventListener("keydown", onSelectionKeyDown);
     return () => {
       document.removeEventListener("selectionchange", onSelectionChange);
-      document.removeEventListener("keydown", onEscape);
+      document.removeEventListener("keydown", onSelectionKeyDown);
     };
-  }, [hasTextSelectionAction, dismissSelection]);
+  }, [hasTextSelectionAction, canComposeSelection, dismissSelection]);
   const citationTargets = useMemo(() => groupPdfCitationTargets(referenceActions), [referenceActions]);
   const citationDatasetId = pdfIRTarget?.dataset;
   const canAddCitationToLibrary = Boolean(citationDatasetId && pdfIRTarget?.document && pdfIRTarget.canWrite !== false);

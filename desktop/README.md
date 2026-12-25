@@ -90,6 +90,18 @@ large-file downloads and add only the exact required HTTPS CDN origins before re
 Existing installations retain their embedded source and keys until a compatible update
 replaces them. Keep private signing keys and upload tokens out of this JSON and bundles.
 
+### Project version
+
+To bump the source version, run `npm version <semver> --no-git-tag-version` in
+`desktop/electron`. The version hook updates `frontend/project-version.json` for
+standalone web and Docker builds. Commit both files together. After a manual
+manifest edit, run `node desktop/scripts/sync-project-version.mjs` from the repo root.
+
+The app and user agreement display the same numeric version. Desktop uses the
+installed version, including the patch assigned by CI. Web builds use the source
+version unless `VITE_APP_VERSION` is set at build time. Retagging an image does
+not change the version in its compiled assets.
+
 ### Desktop CI update channels
 
 Run the existing macOS or Windows installer workflow to build one platform. Leave

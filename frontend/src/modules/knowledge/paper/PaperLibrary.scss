@@ -120,6 +120,16 @@
 .paper-library-task-action.ant-btn.is-active,
 .paper-library-task-action.ant-btn.ant-dropdown-open { color: var(--blue); background: var(--blue-soft); }
 .paper-library-task-action.ant-btn:disabled { color: var(--faint); pointer-events: none; }
+.paper-library-records-badge {
+  margin-inline-start: auto;
+  padding: 0 6px;
+  border-radius: 9px;
+  background: var(--blue-soft);
+  color: var(--blue);
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 18px;
+}
 .paper-library-task-selection-label { display: block; }
 .ant-dropdown .ant-dropdown-menu .paper-library-task-selection-action:not(.ant-dropdown-menu-item-disabled) {
   color: var(--color-primary-text);

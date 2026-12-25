@@ -30,7 +30,7 @@ afterEach(cleanup);
 beforeEach(() => { mocks.availability = "ready"; mocks.write = true; mocks.readOnly = false; mocks.scene = "general"; vi.clearAllMocks();
   mocks.search.mockImplementation(async ({ searchDocumentsRequest: query }) => {
     const folder = { document_id: "folder", display_name: "指南", type: "FOLDER", rel_path: "指南" };
-    const file = { document_id: "file", display_name: "guide.md", type: "MD", p_id: "folder" };
+    const file = { document_id: "file", display_name: "guide.md", type: "MD", p_id: "folder", children: [] };
     const documents = query.entry_kind === "folder" ? [folder] : query.entry_kind === "file" ? [file] : [folder, file];
     return { data: { documents, total_size: documents.length } };
   });
@@ -39,6 +39,14 @@ async function renderDetail() {
   installDesktopTestDOM();
   await act(async () => { render(<MemoryRouter initialEntries={["/ds"]}><Routes><Route path="/:id" element={<Detail />} /></Routes></MemoryRouter>); });
 }
+
+it.each([false, true])("renders files with empty children without a row expander (readOnly=%s)", async (readOnly) => {
+  mocks.readOnly = readOnly;
+  await renderDetail();
+  const name = screen.getByRole("button", { name: /guide\.md/ });
+  expect(name).toBeEnabled();
+  expect(name.closest("td")!.querySelector("button[aria-expanded]")).toBeNull();
+});
 
 it("keeps folders out of the file table and scopes search and import to the selected folder", async () => {
   await renderDetail();
