@@ -52,7 +52,8 @@ it('bounds legacy wrapper source size before discovering further modules', async
 })
 
 it('finds the initialized browser in a loaded Rspack runtime without executing factories', async () => {
-  fixture('<script type="module" src="app://-/assets/782259.7a3e865ee5.js"></script><script type="module" src="app://-/assets/348410.fcfef000d0.js"></script>')
+  const entries = Array.from({length:24}, (_, i) => `<script type="module" src="app://-/assets/${i}.abc.js"></script>`)
+  fixture(entries.join(''))
   const browserFactory = function () { return 'getWebview disposeHost getSnapshot' }
   const unrelatedGetter = vi.fn(() => { throw Error('must not read unrelated getters') })
   const browserGetter = vi.fn(() => manager)
@@ -62,10 +63,10 @@ it('finds the initialized browser in a loaded Rspack runtime without executing f
     m: {unrelated: () => {}, browser:browserFactory, unloaded:browserFactory},
   })
   const fetcher = vi.fn(); vi.stubGlobal('fetch', fetcher)
-  const load = vi.fn(async (url:string) => url.includes('/348410.') ? {__webpack_require__:runtime} : {__webpack_modules__:{}})
+  const load = vi.fn(async (url:string) => url.includes('/23.') ? {__webpack_require__:runtime} : {__webpack_modules__:{}})
   await prepareCodexBrowser(load)
   expect((window as any).__lazymindCodexBrowser).toBe(manager)
-  expect(load).toHaveBeenCalledTimes(2)
+  expect(load).toHaveBeenCalledTimes(entries.length)
   expect(browserGetter).toHaveBeenCalledOnce()
   expect(unrelatedGetter).not.toHaveBeenCalled()
   expect(runtime).not.toHaveBeenCalled()

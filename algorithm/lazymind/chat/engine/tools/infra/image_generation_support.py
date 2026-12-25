@@ -182,7 +182,7 @@ def run_image_model(
                     f'{name}: invalid size={image_size}. Width and height must be multiples of 16, '
                     'at most 3840, aspect ratio at most 3:1, and total pixels 655360–8294400. '
                     'Use 1024x1024 for a square image; resize the generated image separately if needed.',
-                    retryable=False,
+                    retryable=False, param='size',
                 )
     model = AutoModel(model=role)
     try:
@@ -201,12 +201,17 @@ def run_image_model(
                     payload = response.json()
                 except ValueError:
                     payload = {}
-                error = payload.get('error') if isinstance(payload, dict) else None
-                fields = []
+                error = payload.get('error', payload) if isinstance(payload, dict) else None
+                fields = [error] if isinstance(error, str) else []
                 if isinstance(error, dict):
-                    fields = [f'{key}={error[key]}' for key in ('code', 'type', 'param', 'message')
+                    fields = [f'{key}={error[key]}' for key in ('code', 'type', 'param', 'message', 'msg', 'detail')
                               if isinstance(error.get(key), (str, int)) and error[key] != '']
-                detail = '; '.join(fields) or response.reason or 'Request rejected'
+                detail = '; '.join(fields)
+                if not detail:
+                    detail = (f'{response.reason or "Request rejected"}; provider returned no error details '
+                              f'(model={identity["model"]}, size={image_size})')
+                elif prompt.strip():
+                    detail = detail.replace(prompt.strip(), '[prompt]')
                 # A provider can echo a credential in an error message.
                 if response.request is not None:
                     for key, value in response.request.headers.items():
@@ -214,16 +219,18 @@ def run_image_model(
                             detail = detail.replace(value, '[redacted]')
                             detail = detail.replace(value.removeprefix('Bearer '), '[redacted]')
                 detail = re.sub(r'\bsk-[A-Za-z0-9_-]+', '[redacted]', detail)
+                param = error.get('param') if isinstance(error, dict) else None
                 return _image_failure(
                     f'{role} failed (HTTP {response.status_code}): {detail[:2000]}',
                     retryable=not (400 <= response.status_code < 500 and response.status_code not in {408, 409, 429}),
+                    http_status=response.status_code, param=param if param in ('size', 'image_size') else None,
                 )
             cause = cause.__cause__ or cause.__context__
         raise
 
 
-def _image_failure(message: str, *, retryable: bool) -> Dict[str, Any]:
-    return {'ok': False, 'value': message, 'retryable': retryable}
+def _image_failure(message: str, *, retryable: bool, **metadata: Any) -> Dict[str, Any]:
+    return {'ok': False, 'value': message, 'retryable': retryable, **metadata}
 
 
 def run_image_model_instance(

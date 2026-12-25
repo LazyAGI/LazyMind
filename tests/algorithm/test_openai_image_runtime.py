@@ -199,6 +199,7 @@ def test_image_tool_rejects_invalid_size_before_calling_model(monkeypatch, size)
     monkeypatch.setattr(support, 'AutoModel', lambda **_: pytest.fail('Invalid size must not invoke the model'))
     result = support.run_image_model('image_generator', 'cat', image_size=size)
     assert result['ok'] is False and result['retryable'] is False
+    assert result['param'] == 'size'
     assert f'size={size}' in result['value'] and '1024x1024' in result['value']
 
 

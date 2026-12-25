@@ -58,6 +58,16 @@ def test_html_refinement_can_change_structure_colors_charts_and_unanchored_eleme
     assert not list((deck / 'pages').glob('.refine-*'))
 
 
+def test_refine_reports_renderer_exit_and_diagnostic(runtime, deck, monkeypatch):
+    from subprocess import CompletedProcess
+
+    failure = CompletedProcess(['node'], 17, stdout='{"error":"no capture target"}', stderr='')
+    monkeypatch.setattr(runtime, '_run_text_subprocess', lambda *args, **kwargs: failure)
+    code, result = runtime._capture_cmd(runtime.cmd_refine_page, deck, 1)
+    assert code == 1
+    assert 'refine p1' in result['error'] and 'code 17' in result['error'] and 'no capture target' in result['error']
+
+
 def test_clean_page_does_not_call_rewrite_model(runtime, deck, monkeypatch):
     monkeypatch.setattr(runtime, '_screenshot_page', lambda *_a, **_k: deck / 'shot.png')
     calls = []

@@ -650,7 +650,7 @@ def _build_chat_workspace_read_tools() -> list:
 
 def _build_chat_artifact_tools(*, host_filesystem_enabled: bool = False) -> list:
     """Conversation resources and downloadable artifacts remain available with a workspace."""
-    from lazymind.chat.engine.tools.chat_artifact import save_chat_artifact
+    from lazymind.chat.engine.tools.chat_artifact import save_chat_artifact, save_presentation_copy
     from lazyllm.tools.agent import FileSystemToolkit
 
     from lazymind.chat.engine.tools.file_resources.tools import (
@@ -658,7 +658,7 @@ def _build_chat_artifact_tools(*, host_filesystem_enabled: bool = False) -> list
     )
     tools = [save_chat_artifact, search_file_resource, read_file_resource, list_skill_files]
     if host_filesystem_enabled:
-        tools.append(FileSystemToolkit())
+        tools.extend([FileSystemToolkit(), save_presentation_copy])
         from lazymind.chat.engine.tools.native_search import native_search, native_search_available
         if native_search_available():
             tools.append(native_search)

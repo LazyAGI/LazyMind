@@ -2415,21 +2415,13 @@ _SCREENSHOT_MJS = SKILL_DIR / "scripts" / "export_pptx" / "screenshot.mjs"
 
 
 def _screenshot_page(deck: Path, page_no: int, *, viewport: str = "1600x900",
-                     html_path: Path | None = None, out_path: Path | None = None) -> Path | None:
-    """Render `pages/page_NNN.html` to `screenshots/page_NNN.png` via the
-    co-located screenshot.mjs (Playwright + chromium).
-
-    Returns the screenshot path on success, None on failure (caller decides
-    whether to error out). screenshot.mjs is element-aware — it captures the
-    first matching `.wrapper` / `.slide.canvas` / `.slide` / body element by
-    boundingBox, so even if the rendered slide is smaller than the viewport,
-    the PNG is cropped to the slide canvas.
-    """
-    if not _SCREENSHOT_MJS.exists():
-        return None
+                     html_path: Path | None = None, out_path: Path | None = None) -> Path:
+    """Capture a page or report why the renderer could not produce an image."""
+    if not _SCREENSHOT_MJS.is_file():
+        raise ValueError(f"screenshot failed: missing {_SCREENSHOT_MJS.name}")
     html_path = html_path or deck / "pages" / f"page_{page_no:03d}.html"
     if not html_path.exists():
-        return None
+        raise ValueError(f"screenshot failed: missing {html_path.name}")
     out_path = out_path or deck / "screenshots" / f"page_{page_no:03d}.png"
     out_path.unlink(missing_ok=True)
     out_path.parent.mkdir(parents=True, exist_ok=True)
@@ -2444,10 +2436,16 @@ def _screenshot_page(deck: Path, page_no: int, *, viewport: str = "1600x900",
             ],
             timeout=60,
         )
-    except (FileNotFoundError, subprocess.TimeoutExpired):
-        return None
-    if proc.returncode != 0 or not out_path.exists() or out_path.stat().st_size == 0:
-        return None
+    except FileNotFoundError as exc:
+        raise ValueError("screenshot failed: node executable not found") from exc
+    except subprocess.TimeoutExpired as exc:
+        raise ValueError(f"screenshot failed: renderer timed out after {exc.timeout}s") from exc
+    if proc.returncode:
+        # screenshot.mjs reports handled failures on stdout, Node reports crashes on stderr.
+        detail = (proc.stderr.strip() or proc.stdout.strip() or "no renderer output")[:500]
+        raise ValueError(f"screenshot failed: renderer exited with code {proc.returncode}: {detail}")
+    if not out_path.is_file() or not out_path.stat().st_size:
+        raise ValueError("screenshot failed: renderer produced no image")
     return out_path
 
 
@@ -2482,6 +2480,8 @@ def cmd_refine_page(
 
     def review(html, image):
         check_current()
+        if image is None:
+            raise ValueError('screenshot failed: renderer returned no image')
         response = (vlm_call or vlm)(
             _load_prompt("refine_review.md"),
             '检查真实截图，只报告明确的可见缺陷，没有问题返回 {"issues":[]}。'
@@ -2503,8 +2503,6 @@ def cmd_refine_page(
     try:
         check_current()
         screenshot = _screenshot_page(deck, page_no)
-        if screenshot is None:
-            raise ValueError('screenshot failed')
         issues = review(source, screenshot)
         if not issues:
             return _ok(page_no=page_no, changed=False, visual_validation='passed',
@@ -2537,8 +2535,6 @@ def cmd_refine_page(
                 try:
                     screenshot = _screenshot_page(deck, page_no, html_path=candidate,
                                                   out_path=Path(directory) / f'candidate-{repairs}.png')
-                    if screenshot is None:
-                        raise ValueError('candidate screenshot failed; original retained')
                     issues = review(refined, screenshot)
                 finally:
                     candidate.unlink(missing_ok=True)

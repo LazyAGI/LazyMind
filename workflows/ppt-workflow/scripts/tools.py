@@ -6657,13 +6657,23 @@ def _checkpoint_ppt_backgrounds(
 
 def _generate_background_with_retry(kwargs: dict[str, Any]) -> dict:
     try:
-        return image_generator(**kwargs)
+        result = image_generator(**kwargs)
     except Exception as exc:
         # LazyLLM can wrap the HTTP exception and retain only its message.
         status = getattr(getattr(exc, 'response', None), 'status_code', None)
         if status != 429 and not re.search(r'\b429\s+(?:Client Error|Too Many Requests)\b', str(exc)):
             raise
-        _LOG.info('PPT background image provider returned HTTP 429, retrying in 30 seconds')
+    else:
+        if not isinstance(result, dict) or not _tool_failed(result):
+            return result
+        status = result.get('http_status')
+        # The output is normalized separately. Retry only a rejected size hint.
+        if (status in (None, 400) and result.get('param') in ('size', 'image_size')
+                and kwargs.get('image_size') not in (None, '1024x1024')):
+            return image_generator(**{k: v for k, v in kwargs.items() if k != 'image_size'})
+        if status != 429:
+            return result
+    _LOG.info('PPT background image provider returned HTTP 429, retrying in 30 seconds')
     check_cancelled = make_cancel_stop_condition()
     for _ in range(30):
         check_cancelled(None)
@@ -6692,8 +6702,8 @@ def ppt_generate_background_images(
             deck is discovered automatically.
         prompts_json (str): Approved prompt objects with page_no and prompt.
         pages_json (str): Optional page-number array for targeted regeneration.
-        replace (bool): Regenerate selected existing backgrounds when true.
-        image_size (str): Optional provider-supported generation-size hint.
+        replace (bool): Force regeneration even when the approved prompt is unchanged.
+        image_size (str): Omit unless the provider explicitly supports the requested size.
             Saved PPT backgrounds are always center-cropped and resized to the
             exact 16:9 slide canvas (1280x720), even if a provider ignores it.
         insert_before (int): For an incremental whole-slide insertion, the
@@ -6803,12 +6813,10 @@ def ppt_generate_background_images(
                 meta={'deck_dir': str(deck), 'page': page_no},
             )
         if _tool_failed(result):
-            return _tool_error(
-                'ppt_generate_background_images',
-                f'page {page_no} background generation failed: {_tool_fail_reason(result)}',
-                detail=json.dumps(result, ensure_ascii=False, default=str)[:1200],
-                meta={'deck_dir': str(deck), 'page': page_no},
-            )
+            reason = f'page {page_no} background generation failed: {_tool_fail_reason(result)}'
+            if isinstance(result, dict) and result.get('retryable') is False:
+                return {'ok': False, 'value': reason, 'retryable': False}
+            return _tool_error('ppt_generate_background_images', reason)
         generated_path = _generated_image_path(result)
         if not generated_path:
             return _tool_error(
@@ -6871,11 +6879,14 @@ def ppt_generate_background_images(
         if not selected and not old_path.is_file():
             continue
 
-        if not selected or (not force and old_path.is_file()):
+        prompt_changed = page_no in prompt_map and prompt_map[page_no] != old.get('prompt')
+        if not selected or (not force and not prompt_changed and old_path.is_file()):
             item = old
             reused_count += int(selected)
         else:
             item = generate_page(page_no, pages_by_no[page_no])
+            if _tool_failed(item):
+                return item
             output[page_no] = item
             generated_count += 1
             _checkpoint_ppt_backgrounds(manifest_path, output)
@@ -8082,6 +8093,8 @@ def ppt_generate_pages(
             deck_dir_s, stage='batch-page-html', concurrency=conc,
         )
         if _tool_failed(html_res):
+            if isinstance(html_res, dict) and html_res.get('retryable') is False:
+                return html_res
             return _tool_error(
                 'ppt_generate_pages',
                 f'batch-page-html failed: {_tool_fail_reason(html_res)}',
@@ -8136,6 +8149,8 @@ def ppt_generate_pages(
         'failed_detail': html_payload.get('failed_detail'),
         'retry_count': html_payload.get('retry_count'),
         'retries': html_payload.get('retries'),
+        'expected_pages': sorted(expected_pages),
+        'fully_published': True,
         'published_count': published_count or html_payload.get('published_count'),
         'published': html_payload.get('published'),
         'stages': stages,
@@ -8320,6 +8335,11 @@ def ppt_run_stage(
             end_page=ep, insert_before=insertion, sample=selected_sample,
             edit_instruction=_coerce_str(edit_instruction),
         )
+        # The batch already exhausted its per-page retries and locked this attempt.
+        if stage_name == 'batch-page-html' and payload.get('unpublished_pages'):
+            detail = json.dumps(payload.get('failed_detail') or payload['unpublished_pages'], ensure_ascii=False)
+            return {'ok': False, 'retryable': False, 'deck_dir': str(deck),
+                    'value': f'batch-page-html failed: {detail[:2000]}'}
         if stage_name == 'page-html' and insertion and payload.get('status') == 'ok':
             published = payload.get('published') if isinstance(payload, dict) else None
             if isinstance(published, dict) and published.get('ok'):
@@ -9008,6 +9028,10 @@ def ppt_publish_pages(
             'No pages published. Run batch-page-html / page-html first.',
             detail=json.dumps(result, ensure_ascii=False)[:1500],
         )
+    if not result['failed_count'] and with_notes:
+        publication = _page_publication_state(deck)
+        result['fully_published'] = publication['fully_published']
+        result['expected_pages'] = publication['expected_pages']
     return _tool_success('ppt_publish_pages', result)
 
 

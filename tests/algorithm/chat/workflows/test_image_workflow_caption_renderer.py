@@ -85,6 +85,7 @@ def test_caption_font_detection_rejects_missing_cjk_glyph_boxes(latin_font):
 
 def test_cjk_font_selection_rejects_incomplete_latin_font(monkeypatch, latin_font):
     tools = _load_tools()
+    monkeypatch.delenv('WINDIR', raising=False)
     monkeypatch.setattr(tools, '_CJK_FONT_CANDIDATES', (latin_font,))
 
     try:

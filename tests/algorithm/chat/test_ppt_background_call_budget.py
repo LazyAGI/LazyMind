@@ -7,8 +7,8 @@ from lazymind.chat.engine.subagent.runner import WORKFLOW_TOOL_CALL_LIMITS
 from lazymind.chat.engine.tools.workspace_context import WorkspaceContext
 
 
-@pytest.mark.parametrize('fails', [False, True])
-def test_background_generation_executes_once_per_step_even_with_changed_arguments(fails):
+@pytest.mark.parametrize('outcome', ['success', 'unavailable', 'rejected'])
+def test_background_generation_executes_once_per_step_even_with_changed_arguments(outcome):
     calls = []
 
     @fc_register(host_file='NONE')
@@ -19,7 +19,9 @@ def test_background_generation_executes_once_per_step_even_with_changed_argument
             prompt: Approved background prompt.
         '''
         calls.append(prompt)
-        if fails:
+        if outcome == 'rejected':
+            return {'ok': False, 'value': 'provider HTTP 400', 'retryable': False}
+        if outcome == 'unavailable':
             raise ToolExecutionError('provider HTTP 502')
         return {'local_path': '/uploads/background.png'}
 
@@ -43,6 +45,9 @@ def test_background_generation_executes_once_per_step_even_with_changed_argument
         })
         if number:
             assert result.results[0]['ok'] is False
+        elif outcome == 'rejected':
+            assert result.results[0]['retryable'] is False
+            assert result.results[0]['value'] == 'provider HTTP 400'
     assert calls == ['0']
     step().execute_with_records({
         'id': 'user-retry',

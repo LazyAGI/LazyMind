@@ -477,13 +477,26 @@ func (s *Service) packageRequest(ctx context.Context, contract executor.AttemptC
 				failure = envelope.Detail
 			}
 			if failure != nil {
+				message := strings.TrimSpace(failure.PublicMessage)
+				if len(message) > 1024 {
+					message = ""
+				}
 				switch failure.Code {
 				case "DEPENDENCY_MISSING", "TOOL_ADAPTER_UNAVAILABLE":
+					if failure.Code == "DEPENDENCY_MISSING" && message != "" {
+						return &ToolError{Code: failure.Code, Message: message}
+					}
 					return &ToolError{Code: failure.Code, Message: "The workflow tool requires a configured capability or installed dependency in LazyMind; configure it, then retry the affected step"}
+				case "RENDER_TIMEOUT", "RENDER_BROWSER_TIMEOUT", "RENDER_BROWSER_CLOSED", "RENDER_BROWSER_MISSING",
+					"RENDER_NO_CAPTURE_TARGET", "RENDER_PROCESS_EXIT", "RENDER_LAUNCH_FAILED", "RENDER_NO_PREVIEW":
+					if message == "" {
+						message = "PPT rendering failed: " + failure.Code
+					}
+					return &ToolError{Code: failure.Code, Message: message}
 				case "FONT_UNAVAILABLE":
 					return &ToolError{Code: failure.Code, Message: "Install an embeddable font in LazyMind or select an available font that meets the requested formatting."}
 				case "INVALID_ARGUMENT":
-					if message := strings.TrimSpace(failure.PublicMessage); message != "" && len(message) <= 1024 {
+					if message != "" {
 						return &ToolError{Code: failure.Code, Message: message}
 					}
 					fallthrough

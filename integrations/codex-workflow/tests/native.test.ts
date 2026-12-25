@@ -129,7 +129,11 @@ describe('Codex renderer native API mapping',()=>{
      { type: 'mcpToolCall', server: 'lazymind', tool: 'workflow.start', status: 'completed', result: { structuredContent: { session_id: 'run' } } },
      { id: 'run-failure', type: 'dynamicToolCall', tool: 'run_task', error: { message: 'run error', stack: 's'.repeat(8200) },
        startedAtMs: time + 410, completedAtMs: time + 450 },
-     { id: 'answer', type: 'agentMessage', text: 'run answer' },
+     { type: 'mcpToolCall', server: 'lazymind', tool: 'workflow.tool.call', arguments: { session_id: 'run' },
+       result: { isError: true, content: [{ type: 'text', text: JSON.stringify({ error: { message: 'render failed', stack_trace: 'at render' } }) }] } },
+     { type: 'mcpToolCall', server: 'lazymind', tool: 'workflow.tool.call', arguments: { session_id: 'run' },
+       result: { structuredContent: { ok: false, value: 'image failed', error_stack: 'at image' } } },
+     { id: 'answer', type: 'agentMessage', content: [{ type: 'Text', text: 'run answer' }] },
      { id: 'late-untimed', type: 'steered', text: 'appended after cutoff without a host timestamp' },
      { type: 'mcpToolCall', server: 'lazymind', tool: 'workflow.step.complete', status: 'completed',
        arguments: { session_id: 'run' }, startedAtMs: time + 800, result: { structuredContent: { session_id: 'run' } } },
@@ -142,6 +146,8 @@ describe('Codex renderer native API mapping',()=>{
   expect(optedIn.logs).toContainEqual(expect.objectContaining({ event: 'conversation.user', text: 'start workflow' }))
   expect(optedIn.logs).toContainEqual(expect.objectContaining({ event: 'conversation.assistant', text: 'run answer' }))
   expect(optedIn.logs).toContainEqual(expect.objectContaining({ error_detail: 'run error', truncated_fields: ['error_stack'] }))
+  expect(optedIn.logs).toContainEqual(expect.objectContaining({ error_detail: 'render failed', error_stack: 'at render' }))
+  expect(optedIn.logs).toContainEqual(expect.objectContaining({ status: 'failed', error_detail: 'image failed', error_stack: 'at image' }))
   expect(JSON.stringify(optedIn.logs)).not.toContain('unrelated')
   expect(JSON.stringify(optedIn.logs)).not.toContain('appended after cutoff')
   expect(optedIn.logs).toContainEqual(expect.objectContaining({ event: 'conversation.untimed', omitted_count: 1 }))

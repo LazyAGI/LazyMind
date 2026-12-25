@@ -13,6 +13,7 @@ import type { SlotRevision, SlotVersionEntry, SlotWidgetConfig, WorkflowSession 
 import { PaperExpansionArtifactView, canDisplayPaperExpansion, isPaperExpansionSlot, parsePaperExpansionArtifact } from './PaperExpansionArtifactView';
 import { useWorkflowStore, draftStore } from "@/modules/chat/store/workflowPanel";
 import {
+  basenameFromPath,
   resolveCoreAssetUrl,
   resolveMarkdownImageUrlAsync,
   resolveMarkdownImageUrlFromMap,
@@ -1886,7 +1887,32 @@ export function SlotImage({
 // SlotText with inline editing, draft store, and version badge
 // --------------------------------------------------------------------------
 
+// The outline keeps the registered name, while Core stores the image under a hashed path.
+function pptMaterialResolver(slots: SlotRevision[]): MarkdownImageResolver {
+  const sources = new Map<string, string>();
+  for (const slot of slots) {
+    if (!slot.selected || slot.slot_id !== 'material_images') continue;
+    const value = slot.artifact_value;
+    const source = value?.url || value?.path;
+    if (typeof source !== 'string') continue;
+    const file = basenameFromPath(typeof value.path === 'string' ? value.path : source);
+    const original = value.filename || file.replace(/-(?:[a-f0-9]{16}|[a-f0-9]{24})(?=\.[^.]+$)/i, '');
+    for (const name of [file, original]) {
+      // Ambiguous names must not silently select a different figure.
+      sources.set(name, sources.has(name) && sources.get(name) !== source ? '' : source);
+    }
+  }
+  return (url) => {
+    const local = !/^(?:[a-z]+:|\/\/)/i.test(url);
+    const name = basenameFromPath(url.replace(/\\/g, '/'));
+    // List inputs are materialized as 0001_<filename> in the step workspace.
+    const source = sources.get(name) ?? sources.get(name.replace(/^\d{4}_/, ''));
+    return resolveMarkdownImageUrlAsync((local && source) || url);
+  };
+}
+
 interface SlotTextProps {
+  resolveImageUrl?: MarkdownImageResolver;
   slot: SlotRevision;
   widget?: SlotWidgetConfig;
   sessionId?: string;
@@ -1949,7 +1975,7 @@ function rawTextOffsetAtPoint(
   return nearestRawTextOffset(rawText, offsetNode.textContent ?? '', offset, fallbackRatio);
 }
 
-export function SlotText({ slot, widget, sessionId, slotId, revisionCount, onRefresh, readOnly }: SlotTextProps) {
+export function SlotText({ resolveImageUrl, slot, widget, sessionId, slotId, revisionCount, onRefresh, readOnly }: SlotTextProps) {
   const raw = slot.artifact_value;
   const pageEdit = useContext(PptPageEditContext);
   const updateNotes = slotId === 'preview_notes' ? pageEdit?.update : undefined;
@@ -2434,6 +2460,7 @@ export function SlotText({ slot, widget, sessionId, slotId, revisionCount, onRef
             pageManaged={Boolean(updateNotes)}
             onContentChange={updateNotes ? reportPageNotes : undefined}
             markdown={displayText}
+            resolveImageUrl={resolveImageUrl}
             writerCheckpoints={isWriterWriteBackSlot(slotId)}
             initialWorkingDraft={slot.change_source === 'human' && isWriterWriteBackSlot(slotId)}
             contentKind={isPptPrompt ? 'prompt' : 'document'}
@@ -2483,7 +2510,7 @@ export function SlotText({ slot, widget, sessionId, slotId, revisionCount, onRef
               className={`workflow-slot__text workflow-slot__text--markdown${canEdit ? ' workflow-slot__text--editable' : ''}`}
               {...textDisplayProps}
             >
-              <MarkdownViewer>{displayText}</MarkdownViewer>
+              <MarkdownViewer resolveImageUrl={resolveImageUrl}>{displayText}</MarkdownViewer>
             </div>
           ) : (
             <p
@@ -5583,7 +5610,9 @@ export function SlotRenderer({
   // shared Markdown editor while retaining their revision/permission guards.
   if (['academic_brief', 'deck_outline'].includes(slot.slot)
     && (!widget?.widgetType || widget.widgetType === 'text-markdown')) {
-    return <SlotText slot={slot} widget={{ ...widget, widgetType: 'text-markdown' }}
+    return <SlotText resolveImageUrl={slot.slot === 'deck_outline' && workflowSession?.workflow_id === 'ppt-workflow'
+      ? pptMaterialResolver(workflowSession.slots ?? []) : undefined}
+      slot={slot} widget={{ ...widget, widgetType: 'text-markdown' }}
       sessionId={sessionId} slotId={slotId ?? slot.slot} revisionCount={revisionCount}
       onRefresh={onRefresh} readOnly={readOnly || widget?.readOnly || !slot.selected
         || Boolean(slot.document && (!slot.document.editable || !slot.document.capabilities.includes('save')))} />;
