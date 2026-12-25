@@ -85,6 +85,19 @@ func TestExactContinueAfterEditingWorkflowInputs(t *testing.T) {
 	if want := (workflow.NativeControlCommand{SessionID: session.ID, Kind: "continue", ExpectedStateVersion: 3}); command == nil || *command != want {
 		t.Fatalf("edited inputs should use the panel's regeneration command: got %+v, want %+v", command, want)
 	}
+	for _, query := range []string{"重新生成", " Regenerate "} {
+		if got := exactWorkflowContinueCommand(query, session, view); got == nil || *got != *command {
+			t.Errorf("%q did not match the panel action: %+v", query, got)
+		}
+		for _, other := range []displaystate.View{{Status: "waiting", ApprovalStepID: "review"}, {Status: "paused"}, {Status: "waiting_input"}} {
+			if exactWorkflowContinueCommand(query, session, other) != nil {
+				t.Errorf("%q must not approve, resume or answer: %+v", query, other)
+			}
+		}
+	}
+	if exactWorkflowContinueCommand("重新生成第 2 页", session, view) != nil {
+		t.Fatal("scoped generation must keep its instructions")
+	}
 	if exactWorkflowContinueCommand("继续，但先修改底图", session, view) != nil {
 		t.Fatal("a message with edit instructions must not start regeneration")
 	}

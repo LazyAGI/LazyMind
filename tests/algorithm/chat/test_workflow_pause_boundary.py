@@ -45,6 +45,26 @@ def test_already_paused_session_stops_chat_without_another_execution(monkeypatch
 
 
 @pytest.mark.parametrize('handoff', [False, True])
+@pytest.mark.parametrize('label', ['重新生成', '继续'])
+def test_edited_input_boundary_relays_the_panel_action(monkeypatch, handoff, label):
+    client, tools = session_tools(monkeypatch, 'waiting')
+    notice = f'输入已更新，请在工作流面板点击“{label}”，或回复“{label}”。'
+    client.advance.side_effect = WorkflowClientError('EDITS_PENDING_CONTINUE', notice)
+    tool = tools['advance_step_and_hand_off' if handoff else 'advance_step']
+    result = tool('generate' if handoff else ['generate'])
+    assert result['outcome'] == 'workflow_inputs_changed'
+    assert _tool_result_stop_text({'ok': True, 'value': result}) == notice
+    client.advance.assert_called_once()
+
+
+def test_edited_input_receipt_preserves_the_projected_action():
+    notice = '输入已更新，请在工作流面板点击“重新生成”，或回复“重新生成”。'
+    display = {'status': 'waiting', 'reason': 'inputs_changed', 'user_notice': notice}
+    result = manager._with_terminal_agent_control({'workflow_state': {'display': display}})
+    assert _tool_result_stop_text({'ok': True, 'value': result}) == notice
+
+
+@pytest.mark.parametrize('handoff', [False, True])
 @pytest.mark.parametrize('code', ['WORKFLOW_PAUSED', 'WORKFLOW_PAUSING', 'AUTOMATIC_RETRY_EXHAUSTED'])
 def test_only_confirmed_pause_errors_end_chat(monkeypatch, handoff, code):
     client, tools = session_tools(monkeypatch, 'running')

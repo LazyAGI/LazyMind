@@ -18,6 +18,7 @@ import (
 const legacyUserStopSummary = "stopped by user"
 
 type View struct {
+	UserNotice     string        `json:"user_notice,omitempty"`
 	InputRequest   *InputRequest `json:"input_request,omitempty"`
 	InputStepID    string        `json:"input_step_id,omitempty"`
 	Status         string        `json:"status"`
@@ -149,12 +150,8 @@ func readState(db *gorm.DB, session orm.WorkflowSession, completed bool) (View, 
 	if session.Status == "failed" {
 		return View{Status: "failed", Reason: "execution_failed"}, nil
 	}
-	changed, err := inputsChanged(db, session, steps, current)
-	if err != nil {
-		return View{}, err
-	}
-	if changed {
-		return View{Status: "waiting", Reason: "inputs_changed"}, nil
+	if edited, err := editedInputsView(db, session, steps, current); err != nil || edited.Status != "" {
+		return edited, err
 	}
 	if len(current) == 0 {
 		return preparingState(db, session, current)

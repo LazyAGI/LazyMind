@@ -206,9 +206,12 @@ func ChatConversations(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	dualReply := stream && len(modelStrs) >= 2
+	rawWorkflow, _ := raw["workflow_context"].(map[string]any)
+	interactiveWorkflowTurn := workflow.IsWorkflowUserControlRequest(r) && rawWorkflow["recovery"] == nil &&
+		(rawWorkflow["synthetic_source"] == nil || rawWorkflow["synthetic_source"] == "")
 	var workflowControl *workflow.NativeControlCommand
 	if value, present := raw["workflow_control"]; present {
-		if !stream || dualReply || basicChatOnly || !workflow.IsWorkflowUserControlRequest(r) {
+		if !stream || dualReply || basicChatOnly || !interactiveWorkflowTurn || raw["ask_answers_structured"] != nil {
 			common.ReplyErr(w, "workflow controls require an interactive single Chat run", http.StatusBadRequest)
 			return
 		}
@@ -256,7 +259,7 @@ func ChatConversations(w http.ResponseWriter, r *http.Request) {
 	// is used only for persisted/rendered chat history.
 	// Preserve the complete user text before any display/resource rewriting.
 	continueQuery := query
-	if len(fusionInput) > 1 || raw["artifact_refs"] != nil || raw["user_files"] != nil {
+	if len(fusionInput) > 1 || raw["artifact_refs"] != nil || raw["user_files"] != nil || raw["ask_answers_structured"] != nil {
 		continueQuery = "" // New material needs the normal LLM interpretation path.
 	}
 	displayQuery := query
@@ -471,6 +474,10 @@ func ChatConversations(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	target := resolvePersistTarget(histories, raw, seq)
+	if workflowControl != nil && target.IsRegeneration {
+		common.ReplyErr(w, "workflow controls require a new user turn", http.StatusBadRequest)
+		return
+	}
 	if isPaperAssistantTurn(raw) {
 		document := raw["document_context"].(map[string]any)
 		if conversationRecord.SourceType != "pdf_preview" || isSidechat ||
@@ -779,9 +786,10 @@ func ChatConversations(w http.ResponseWriter, r *http.Request) {
 			// Exact plain-text consent uses the same admission/CAS path as the
 			// Continue button. All other text remains available to the Chat LLM.
 			if workflowControl == nil && workflowEnabled && stream && !dualReply && !basicChatOnly &&
-				!target.IsRegeneration && workflow.IsWorkflowUserControlRequest(r) &&
+				!target.IsRegeneration && interactiveWorkflowTurn &&
 				!isExternalChatProvider(conversationRecord.ChatExecutor) &&
-				activeSess.CreateUserID == userID && isExactWorkflowContinue(continueQuery) {
+				activeSess.CreateUserID == userID && displayQuery == query &&
+				(isExactWorkflowContinue(continueQuery) || isExactWorkflowRegenerate(continueQuery)) {
 				if view, viewErr := displaystate.Read(db, *activeSess); viewErr == nil {
 					workflowControl = exactWorkflowContinueCommand(continueQuery, *activeSess, view)
 				}

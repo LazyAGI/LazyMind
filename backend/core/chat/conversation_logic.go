@@ -2510,9 +2510,10 @@ func handleStreamChat(
 			replyChatTerminalError(w, err.Error(), http.StatusConflict, terminal, persistedID)
 			return
 		}
-		if (control.Kind == "resume" || control.Kind == "approve" || control.Kind == "continue") && isExactWorkflowContinue(query) {
+		if (control.Kind == "resume" || control.Kind == "approve" || control.Kind == "continue") && isExactWorkflowContinue(query) ||
+			(control.Kind == "continue" && isExactWorkflowRegenerate(query)) {
 			workflowContext, _ := reqBody["workflow_context"].(map[string]any)
-			if workflowContext != nil {
+			if workflowContext["session_id"] == control.SessionID && syntheticSourceFromChatReq(reqBody) == "" {
 				workflowContext["native_continuation"] = control.Kind
 			}
 		}
