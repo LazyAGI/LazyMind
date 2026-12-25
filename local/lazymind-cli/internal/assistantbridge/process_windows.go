@@ -53,7 +53,7 @@ func ownerExited(pid int) bool {
 
 func detachedProcessAttributes() *syscall.SysProcAttr {
 	flags := uint32(syscall.CREATE_NEW_PROCESS_GROUP | windows.DETACHED_PROCESS)
-	// A shared Bridge must outlive both the connector launcher and Desktop.
+	// A detached Assistant Bridge must outlive the connector launcher.
 	if os.Getenv(foregroundLauncherJobEnv) == "1" || currentProcessInJob() {
 		flags |= windows.CREATE_BREAKAWAY_FROM_JOB
 	}
@@ -85,6 +85,10 @@ func startBridgeOutsideJob(command *exec.Cmd) (<-chan error, func(), error) {
 	if !ok {
 		return nil, nil, errors.New("Assistant Bridge requires a log file")
 	}
+	directory, err := filepath.Abs(command.Dir)
+	if err != nil {
+		return nil, nil, fmt.Errorf("resolve Assistant Bridge working directory: %w", err)
+	}
 	logPath := log.Name()
 	// The failed Go launch left an open writer. Release it before PowerShell
 	// opens the same path using a sharing mode that disallows other writers.
@@ -97,10 +101,7 @@ func startBridgeOutsideJob(command *exec.Cmd) (<-chan error, func(), error) {
 		return nil, nil, err
 	}
 	defer os.Remove(config.Name())
-	err = json.NewEncoder(config).Encode(map[string]any{
-		"executable": command.Path, "arguments": command.Args[1:],
-		"environment": command.Env, "directory": command.Dir,
-	})
+	err = json.NewEncoder(config).Encode(bridgeBootstrapConfig(command, directory))
 	closeErr := config.Close()
 	if err != nil {
 		return nil, nil, err
@@ -108,18 +109,9 @@ func startBridgeOutsideJob(command *exec.Cmd) (<-chan error, func(), error) {
 	if closeErr != nil {
 		return nil, nil, closeErr
 	}
-	script := bridgeBootstrapCommand(config.Name(), logPath)
-	childCommand := "powershell.exe -NoProfile -NonInteractive -WindowStyle Hidden -EncodedCommand " + encodePowerShell(script)
-	create := strings.Join([]string{
-		"$ErrorActionPreference = 'Stop'",
-		"$ProgressPreference = 'SilentlyContinue'",
-		"$result = Invoke-CimMethod -ClassName Win32_Process -MethodName Create -Arguments @{ CommandLine = '" + childCommand + "' }",
-		"if ($result.ReturnValue -ne 0) { throw \"Win32_Process.Create failed: $($result.ReturnValue)\" }",
-		"[Console]::Out.WriteLine([uint32]$result.ProcessId)",
-	}, "; ")
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	launcher := exec.CommandContext(ctx, "powershell.exe", "-NoProfile", "-NonInteractive", "-EncodedCommand", encodePowerShell(create))
+	launcher := exec.CommandContext(ctx, "powershell.exe", "-NoProfile", "-NonInteractive", "-EncodedCommand", bridgeBootstrapWMICommand(config.Name(), logPath))
 	launcher.SysProcAttr = &syscall.SysProcAttr{HideWindow: true, CreationFlags: windows.CREATE_NO_WINDOW}
 	var diagnostics bytes.Buffer
 	launcher.Stderr = &diagnostics
@@ -166,9 +158,67 @@ func bridgeBootstrapCommand(configPath, logPath string) string {
 	return "$configPath = " + quote(configPath) + "; $logPath = " + quote(logPath) + "\n" + bridgeBootstrapScript
 }
 
+func bridgeBootstrapWMICommand(configPath, logPath string) string {
+	childCommand := "powershell.exe -NoProfile -NonInteractive -WindowStyle Hidden -EncodedCommand " + encodePowerShell(bridgeBootstrapCommand(configPath, logPath))
+	return encodePowerShell(strings.Join([]string{
+		"$ErrorActionPreference = 'Stop'",
+		"$ProgressPreference = 'SilentlyContinue'",
+		"$result = Invoke-CimMethod -ClassName Win32_Process -MethodName Create -Arguments @{ CommandLine = '" + childCommand + "' }",
+		"if ($result.ReturnValue -ne 0) { throw \"Win32_Process.Create failed: $($result.ReturnValue)\" }",
+		"[Console]::Out.WriteLine([uint32]$result.ProcessId)",
+	}, "; "))
+}
+
+func bridgeLaunchFile(directory, executable string) string {
+	relative, err := filepath.Rel(directory, executable)
+	if err != nil || !filepath.IsLocal(relative) {
+		return executable
+	}
+	fallback := ".\\" + relative
+	if len(utf16.Encode([]rune(executable))) < windows.MAX_PATH {
+		return fallback
+	}
+	// Process.Start can still fail with error 206 after resolving a relative
+	// path. Shorten only the working directory to preserve the build ID and sidecars.
+	input, err := windows.UTF16PtrFromString(directory)
+	if err != nil {
+		return fallback
+	}
+	var buf [windows.MAX_PATH]uint16
+	n, err := windows.GetShortPathName(input, &buf[0], uint32(len(buf)))
+	if err != nil || n == 0 || n >= uint32(len(buf)) {
+		return fallback
+	}
+	short := filepath.Join(windows.UTF16ToString(buf[:n]), relative)
+	if len(utf16.Encode([]rune(short))) >= windows.MAX_PATH {
+		return fallback
+	}
+	original, err := os.Stat(executable)
+	if err != nil {
+		return fallback
+	}
+	if alias, err := os.Stat(short); err == nil && os.SameFile(original, alias) {
+		return short
+	}
+	return fallback
+}
+
+func bridgeBootstrapConfig(command *exec.Cmd, directory string) map[string]any {
+	arguments := make([]string, 0, len(command.Args)-1)
+	for _, argument := range command.Args[1:] {
+		arguments = append(arguments, syscall.EscapeArg(argument))
+	}
+	return map[string]any{
+		"launchFile":  bridgeLaunchFile(directory, command.Path),
+		"arguments":   strings.Join(arguments, " "),
+		"environment": command.Env, "directory": directory,
+	}
+}
+
 const bridgeBootstrapScript = `
 $ErrorActionPreference = 'Stop'
 $stage = 'read launch configuration'
+$process = $null
 try {
     $config = Get-Content -LiteralPath $configPath -Raw -Encoding UTF8 | ConvertFrom-Json
     $stage = 'restore environment'
@@ -177,28 +227,44 @@ try {
         $pair = $entry -split '=', 2
         if ($pair.Count -eq 2 -and $pair[0]) { [Environment]::SetEnvironmentVariable($pair[0], $pair[1], 'Process') }
     }
-    $stage = 'prepare executable'
-    $executable = [string]$config.executable
-    if (-not [IO.File]::Exists($executable)) {
-        throw [IO.FileNotFoundException]::new('Assistant Bridge executable unavailable')
-    }
-    $arguments = @($config.arguments)
-    Remove-Item -LiteralPath $configPath
     $stage = 'set working directory'
     Set-Location -LiteralPath $config.directory
     [Environment]::CurrentDirectory = (Get-Location).ProviderPath
-    $stage = 'run executable'
-    $ErrorActionPreference = 'Continue'
-    $global:LASTEXITCODE = 1
-    & $executable @arguments 2>&1 | Out-File -LiteralPath $logPath -Append -Encoding UTF8 -ErrorAction Stop
-    $status = $LASTEXITCODE
+    $stage = 'start executable'
+    $start = [Diagnostics.ProcessStartInfo]::new([string]$config.launchFile, [string]$config.arguments)
+    $start.UseShellExecute = $false
+    $start.CreateNoWindow = $true
+    $start.RedirectStandardInput = $true
+    $start.RedirectStandardOutput = $true
+    $start.RedirectStandardError = $true
+    $log = [IO.Stream]::Synchronized([IO.File]::Open($logPath, [IO.FileMode]::Append, [IO.FileAccess]::Write, [IO.FileShare]::Read))
+    try {
+        $process = [Diagnostics.Process]::Start($start)
+        $process.StandardInput.Close()
+        $stdout = $process.StandardOutput.BaseStream.CopyToAsync($log)
+        $stderr = $process.StandardError.BaseStream.CopyToAsync($log)
+        $stage = 'confirm process creation'
+        Remove-Item -LiteralPath $configPath
+        $stage = 'wait for executable'
+        $process.WaitForExit()
+        [Threading.Tasks.Task]::WaitAll([Threading.Tasks.Task[]]@($stdout, $stderr))
+        $status = $process.ExitCode
+    } finally {
+        $log.Dispose()
+    }
     if ($status -ne 0) {
         [IO.File]::AppendAllText($logPath, "Assistant Bridge executable returned exit code $status" + [Environment]::NewLine)
     }
     exit $status
 } catch {
-    [IO.File]::AppendAllText($logPath, "Assistant Bridge bootstrap failed during ${stage}: $($_.Exception.GetType().Name)" + [Environment]::NewLine)
+    $failure = $_.Exception.GetBaseException()
+    $detail = $failure.GetType().Name
+    if ($failure -is [ComponentModel.Win32Exception]) { $detail += " $($failure.NativeErrorCode)" }
+    [IO.File]::AppendAllText($logPath, "Assistant Bridge bootstrap failed during ${stage}: $detail" + [Environment]::NewLine)
+    if ($null -ne $process -and -not $process.HasExited) { $process.Kill() }
     exit 1
+} finally {
+    if ($null -ne $process) { $process.Dispose() }
 }
 `
 
