@@ -858,6 +858,22 @@ def test_republication_clears_render_failure_only_after_all_pages_match(monkeypa
         _record_tool_step({'tool_results': [receipt]}, state)
         assert (_completion_failure(state) is None) is complete
 
+    # A later failed redraw leaves the old page intact. Listing it or publishing
+    # another page must not make the redraw appear successful.
+    args = {'deck_dir': str(deck), 'stage': 'page-html', 'page': 2}
+    _record_tool_step({
+        'tool_calls': [{'id': 'b', 'name': 'ppt_run_stage', 'args': args}],
+        'tool_results': [{'id': 'b', 'name': 'ppt_run_stage', 'result': {'ok': False}}],
+    }, state)
+    for name, result, complete in [
+        ('ppt_list_pages', tools.ppt_list_pages(str(deck)), False),
+        ('ppt_publish_pages', tools.ppt_publish_pages(str(deck), pages=[1]), False),
+        ('ppt_publish_pages', tools.ppt_publish_pages(str(deck), pages=[2]), True),
+    ]:
+        assert result['fully_published']
+        _record_tool_step({'tool_results': [{'name': name, 'result': {'ok': True, 'value': result}}]}, state)
+        assert (_completion_failure(state) is None) is complete
+
     # With no explicit deck, only matching metadata can identify the failed deck.
     for path in (deck, tmp_path / 'other', None):
         state = {}

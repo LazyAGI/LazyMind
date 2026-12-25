@@ -38,6 +38,7 @@ def _record_tool_step(step: dict[str, Any], state: dict[str, Any]) -> None:
     """Track failed render targets without treating their published placeholders as success."""
     pending = state.setdefault('pending', {})
     failures = state.setdefault('failures', {})
+    republished = state.setdefault('republished', {})
     for call in step.get('tool_calls') or []:
         if not isinstance(call, dict):
             continue
@@ -63,16 +64,27 @@ def _record_tool_step(step: dict[str, Any], state: dict[str, Any]) -> None:
             continue
         name = result.get('name')
         if name not in ('ppt_generate_pages', 'ppt_run_stage', 'ppt_plan_page_prompts', 'ppt_replace_deck_fonts',
-                        'ppt_list_pages', 'ppt_publish_pages'):
+                        'ppt_list_pages', 'ppt_publish_pages', 'ppt_edit_page_html'):
             continue
         payload = _json_object(result.get('result', result.get('content')))
-        if name in ('ppt_list_pages', 'ppt_publish_pages'):
-            # A count alone can include placeholders or pages without notes.
+        if name in ('ppt_list_pages', 'ppt_publish_pages', 'ppt_edit_page_html'):
             publication = _json_object(payload.get('value'))
             deck = _deck_key(publication.get('deck_dir'))
-            if deck and payload.get('ok') is True and publication.get('fully_published') is True:
+            if not deck or payload.get('ok') is not True:
+                continue
+            # A failed redraw can leave the previous deck fully published.
+            # Only count writes after the failure, never the listing itself.
+            pages = republished.setdefault(deck, set())
+            if name == 'ppt_publish_pages':
+                pages.update(str(p['page']) for p in publication.get('published') or []
+                             if isinstance(p, dict) and p.get('page'))
+            elif name == 'ppt_edit_page_html' and publication.get('page') and publication.get('published_count'):
+                pages.add(str(publication['page']))
+            if pages and publication.get('fully_published') is True:
                 for key in list(failures):
-                    if key[0] in ('ppt_generate_pages', 'ppt_run_stage') and key[1] == deck:
+                    if key[1] != deck or key[0] not in ('ppt_generate_pages', 'ppt_run_stage'):
+                        continue
+                    if key[0] == 'ppt_generate_pages' or key[2] == 'batch-page-html' or key[3] in pages:
                         failures.pop(key)
             continue
         if name == 'ppt_replace_deck_fonts':
@@ -118,10 +130,16 @@ def _record_tool_step(step: dict[str, Any], state: dict[str, Any]) -> None:
                 payload = _json_object(payload.get('value'))
             if payload.get('status') == 'ok' and not payload.get('failed'):
                 failures.pop(target, None)
+                if name == 'ppt_run_stage' and target[2] == 'page-html' and payload.get('auto_published'):
+                    republished.setdefault(target[1], set()).add(target[3])
                 continue
             if payload.get('status') not in ('failed', 'partial', 'skipped') and not payload.get('failed'):
                 continue
             reason = payload.get('error') or payload.get('failed_detail') or payload.get('reason') or payload
+        if name == 'ppt_run_stage' and target[2] == 'page-html':
+            republished.get(target[1], set()).discard(target[3])
+        else:
+            republished.pop(target[1], None)
         failures[target] = f'{name}: {reason}'[:2000]
 
 
