@@ -1,3 +1,4 @@
+import OverflowTooltip from "@/modules/knowledge/components/OverflowTooltip";
 import ExternalLink from '@/components/ExternalLink';
 import { externalLinkProps } from '@/runtime/externalNavigation';
 import { Badge, Button, Empty, Input, List, message, Modal, Spin, Tag, Tooltip, Typography } from "antd";
@@ -245,9 +246,9 @@ export default function DocumentReferencesPanel({ documentId, targetDatasetId, i
         style={{ maxHeight: "60vh", overflow: "auto" }}
         renderItem={(item) => <List.Item>
           <div style={{ minWidth: 0, maxWidth: "78%" }}>
-            <Tooltip title={item.title} mouseEnterDelay={0.5}>
+            <OverflowTooltip title={item.title} mouseEnterDelay={0.5}>
               <Typography.Text ellipsis style={{ display: "block" }}>{item.title}</Typography.Text>
-            </Tooltip>
+            </OverflowTooltip>
             {item.error_message ? <Typography.Text type="danger" ellipsis style={{ display: "block", fontSize: 12 }}>{item.error_message}</Typography.Text> : null}
           </div>
           <Tag color={item.status === "succeeded" ? "green" : item.status === "failed" ? "red" : item.status === "running" ? "processing" : "default"}>

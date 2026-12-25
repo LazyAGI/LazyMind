@@ -48,7 +48,7 @@ export default function FullDocumentTranslationPanel(props: Props) {
     finally{setAttaching(false);}
   };
   const actions = <div className="knowledge-full-translation-actions" aria-label="译本操作">
-    {props.onSyncScrollChange && <Button type="text" size="small" aria-label="同步滚动" title={props.syncScroll ? "关闭同步滚动" : "开启同步滚动"} aria-pressed={!!props.syncScroll} className={props.syncScroll ? "is-active" : undefined} icon={<LinkOutlined/>} onClick={()=>props.onSyncScrollChange?.(!props.syncScroll)}/>}
+    {props.onSyncScrollChange && <Tooltip title={props.syncScroll ? "关闭同步滚动" : "开启同步滚动"}><Button type="text" size="small" aria-label="同步滚动" aria-pressed={!!props.syncScroll} className={props.syncScroll ? "is-active" : undefined} icon={<LinkOutlined/>} onClick={()=>props.onSyncScrollChange?.(!props.syncScroll)}/></Tooltip>}
     <Tooltip title="重新翻译"><Button type="text" size="small" aria-label="重新翻译" icon={<ReloadOutlined/>} disabled={!props.supported || props.busy} loading={props.busy} onClick={()=>artifact&&props.onRegenerate(artifact)}/></Tooltip>
     <Tooltip title="下载译本"><Button type="text" size="small" aria-label="下载译本" icon={<DownloadOutlined/>} loading={downloading} onClick={()=>void download()}/></Tooltip>
     {artifact && /\.pdf$/i.test(artifact.filename) && <Tooltip title={attachedId===artifact.id?'已加入文献附件':'加入文献附件'}><Button type="text" size="small" aria-label={attachedId===artifact.id?'已加入文献附件':'加入文献附件'} icon={<PaperClipOutlined/>} loading={attaching} disabled={!props.canWrite||attachedId===artifact.id} onClick={()=>void attach()}/></Tooltip>}

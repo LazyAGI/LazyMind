@@ -1,3 +1,4 @@
+import OverflowTooltip from "@/modules/knowledge/components/OverflowTooltip";
 import {
   useEffect,
   useRef,
@@ -371,7 +372,6 @@ const KnowledgeTable = forwardRef<IKnowledgeListRef, Props>((props, ref) => {
           <button
             type="button"
             className="paper-library-title paper-library-title-button document-file-name"
-            title={record.rel_path || text}
             onClick={() => {
               if (isDocumentDetailUnsupported(text)) {
                 message.info(t("knowledge.documentDetailUnsupported"));
@@ -380,19 +380,22 @@ const KnowledgeTable = forwardRef<IKnowledgeListRef, Props>((props, ref) => {
               navigate(`/lib/knowledge/knowledge/${detail.dataset_id}/${record.document_id}`);
             }}
           >
-            <BookOutlined /><span>{text}</span>
+            <BookOutlined />
+            {record.rel_path && record.rel_path !== text
+              ? <Tooltip title={record.rel_path}><span>{text}</span></Tooltip>
+              : <OverflowTooltip title={text}><span>{text}</span></OverflowTooltip>}
           </button>
           <div className="paper-library-meta document-metadata">
-            <span title={t("paperTasks.fileType")}>{FileUtils.getSuffix(text) || t("knowledge.unknown")}</span>
-            <span title={t("knowledge.size")}>{FileUtils.formatFileSize(record.document_size)}</span>
-            {record.update_time && <time title={t("knowledge.updateDate")}>{moment(record.update_time).format(TIME_FORMAT)}</time>}
-            {record.creator && <span title={t("knowledge.updater")}>{record.creator}</span>}
+            <span>{FileUtils.getSuffix(text) || t("knowledge.unknown")}</span>
+            <span>{FileUtils.formatFileSize(record.document_size)}</span>
+            {record.update_time && <time>{moment(record.update_time).format(TIME_FORMAT)}</time>}
+            {record.creator && <span>{record.creator}</span>}
           </div>
           <div className="paper-library-meta document-tags">
-            {record.tags?.map(tag => <Tag key={tag} title={tag}>{tag}</Tag>)}
+            {record.tags?.map(tag => <Tag key={tag}>{tag}</Tag>)}
             {hasWritePermission && (
-              <Button type="text" size="small" aria-label={t("paperTasks.editTags")}
-                title={t("paperTasks.editTags")} icon={<EditOutlined />} onClick={() => handleOpenTagEdit(record)} />
+              <Tooltip title={t("paperTasks.editTags")}><Button type="text" size="small" aria-label={t("paperTasks.editTags")}
+                icon={<EditOutlined />} onClick={() => handleOpenTagEdit(record)} /></Tooltip>
             )}
           </div>
         </>

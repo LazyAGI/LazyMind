@@ -1,9 +1,10 @@
+import OverflowTooltip from "@/modules/knowledge/components/OverflowTooltip";
 import { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Doc } from "@/api/generated/core-client";
 import { Segment } from "@/api/generated/knowledge-client";
 import { SegmentServiceApi } from "@/modules/knowledge/utils/request";
-import { Button, Modal, Tooltip } from "antd";
+import { Button, Modal } from "antd";
 import type { TablePaginationConfig } from "antd";
 import UIUtils from "@/modules/knowledge/utils/ui";
 import { useDatasetPermissionStore } from "@/modules/knowledge/store/dataset_permission";
@@ -99,9 +100,9 @@ const QaTab = (props: { detail: Doc; type: string }) => {
       },
       render: (text: string) => {
         return (
-          <Tooltip title={text} placement="topLeft">
+          <OverflowTooltip title={text} placement="topLeft">
             <span>{text}</span>
-          </Tooltip>
+          </OverflowTooltip>
         );
       },
     },
@@ -113,9 +114,9 @@ const QaTab = (props: { detail: Doc; type: string }) => {
       },
       render: (text: string) => {
         return (
-          <Tooltip title={text} placement="topLeft">
+          <OverflowTooltip title={text} placement="topLeft">
             <span>{text}</span>
-          </Tooltip>
+          </OverflowTooltip>
         );
       },
     },

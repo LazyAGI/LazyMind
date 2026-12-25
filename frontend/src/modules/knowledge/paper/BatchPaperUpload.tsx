@@ -1,5 +1,6 @@
+import OverflowTooltip from "@/modules/knowledge/components/OverflowTooltip";
 import { useEffect, useRef, useState, type ChangeEvent, type DragEvent } from 'react';
-import { Button, Checkbox, Select, message } from 'antd';
+import { Tooltip, Button, Checkbox, Select, message } from 'antd';
 import { CloseOutlined, FilePdfOutlined, FileTextOutlined, FolderOpenOutlined, PlusOutlined, RightOutlined, UploadOutlined } from '@ant-design/icons';
 import { v4 as uuid } from 'uuid';
 import { getImportErrorMessage } from '../utils/importError';
@@ -274,11 +275,11 @@ export default function BatchPaperUpload({ initialRow, data, disabled, fileDisab
                                 <strong>{title}</strong>
                                 {duplicateStatus && <small className="paper-batch-entry-status">{row.decision === 'replace' ? '已存在 · 将替换' : row.state === 'skipped' ? '已存在 · 已跳过' : '已存在 · 将跳过'}</small>}
                                 {!!row.paper?.metadata.authors.length && <small className="paper-batch-entry-authors">{row.paper.metadata.authors.join('、')}</small>}
-                                <small className="paper-batch-entry-file" title={row.path}>{row.path}</small>
+                                <OverflowTooltip title={row.path}><small className="paper-batch-entry-file">{row.path}</small></OverflowTooltip>
                             </span>
                             <RightOutlined className="paper-batch-entry-arrow" aria-hidden="true"/>
                         </button>
-                        <Button type="text" className="paper-batch-remove" icon={<CloseOutlined aria-hidden="true"/>} aria-label={`移除 ${title}`} title="移除文件" disabled={fileDisabled || reading} onClick={() => removeRow(row.key)}/>
+                        <Tooltip title="移除文件"><Button type="text" className="paper-batch-remove" icon={<CloseOutlined aria-hidden="true"/>} aria-label={`移除 ${title}`} disabled={fileDisabled || reading} onClick={() => removeRow(row.key)}/></Tooltip>
                     </div>
                     {!singleReview && <div className="paper-batch-row-notes">
                             {!open && conflict && (targetId || !skipped) && <small>PDF 与当前论文身份不一致，请核对</small>}
@@ -295,7 +296,7 @@ export default function BatchPaperUpload({ initialRow, data, disabled, fileDisab
             })}
             </ul></div>
             {selected?.row.pdf && <aside className="paper-batch-detail" aria-label="当前 PDF 详情">
-                <div className="paper-batch-detail-heading"><span>核对这篇论文</span>{singleReview ? <Button type="text" className="paper-batch-detail-remove" icon={<CloseOutlined aria-hidden="true"/>} aria-label="移除当前文件" title="移除文件" disabled={fileDisabled || reading} onClick={() => removeRow(selected.row.key)}/> : <small>{entries.findIndex(item => item.row.key === selected.row.key) + 1} / {rows.length}</small>}</div>
+                <div className="paper-batch-detail-heading"><span>核对这篇论文</span>{singleReview ? <Tooltip title="移除文件"><Button type="text" className="paper-batch-detail-remove" icon={<CloseOutlined aria-hidden="true"/>} aria-label="移除当前文件" disabled={fileDisabled || reading} onClick={() => removeRow(selected.row.key)}/></Tooltip> : <small>{entries.findIndex(item => item.row.key === selected.row.key) + 1} / {rows.length}</small>}</div>
                 <PdfImportReview key={selected.row.key} metadata={selected.row.pdf} draftMetadata={selected.row.paper?.metadata} file={selected.row.file}
                     target={selected.row.target}
                     conflict={selected.conflict && (!!targetId || !selected.skipped)} requiresConfirmation={selected.uncertain}

@@ -119,7 +119,7 @@ describe("KnowledgeMineFilterPopover", () => {
 
     const trigger = screen.getByRole("button", { name: "筛选和排序" });
     expect(trigger).toHaveAttribute("aria-expanded", "false");
-    expect(trigger).toHaveAttribute("title", "按标签、云端来源筛选并排序");
+    expect(trigger).toHaveAttribute("aria-description", "按标签、云端来源筛选并排序");
 
     fireEvent.click(trigger);
     expect(await screen.findByRole("dialog", { name: "筛选和排序知识库" })).toBeInTheDocument();
@@ -141,7 +141,7 @@ describe("KnowledgeMineFilterPopover", () => {
       "true",
     );
     expect(screen.getByRole("dialog", { name: "筛选和排序知识库" })).toBeInTheDocument();
-    expect(trigger).toHaveAttribute("title", "已应用 2 个筛选或排序条件");
+    expect(trigger).toHaveAttribute("aria-description", "已应用 2 个筛选或排序条件");
   });
 
   it("shows only cloud sources and sorting in cloud-source mode", async () => {
@@ -150,7 +150,7 @@ describe("KnowledgeMineFilterPopover", () => {
     );
 
     const trigger = screen.getByRole("button", { name: "筛选和排序" });
-    expect(trigger).toHaveAttribute("title", "按标签、云端来源筛选并排序");
+    expect(trigger).toHaveAttribute("aria-description", "按标签、云端来源筛选并排序");
     fireEvent.click(trigger);
     expect(
       await screen.findByRole("group", { name: "云端来源" }),
@@ -166,13 +166,13 @@ describe("KnowledgeMineFilterPopover", () => {
       "aria-selected",
       "true",
     );
-    expect(trigger).toHaveAttribute("title", "已应用 1 个筛选或排序条件");
+    expect(trigger).toHaveAttribute("aria-description", "已应用 1 个筛选或排序条件");
     fireEvent.click(screen.getByRole("option", { name: "飞书" }));
     expect(screen.getByRole("option", { name: "飞书" })).toHaveAttribute(
       "aria-selected",
       "false",
     );
-    expect(trigger).toHaveAttribute("title", "按标签、云端来源筛选并排序");
+    expect(trigger).toHaveAttribute("aria-description", "按标签、云端来源筛选并排序");
   });
 
   it("closes on Escape", async () => {

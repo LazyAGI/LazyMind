@@ -71,7 +71,7 @@ describe("paper translation panel", () => {
     render(<PaperTranslationPanel source="" result="" loading={false}
       providers={providers} providerGroupId="google-1" providerSaving={false} providersLoading={false}
       onProviderChange={vi.fn()} onTranslate={vi.fn()} onRetranslateWithLLM={vi.fn()} />);
-    expect(screen.getByRole("button", { name: /选择翻译引擎/ })).toHaveAttribute("title", "谷歌翻译（网页） · 连接 1");
+    expect(screen.getByRole("button", { name: /选择翻译引擎/ })).not.toHaveAttribute("title");
     fireEvent.click(screen.getByRole("button", { name: /选择翻译引擎/ }));
     await act(async () => {
       fireEvent.change(screen.getByRole("searchbox", { name: "搜索翻译引擎" }), { target: { value: "连接 9" } });

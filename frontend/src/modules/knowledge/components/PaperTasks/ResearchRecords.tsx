@@ -1,5 +1,6 @@
+import OverflowTooltip from "@/modules/knowledge/components/OverflowTooltip";
 import { useEffect, useId, useState } from 'react';
-import { Alert, List, Tabs, Tooltip } from 'antd';
+import { Alert, List, Tabs } from 'antd';
 import { ArrowRightOutlined, BranchesOutlined, ReadOutlined } from '@ant-design/icons';
 import dayjs from 'dayjs';
 import { useTranslation } from 'react-i18next';
@@ -65,7 +66,7 @@ export default function ResearchRecords({ expansions, reviews, open, loading, er
                                     {materialBadge ? t(`paperTasks.${materialBadge.label}`) : statusLabel(row.record.status)}
                                 </PaperTaskStatus>}</span>
                         </span>
-                        <Tooltip title={record.title} placement="topLeft"><span className="paper-expansion-history-title">{record.title}</span></Tooltip>
+                        <OverflowTooltip title={record.title} placement="topLeft"><span className="paper-expansion-history-title">{record.title}</span></OverflowTooltip>
                         <span className="paper-expansion-history-meta">{row.kind === 'review' ? <>
                             <span>{t('paperTasks.contentPaperCount', { count: row.record.paper_count })}</span>
                             <span>{t(row.record.expansion_id ? 'paperTasks.recordsFromExpansion' : 'paperTasks.recordsFromLibrary')}</span>

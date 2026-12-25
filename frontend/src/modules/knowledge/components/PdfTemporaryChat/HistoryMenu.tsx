@@ -1,6 +1,6 @@
 import { type ChangeEvent, useCallback, useEffect, useRef, useState } from "react";
 import { CheckOutlined, DeleteOutlined, HistoryOutlined, LoadingOutlined } from "@ant-design/icons";
-import { Button, Input, Modal, Popover, Tooltip } from "antd";
+import { Button, Input, Modal, Popover } from "antd";
 import { getDocumentConversationsPage, type DocumentConversation } from "./history";
 
 interface Props {
@@ -126,10 +126,8 @@ export default function HistoryMenu({ dataset, document, active, zh, onSelect, o
           <button className="document-chat-history__open" type="button" aria-current={row.conversation_id === active || undefined}
             onClick={() => void select(row)} disabled={opening === row.conversation_id}>
             {row.conversation_id === active && <CheckOutlined aria-hidden className="document-chat-history__selected" />}
-            <Tooltip title={row.display_name} placement="topLeft" destroyOnHidden>
-              <strong>{row.display_name}</strong>
-            </Tooltip>
-            {row.summary && <span className="document-chat-history__excerpt">{row.summary}</span>}
+            <strong>{row.display_name}</strong>
+            {row.summary && row.summary.trim() !== row.display_name.trim() && <span className="document-chat-history__excerpt">{row.summary}</span>}
             <time dateTime={row.update_time}>{new Date(row.update_time).toLocaleString(zh ? "zh-CN" : "en")}</time>
             {opening === row.conversation_id && <small role="status"><LoadingOutlined aria-hidden spin /> {zh ? "正在打开…" : "Opening…"}</small>}
           </button>
