@@ -859,7 +859,11 @@ func ChatConversations(w http.ResponseWriter, r *http.Request) {
 			// It is deliberately not exposed as a model-fillable Workflow parameter.
 			if workflowControl == nil && !dualReply && !target.IsRegeneration && interactiveWorkflowTurn && activeSess.CreateUserID == userID &&
 				userRequestedWorkflowRecovery(activeSess, retryQuery, histories, askAnswersStructuredFromRaw(raw)) {
-				existing["user_authorized_retry"] = true
+				// Authorization belongs only to the context bound by the host.
+				retryContext, _ := reqBody["workflow_context"].(map[string]any)
+				if retryContext["session_id"] == activeSess.ID {
+					retryContext["user_authorized_retry"] = true
+				}
 			}
 		} else if existing, hasPC := reqBody["workflow_context"].(map[string]any); hasPC {
 			// No request-addressable session in DB but the frontend sent a
