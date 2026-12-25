@@ -78,3 +78,64 @@ func TestNativeRetryCompletionExposesNextStep(t *testing.T) {
 		})
 	}
 }
+
+func TestNativeQuestionOverridesNextStepOnlyForCurrentUnansweredCard(t *testing.T) {
+	db := orm.MigrateTestDB(t, &orm.WorkflowSessionStep{}, &orm.ChatHistory{}, &orm.SubAgentTask{})
+	session := orm.WorkflowSession{ID: "session", ConversationID: "chat", ControllerHost: "lazymind",
+		WorkflowMode: "dynamic", CurrentStepID: "collect", TriggerHistoryID: "first", ControlBindingJSON: `{"chat_history_id":"owner"}`}
+	card := json.RawMessage(`{"ask_pending":{"ask_id":"card","questions":[{"id":"fact","text":"补充素材？"}]}}`)
+	for _, history := range []orm.ChatHistory{
+		{ID: "first", Seq: 1, ConversationID: "chat", RunStatus: "completed", Ext: card},
+		{ID: "owner", Seq: 2, ConversationID: "chat", RunStatus: "completed", Ext: card},
+	} {
+		if err := db.Create(&history).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := db.Create(&orm.WorkflowSessionStep{ID: "attempt", StepID: "collect", TaskID: "task",
+		SessionID: session.ID, Status: "succeeded", Validity: "effective"}).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Create(&orm.SubAgentTask{ID: "task", ConversationID: "chat", InputSlots: json.RawMessage("[]"),
+		OutputSlots: json.RawMessage("[]"), Params: json.RawMessage(`{"hand_off":true,"workflow_mode":"dynamic","session_id":"session","step_id":"collect"}`)}).Error; err != nil {
+		t.Fatal(err)
+	}
+	for _, status := range []string{"active", "waiting"} {
+		session.Status = status
+		for _, tc := range []struct {
+			ext     json.RawMessage
+			pending bool
+		}{
+			{card, true},
+			{json.RawMessage(`{"ask_pending":{"ask_id":"card","questions":[{}]},"ask_answered":true}`), false},
+			{json.RawMessage(`{"ask_pending":{"ask_id":"mail","mail_draft_only":true,"questions":[{}]}}`), false},
+			{json.RawMessage(`{"ask_pending":{"ask_id":"mail","mail_draft":{},"questions":[{}]}}`), false},
+			{json.RawMessage(`{"ask_pending":{"ask_id":"env","env_input":{},"questions":[{}]}}`), false},
+			{json.RawMessage("{}"), false},
+		} {
+			if err := db.Model(&orm.ChatHistory{}).Where("id = ?", "owner").Update("ext", tc.ext).Error; err != nil {
+				t.Fatal(err)
+			}
+			got, err := Read(db.DB, session)
+			if err != nil || got.ChatHistoryID != "owner" || got.InputRequest != nil {
+				t.Fatalf("Chat owns its card: %+v %v", got, err)
+			}
+			if tc.pending {
+				if got.Status != "waiting_input" || got.InputStepID != "collect" || got.Reason != "user_input_required" {
+					t.Errorf("%s: pending card shows %+v", status, got)
+				}
+			} else if got.Status != "waiting" || got.Reason != "next_step_required" {
+				t.Errorf("%s: no pending card: %+v", status, got)
+			}
+		}
+	}
+	if err := db.Model(&orm.ChatHistory{}).Where("id = ?", "owner").Update("ext", card).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Create(&orm.ChatHistory{ID: "next", ConversationID: "chat", Seq: 3, RunStatus: "completed"}).Error; err != nil {
+		t.Fatal(err)
+	}
+	if got, err := Read(db.DB, session); err != nil || got.Reason != "next_step_required" {
+		t.Fatalf("superseded card should be read-only: %+v %v", got, err)
+	}
+}

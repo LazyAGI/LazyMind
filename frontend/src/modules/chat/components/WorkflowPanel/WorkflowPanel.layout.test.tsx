@@ -1660,6 +1660,20 @@ describe('shared workflow compact layout', () => {
     expect(screen.queryByRole('button', { name: '停止' })).not.toBeInTheDocument();
   });
 
+  it.each(['next_step_required', 'inputs_changed'])('prioritizes a live question over a delayed %s snapshot', async reason => {
+    fixture.session.status = 'waiting';
+    fixture.session.projection = {
+      display: { status: 'waiting', reason, approval_step_id: '' },
+      current: [], ready: ['refine_topic'], nodes: {},
+    };
+    const view = render(<WorkflowPanel conversationId='layout-test' pendingChatQuestion />);
+    expect(await screen.findByText('等待用户输入')).toBeVisible();
+    expect(screen.queryByText('等待下一步')).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: '继续' })).not.toBeInTheDocument();
+    view.rerender(<WorkflowPanel conversationId='layout-test' />);
+    expect(await screen.findByText('等待下一步')).toBeVisible();
+  });
+
   it('shows a successful dynamic yield without failed or approval controls', async () => {
     fixture.session.workflow_mode = 'dynamic';
     fixture.session.status = 'waiting';

@@ -251,6 +251,8 @@ interface WorkflowPanelProps {
   onSendMessage?: (text: string, control?: NativeWorkflowControl) => void | Promise<boolean | void>;
   /** Native Chat owns the submitted turn, including before workflow events arrive. */
   chatBusy?: boolean;
+  /** The current Chat question may arrive before its workflow snapshot. */
+  pendingChatQuestion?: boolean;
   /** Called when the user clicks the reference button on a slot item. */
   onReference?: (slot: SlotRevision) => void;
   /** Called after a session is successfully dismissed. */
@@ -1907,6 +1909,7 @@ export function WorkflowPanel({
   onSendMessage,
   onReference,
   chatBusy = false,
+  pendingChatQuestion = false,
   onDismissed,
   embedded = false, onRefresh, controlAdapter, externalPresentation, resultsOnly = false,
 }: WorkflowPanelProps) {
@@ -2260,7 +2263,11 @@ export function WorkflowPanel({
       : footerActions),
     [footerActions, ui?.group_downloads, tabs, i18n.language, runFooterAction],
   );
-  const display = session.projection?.display;
+  const snapshotDisplay = session.projection?.display;
+  const display = pendingChatQuestion && snapshotDisplay?.status === 'waiting'
+    && (snapshotDisplay.reason === 'next_step_required' || snapshotDisplay.reason === 'inputs_changed')
+    ? { ...snapshotDisplay, status: 'waiting_input' as const, reason: 'user_input_required' }
+    : snapshotDisplay;
   const stopping = stopSubmitting || display?.reason === 'pausing';
   const displayStatus = display?.status === 'running' ? 'active'
     : display?.status === 'paused' ? 'stopped' : display?.status ?? 'loading';

@@ -186,7 +186,7 @@ func readState(db *gorm.DB, session orm.WorkflowSession, completed bool) (View, 
 				return View{}, err
 			}
 			if request.HandOff && (request.WaitForUser || (session.WorkflowMode == "dynamic" && request.WorkflowMode == "dynamic")) && request.SessionID == session.ID && request.StepID == step.StepID {
-				return View{Status: "waiting", Reason: "next_step_required"}, nil
+				return nativeChatState(db, session, current, true)
 			}
 		}
 		// Successful native steps also wait while their owning Chat turn selects
@@ -255,31 +255,72 @@ func legacyUserStoppedAt(db *gorm.DB, current []orm.WorkflowSessionStep) (time.T
 	return stoppedAt, nil
 }
 
+// A native Chat question can accompany either an explicit handoff or a
+// completed controller turn. Chat owns the form, so only change the status.
+func nativeHandoffView(db *gorm.DB, session orm.WorkflowSession, history orm.ChatHistory) (View, error) {
+	var ask struct {
+		Answered bool `json:"ask_answered"`
+		Pending  struct {
+			ID         string            `json:"ask_id"`
+			Questions  []json.RawMessage `json:"questions"`
+			MailOnly   *bool             `json:"mail_draft_only"`
+			MailDraft  map[string]any    `json:"mail_draft"`
+			MailDrafts []json.RawMessage `json:"mail_drafts"`
+			EnvInput   map[string]any    `json:"env_input"`
+		} `json:"ask_pending"`
+	}
+	next := View{Status: "waiting", Reason: "next_step_required"}
+	if json.Unmarshal(history.Ext, &ask) != nil || ask.Answered || ask.Pending.ID == "" || len(ask.Pending.Questions) == 0 || ask.Pending.EnvInput != nil {
+		return next, nil
+	}
+	pending := ask.Pending
+	if (pending.MailOnly != nil && *pending.MailOnly) || (pending.MailOnly == nil && (pending.MailDraft != nil || len(pending.MailDrafts) > 0)) {
+		return next, nil
+	}
+	// Ordinary cards become read-only when the conversation moves on.
+	var later int64
+	if err := db.Model(&orm.ChatHistory{}).Where("conversation_id = ? AND seq > ?", session.ConversationID, history.Seq).Count(&later).Error; err != nil {
+		return View{}, err
+	}
+	if later > 0 {
+		return next, nil
+	}
+	return View{Status: "waiting_input", Reason: "user_input_required", InputStepID: session.CurrentStepID}, nil
+}
+
+func nativeChatState(db *gorm.DB, session orm.WorkflowSession, current []orm.WorkflowSessionStep, handoff bool) (View, error) {
+	historyID, err := ChatHistoryID(session)
+	if err != nil {
+		return View{}, err
+	}
+	var history orm.ChatHistory
+	if historyID != "" {
+		err = db.Select("run_status", "ext", "seq").Where("id = ? AND conversation_id = ?", historyID, session.ConversationID).Take(&history).Error
+		if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
+			return View{}, err
+		}
+	}
+	if handoff {
+		return nativeHandoffView(db, session, history)
+	}
+	if history.RunStatus != "completed" && history.RunStatus != "failed" {
+		return View{Status: "running", Reason: "preparing"}, nil
+	}
+	for _, step := range current {
+		if step.Status != "succeeded" {
+			return View{Status: "failed", Reason: step.Status}, nil
+		}
+	}
+	if history.RunStatus == "failed" {
+		return View{Status: "failed", Reason: "controller_failed"}, nil
+	}
+	return nativeHandoffView(db, session, history)
+}
+
 func preparingState(db *gorm.DB, session orm.WorkflowSession, current []orm.WorkflowSessionStep) (View, error) {
 	preparing := View{Status: "running", Reason: "preparing"}
 	if session.ControllerHost == "lazymind" {
-		historyID, err := ChatHistoryID(session)
-		if err != nil {
-			return View{}, err
-		}
-		if historyID != "" {
-			var history orm.ChatHistory
-			err := db.Select("run_status").Where("id = ? AND conversation_id = ?", historyID, session.ConversationID).Take(&history).Error
-			if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
-				return View{}, err
-			}
-			if err == nil && (history.RunStatus == "completed" || history.RunStatus == "failed") {
-				for _, step := range current {
-					if step.Status != "succeeded" {
-						return View{Status: "failed", Reason: step.Status}, nil
-					}
-				}
-				if history.RunStatus == "failed" {
-					return View{Status: "failed", Reason: "controller_failed"}, nil
-				}
-				return View{Status: "waiting", Reason: "next_step_required"}, nil
-			}
-		}
+		return nativeChatState(db, session, current, false)
 	}
 	if session.ControllerHost != "external-agent" || !strings.HasPrefix(session.OriginRef, "run_") {
 		return preparing, nil
