@@ -133,6 +133,7 @@ func TestChatGPTModelActionRequiresActiveAccountAndKnownSlugs(t *testing.T) {
 	chatGPT = newChatGPTLoginTestService(t)
 	t.Cleanup(func() { chatGPT = original })
 	t.Setenv("LAZYMIND_RUNTIME_MODE", "local")
+	t.Setenv("LAZYMIND_MODEL_PROVIDER_SECRET_KEY", "test-device-key")
 	t.Setenv("LAZYMIND_RUNTIME_ROOT", chatGPT.root)
 	t.Setenv("LAZYMIND_CHATGPT_PLAN_PORT", "")
 	key := registerTestSession(t, chatGPT, "alice")

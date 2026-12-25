@@ -202,6 +202,9 @@ func TestChatGPTPlanConnectionAndInference(t *testing.T) {
 	chatGPT = service
 	t.Cleanup(func() { chatGPT = original })
 	t.Setenv("LAZYMIND_RUNTIME_MODE", "local")
+	t.Setenv("LAZYMIND_MODEL_PROVIDER_SECRET_KEY", "test-device-key")
+	t.Setenv("LAZYMIND_CHATGPT_PLAN_PORT", "")
+	defer SetCredentialKeyManager(nil)()
 	t.Setenv("LAZYMIND_RUNTIME_ROOT", root)
 
 	user := "chatgpt-user"
