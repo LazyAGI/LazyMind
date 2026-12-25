@@ -56,9 +56,11 @@ def test_static_caption_tool_delivers_a_rendered_png(workflow, step, tmp_path, m
     payload = request(step, root=ROOT.parent / workflow)
     tools = list_external_tools(ExternalToolRequest(**payload))['tools']
     assert any(t['name'] == 'meme_add_caption' and t['available'] for t in tools)
-    font = tmp_path / 'latin.ttf'
+    font = tmp_path / 'Fonts' / 'arial.ttf'
+    font.parent.mkdir()
     font.write_bytes(ImageFont.load_default(size=16).path.getvalue())
-    monkeypatch.setattr(image_workflow_support, '_LATIN_FONT_CANDIDATES', [str(font)])
+    monkeypatch.setenv('WINDIR', str(tmp_path))
+    monkeypatch.setattr(image_workflow_support, '_LATIN_FONT_CANDIDATES', ())
     source = BytesIO()
     base = Image.new('RGB', (400, 400), 'gray')
     base.save(source, 'PNG')

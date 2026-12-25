@@ -48,6 +48,28 @@ def _publication_covers(target: tuple[str, ...], pages: set[str], expected: list
     return bool(requested) and requested <= pages
 
 
+def _record_publication(state: dict, deck: str, receipt: dict) -> None:
+    # A failed redraw can leave the previous deck fully published. Count only
+    # successful writes after the failure, never the listing itself.
+    if not deck or not state['failures']:
+        return
+    pages = state['republished'].setdefault(deck, set())
+    published = receipt.get('published')
+    if isinstance(published, dict):
+        published = [published, *(receipt.get('recovered_published') or [])]
+    if isinstance(published, list):
+        pages.update(str(p['page']) for p in published
+                     if isinstance(p, dict) and p.get('page') and p.get('ok') is not False)
+    if receipt.get('page') and receipt.get('published_count'):
+        pages.add(str(receipt['page']))
+    if pages and receipt.get('fully_published') is True:
+        failures = state['failures']
+        for key in list(failures):
+            if key[1] == deck and key[0] in ('ppt_generate_pages', 'ppt_run_stage'):
+                if _publication_covers(key, pages, receipt.get('expected_pages') or []):
+                    failures.pop(key)
+
+
 def _record_tool_step(step: dict[str, Any], state: dict[str, Any]) -> None:
     """Track failed render targets without treating their published placeholders as success."""
     pending = state.setdefault('pending', {})
@@ -83,23 +105,8 @@ def _record_tool_step(step: dict[str, Any], state: dict[str, Any]) -> None:
         payload = _json_object(result.get('result', result.get('content')))
         if name in ('ppt_list_pages', 'ppt_publish_pages', 'ppt_edit_page_html'):
             publication = _json_object(payload.get('value'))
-            deck = _deck_key(publication.get('deck_dir'))
-            if not deck or payload.get('ok') is not True:
-                continue
-            # A failed redraw can leave the previous deck fully published.
-            # Only count writes after the failure, never the listing itself.
-            pages = republished.setdefault(deck, set())
-            if name == 'ppt_publish_pages':
-                pages.update(str(p['page']) for p in publication.get('published') or []
-                             if isinstance(p, dict) and p.get('page'))
-            elif name == 'ppt_edit_page_html' and publication.get('page') and publication.get('published_count'):
-                pages.add(str(publication['page']))
-            if pages and publication.get('fully_published') is True:
-                for key in list(failures):
-                    if key[1] != deck or key[0] not in ('ppt_generate_pages', 'ppt_run_stage'):
-                        continue
-                    if _publication_covers(key, pages, publication.get('expected_pages') or []):
-                        failures.pop(key)
+            if payload.get('ok') is True:
+                _record_publication(state, _deck_key(publication.get('deck_dir')), publication)
             continue
         if name == 'ppt_replace_deck_fonts':
             reason = payload.get('error') or (payload.get('value') if payload.get('ok') is False else None)
@@ -144,11 +151,7 @@ def _record_tool_step(step: dict[str, Any], state: dict[str, Any]) -> None:
                 payload = _json_object(payload.get('value'))
             if payload.get('status') == 'ok' and not payload.get('failed'):
                 failures.pop(target, None)
-                if name == 'ppt_run_stage' and target[2] == 'page-html' and payload.get('auto_published'):
-                    pages = republished.setdefault(target[1], set())
-                    pages.add(target[3])
-                    pages.update(str(p['page']) for p in payload.get('recovered_published') or []
-                                 if isinstance(p, dict) and p.get('page'))
+                _record_publication(state, target[1], payload)
                 continue
             if payload.get('status') not in ('failed', 'partial', 'skipped') and not payload.get('failed'):
                 continue

@@ -2099,7 +2099,9 @@ def edit_presentation(
             'template_filename': os.path.basename(template_path),
             **stats, **artifact,
             'message': 'Applied the PPTX template and published a new editable copy in main Chat. '
-                       'Use file_markdown for the download link so the user can choose where to save it.',
+                       'Return file_markdown for download. If the user requested a local copy, use '
+                       'save_presentation_copy with this artifact_id when available. Only report a local '
+                       'path after that tool succeeds.',
         }
     if normalized_action in ('inspect_content', 'edit_content', 'format_text') or (
             normalized_action == 'replace_fonts' and (native_artifact is not None or slot_ids is not None)):

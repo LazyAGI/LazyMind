@@ -8149,6 +8149,8 @@ def ppt_generate_pages(
         'failed_detail': html_payload.get('failed_detail'),
         'retry_count': html_payload.get('retry_count'),
         'retries': html_payload.get('retries'),
+        'expected_pages': sorted(expected_pages),
+        'fully_published': True,
         'published_count': published_count or html_payload.get('published_count'),
         'published': html_payload.get('published'),
         'stages': stages,

@@ -829,9 +829,23 @@ def prepare_completed_retry(monkeypatch, tmp_path, tools):
 
 
 def test_generate_pages_retry_recovers_and_publishes_complete_deck(monkeypatch, tmp_path, tools):
+    from lazymind.chat.workflow.ppt_runtime import _completion_failure, _record_tool_step
+
     deck, model, store, _ = prepare_completed_retry(monkeypatch, tmp_path, tools)
     monkeypatch.setattr(tools, 'ppt_run_stage', lambda *a, **k: pytest.fail('complete retry must not regenerate'))
+    state = {}
+    for stage in ('page-html', 'batch-page-html'):
+        _record_tool_step({
+            'tool_calls': [{'id': stage, 'name': 'ppt_run_stage',
+                            'args': {'deck_dir': str(deck), 'stage': stage, 'page': 2}}],
+            'tool_results': [{'id': stage, 'name': 'ppt_run_stage', 'result': {'ok': False}}],
+        }, state)
+    assert len(state['failures']) == 2
     result = tools.ppt_generate_pages(str(deck))
+    _record_tool_step({'tool_results': [
+        {'name': 'ppt_generate_pages', 'result': {'ok': True, 'value': result}},
+    ]}, state)
+    assert _completion_failure(state) is None
     assert result['status'] == 'ok'
     assert result['published_count'] == 4
     assert len(model.calls) == 4
