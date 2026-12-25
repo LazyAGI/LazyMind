@@ -10,6 +10,8 @@ import (
 
 	"github.com/gorilla/websocket"
 
+	"lazymind/core/common"
+	"lazymind/core/common/orm"
 	"lazymind/core/realtime"
 )
 
@@ -103,5 +105,29 @@ func TestRealtimeChatWorkflowControlAdmission(t *testing.T) {
 				t.Fatalf("status=%d body=%s; want %q", status, response.String(), tc.want)
 			}
 		})
+	}
+}
+
+func TestWorkflowControlRequiresNewUserTurn(t *testing.T) {
+	db := newSidechatTestDB(t)
+	sidechatTestConversation(t, db, "chat", "owner", "slides")
+	previous := sidechatTestHistory(t, db, "previous", "chat", 1, "生成幻灯片", "done", "completed")
+	payload := `{"conversation_id":"chat","query":"重新生成","stream":true,"action":"CHAT_ACTION_REGENERATION",
+		"workflow_control":{"kind":"continue","session_id":"session","expected_state_version":1}}`
+	req := sidechatRequest(http.MethodPost, "/api/core/conversations:chat", "owner", payload, nil)
+	req.Header.Set("Origin", "http://localhost:8090")
+	response := httptest.NewRecorder()
+	ChatConversations(response, req)
+
+	var reply common.APIResponse
+	if err := json.Unmarshal(response.Body.Bytes(), &reply); err != nil || response.Code != http.StatusBadRequest ||
+		reply.Code != 2004909 || reply.Message != "workflow controls require a new user turn" {
+		t.Fatalf("expected new-turn error, got %d %s", response.Code, response.Body.String())
+	}
+	var histories []orm.ChatHistory
+	if err := db.Where("conversation_id = ?", "chat").Find(&histories).Error; err != nil || len(histories) != 1 ||
+		histories[0].ID != previous.ID || histories[0].Content != previous.Content || histories[0].Result != previous.Result ||
+		histories[0].RunStatus != previous.RunStatus {
+		t.Fatalf("rejected control changed the previous turn: %+v %v", histories, err)
 	}
 }
