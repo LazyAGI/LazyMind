@@ -12631,6 +12631,8 @@ const enUS = {
     "selectPaperFirst": "Select a paper first.",
     "choosePapers": "{{task}}: select papers. {{count}} items selected.",
     "personalRecords": "Research records",
+    "newRecords": "New research records available",
+    "newBadge": "New",
     "recordCount_one": "{{count}} record",
     "recordCount_other": "{{count}} records",
     "updatedAt": "Updated {{time}}",

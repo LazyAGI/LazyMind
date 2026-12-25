@@ -12367,6 +12367,8 @@ const zhCN = {
     "selectPaperFirst": "请先选择论文",
     "choosePapers": "{{task}}：请选择论文，已选 {{count}} 项",
     "personalRecords": "研究记录",
+    "newRecords": "有新的研究记录",
+    "newBadge": "新",
     "recordCount": "共 {{count}} 条",
     "updatedAt": "更新于 {{time}}",
     "refresh": "刷新",
