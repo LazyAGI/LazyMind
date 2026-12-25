@@ -492,6 +492,8 @@ export interface WorkflowTabAction {
 
 export interface TabDef {
   id: string;
+  /** A separately titled result page may still track a step for progress. */
+  label_source?: 'tab';
   /** Optional workflow step id represented by this tab. Falls back to id when omitted. */
   step_id?: string;
   /** Artifact producer scope. `selected` lets a composite join adjacent workflow steps. */
@@ -659,7 +661,10 @@ export interface WorkflowUI {
 export function workflowStageLabels(ui: WorkflowUI): Record<string, string> {
   const labels = { ...ui.stepLabels };
   for (const tab of ui.tabs ?? []) {
-    if (tab.label) labels[tab.step_id ?? tab.id] = tab.label;
+    const id = tab.step_id ?? tab.id;
+    // Older pinned builtins can arrive without a source_type. Only an
+    // identified custom workflow overrides the localized panel title.
+    if (tab.label && (!ui.source_type || ui.source_type === 'builtin' || !labels[id])) labels[id] = tab.label;
   }
   return labels;
 }
@@ -693,9 +698,22 @@ export function hydrateWorkflowUI(raw: unknown, fallbackName?: string): Workflow
   let ui = typeof spec.source_type === 'string'
     ? { ...(rawUI ?? {}) as WorkflowUI, source_type: spec.source_type }
     : (rawUI ?? {}) as WorkflowUI;
+  const custom = ui.source_type && ui.source_type !== 'builtin';
   if (Array.isArray(spec.steps)) {
-    const labels = spec.steps.filter(step => typeof step?.id === 'string' && typeof step?.label === 'string' && step.label.trim());
-    if (labels.length) ui = { ...ui, stepLabels: Object.fromEntries(labels.map(step => [step.id, step.label])) };
+    const labels = spec.steps.flatMap(step => {
+      if (typeof step?.id !== 'string') return [];
+      const label = typeof step.label === 'string' && step.label.trim() ? step.label : custom ? step.id : undefined;
+      return label ? [[step.id, label]] : [];
+    });
+    if (labels.length) ui = { ...ui, stepLabels: Object.fromEntries(labels) };
+  }
+  if (custom && ui.stepLabels && Array.isArray(ui.tabs)) {
+    const labels = ui.stepLabels;
+    ui = { ...ui, tabs: ui.tabs.map(tab => {
+      if (tab.label_source === 'tab' || tab.slot_scope === 'selected' || (tab.status_step_ids?.length ?? 0) > 1) return tab;
+      const label = labels[tab.step_id ?? tab.id];
+      return label && label !== tab.label ? { ...tab, label } : tab;
+    }) };
   }
   const slotDefs = new Map<string, SlotDef>();
   if (Array.isArray(spec.slots)) {

@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/gorilla/mux"
+	"gopkg.in/yaml.v3"
 
 	"lazymind/core/common/orm"
 )
@@ -152,5 +153,108 @@ func TestWorkflowCatalogDoesNotFallbackForUnavailablePinnedRevision(t *testing.T
 		if rec.Code != http.StatusNotFound {
 			t.Fatalf("request %#v: status=%d body=%s", tc, rec.Code, rec.Body.String())
 		}
+	}
+}
+
+func TestCustomWorkflowStepNamesSurviveAlignmentAndCatalogLocale(t *testing.T) {
+	const specYAML = `id: risk
+name: Risks
+steps:
+  - {id: summarize_evidence}
+  - {id: assess_risks, label: Assess Risks}
+  - {id: publish_risk_register}
+  - {id: report, label: Old report}
+ui:
+  tabs:
+    - {id: assess_risks, label: Assess Risks, slots: [{id: risks}]}
+    - {id: register, step_id: publish_risk_register, label: 风险登记册, slots: [{id: register}]}
+    - {id: report, label: 风险可视化报告, slots: [{id: chart}]}
+i18n:
+  zh-CN:
+    steps:
+      report: {label: 旧名称}
+    tabs:
+      report: {label: 旧标题, skip_reason: 说明}
+`
+	const stateYAML = `steps:
+  summarize_evidence: {outputs: [evidence]}
+  assess_risks: {outputs: [risks]}
+  publish_risk_register: {outputs: [register]}
+  report: {label: 测试, outputs: [chart]}
+transitions:
+  __start__: [{to: summarize_evidence}]
+  summarize_evidence: [{to: assess_risks}]
+  assess_risks: [{to: report}]
+  report: [{to: publish_risk_register}]
+  publish_risk_register: [{to: __end__}]
+`
+	want := map[string]string{"summarize_evidence": "summarize_evidence", "assess_risks": "assess_risks", "publish_risk_register": "publish_risk_register", "report": "测试"}
+	aligned, changed, err := alignWorkflowUITabsWithStateSteps(specYAML, stateYAML)
+	if err != nil || !changed {
+		t.Fatalf("alignment: changed=%v err=%v", changed, err)
+	}
+	var alignedDoc map[string]any
+	if err := yaml.Unmarshal([]byte(aligned), &alignedDoc); err != nil {
+		t.Fatal(err)
+	}
+	tabs := listValue(mapValue(alignedDoc["ui"])["tabs"])
+	if len(tabs) != len(want) {
+		t.Fatalf("missing tabs: %+v", tabs)
+	}
+	for _, raw := range tabs {
+		tab := mapValue(raw)
+		if tab["label"] != want[scalarAny(tab["step_id"])] {
+			t.Errorf("aligned tab: %+v", tab)
+		}
+	}
+	// The terminal stage can also be bound by its own ID with no step_id.
+	implicit := strings.Replace(specYAML, "id: register, step_id: publish_risk_register", "id: publish_risk_register", 1)
+	if body, _, err := alignWorkflowUITabsWithStateSteps(implicit, stateYAML); err != nil || strings.Contains(body, "label: 风险登记册") {
+		t.Errorf("implicit stage kept a stale title: %v\n%s", err, body)
+	}
+	// Exercise the read path for a previously published revision, before alignment was fixed.
+	db := newHandlerTestDB(t)
+	seedCatalogWorkflow(t, db, "risk")
+	if err := db.Model(&orm.WorkflowResource{}).Where("id = ?", "resource-risk").Updates(map[string]any{
+		"plugin_ref": "user:owner:risk", "source_type": "user", "owner_user_id": "owner",
+	}).Error; err != nil {
+		t.Fatal(err)
+	}
+	for path, content := range map[string]string{"workflow.yaml": implicit, "scenario/state.yml": stateYAML} {
+		hash := sha256.Sum256([]byte(content))
+		key := hex.EncodeToString(hash[:])
+		if err := db.Create(&orm.WorkflowBlob{Hash: key, Content: []byte(content), Size: int64(len(content))}).Error; err != nil {
+			t.Fatal(err)
+		}
+		if err := db.Model(&orm.WorkflowRevisionEntry{}).Where("revision_id = ? AND path = ?", "revision-risk", path).
+			Updates(map[string]any{"blob_hash": key, "size": len(content)}).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	req := httptest.NewRequest(http.MethodGet, "/workflows/risk", nil)
+	req.Header.Set("X-User-Id", "owner")
+	req.Header.Set("Accept-Language", "zh-CN")
+	spec, err := loadWorkflowCatalogSpec(req, "risk", "revision-risk", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, raw := range listValue(spec["steps"]) {
+		step := mapValue(raw)
+		if step["label"] != want[scalarAny(step["id"])] {
+			t.Errorf("catalog step: %+v", step)
+		}
+	}
+	for _, raw := range listValue(mapValue(spec["ui"])["tabs"]) {
+		tab := mapValue(raw)
+		id := scalarAny(tab["step_id"])
+		if id == "" {
+			id = scalarAny(tab["id"])
+		}
+		if tab["label"] != want[id] || (id == "report" && tab["skip_reason"] != "说明") {
+			t.Errorf("catalog tab: %+v", tab)
+		}
+	}
+	if spec["workflow_yaml_raw"] != implicit {
+		t.Fatal("catalog mutated the source declaration")
 	}
 }

@@ -2324,7 +2324,7 @@ export function WorkflowPanel({
       : undefined);
   const stepLabel = (stepId: string) => {
     const label = ui.stepLabels?.[stepId]?.trim();
-    if (label && label !== stepId) return label;
+    if (label && (label !== stepId || (ui.source_type && ui.source_type !== 'builtin'))) return label;
     return tabs.find(tab => getTabStepId(tab) === stepId)?.label
       ?? tabs.find(tab => tab.status_step_ids?.includes(stepId))?.label ?? stepId;
   };
