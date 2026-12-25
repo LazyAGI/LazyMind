@@ -328,6 +328,7 @@ func ResolveProviderRuntimeConfiguration(ctx context.Context, db *gorm.DB, group
 	var advanced credentialvault.ProviderRequestAdvanced
 	var protocol string
 	var unavailable error
+	var chatGPTOwner string
 	err := db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		var requested orm.UserModelProviderGroup
 		if err := tx.Where("id = ? AND deleted_at IS NULL", strings.TrimSpace(groupID)).Take(&requested).Error; err != nil {
@@ -336,6 +337,10 @@ func ResolveProviderRuntimeConfiguration(ctx context.Context, db *gorm.DB, group
 		var parent orm.UserModelProvider
 		if err := tx.Where("id = ? AND create_user_id = ? AND deleted_at IS NULL", requested.UserModelProviderID, requested.CreateUserID).Take(&parent).Error; err != nil {
 			return err
+		}
+		if isChatGPTProviderID(parent.ID) {
+			chatGPTOwner = requested.CreateUserID
+			return nil
 		}
 		protocol = savedRequestConfig(tx, parent).DefaultProtocol
 		baseURL = connectionBaseURL(parent, requested.BaseURL)
@@ -405,6 +410,9 @@ func ResolveProviderRuntimeConfiguration(ctx context.Context, db *gorm.DB, group
 	})
 	if err != nil {
 		return RuntimeProviderConfiguration{}, err
+	}
+	if chatGPTOwner != "" {
+		return chatGPT.runtimeConfiguration(chatGPTOwner, strings.TrimSpace(groupID))
 	}
 	if unavailable != nil {
 		return RuntimeProviderConfiguration{}, unavailable

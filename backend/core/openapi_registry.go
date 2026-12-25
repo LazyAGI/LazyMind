@@ -4673,6 +4673,21 @@ func registeredCoreOperations() []openAPIOperation {
 			Responses:   map[int]openAPIResponse{200: resp("Remote filesystem trash result", okOpenAPIResponse{})},
 		},
 		{
+			Method:    "GET",
+			Path:      "/model_providers/chatgpt-plan",
+			Summary:   "Get local ChatGPT Plan connections",
+			Tags:      []string{"model_providers"},
+			Responses: map[int]openAPIResponse{200: resp("ChatGPT connection status", modelprovider.ChatGPTProviderStatus{})},
+		},
+		{
+			Method:      "POST",
+			Path:        "/model_providers/chatgpt-plan",
+			Summary:     "Manage a local ChatGPT Plan connection",
+			Tags:        []string{"model_providers"},
+			RequestBody: jsonBodyOf(modelprovider.ChatGPTProviderAction{}, true),
+			Responses:   map[int]openAPIResponse{200: resp("ChatGPT connection result", modelprovider.ChatGPTProviderActionResponse{})},
+		},
+		{
 			Method:      "GET",
 			Path:        "/model_providers",
 			Summary:     "List user model providers",

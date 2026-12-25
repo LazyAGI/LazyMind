@@ -31,6 +31,7 @@ const runtimeModelTypesBySource: Record<string, readonly string[]> = {
   glm: ["llm", "vlm", "embed", "rerank", "text2image", "text2video", "tts", "stt"],
   kimi: ["llm", "vlm"],
   minimax: ["llm", "vlm", "text2image", "tts"],
+  chatgptplan: ["llm"],
   openai: ["llm", "vlm", "embed", "multimodal_embedding", "rerank", "text2image", "text2video"],
   vllm: ["llm", "vlm", "embed", "multimodal_embedding", "rerank"],
   lmdeploy: ["llm", "vlm", "embed", "multimodal_embedding", "rerank"],

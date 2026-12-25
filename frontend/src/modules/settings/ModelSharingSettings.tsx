@@ -43,7 +43,7 @@ export default function ModelSharingSettings() {
     if (key === "embed_main") return [];
     const option = moduleModelOptions[key]?.find(({ value }) => value === selectedModels[key]);
     const shared = Boolean(shareStatus[key]);
-    if (!option || option.source === "cloud" || (!shared && !isUsable(key))) return [];
+    if (!option || option.model.readOnly || option.source === "cloud" || (!shared && !isUsable(key))) return [];
     const title = t(titleKey);
     return <SettingsOverviewRow
       key={key}

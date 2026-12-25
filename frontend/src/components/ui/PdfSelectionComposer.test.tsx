@@ -2,6 +2,42 @@ import {fireEvent,render,screen,waitFor} from '@testing-library/react';
 import {expect,it,vi} from 'vitest';
 import {PdfSelectionComposer} from './PdfSelectionComposer';
 
+it('uses Enter to save a note without highlighting an empty draft',async()=>{
+ const note=vi.fn().mockResolvedValue(undefined),highlight=vi.fn(),close=vi.fn();
+ const selection={text:'Quote',page:2};
+ render(<PdfSelectionComposer selection={selection} onNote={note} onHighlight={highlight} onClose={close}/>);
+ const input=screen.getByRole('textbox');
+ fireEvent.keyDown(input,{key:'Enter'});
+ expect(highlight).not.toHaveBeenCalled();
+ expect(close).not.toHaveBeenCalled();
+ fireEvent.change(input,{target:{value:'My note'}});
+ expect(fireEvent.keyDown(input,{key:'Enter'})).toBe(false);
+ expect(note).toHaveBeenCalledWith(selection,'My note','yellow',expect.any(String));
+ await waitFor(()=>expect(close).toHaveBeenCalledOnce());
+});
+
+it('leaves Shift+Enter, IME confirmation and button activation alone',()=>{
+ const ask=vi.fn(),close=vi.fn();
+ render(<PdfSelectionComposer selection={{text:'Quote',page:1}} onAsk={ask} onClose={close}/>);
+ const input=screen.getByRole('textbox');
+ fireEvent.change(input,{target:{value:'问题'}});
+ for(const keys of [{shiftKey:true},{isComposing:true},{keyCode:229},{isComposing:true,ctrlKey:true}]){
+  expect(fireEvent.keyDown(input,{key:'Enter',...keys})).toBe(true);
+ }
+ expect(fireEvent.keyDown(screen.getByRole('button',{name:'关闭'}),{key:'Enter'})).toBe(true);
+ expect(ask).not.toHaveBeenCalled();
+ expect(close).not.toHaveBeenCalled();
+});
+
+it.each([{ctrlKey:true},{metaKey:true}])('keeps modified Enter shortcuts with %o',keys=>{
+ const ask=vi.fn();
+ render(<PdfSelectionComposer selection={{text:'Quote',page:1}} onAsk={ask} onClose={vi.fn()}/>);
+ const input=screen.getByRole('textbox');
+ fireEvent.change(input,{target:{value:'Why?'}});
+ fireEvent.keyDown(input,{key:'Enter',...keys});
+ expect(ask).toHaveBeenCalledWith({text:'Quote',page:1,question:'Why?'});
+});
+
 it('keeps the selected quote while editing and prepares a question without auto-sending',()=>{
  const ask=vi.fn(),close=vi.fn();const selection={text:'Source quote',page:2,context:'Source context'};
  render(<PdfSelectionComposer selection={selection} onAsk={ask} onClose={close}/>);

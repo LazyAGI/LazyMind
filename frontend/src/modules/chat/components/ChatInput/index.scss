@@ -1234,7 +1234,7 @@
     overflow-y: auto;
   }
 
-  .local-workspace-menu-actions {
+  .local-workspace-menu-list + .local-workspace-menu-actions {
     padding-top: 3px;
     border-top: 1px solid #edf0f5;
   }
@@ -1319,6 +1319,13 @@
     font-size: 13px;
     font-weight: 400;
     box-shadow: none;
+
+    .local-workspace-name {
+      max-width: 180px;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
 
     .ant-btn-icon {
       color: #5f6b7e;
@@ -2253,6 +2260,11 @@
   overscroll-behavior: contain;
   font-size: 14px;
   color: #344158;
+}
+
+.local-workspace-project-menu .ant-popover-inner {
+  width: min(160px, calc(100vw - 24px));
+  padding: 6px;
 }
 
 .chat-add-resource-popover .ant-popover-inner {

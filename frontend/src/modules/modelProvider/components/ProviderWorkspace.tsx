@@ -1,5 +1,5 @@
 import ExternalLink from '@/components/ExternalLink';
-import { useEffect, useId, useMemo, useRef, useState, type ReactNode } from "react";
+import { useEffect, useId, useMemo, useRef, useState, type ChangeEvent, type ReactNode } from "react";
 import {
   ArrowLeftOutlined,
   CheckCircleFilled,
@@ -8,7 +8,6 @@ import {
   EditOutlined,
   InfoCircleOutlined,
   PlusOutlined,
-  ReloadOutlined,
   ApiOutlined,
   SettingOutlined,
   SearchOutlined,
@@ -48,14 +47,16 @@ import {
 import { getProviderLogoUrl } from "../providerBranding";
 import { getProviderBrandDisplayName, getProviderDisplayName, getProviderServiceDisplayName } from "../providerDisplayNames";
 import { filterSupplierNavigation, hasProgrammingScopeNotice, programmingScopeLink, projectSupplierNavigation } from "../supplierNavigation";
-import { getSupplierBrandKey } from "../supplierServices";
+import { getSupplierBrandKey, isChatGPTPlanSupplier } from "../supplierServices";
 import { useSupplierOrder } from "../hooks/useSupplierOrder";
 import { useFocusModality } from "../hooks/useFocusModality";
 import { canDiscoverWithoutApiKey } from "../providerAuthentication";
 import { getProviderConnectionFailureMessage } from "../connectionFailure";
 import { getEmbeddingDeletionWarning } from "../embeddingRecovery";
+import { ChatGPTPlanPanel } from "./ChatGPTPlanPanel";
 import { SortableSupplierList } from "./SortableSupplierList";
 import { ModelTaskTabs, matchesModelTaskFilter, type ModelTaskFilter } from "./ModelTaskTabs";
+import { ProviderModelToolbar } from "./ProviderModelToolbar";
 import { SavedProviderModels } from "./SavedProviderModels";
 import { ProviderKeyManager } from "./ProviderKeyManager";
 import { ProviderRequestConfigDrawer } from "./ProviderRequestConfigDrawer";
@@ -79,6 +80,7 @@ interface Props {
   loadError: boolean;
   onRetry: () => void;
   highlightProviderId?: string;
+  onProviderSelect?: (id: string) => void;
   highlightedSupplierIds?: ReadonlySet<string>;
   onBack?: () => void;
   capabilityLabel: (capability: ModelCapability) => string;
@@ -232,9 +234,10 @@ export function ProviderWorkspace(props: Props) {
   const providerDisplayName = provider
     ? getProviderDisplayName(provider, language)
     : "";
+  const chatGPTPlan = isChatGPTPlanSupplier(provider?.id);
   const informationCopy = getProviderInformationCopy(language);
   // One private compatibility record belongs to each supplier.
-  const group = provider?.groups[0];
+  const group = chatGPTPlan ? undefined : provider?.groups[0];
   const groupKey = provider && group ? `${provider.id}:${group.id}` : "";
   const keyCheckPending = Boolean(props.checking[groupKey] || props.pendingKeyChecks?.[groupKey]);
   const hasSavedKeys = Boolean(group?.keys.length || group?.apiKeyConfigured);
@@ -310,6 +313,7 @@ export function ProviderWorkspace(props: Props) {
     supplierReturnTarget.current = trigger || supplierButtons.current.get(id) || null;
     navigationFocus.current = "detail";
     setSelectedId(id);
+    props.onProviderSelect?.(id);
     setModelSearch("");
     setModelType("all");
     setMobileDetail(true);
@@ -471,9 +475,9 @@ export function ProviderWorkspace(props: Props) {
       providerModalTarget.current = mode === "edit" ? provider : undefined;
       const source =
         providers.find(
-          (item) => !item.isCustom && getSupplierBrandKey(item) === "OpenAI",
+          (item) => !item.isCustom && !isChatGPTPlanSupplier(item.id) && getSupplierBrandKey(item) === "OpenAI",
         ) ||
-        providers.find((item) => !item.isCustom) ||
+        providers.find((item) => !item.isCustom && !isChatGPTPlanSupplier(item.id)) ||
         provider;
       providerForm.resetFields();
       providerForm.setFieldsValue({
@@ -637,6 +641,9 @@ export function ProviderWorkspace(props: Props) {
       onClick={(event) => changeProvider(item.id, event.currentTarget)} title={getProviderDisplayName(item, language)}>
       {!nested ? <Logo provider={item} /> : null}
       <span className="provider-workspace-provider-name">{nested ? getProviderServiceDisplayName(item, language) : getProviderDisplayName(item, language)}</span>
+      {isChatGPTPlanSupplier(item.id) && (
+        <span className="provider-workspace-new-badge" aria-hidden="true">NEW</span>
+      )}
       {statusMark([item])}
     </button>
   );
@@ -685,7 +692,7 @@ export function ProviderWorkspace(props: Props) {
             aria-label={t("modelProvider.searchAria")}
             placeholder={label("searchSupplier")}
             value={search}
-            onChange={(event) => setSearch(event.target.value)}
+            onChange={(event: ChangeEvent<HTMLInputElement>) => setSearch(event.target.value)}
           />
           <div className="provider-workspace-filters">
             <button
@@ -769,7 +776,7 @@ export function ProviderWorkspace(props: Props) {
           </div>
         </aside>
         <main ref={supplierDetail} className="provider-workspace-detail">
-          {provider ? (
+          {chatGPTPlan ? <ChatGPTPlanPanel onReload={props.onReload} /> : provider ? (
             <>
               <header className="provider-workspace-supplier-header">
                 <div className="provider-workspace-supplier-title">
@@ -980,51 +987,17 @@ export function ProviderWorkspace(props: Props) {
                   className="provider-workspace-models"
                   aria-label={label("models")}
                 >
-                  <div className="provider-workspace-section-heading provider-workspace-model-heading">
-                    <h3>
-                      {label("models")}{" "}
-                      <span className="provider-workspace-count">
-                        {group?.modelCount ?? group?.models.length ?? 0}
-                      </span>
-                    </h3>
-                    <div className="provider-workspace-model-toolbar">
-                      <Input
-                        allowClear
-                        prefix={<SearchOutlined aria-hidden="true" />}
-                        aria-label={label("searchModel")}
-                        placeholder={label("searchModel")}
-                        value={modelSearch}
-                        onChange={(event) => setModelSearch(event.target.value)}
-                      />
-                      <Tooltip title={label("syncModels")}>
-                        <Button
-                          className="provider-workspace-action provider-workspace-fetch-models"
-                          aria-label={label("getModelList")}
-                          icon={<ReloadOutlined aria-hidden="true" />}
-                          loading={props.modelsLoading[groupKey]}
-                          disabled={initializing || endpointDirty || endpointSaving || keySaving || Boolean(changingActiveKey) || keyCheckPending || props.modelsLoading[groupKey]}
-                          onClick={() =>
-                            void withProviderModels((supplier, selectedGroup) => props.onSyncModels(supplier, selectedGroup, () => activeSupplierId.current === supplier.id))
-                          }
-                        >
-                          {label("getModelList")}
-                        </Button>
-                      </Tooltip>
-                      <Tooltip title={t("modelProvider.customModel")}>
-                        <Button
-                          type="text"
-                          className="provider-workspace-icon-button"
-                          aria-label={t("modelProvider.customModel")}
-                          icon={<PlusOutlined aria-hidden="true" />}
-                          disabled={initializing || endpointDirty || endpointSaving || keySaving || Boolean(changingActiveKey) || keyCheckPending || props.modelsLoading[groupKey]}
-                          onClick={() =>
-                            void withProviderModels(props.onAddModel)
-                          }
-                        />
-                      </Tooltip>
-
-                    </div>
-                  </div>
+                  <ProviderModelToolbar
+                    count={group?.modelCount ?? group?.models.length ?? 0}
+                    search={modelSearch}
+                    onSearch={setModelSearch}
+                    loading={props.modelsLoading[groupKey]}
+                    disabled={initializing || endpointDirty || endpointSaving || keySaving || Boolean(changingActiveKey) || keyCheckPending}
+                    onRefresh={() => void withProviderModels((supplier, selectedGroup) =>
+                      props.onSyncModels(supplier, selectedGroup, () => activeSupplierId.current === supplier.id),
+                    )}
+                    onAdd={() => void withProviderModels(props.onAddModel)}
+                  />
                   <ModelTaskTabs models={searchedModels} value={modelType} onChange={setModelType} />
                   {modelsError ? (
                     <Alert
@@ -1197,12 +1170,12 @@ export function ProviderWorkspace(props: Props) {
               >
                 <Select
                   options={providers
-                    .filter((item) => !item.isCustom)
+                    .filter((item) => !item.isCustom && !isChatGPTPlanSupplier(item.id))
                     .map((item) => ({
                       value: item.id,
                       label: getProviderDisplayName(item, language),
                     }))}
-                  onChange={(id) => {
+                  onChange={(id: string) => {
                     const currentUrl = (providerForm.getFieldValue("baseUrl") || "").trim();
                     const previousUrl = providers.find((item) => item.id === sourceTemplateId)?.baseUrl.trim();
                     if (!currentUrl || currentUrl === previousUrl) {

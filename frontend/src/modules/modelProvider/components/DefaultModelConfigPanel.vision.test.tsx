@@ -104,6 +104,27 @@ describe("compact default model options", () => {
     expect(option).not.toHaveTextContent("modelProvider.builtInModelSuffix");
   });
 
+  it("allows selecting a ChatGPT model without offering the API key probe", async () => {
+    const plan = { id: "chatgpt-plan-fixture", name: "ChatGPT Plan", protocol_name: "OpenAI", read_only: true };
+    const model = {
+      ...identity, user_model_provider_id: plan.id, group_name: plan.name,
+      id: "plan-model", name: "ChatGPT Test Model", model_type: "llm", read_only: true,
+    };
+    mocks.providers.mockResolvedValue({ data: { providers: [plan] } });
+    mocks.selections.mockResolvedValue({ data: { selections: [] } });
+    mocks.models.mockResolvedValue({ data: { models: [model] } });
+    renderPanel();
+    await openLlm();
+    await screen.findByText(model.name, { selector: "strong" });
+    const row = optionElement(model.name).closest<HTMLElement>(".model-provider-probe-option")!;
+    expect(within(row).queryByRole("button", { name: "modelProvider.probe.apply" })).not.toBeInTheDocument();
+    fireEvent.click(optionElement(model.name));
+    await waitFor(() => expect(mocks.save).toHaveBeenCalledWith({ setSelectedModelsOpenAPIRequest: {
+      selections: [{ model_key: "llm", model_id: model.id, source: "own" }],
+    } }));
+    expect(mocks.probe).not.toHaveBeenCalled();
+  });
+
   it("keeps model rows free of hover tooltips and reveals the icon action on keyboard focus", async () => {
     const name = "candidate-with-a-long-model-name";
     mocks.selections.mockResolvedValue({ data: { selections: [] } });

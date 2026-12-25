@@ -34,7 +34,8 @@ export interface SavedProviderModelsProps {
   providerLogoDataUrl?: string;
   capabilityLabel: (capability: ModelCapability) => string;
   probe?: ModelProbeContext;
-  onEdit: (model: ProviderModel) => void;
+  onEdit?: (model: ProviderModel) => void;
+  disabled?: boolean;
   onRemove: (model: ProviderModel) => void | boolean | Promise<void | boolean>;
 }
 
@@ -46,7 +47,7 @@ export function SavedProviderModels(props: SavedProviderModelsProps) {
   const [probing, setProbing] = useState<Set<string>>(new Set());
   const [removing, setRemoving] = useState<Set<string>>(new Set());
   const remove = async (model: ProviderModel) => {
-    if (pending.current.has(model.id) || activeProbes.current.has(model.id)) return;
+    if (props.disabled || pending.current.has(model.id) || activeProbes.current.has(model.id)) return;
     pending.current.add(model.id);
     setRemoving(new Set(pending.current));
     try {
@@ -82,7 +83,7 @@ export function SavedProviderModels(props: SavedProviderModelsProps) {
         const unsupported = type !== "unknown" && !isModelTypeSupportedByProtocol(getRuntimeModelTypeForCapability(model.capability), props.providerName, props.runtimeIdentity || props.supplierName || props.providerName);
         const chat = isLlmChatCapability(model.capability);
         const showContext =
-          chat ||
+          (chat && Boolean(props.onEdit)) ||
           (type === "chat" && Boolean(model.maxInputTokens?.trim()));
         const vision = model.capability === "VLM" || (
           model.vision !== undefined ? model.vision :
@@ -149,7 +150,7 @@ export function SavedProviderModels(props: SavedProviderModelsProps) {
                   setProbing(new Set(activeProbes.current));
                 }}
               /> : null}
-              <Tooltip
+              {props.onEdit && <Tooltip
                 title={t("modelProvider.editModelAria", {
                   name: model.name,
                 })}
@@ -161,9 +162,9 @@ export function SavedProviderModels(props: SavedProviderModelsProps) {
                   })}
                   icon={<SettingOutlined aria-hidden="true" />}
                   disabled={removing.has(model.id) || probing.has(model.id)}
-                  onClick={() => props.onEdit(model)}
+                  onClick={() => props.onEdit?.(model)}
                 />
-              </Tooltip>
+              </Tooltip>}
               <Tooltip
                 title={t("modelProvider.removeModelHint")}
               >
@@ -174,7 +175,7 @@ export function SavedProviderModels(props: SavedProviderModelsProps) {
                   })}
                   icon={<MinusOutlined aria-hidden="true" />}
                   loading={removing.has(model.id)}
-                  disabled={removing.has(model.id) || probing.has(model.id)}
+                  disabled={props.disabled || removing.has(model.id) || probing.has(model.id)}
                   onClick={() => void remove(model)}
                 />
               </Tooltip>

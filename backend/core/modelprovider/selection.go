@@ -346,8 +346,11 @@ func SetSelectedModels(w http.ResponseWriter, r *http.Request) {
 		if sourceByType[modelType] == "cloud" {
 			continue
 		}
-		if _, ok := modelByID[modelID]; !ok {
+		if model, ok := modelByID[modelID]; !ok {
 			common.ReplyErr(w, "model not found", http.StatusBadRequest)
+			return
+		} else if isChatGPTProviderID(model.UserModelProviderID) && modelType != "llm" {
+			common.ReplyErr(w, "ChatGPT Plan supports the chat model role", http.StatusBadRequest)
 			return
 		}
 	}
@@ -493,9 +496,17 @@ func SetSelectedModels(w http.ResponseWriter, r *http.Request) {
 			if err := tx.Where("id = ? AND user_model_provider_id = ? AND create_user_id = ? AND deleted_at IS NULL", model.UserModelProviderGroupID, model.UserModelProviderID, userID).Take(&group).Error; err != nil {
 				return errConnectionChanged
 			}
-			baseURL, _, credentialErr := ResolveProviderRuntimeCredential(r.Context(), tx, group.ID)
-			if credentialErr != nil {
-				return credentialErr
+			baseURL := group.BaseURL
+			if isChatGPTProviderID(model.UserModelProviderID) {
+				if !group.IsVerified {
+					return ErrProviderKeyDisabled
+				}
+			} else {
+				endpoint, _, err := ResolveProviderRuntimeCredential(r.Context(), tx, group.ID)
+				if err != nil {
+					return err
+				}
+				baseURL = endpoint
 			}
 			var parent orm.UserModelProvider
 			if err := tx.Where("id = ? AND create_user_id = ? AND deleted_at IS NULL", model.UserModelProviderID, userID).Take(&parent).Error; err != nil {
@@ -615,6 +626,8 @@ func SetSelectedModels(w http.ResponseWriter, r *http.Request) {
 				continue
 			}
 			_, autoShare := autoShareModelTypes[modelType]
+			private := isChatGPTProviderID(currentModels[modelID].UserModelProviderID)
+			autoShare = autoShare && !private
 			if autoShare {
 				if err := tx.Model(&orm.UserSelectedModel{}).
 					Where("model_type = ? AND share = ?", modelType, true).
@@ -647,8 +660,8 @@ func SetSelectedModels(w http.ResponseWriter, r *http.Request) {
 					"user_name":                          userName,
 					"updated_at":                         now,
 				}
-				if autoShare {
-					updateFields["share"] = true
+				if autoShare || private {
+					updateFields["share"] = autoShare
 				}
 				if err := tx.Model(&orm.UserSelectedModel{}).
 					Where("id = ?", row.ID).
@@ -770,6 +783,7 @@ func loadSelectedModelsInternal(ctx context.Context, db *gorm.DB, userID string,
 				item.BaseURL = baseURL
 			}
 		}
+		item.ReadOnly = isChatGPTProviderID(item.ProviderID)
 		item.IsEditable = strings.EqualFold(strings.TrimSpace(item.ModelKey), "image_editing")
 		if item.ModelKey == "vlm" {
 			f := EffectiveModelFeatures(orm.UserModelProviderGroupModel{ModelType: item.TechnicalModelType, ModelSettings: item.ModelSettingsRaw, Vision: isChatTechnicalType(item.TechnicalModelType) || item.Vision != nil && *item.Vision})
@@ -942,6 +956,8 @@ func selectedCloudModel(ctx context.Context, db *gorm.DB, userID, modelType stri
 
 // SetSharedModel sets or clears the share flag for a selected model row.
 // Protected by document.write permission (admin only).
+var errChatGPTShare = errors.New("ChatGPT Plan models are private to the connected account")
+
 func SetSharedModel(w http.ResponseWriter, r *http.Request) {
 	db := store.DB()
 	if db == nil {
@@ -990,6 +1006,16 @@ func SetSharedModel(w http.ResponseWriter, r *http.Request) {
 			}
 			return err
 		}
+		if req.Share {
+			var model orm.UserModelProviderGroupModel
+			err := tx.Select("user_model_provider_id").Where("id = ? AND create_user_id = ?", row.UserModelProviderGroupModelID, userID).Take(&model).Error
+			if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
+				return err
+			}
+			if isChatGPTProviderID(model.UserModelProviderID) {
+				return errChatGPTShare
+			}
+		}
 		if req.Share && modelKey == EvoModelKey {
 			eligible, err := openCodeModelEligible(
 				r.Context(), tx, row.UserModelProviderGroupModelID, userID,
@@ -1020,6 +1046,10 @@ func SetSharedModel(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if errors.Is(err, errOpenCodeModelIneligible) {
+			common.ReplyErr(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		if errors.Is(err, errChatGPTShare) {
 			common.ReplyErr(w, err.Error(), http.StatusBadRequest)
 			return
 		}

@@ -259,7 +259,7 @@ func TestNodeIntegrationJobAppliesOnlyValidCurrentCandidates(t *testing.T) {
 				t.Run(previousStatus, func(t *testing.T) {
 					for _, outcome := range []string{"success", "unchanged", "invalid", "invalid_ui", "needs_input", "invalid_script", "model_failure", "stale", "stale_before_start", "commit_failure"} {
 						t.Run(outcome, func(t *testing.T) {
-							db := newHandlerTestDB(t)
+							db := newRepairTestDB(t)
 							base, candidate := nodeIntegrationFixture()
 							// Exposed outputs must remain single-placement after the repair is
 							// finalized for validation and publish, including no-output review steps.
@@ -343,7 +343,7 @@ func TestNodeIntegrationJobAppliesOnlyValidCurrentCandidates(t *testing.T) {
 							}))
 							defer server.Close()
 							t.Setenv("LAZYMIND_CHAT_SERVICE_URL", server.URL)
-							payload := workflowDraftRepairPayload{DraftID: draft.ID, UserID: "owner", DraftVersion: 4, PrevStatus: previousStatus, Target: target, PreserveCurrentWorkflow: target != "node_integration", RepairRunID: run.ID, LLMConfig: map[string]any{"llm": map[string]any{"model": "test"}}, EditContext: &algo.WorkflowEditContext{NodeIDs: []string{"review"}}}
+							payload := workflowDraftRepairPayload{DraftID: draft.ID, UserID: "owner", DraftVersion: 4, PrevStatus: previousStatus, Target: target, PreserveCurrentWorkflow: target != "node_integration", RepairRunID: run.ID, EditContext: &algo.WorkflowEditContext{NodeIDs: []string{"review"}}}
 							body, _ := json.Marshal(payload)
 							if outcome == "stale_before_start" {
 								if err := db.Model(&orm.WorkflowDraft{}).Where("id=?", draft.ID).Updates(map[string]any{"version": 5, "scenario_content": "Newer user edit"}).Error; err != nil {
@@ -407,10 +407,7 @@ func TestNodeIntegrationJobAppliesOnlyValidCurrentCandidates(t *testing.T) {
 }
 
 func TestNodeIntegrationAdmissionClaimsCurrentDraftAndBlocksOtherWriters(t *testing.T) {
-	db := newHandlerTestDB(t)
-	if err := db.AutoMigrate(&orm.UserSelectedModel{}, &orm.UserModelProviderGroupModel{}, &orm.UserModelProviderGroup{}); err != nil {
-		t.Fatal(err)
-	}
+	db := newRepairTestDB(t)
 	base, _ := nodeIntegrationFixture()
 	draft := orm.WorkflowDraft{ID: uuid.NewString(), CreatedBy: "owner", Version: 4, GenerateStatus: "done", WorkflowYAMLContent: base.WorkflowYAML, StateYAMLContent: base.StateYAML, ScenarioContent: base.ScenarioMD, ScriptsContent: "{}", SourceAnalysisID: "original-analysis"}
 	if err := db.Create(&draft).Error; err != nil {
@@ -431,6 +428,9 @@ func TestNodeIntegrationAdmissionClaimsCurrentDraftAndBlocksOtherWriters(t *test
 	var job orm.AsyncJob
 	if err := db.First(&job, "resource_id=?", draft.ID).Error; err != nil {
 		t.Fatal(err)
+	}
+	if strings.Contains(string(job.PayloadJSON), `"llm_config"`) || strings.Contains(string(job.PayloadJSON), "test-only") {
+		t.Fatal("model configuration must never be stored with the repair job")
 	}
 	var payload workflowDraftRepairPayload
 	if err := json.Unmarshal(job.PayloadJSON, &payload); err != nil {
@@ -461,10 +461,7 @@ func TestNodeIntegrationAdmissionClaimsCurrentDraftAndBlocksOtherWriters(t *test
 func TestNodeIntegrationSupersededResponseCannotWriteOrUnlock(t *testing.T) {
 	for _, invalid := range []bool{false, true} {
 		t.Run(fmt.Sprintf("invalid=%v", invalid), func(t *testing.T) {
-			db := newHandlerTestDB(t)
-			if err := db.AutoMigrate(&orm.UserSelectedModel{}, &orm.UserModelProviderGroupModel{}, &orm.UserModelProviderGroup{}); err != nil {
-				t.Fatal(err)
-			}
+			db := newRepairTestDB(t)
 			base, candidate := nodeIntegrationFixture()
 			draft := orm.WorkflowDraft{ID: uuid.NewString(), CreatedBy: "owner", Version: 4, GenerateStatus: generateStatusRepairing, WorkflowYAMLContent: base.WorkflowYAML, StateYAMLContent: base.StateYAML, ScenarioContent: base.ScenarioMD, ScriptsContent: "{}"}
 			run := orm.WorkflowRepairRun{ID: uuid.NewString(), DraftID: draft.ID, UserID: "owner", Target: "node_integration", Status: "queued", CreatedAt: time.Now().UTC()}
@@ -473,7 +470,7 @@ func TestNodeIntegrationSupersededResponseCannotWriteOrUnlock(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			payload := workflowDraftRepairPayload{DraftID: draft.ID, UserID: "owner", DraftVersion: 4, PrevStatus: "done", Target: "node_integration", RepairRunID: run.ID, LLMConfig: map[string]any{"llm": map[string]any{"model": "test"}}}
+			payload := workflowDraftRepairPayload{DraftID: draft.ID, UserID: "owner", DraftVersion: 4, PrevStatus: "done", Target: "node_integration", RepairRunID: run.ID}
 			calls := 0
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				calls++

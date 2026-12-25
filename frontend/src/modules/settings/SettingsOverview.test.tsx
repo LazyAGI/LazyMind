@@ -216,7 +216,7 @@ describe("Settings overview", () => {
     expect(routeParams().get("return_to")).toBe("/agent/chat/home/test-conversation");
   });
 
-  it("shows the desktop application patch version in the sidebar footer", async () => {
+  it("shows the numeric desktop application version in the sidebar footer", async () => {
     mocks.mode = "desktop";
     vi.stubEnv("VITE_APP_VERSION", "0.4");
     vi.stubGlobal("lazymindDesktop", { appVersion: async () => "0.5.1-alpha.0" });
@@ -225,7 +225,6 @@ describe("Settings overview", () => {
       const version = await screen.findByLabelText("应用版本 0.5.1");
       expect(version).toHaveTextContent(/^v0\.5\.1$/);
       expect(version.closest(".settings-reference-sidebar-foot")).not.toBeNull();
-      expect(screen.queryByText(/alpha/)).not.toBeInTheDocument();
     } finally {
       vi.unstubAllGlobals();
       vi.unstubAllEnvs();

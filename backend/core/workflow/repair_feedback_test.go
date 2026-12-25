@@ -21,7 +21,7 @@ import (
 func TestWorkflowRepairCorrectsRejectedCandidateWithoutApplyingIntermediateChanges(t *testing.T) {
 	for _, outcome := range []string{"corrected", "still_invalid", "weakened_input", "canceled", "needs_input", "provider_failure"} {
 		t.Run(outcome, func(t *testing.T) {
-			db := newHandlerTestDB(t)
+			db := newRepairTestDB(t)
 			base, valid := nodeIntegrationFixture()
 			base.StateYAML = strings.Replace(base.StateYAML, "gather: [{to: export}]", "gather: [{to: export, when: report ready}]", 1)
 			valid.StateYAML = strings.Replace(valid.StateYAML, "gather: [{to: review}]", "gather: [{to: review, when: report ready}]", 1)
@@ -121,7 +121,7 @@ func TestWorkflowRepairCorrectsRejectedCandidateWithoutApplyingIntermediateChang
 			}))
 			defer server.Close()
 			t.Setenv("LAZYMIND_CHAT_SERVICE_URL", server.URL)
-			payload := workflowDraftRepairPayload{DraftID: draft.ID, UserID: "owner", Target: "statemachine", PreserveCurrentWorkflow: true, DraftVersion: 4, PrevStatus: "done", RepairRunID: run.ID, LLMConfig: map[string]any{}}
+			payload := workflowDraftRepairPayload{DraftID: draft.ID, UserID: "owner", Target: "statemachine", PreserveCurrentWorkflow: true, DraftVersion: 4, PrevStatus: "done", RepairRunID: run.ID}
 			body, _ := json.Marshal(payload)
 			_, err := handleWorkflowDraftRepairJob(context.Background(), asyncjob.Job{PayloadJSON: body}, nil)
 			if err := db.First(&draft, "id = ?", draft.ID).Error; err != nil {
