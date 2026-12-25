@@ -215,8 +215,8 @@ transitions:
 	// Exercise the read path for a previously published revision, before alignment was fixed.
 	db := newHandlerTestDB(t)
 	seedCatalogWorkflow(t, db, "risk")
-	if err := db.Model(&orm.WorkflowResource{}).Where("id = ?", "resource-risk").Updates(map[string]any{
-		"plugin_ref": "user:owner:risk", "source_type": "user", "owner_user_id": "owner",
+	if err := db.Model(&orm.WorkflowResource{}).Where("id = ?", "resource-risk").Updates(orm.WorkflowResource{
+		WorkflowRef: "user:owner:risk", SourceType: "user", OwnerUserID: "owner",
 	}).Error; err != nil {
 		t.Fatal(err)
 	}
