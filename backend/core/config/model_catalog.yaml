@@ -602,23 +602,7 @@ model_providers:
         - name: gpt-5.6-luna
           type: llm
           vision: true
-        - name: gpt-4.1
-          type: vlm
-        - name: gpt-4.1-mini
-          type: vlm
-        - name: gpt-4o-mini
-          type: vlm
-        - name: gpt-4o-mini-transcribe
-          type: stt
-        - name: gpt-4o-transcribe
-          type: stt
-        - name: gpt-5
-          type: vlm
-        - name: gpt-5-mini
-          type: vlm
-        - name: gpt-5-nano
-          type: vlm
-        - name: gpt-5-pro
+        - name: gpt-6-luna
           type: vlm
         - name: gpt-5.1
           type: vlm
@@ -642,8 +626,6 @@ model_providers:
           type: image_editing
         - name: gpt-image-2
           type: image_editing
-        - name: o3
-          type: vlm
         - name: text-embedding-3-large
           type: embed
         - name: text-embedding-3-small
@@ -654,7 +636,9 @@ model_providers:
           type: tts
         - name: tts-1-hd
           type: tts
-        - name: whisper-1
+        - name: gpt-transcribe
+          type: stt
+        - name: gpt-live-transcribe
           type: stt
 
     - name: OpenRouter
