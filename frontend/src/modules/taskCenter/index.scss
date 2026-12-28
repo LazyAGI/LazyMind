@@ -515,6 +515,7 @@ $shadow: 0 1px 2px rgb(31 35 41 / 3%), 0 6px 20px rgb(31 35 41 / 3%);
 .task-table .ant-table-tbody > tr:hover > td { background: #fafcff !important; }
 .task-table .ant-table-tbody > tr.status-pending > td,
 .task-table .ant-table-tbody > tr.status-waiting > td,
+.task-table .ant-table-tbody > tr.status-waiting_input > td,
 .task-table .ant-table-tbody > tr.status-waiting_inputs > td { background: linear-gradient(90deg, #fffaf1 0, #fff 80%); }
 .task-table .ant-table-tbody > tr.status-running > td { background: linear-gradient(90deg, #f5f9ff 0, #fff 80%); }
 .task-table .ant-table-tbody > tr.status-paused > td { background: linear-gradient(90deg, $yellow-soft 0, #fff 80%); }
@@ -546,7 +547,7 @@ $shadow: 0 1px 2px rgb(31 35 41 / 3%), 0 6px 20px rgb(31 35 41 / 3%);
   background: #a5adba;
   box-shadow: 0 0 0 4px #f1f3f6;
 
-  &.status-waiting, &.status-waiting_inputs, &.status-pending { background: $orange; box-shadow: 0 0 0 4px $orange-soft; }
+  &.status-waiting, &.status-waiting_input, &.status-waiting_inputs, &.status-pending { background: $orange; box-shadow: 0 0 0 4px $orange-soft; }
   &.status-running { background: $blue; box-shadow: 0 0 0 4px $blue-soft; }
   &.status-succeeded, &.status-completed { background: $green; box-shadow: 0 0 0 4px $green-soft; }
   &.status-failed, &.status-interrupted { background: $red; box-shadow: 0 0 0 4px $red-soft; }

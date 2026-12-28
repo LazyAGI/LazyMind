@@ -1,7 +1,7 @@
 import { listTasks, type Task } from '@/modules/taskCenter/api';
 import { channels, getExecutionNotifications, type ChannelName, type NotificationConfig, type Preferences } from './api';
 
-const activeTaskStatuses = new Set(['pending', 'running', 'waiting', 'waiting_inputs']);
+const activeTaskStatuses = new Set(['pending', 'running', 'waiting', 'waiting_input', 'waiting_inputs']);
 const desktopTaskTypes = new Set(['workflow_run', 'background_chat']);
 const pageSize = 100;
 const maxPages = 100;

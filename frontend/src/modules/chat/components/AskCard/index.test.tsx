@@ -150,6 +150,41 @@ describe("AskCard read-only history", () => {
     ] }} />);
     expect(screen.getByRole("textbox")).toHaveValue("");
   });
+  it.each(["再重试一次底图生成", "改用纯色背景", "不要重试"])("keeps the selected action separate from the retry question: %s", async value => {
+    const submit = vi.fn().mockResolvedValue(false);
+    const text = "重试底图生成，还是选择其他方式？";
+    const choices = ["再重试一次底图生成", "改用纯色背景", "不要重试"];
+    render(<AskCard onSubmit={submit} askPending={{ ask_id: "recover", questions: [{
+      id: "next", text, type: "single", required: true, choices,
+    }] }} />);
+    fireEvent.click(screen.getByRole("radio", { name: value }));
+    fireEvent.click(screen.getByRole("button", { name: "chat.askCardSubmit" }));
+    await waitFor(() => expect(submit).toHaveBeenCalledOnce());
+    expect(submit.mock.calls[0][0]).toMatchObject({
+      text: text + ": " + value,
+      structured: { ask_id: "recover", questions: [{
+        id: "next", choices, custom_choices: choices, answer: { type: "single", value },
+      }] },
+    });
+  });
+
+  it("submits the persisted retry option from the second question with a separate preset", async () => {
+    const submit = vi.fn().mockResolvedValue(false);
+    const choices = ["再重试一次底图生成", "改用纯色背景", "不要重试", "__ask_user_other__"];
+    render(<AskCard onSubmit={submit} askPending={{ ask_id: "multi", questions: [
+      { id: "q2", text: "补充说明", type: "single", choices: ["蓝色", "取消"], choice_policy: "fixed" },
+      { id: "q1", text: "接下来怎么处理？", type: "single", choices, choice_policy: "seed", allow_other: true },
+    ] }} />);
+    fireEvent.click(screen.getByRole("radio", { name: "蓝色" }));
+    fireEvent.click(await screen.findByRole("radio", { name: choices[0] }));
+    fireEvent.click(screen.getByRole("button", { name: "chat.askCardSubmit" }));
+    await waitFor(() => expect(submit).toHaveBeenCalledOnce());
+    expect(submit.mock.calls[0][0].structured).toMatchObject({ ask_id: "multi", questions: [
+      { id: "q2", answer: { type: "single", value: "蓝色" } },
+      { id: "q1", choices, custom_choices: choices, answer: { type: "single", value: choices[0] } },
+    ] });
+  });
+
   it("requires a valid answer and submits its stable id", async () => {
     const submit = vi.fn().mockResolvedValue(false);
     render(<AskCard onSubmit={submit} askPending={{ ask_id: "required", questions: [{

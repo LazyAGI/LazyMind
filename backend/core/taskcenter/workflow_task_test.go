@@ -360,7 +360,65 @@ func TestWorkflowInputCheckpointBelongsToAttention(t *testing.T) {
 	}
 	task := orm.TaskCenterTask{ID: "task", UserID: "owner", ConversationID: "conv", WorkflowSessionID: &session.ID, Status: "running", TaskType: "workflow_run", CreatedAt: now}
 	got, err := resolveTaskForResponse(context.Background(), db.DB, task)
-	if err != nil || got.Status != "waiting_inputs" || !taskMatchesStatusFilter(got.Status, "attention") || workbenchCategory(got, now) != "attention" {
+	if err != nil || got.Status != "waiting_input" || !taskMatchesStatusFilter(got.Status, "attention") || workbenchCategory(got, now) != "attention" {
 		t.Fatalf("input task must belong to attention: %+v err=%v", got, err)
+	}
+}
+
+func TestWorkflowQuestionAndScheduleDependencyInTaskCenter(t *testing.T) {
+	db := orm.MigrateTestDB(t, &orm.TaskCenterTask{}, &orm.Conversation{}, &orm.UserSchedule{}, &orm.ChatHistory{},
+		&orm.WorkflowSession{}, &orm.WorkflowSessionStep{}, &orm.SubAgentTask{}, &orm.SubAgentArtifact{})
+	store.Init(db.DB, nil, nil)
+	t.Cleanup(func() { store.Init(nil, nil, nil) })
+	now := time.Now().UTC()
+	session := orm.WorkflowSession{ID: "ppt", ConversationID: "chat", CreateUserID: "owner", ControllerHost: "lazymind", WorkflowMode: "dynamic", Status: "active", TriggerHistoryID: "card", CurrentStepID: "collect", CreatedAt: now, UpdatedAt: now}
+	for _, row := range []any{
+		&session,
+		&orm.ChatHistory{ID: "card", ConversationID: "chat", Seq: 1, RunStatus: "completed", Ext: json.RawMessage(`{"ask_pending":{"ask_id":"materials","questions":[{"text":"补充素材？"}]}}`)},
+		&orm.TaskCenterTask{ID: "workflow", UserID: "owner", TaskType: "workflow_run", ConversationID: "chat", WorkflowSessionID: &session.ID, Status: "running", CreatedAt: now},
+		&orm.TaskCenterTask{ID: "schedule", UserID: "owner", TaskType: "scheduled", Status: "waiting_inputs", CreatedAt: now.Add(-time.Minute)},
+	} {
+		if err := db.Create(row).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	get := func(handler http.HandlerFunc, path string, dst any) {
+		t.Helper()
+		req := httptest.NewRequest(http.MethodGet, "/task-center/"+path, nil)
+		req.Header.Set("X-User-Id", "owner")
+		w := httptest.NewRecorder()
+		handler(w, req)
+		if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), dst) != nil {
+			t.Fatalf("%s: %d %s", path, w.Code, w.Body.String())
+		}
+	}
+	var list struct {
+		Items  []taskResponse
+		Total  int
+		Counts map[string]int `json:"status_counts"`
+	}
+	get(ListTasks, "tasks?status=attention", &list)
+	if list.Total != 2 || len(list.Items) != 2 || list.Items[0].Status != "waiting_input" || list.Items[1].Status != "waiting_inputs" ||
+		list.Counts["all"] != 2 || list.Counts["waiting_input"] != 1 || list.Counts["waiting_inputs"] != 1 || list.Counts["running"] != 0 {
+		t.Fatalf("attention list: %+v", list)
+	}
+	var detail taskResponse
+	get(GetTaskByID, "tasks/workflow", &detail)
+	if detail.Status != "waiting_input" || detail.WaitingReason != "" {
+		t.Fatalf("detail: %+v", detail)
+	}
+	var board struct{ Groups map[string]workbenchGroup }
+	get(Workbench, "workbench", &board)
+	group := board.Groups["attention"]
+	if group.Total != 2 || len(group.Items) != 2 || group.Items[0].Status != "waiting_input" || group.Items[1].Status != "waiting_inputs" || board.Groups["running"].Total != 0 {
+		t.Fatalf("workbench: %+v", board)
+	}
+	// A later turn retires the old question. The handoff still needs attention.
+	if err := db.Create(&orm.ChatHistory{ID: "newer", ConversationID: "chat", Seq: 2, RunStatus: "completed"}).Error; err != nil {
+		t.Fatal(err)
+	}
+	get(ListTasks, "tasks?status=attention", &list)
+	if list.Total != 2 || len(list.Items) != 2 || list.Items[0].Status != "pending" || list.Counts["pending"] != 1 || list.Counts["waiting_input"] != 0 || list.Counts["waiting_inputs"] != 1 {
+		t.Fatalf("stale question: %+v", list)
 	}
 }

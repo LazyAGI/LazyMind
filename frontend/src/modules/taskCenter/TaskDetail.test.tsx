@@ -306,6 +306,7 @@ describe('TaskDetail', () => {
 
   it.each([
     ['waiting', 'waiting', 'attention'],
+    ['waiting_input', 'waiting_input', 'input'],
     ['waiting_inputs', 'waiting_input', 'input'],
     ['running', 'running', 'running'],
     ['paused', 'interrupted', 'paused'],

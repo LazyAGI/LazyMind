@@ -38,7 +38,7 @@ export default function TaskList({ active, status, onStatusChange, page, onPageC
   const request = useRef(0);
   const [tasks, setTasks] = useState<Task[]>([]);
   const [total, setTotal] = useState(0);
-  const [statusCounts, setStatusCounts] = useState({ all: 0, pending: 0, waiting: 0, waiting_inputs: 0, running: 0, paused: 0, succeeded: 0, completed: 0, failed: 0, interrupted: 0, canceled: 0 });
+  const [statusCounts, setStatusCounts] = useState({ all: 0, pending: 0, waiting: 0, waiting_input: 0, waiting_inputs: 0, running: 0, paused: 0, succeeded: 0, completed: 0, failed: 0, interrupted: 0, canceled: 0 });
   const [type, setType] = useState('');
   const [keyword, setKeyword] = useState('');
   const [loading, setLoading] = useState(false);
@@ -48,7 +48,9 @@ export default function TaskList({ active, status, onStatusChange, page, onPageC
   const [archiveTask, setArchiveTask] = useState<Task | null>(null);
   const [graphTask, setGraphTask] = useState<Task | null>(null);
   const { stepLabels } = useTaskSteps(graphTask);
-  const hasRunningTask = statusCounts.running > 0 || statusCounts.waiting_inputs > 0 || tasks.some((task) => task.status === 'running' || task.status === 'waiting_inputs');
+  const attentionCount = statusCounts.pending + statusCounts.waiting + statusCounts.waiting_input + statusCounts.waiting_inputs;
+  const hasRunningTask = statusCounts.running > 0 || statusCounts.waiting_input > 0 || statusCounts.waiting_inputs > 0
+    || tasks.some(task => ['running', 'waiting_input', 'waiting_inputs'].includes(task.status));
 
   const load = useCallback(async (silent = false, refreshSteps = false) => {
     const current = ++request.current;
@@ -142,7 +144,7 @@ export default function TaskList({ active, status, onStatusChange, page, onPageC
 
   const statusOptions = [
     { className: 'segment-all', label: <span className='status-option status-all'><AppstoreOutlined /><span>{t('taskCenter.statusAll')}</span><b>{statusCounts.all}</b></span>, value: '' },
-    { className: 'segment-pending', label: <span className='status-option status-pending'><HourglassOutlined /><span>{t('taskCenter.statusAttention')}</span><b>{statusCounts.pending + statusCounts.waiting + statusCounts.waiting_inputs}</b></span>, value: 'attention' },
+    { className: 'segment-pending', label: <span className='status-option status-pending'><HourglassOutlined /><span>{t('taskCenter.statusAttention')}</span><b>{attentionCount}</b></span>, value: 'attention' },
     { className: 'segment-running', label: <span className='status-option status-running'><SyncOutlined /><span>{t('taskCenter.statusRunning')}</span><b>{statusCounts.running}</b></span>, value: 'running' },
     { className: 'segment-paused', label: <span className='status-option status-paused'><PauseCircleOutlined /><span>{t('taskCenter.statusPaused')}</span><b>{statusCounts.paused}</b></span>, value: 'paused' },
     { className: 'segment-failed', label: <span className='status-option status-failed'><CloseCircleOutlined /><span>{t('taskCenter.statusFailed')}</span><b>{statusCounts.failed + statusCounts.interrupted}</b></span>, value: 'failed' },

@@ -46,6 +46,7 @@ func TestResolveWorkflowControlErrors(t *testing.T) {
 		{"workflow recovery requires a single Chat run", http.StatusConflict, 2004907},
 		{"workflow recovery requires a fresh single chat run", http.StatusConflict, 2004907},
 		{"failed to acquire native controller lease", http.StatusServiceUnavailable, 2004908},
+		{"workflow controls require a new user turn", http.StatusBadRequest, 2004909},
 		{"native controller no longer owns this run", http.StatusConflict, 2000107},
 		{"native controller run has ended", http.StatusConflict, 2000107},
 		{"native controller lease expired", http.StatusConflict, 2000107},

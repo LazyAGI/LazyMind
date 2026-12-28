@@ -3,11 +3,15 @@ package workflow
 import (
 	"encoding/json"
 	"errors"
+	"net/http"
+	"net/http/httptest"
 	"testing"
 	"time"
 
+	"github.com/gorilla/mux"
 	"gorm.io/gorm"
 	"lazymind/core/common/orm"
+	"lazymind/core/store"
 	"lazymind/core/workflow/controlstore"
 	"lazymind/core/workflow/displaystate"
 	"lazymind/core/workflow/graphengine"
@@ -68,6 +72,37 @@ func editedInputCheckpoint(t *testing.T, provider string) (*orm.DB, orm.Workflow
 		t.Fatal(err)
 	}
 	return db, session, replacement
+}
+
+func TestEditedInputsNoticeMatchesFirstReadyAction(t *testing.T) {
+	for _, tc := range []struct{ status, label string }{
+		{"succeeded", "重新生成"}, {"failed", "继续"}, {"interrupted", "继续"},
+	} {
+		t.Run(tc.status, func(t *testing.T) {
+			db, session, _ := editedInputCheckpoint(t, "native")
+			if err := db.Model(&orm.WorkflowSessionStep{}).Where("id = ?", "plan-attempt").Update("status", tc.status).Error; err != nil {
+				t.Fatal(err)
+			}
+			store.Init(db.DB, nil, nil)
+			t.Cleanup(func() { store.Init(nil, nil, nil) })
+			req := httptest.NewRequest(http.MethodGet, "/workflow-sessions/"+session.ID+"/projection", nil)
+			rec := httptest.NewRecorder()
+			GetSessionProjection(rec, mux.SetURLVars(req, map[string]string{"session_id": session.ID}))
+			var response struct{ Data projectionResponse }
+			if rec.Code != http.StatusOK || json.Unmarshal(rec.Body.Bytes(), &response) != nil {
+				t.Fatalf("reload failed: %d %s", rec.Code, rec.Body)
+			}
+			snapshot := response.Data
+			want := "输入已更新，请在工作流面板点击“" + tc.label + "”，或回复“" + tc.label + "”。"
+			if snapshot.Display.UserNotice != want || len(snapshot.Projection.Ready) == 0 || snapshot.Projection.Ready[0] != "plan" {
+				t.Fatalf("display=%+v ready=%v", snapshot.Display, snapshot.Projection.Ready)
+			}
+			var blocked *controlstore.Error
+			if err := guardRunAdvance(db.DB, session); !errors.As(err, &blocked) || blocked.Code != "EDITS_PENDING_CONTINUE" || blocked.Message != want {
+				t.Fatalf("execution and panel prompts disagree: %v", err)
+			}
+		})
+	}
 }
 
 func TestEditedInputsWaitAndRegenerateAcrossControllers(t *testing.T) {

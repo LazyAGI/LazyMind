@@ -3,6 +3,7 @@ import { Alert, Button, Empty, Pagination, Spin, Tag } from 'antd';
 import { useTranslation } from 'react-i18next';
 import { listScheduleTasks, type Task } from './api';
 import { TASKS_REMOVED_EVENT } from './events';
+import { taskStatusSuffix } from './StatusTag';
 import { taskStatusDescription } from './taskStatusDescription';
 
 export default function ScheduleRunHistory({ scheduleId, currentId, onSelect }: {
@@ -45,7 +46,7 @@ export default function ScheduleRunHistory({ scheduleId, currentId, onSelect }: 
           <td><Button type='link' disabled={loading} aria-label={`${currentId === run.id ? t('taskCenter.currentExecution') : t('taskCenter.viewExecution')} · ${new Date(run.created_at).toLocaleString()}`} aria-current={currentId === run.id ? 'true' : undefined} onClick={() => onSelect(run)}>{result.total - (page - 1) * 5 - index}</Button></td>
           <td><div className='schedule-history-status'>
             <Tag color={['succeeded', 'completed'].includes(run.status) ? 'success' : run.status === 'failed' ? 'error' : run.status === 'running' ? 'processing' : 'default'}>
-              {t(`taskCenter.status${['succeeded', 'completed'].includes(run.status) ? 'Success' : run.status === 'waiting_inputs' ? 'WaitingInputs' : run.status.charAt(0).toUpperCase() + run.status.slice(1)}`, { defaultValue: t('taskCenter.statusUnknown') })}
+              {t(`taskCenter.status${['succeeded', 'completed'].includes(run.status) ? 'Success' : taskStatusSuffix(run.status)}`, { defaultValue: t('taskCenter.statusUnknown') })}
             </Tag><small>{taskStatusDescription(run, t)}</small>
           </div></td>
           <td><time dateTime={run.created_at}>{new Date(run.created_at).toLocaleString(undefined, { hour12: false })}</time></td>

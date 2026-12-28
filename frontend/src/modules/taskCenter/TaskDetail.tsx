@@ -216,7 +216,7 @@ function sameTaskSnapshot(previous: Task | null, current: Task) {
 type TaskStepTone = 'attention' | 'running' | 'paused' | 'failed' | 'completed' | 'canceled' | 'neutral';
 
 function taskStepTone(taskStatus?: string): TaskStepTone {
-  if (['pending', 'waiting', 'waiting_inputs'].includes(taskStatus ?? '')) return 'attention';
+  if (['pending', 'waiting', 'waiting_input', 'waiting_inputs'].includes(taskStatus ?? '')) return 'attention';
   if (taskStatus === 'running') return 'running';
   if (taskStatus === 'paused') return 'paused';
   if (['failed', 'interrupted'].includes(taskStatus ?? '')) return 'failed';

@@ -23,6 +23,7 @@ export function syncWorkflowStepLabels(model: WorkflowModel, previous: GraphMode
 
   const renamedTabs = new Set<string>();
   const tabs = model.ui?.tabs.map(tab => {
+    if (tab.label_source === 'tab' || tab.slot_scope === 'selected' || (tab.status_step_ids?.length ?? 0) > 1) return tab;
     let stepId = tab.step_id ?? (previousNodes.has(tab.id) ? tab.id : undefined);
     // Unbound result pages are associated by their exact output set at publish.
     // Sync only a unique producer so a shared results page is not mislabelled.
