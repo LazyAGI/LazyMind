@@ -16,7 +16,6 @@ import (
 	"os/signal"
 	"path/filepath"
 	"reflect"
-	"regexp"
 	"runtime"
 	"slices"
 	"strconv"
@@ -311,30 +310,6 @@ func nativeShellStartup(ctx context.Context, cfg RuntimeConfig, paths RuntimePat
 	// requires an activated record and exact effective target.
 	return nil
 }
-func localUpdateSystemVersion(ctx context.Context) (string, error) {
-	var raw []byte
-	var err error
-	bounded, cancel := context.WithTimeout(ctx, 5*time.Second)
-	defer cancel()
-	if runtime.GOOS == "darwin" {
-		raw, err = exec.CommandContext(bounded, "/usr/bin/sw_vers", "-productVersion").Output()
-	} else if runtime.GOOS == "windows" {
-		raw, err = exec.CommandContext(bounded, "cmd.exe", "/c", "ver").Output()
-	} else {
-		return "", updateStateFailure("unsupported_storage")
-	}
-	if err != nil {
-		return "", updateStateFailure("system_unknown")
-	}
-	version := regexp.MustCompile(`[0-9]+\.[0-9]+(?:\.[0-9]+)?`).FindString(string(raw))
-	if strings.Count(version, ".") == 1 {
-		version += ".0"
-	}
-	if version == "" {
-		return "", updateStateFailure("system_unknown")
-	}
-	return version, nil
-}
 func sourceUpdateState(ctx context.Context, cfg RuntimeConfig, paths RuntimePaths, identity desktopupdate.Config) (desktopupdate.LocalState, error) {
 	var verifiedRelease string
 	if identity.UpdaterProtocol == 2 {
@@ -474,6 +449,7 @@ func componentRevisions(components map[string]desktopupdate.ComponentDescriptor)
 func invokeCoreMaintenance(ctx context.Context, paths RuntimePaths, action, tx string) (*desktopupdate.NativeComponentStage, error) {
 	request, _ := json.Marshal(map[string]string{"transactionId": tx})
 	command := exec.Command(paths.CoreBin, "--component-maintenance", action)
+	hideUpdateConsole(command)
 	command.Env = append(os.Environ(), "LAZYMIND_RUNTIME_ROOT="+paths.RuntimeRoot, "LAZYMIND_RUNTIME_RESOURCES_ROOT="+paths.ResourcesRoot)
 	input, err := command.StdinPipe()
 	if err != nil {
@@ -1422,6 +1398,7 @@ func currentUpdateBootID(ctx context.Context) (string, error) {
 		command = exec.CommandContext(bounded, "/usr/sbin/sysctl", "-n", "kern.bootsessionuuid")
 	} else if runtime.GOOS == "windows" {
 		command = exec.CommandContext(bounded, "powershell.exe", "-NoProfile", "-NonInteractive", "-Command", "(Get-CimInstance Win32_OperatingSystem -Property LastBootUpTime -ErrorAction Stop).LastBootUpTime.ToFileTimeUtc()")
+		hideUpdateConsole(command)
 	} else {
 		return "", updateStateFailure("unsupported_storage")
 	}
