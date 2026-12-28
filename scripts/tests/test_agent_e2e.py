@@ -76,7 +76,8 @@ class ConnectionFallbackTests(unittest.TestCase):
                 directory = root / 'run'
                 directory.mkdir()
                 runner.prepare_connection(args, directory, 'image-workflow', 'revision', 'probe')
-                with patch.object(runner, 'dsh_connection_patch', return_value=[]):
+                with (patch.object(runner, 'dsh_connection_patch', return_value=[]),
+                      patch.object(subprocess, 'check_output', return_value=b'{"models":[{"slug":"fixture-model"}]}')):
                     command, env = runner.agent_command(agent, directory, args, ['node', str(root / 'cli/bin/codebuddy')])
                 with patch.object(runner, 'invoke_process', return_value={}) as invoke:
                     runner.invoke(command, env, 'probe', directory, 10)
@@ -87,6 +88,7 @@ class ConnectionFallbackTests(unittest.TestCase):
                 if agent == 'codex':
                     self.assertEqual(child_env['OPENAI_API_KEY'], child_env['CODEBUDDY_API_KEY'])
                     self.assertIn('model_providers.lazymind-ci.base_url=' + json.dumps(child_env['CODEBUDDY_BASE_URL']), child_command)
+                    self.assertIn('tool_output_token_limit=12000', child_command)
                     self.assertTrue(Path(child_env['CODEX_HOME']).is_relative_to(args.private_profile_root))
                 if agent == 'deepseek-harness':
                     overlay = json.loads(Path(env['LAZYMIND_CI_DSH_PATCH']).read_text())
@@ -95,6 +97,85 @@ class ConnectionFallbackTests(unittest.TestCase):
                 for path in args.private_profile_root.rglob('*'):
                     if path.is_file():
                         self.assertNotIn('fixture-upstream-key', path.read_text())
+
+    def test_managed_windows_codex_preserves_review_and_sandbox_on_start_and_resume(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.object(runner.host_platform, 'IS_WINDOWS', True):
+            root = Path(tmp)
+            args = connection_fixture(root)
+            args.managed_models = True
+            args.providers_config = root / 'private.json'
+            args.private_profile_root = root / 'profiles'
+            runner.private_config(args.providers_config, json.dumps({'version': 1, 'llm': {
+                'api_key': 'fixture-upstream-key', 'base_url': 'https://model.example/v1',
+                'model': 'custom-llm', 'api': 'openai-responses'}}))
+            directory = root / 'run'
+            directory.mkdir()
+            main = {'slug': 'bundled-llm', 'context_window': 100000}
+            bundled = {'models': [main, {'slug': 'codex-auto-review'}, {'slug': 'gpt-5.6-luna'}]}
+            catalog = args.private_profile_root / 'run/models.json'
+            with (patch.dict(os.environ, {'LAZYMIND_CI_CODEX_HOME': str(root / 'codex'), 'OPENAI_API_KEY': 'private'}),
+                  patch.object(subprocess, 'check_output', return_value=json.dumps(bundled)) as export):
+                for session in (None, 'first-session'):
+                    command, env = runner.agent_command('codex', directory, args, ['node', 'codex.js'], session)
+                    self.assertIn('model_catalog_json=' + json.dumps(str(catalog)), command)
+                    self.assertEqual(json.loads(catalog.read_text()), {'models': [main]})
+                    for value in ('model="custom-llm"', 'tool_output_token_limit=12000',
+                                  'sandbox_mode="workspace-write"', 'windows.sandbox="elevated"',
+                                  'approval_policy="on-request"', 'approvals_reviewer="auto_review"'):
+                        self.assertIn(value, command)
+                    self.assertEqual(env['CODEX_HOME'], str(root / 'codex'))
+                self.assertEqual(export.call_count, 1)
+                self.assertEqual(export.call_args.args[0], ['node', 'codex.js', 'debug', 'models', '--bundled'])
+                self.assertNotIn('OPENAI_API_KEY', export.call_args.kwargs['env'])
+                self.assertNotIn('LAZYMIND_CI_PROXY_CONFIG', export.call_args.kwargs['env'])
+
+    def test_windows_codex_image_helper_uses_loopback_without_pillow_or_provider_file(self):
+        from PIL import Image
+        stream = io.BytesIO()
+        Image.new('RGB', (1024, 1024), 'blue').save(stream, format='PNG')
+        payload = {'images': [{'b64_json': base64.b64encode(stream.getvalue()).decode()}]}
+        with tempfile.TemporaryDirectory() as tmp, patch.object(runner.host_platform, 'IS_WINDOWS', True):
+            root = Path(tmp).resolve()
+            directory = root / 'case'
+            directory.mkdir()
+            args = connection_fixture(root)
+            private = root / 'private.json'
+            runner.private_config(private, json.dumps({'version': 1, 'llm': {
+                'api_key': 'fixture-llm-key', 'base_url': 'https://model.example/v1',
+                'model': 'fixture-llm', 'api': 'openai-responses'}, 'image': {
+                'api_key': 'fixture-image-key', 'base_url': 'https://image.example/v1',
+                'model': 'fixture-image', 'api': 'siliconflow-images'}}))
+            env = runner.clean_env(args.home, args.server, 'codex')
+            env.update(LAZYMIND_CI_MANAGED_AGENT='codex', LAZYMIND_CI_PROXY_CONFIG=str(private))
+            output = directory / 'generated-base.png'
+            def helper(command, child_env, prompt, cwd, timeout):
+                return {'process': subprocess.run([sys.executable, '-S', str(runner.SCRIPT), 'provider-image',
+                    '--managed-models', '--image-output', str(output), '--image-prompt', 'white cat'],
+                    cwd=cwd, env=child_env, timeout=timeout, capture_output=True, encoding='utf-8')}
+            with (patch.object(runner, 'invoke_process', side_effect=helper),
+                  patch.object(runner.providers, 'request_json', return_value=payload) as generate):
+                for mode, workflow in [('probe', 'image-workflow'), ('business', 'paper-writing'),
+                                       ('business', 'image-workflow')]:
+                    runner.prepare_connection(args, directory, workflow, 'revision', mode)
+                    turn = runner.invoke(['codex', '-'], env, '', directory, 10)
+                    process = turn['process']
+                    if mode != 'business' or workflow != 'image-workflow':
+                        self.assertNotEqual(process.returncode, 0)
+                        self.assertFalse(output.exists())
+                        generate.assert_not_called()
+                        continue
+                    self.assertEqual(process.returncode, 0, process.stderr)
+                    self.assertNotIn('fixture-image-key', process.stdout)
+                    result = json.loads(process.stdout)
+                    self.assertEqual(result['original_size'], [1024, 1024])
+                    self.assertEqual(result['sha256'], hashlib.sha256(output.read_bytes()).hexdigest())
+                    self.assertEqual(Path(result['local_path']), output)
+                    with Image.open(output) as image:
+                        self.assertEqual(image.size, (512, 512))
+                        self.assertEqual(image.getpixel((0, 0)), (0, 0, 255))
+                generate.assert_called_once()
+                self.assertEqual(generate.call_args.args[2], {'model': 'fixture-image', 'prompt': 'white cat',
+                    'image_size': '1024x1024', 'num_inference_steps': 20})
 
     def test_custom_workbuddy_provider_keys_stay_with_parent_and_profiles_use_proxy_references(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -438,6 +519,101 @@ class ConnectionFallbackTests(unittest.TestCase):
                     stream.close()
 
 
+class PaperStartupTests(unittest.TestCase):
+    def test_relay_exposes_real_questions_without_prefilling_answers_or_logging_content(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            args = connection_fixture(root)
+            args.cli = str(root / 'fixture-connector.py')
+            Path(args.cli).write_text('''import json, sys
+for line in sys.stdin:
+    request = json.loads(line)
+    args = request["params"]["arguments"]
+    assert args["clarification_values"] == {"paper_writing_scope": "new_paper"}
+    pending = {"status": "needs_input", "workflow_id": "paper-writing", "revision_id": "revision",
+               "missing_clarification_fields": ["target_venue", "reference_count"],
+               "questions": [{"id": "target_venue", "text": "private question"}]}
+    print(json.dumps({"jsonrpc": "2.0", "id": request["id"], "result": {"structuredContent": pending}}), flush=True)
+''')
+            runner.prepare_connection(args, root, 'paper-writing', 'revision', 'business')
+            request = {'jsonrpc': '2.0', 'id': 1, 'method': 'tools/call', 'params': {
+                'name': 'workflow.start', 'arguments': {'workflow_id': 'paper-writing', 'revision_id': 'revision',
+                'clarification_values': {'paper_writing_scope': 'new_paper'}}}}
+            process = subprocess.run([sys.executable, str(runner.SCRIPT), 'observe', '--cli', args.cli,
+                '--trace', str(root / 'mcp.jsonl'), '--connection-context', str(root / 'connection.json')],
+                input=json.dumps(request) + '\n', capture_output=True, text=True, timeout=5, check=True)
+            self.assertEqual(runner.unpack(json.loads(process.stdout))['status'], 'needs_input')
+            events = runner.trace_events(root)
+            self.assertNotIn('private question', json.dumps(events))
+            self.assertEqual(runner.pending_paper_start(events)['paper_question_fields'], ['target_venue', 'reference_count'])
+
+    def test_one_answer_in_same_host_conversation_then_normal_outline_review(self):
+        for agent, fields in [('codex', ['target_venue']), ('workbuddy', ['target_venue', 'reference_count']),
+                              ('deepseek-harness', ['target_venue', 'reference_count'])]:
+            with self.subTest(agent=agent), tempfile.TemporaryDirectory() as tmp:
+                directory = Path(tmp)
+                args = connection_fixture(directory)
+                args.max_turns, args.approve_test_reviews = 6, False
+                result = {'case': 'paper', 'agent': agent, 'revision_id': 'revision', 'status': 'running',
+                          'connection_context': runner.connection_snapshot(args), 'connection_probe_seconds': 2,
+                          'turns': [{'seconds': 3, 'exit_code': 0, 'host_session_id': 'host'}]}
+                pending = {'event': 'tool_result', 'tool': 'workflow.start', 'workflow_id': 'paper-writing',
+                           'revision_id': 'revision', 'status': 'needs_input', 'paper_question_fields': fields}
+                trace = directory / 'mcp.jsonl'
+                trace.write_text(json.dumps(pending) + '\n')
+
+                def reply(command, env, prompt, cwd, timeout):
+                    self.assertEqual(timeout, 15)
+                    self.assertIn('"target_venue": "general"', prompt)
+                    self.assertEqual('"reference_count": "0"' in prompt, 'reference_count' in fields)
+                    self.assertIn('idempotency_key', prompt)
+                    with trace.open('a') as stream:
+                        stream.write(json.dumps({'event': 'tool_result', 'tool': 'workflow.start',
+                            'revision_id': 'revision', 'session_id': 'run', 'status': 'started'}) + '\n')
+                    return {'exit_code': 0, 'seconds': 1, 'host_session_id': 'host'}
+
+                review = {'control': {'continuation': 'awaiting_user', 'reviews': [{'status': 'pending'}]}}
+                client = SimpleNamespace(call=lambda name, **kwargs: review)
+                with (patch.object(runner, 'agent_command', return_value=([agent], {})) as command,
+                      patch.object(runner, 'invoke', side_effect=reply) as invoke):
+                    runner.finish_run(args, result, directory, client, {agent: [agent]})
+                command.assert_called_once_with(agent, directory, args, [agent], 'host')
+                self.assertEqual(invoke.call_count, 1)
+                self.assertEqual(result['session_id'], 'run')
+                self.assertEqual(result['paper_answer_fields'], fields)
+                self.assertEqual(result['reason'], 'test_user_review_required')
+
+    def test_unknown_fields_missing_materials_and_existing_sessions_do_not_get_answers(self):
+        self.assertEqual(runner.paper_question_fields({'questions': [{'id': 'target_venue'}]}), ['target_venue'])
+        for extra in [{'missing_inputs': ['research_materials']}, {'questions': [{'id': 'unknown'}]},
+                      {'questions': [{'id': 'target_venue', 'attachment': {'required': True}}]}]:
+            self.assertEqual(runner.paper_question_fields({'missing_clarification_fields': ['target_venue'], **extra}), [])
+        event = {'event': 'tool_result', 'tool': 'workflow.start', 'status': 'needs_input', 'workflow_id': 'paper-writing'}
+        self.assertIsNone(runner.pending_paper_start([{'tool': 'workflow.start', 'session_id': 'run'}, event]))
+        self.assertIsNone(runner.pending_paper_start([event, {**event, 'error': True}]))
+
+    def test_repeat_question_stops_after_one_answer_and_errors_stay_failures(self):
+        pending = {'event': 'tool_result', 'tool': 'workflow.start', 'workflow_id': 'paper-writing',
+                   'revision_id': 'revision', 'status': 'needs_input', 'paper_question_fields': ['target_venue']}
+        for second, status, reason in [
+            (pending, 'blocked', 'paper_start_input_required'),
+            ({'event': 'tool_result', 'tool': 'workflow.start', 'error': True}, 'failed', 'expected_one_real_workflow_session'),
+        ]:
+            with self.subTest(status=status), tempfile.TemporaryDirectory() as tmp:
+                directory = Path(tmp)
+                args = connection_fixture(directory)
+                args.max_turns = 6
+                result = {'case': 'paper', 'agent': 'codex', 'revision_id': 'revision',
+                          'connection_context': runner.connection_snapshot(args),
+                          'turns': [{'seconds': 1, 'host_session_id': 'host'}]}
+                with (patch.object(runner, 'trace_events', side_effect=[[pending], [pending, second]]),
+                      patch.object(runner, 'agent_command', return_value=(['codex'], {})),
+                      patch.object(runner, 'invoke', return_value={'exit_code': 0, 'seconds': 1}) as invoke):
+                    runner.finish_run(args, result, directory, None, {'codex': ['codex']})
+                self.assertEqual(invoke.call_count, 1)
+                self.assertEqual((result['status'], result['reason']), (status, reason))
+
+
 class RunnerBoundaryTests(unittest.TestCase):
     def test_native_export_rejects_external_directories_commands_and_symlinks_before_starting_processes(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -603,6 +779,47 @@ timer.cancel()
             self.assertEqual(result['status'], 'failed')
             self.assertEqual(result['reason'], 'host_execution_failed_after_business_completion')
 
+    def test_workbuddy_image_review_resumes_only_unfinished_work(self):
+        review = {'status': 'pending', 'id': 'review', 'version': 1, 'manifest_hash': 'manifest'}
+        for host, max_turns, needs_resume, slot in [
+            (None, 2, False, 'generated_image_output'),
+            ('host', 1, False, 'generated_image_output'),
+            ('host', 2, False, 'generated_base_image'),
+            ('host', 2, True, 'generated_image_output'),
+        ]:
+            with self.subTest(host=host, max_turns=max_turns, resume=needs_resume, slot=slot), tempfile.TemporaryDirectory() as tmp:
+                directory = Path(tmp)
+                (directory / 'mcp.jsonl').write_text(json.dumps({
+                    'tool': 'workflow.start', 'session_id': 'run', 'revision_id': 'revision'}) + '\n')
+                args = SimpleNamespace(timeout=30, max_turns=max_turns, approve_test_reviews=True,
+                                       home=directory, server='http://localhost:8090')
+                turn = {'host_session_id': host, 'exit_code': 0, 'timed_out': False, 'seconds': .01}
+                result = {'agent': 'workbuddy', 'case': 'meme', 'revision_id': 'revision', 'turns': [turn]}
+
+                def read_state(name, **kwargs):
+                    self.assertEqual(name, 'workflow.state')
+                    if not approve.called:
+                        return {'control': {'continuation': 'awaiting_user', 'reviews': [review]}, 'state_version': 1}
+                    if needs_resume and not invoke.called:
+                        return {'control': {'continuation': 'continue'}, 'state_version': 2}
+                    return {'control': {'continuation': 'completed'}, 'projection': {'completed': True}, 'state_version': 3}
+
+                client = SimpleNamespace(call=read_state)
+                with (patch.object(runner.LocalAPI, 'request', return_value={}) as approve,
+                      patch.object(runner, 'agent_command', return_value=(['fixture'], {})),
+                      patch.object(runner, 'invoke', return_value=turn) as invoke,
+                      patch.object(runner, 'collect_artifacts', return_value=([], [{'width': 512}], {slot})) as collect):
+                    runner.finish_run(args, result, directory, client, {'workbuddy': ['fixture']})
+                approve.assert_called_once()
+                self.assertEqual(invoke.call_count, int(needs_resume))
+                collect.assert_called_once_with(client, args, 'run', directory, 'meme')
+                if slot == 'generated_image_output':
+                    self.assertEqual(result['status'], 'passed')
+                    self.assertTrue(result['business_artifacts_verified'])
+                else:
+                    self.assertEqual(result['status'], 'failed')
+                    self.assertEqual(result['reason'], 'required_published_artifact_not_verified')
+
     def test_resumed_host_error_with_zero_exit_stops_further_turns(self):
         with tempfile.TemporaryDirectory() as tmp:
             directory = Path(tmp)
@@ -645,6 +862,17 @@ timer.cancel()
         with self.assertRaises(RuntimeError):
             runner.unpack({"result": {"isError": True, "content": [{"type": "text", "text": "private payload"}]}})
         self.assertEqual(runner.unpack({"result": {"content": [{"type": "text", "text": '{"workflows": []}'}]}}), {"workflows": []})
+
+    def test_codex_image_failure_records_only_exit_code_and_known_markers(self):
+        event = {'type': 'item.completed', 'item': {'type': 'command_execution', 'status': 'failed',
+            'command': 'python helper.py provider-image --image-prompt secret-text', 'exit_code': 1,
+            'aggregated_output': 'ci_image_write_failed https://storage.example/?signature=private'}}
+        with tempfile.TemporaryDirectory() as tmp:
+            command = [sys.executable, '-c', 'print(' + repr(json.dumps(event)) + ')']
+            result = runner.invoke_process(command, os.environ.copy(), '', Path(tmp), 5)
+        self.assertEqual(result['diagnostics'], ['provider_image_exit_1', 'ci_image_write_failed'])
+        self.assertNotIn('secret-text', json.dumps(result))
+        self.assertNotIn('signature', json.dumps(result))
 
     def test_diagnostics_redact_credentials(self):
         result = runner.safe_diagnostic("Authorization: Bearer secret-value token=private-value password=hidden")

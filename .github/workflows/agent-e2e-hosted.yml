@@ -162,7 +162,10 @@ jobs:
         shell: bash
         run: python scripts/agent_e2e_hosted.py install-agents --agent "$TEST_AGENT"
       - name: Prepare PPT exporter and Chromium
+        id: ppt-exporter
         if: ${{ !inputs.probe_only && (inputs.case == 'ppt' || (inputs.case || 'all') == 'all') }}
+        # In a full run the PPT case rejects missing dependencies independently of paper and meme.
+        continue-on-error: ${{ (inputs.case || 'all') == 'all' }}
         shell: bash
         run: |
           set -euo pipefail
@@ -172,6 +175,43 @@ jobs:
           npm ci --ignore-scripts --no-audit --no-fund
           node node_modules/playwright/cli.js install chromium
           node --input-type=module -e 'import {chromium} from "playwright"; const b=await chromium.launch({headless:true}); console.log("Chromium",b.version()); await b.close();'
+      - name: Prepare LibreOffice for native PPTX visual review
+        if: ${{ steps.ppt-exporter.outcome == 'success' }}
+        continue-on-error: ${{ (inputs.case || 'all') == 'all' }}
+        timeout-minutes: 15
+        shell: python
+        run: |
+          import os
+          import shutil
+          import subprocess
+          import sys
+          from pathlib import Path
+
+          deps = Path(os.environ['HOSTED_ROOT']) / 'build/deps/python'
+          if sys.platform == 'win32':
+              python = deps / 'windows-amd64/algorithm/Scripts/python.exe'
+              office = Path(os.environ['ProgramFiles']) / 'LibreOffice/program/soffice.com'
+              install = ['choco', 'install', 'libreoffice-fresh', '-y', '--no-progress']
+          else:
+              python = deps / 'darwin-amd64/algorithm/bin/python'
+              office = Path('/Applications/LibreOffice.app/Contents/MacOS/soffice')
+              install = ['brew', 'install', '--cask', 'libreoffice']
+
+          # Preserve the venv's bin/python symlink so it loads the algorithm dependencies.
+          subprocess.run([python, '-c', 'import fitz, pptx'], check=True, timeout=60)
+          if not office.is_file():
+              existing = shutil.which('soffice') or shutil.which('libreoffice')
+              if existing:
+                  office = Path(existing).resolve(strict=True)
+              else:
+                  subprocess.run(install, check=True)
+          version = subprocess.check_output([office, '--version'], text=True, timeout=60).strip()
+          if not version.startswith('LibreOffice '):
+              raise RuntimeError(f'Unexpected LibreOffice version from {office}: {version!r}')
+          print(f'{office}: {version}')
+          with open(os.environ['GITHUB_ENV'], 'a', encoding='utf-8') as env:
+              env.write(f'LAZYMIND_LIBREOFFICE_PATH={office}\n')
+              env.write(f'LAZYMIND_CI_PPT_PYTHON={python}\n')
       - name: Run sequential cases with independent results and isolated model routes
         shell: bash
         env:

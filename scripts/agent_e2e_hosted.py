@@ -105,7 +105,7 @@ def start(p):
         finished.set()
         monitor.join(timeout=2)
     args = SimpleNamespace(output=str(p.output))
-    e2e.build_cli(args)
+    e2e.build_cli(args, retry_downloads=True)
     cli = p.output / 'bin' / platform.executable_name('lazymind')
     # The normal connector credential store obtains a real local admin session.
     # Never manufacture JWTs or copy credentials from another runtime.
