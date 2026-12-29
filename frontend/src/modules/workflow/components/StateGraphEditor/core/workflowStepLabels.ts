@@ -1,22 +1,27 @@
-import type { GraphModel } from './model';
+import type { GraphModel, StepNode } from './model';
 import type { WorkflowModel, WorkflowUiTab } from './workflowModel';
 
 function ownsTabTitle(tab: WorkflowUiTab) {
   return tab.label_source === 'tab' || tab.slot_scope === 'selected' || (tab.status_step_ids?.length ?? 0) > 1;
 }
 
-// Loading a generated/repaired draft does not fire a rename event. Resolve
-// dedicated pages from the graph both for the preview and for workflow.yaml.
-// Leave output-only legacy pages alone until an actual rename disambiguates them.
-export function withStepTabLabels(model: WorkflowModel, graph: GraphModel): WorkflowModel {
+// Only a dedicated step tab edits its producer. Review pages without outputs,
+// independent pages and unbound legacy result pages have their own titles.
+export function stepForTab(tab: WorkflowUiTab, nodes: ReadonlyMap<string, StepNode>) {
+  if (ownsTabTitle(tab)) return undefined;
+  const node = nodes.get(tab.step_id || tab.id);
+  return node?.outputs.length ? node : undefined;
+}
+
+export function withStepTabLabels(model: WorkflowModel, graph: GraphModel, mode: 'display' | 'snapshot' = 'display'): WorkflowModel {
   if (!model.ui) return model;
   const nodes = new Map(graph.nodes.map(node => [node.id, node]));
   const tabs = model.ui.tabs.map(tab => {
-    const node = nodes.get(tab.step_id || tab.id);
-    if (!node?.outputs.length || ownsTabTitle(tab)) return tab;
-    // A legacy alias may have its own translated title. Keep the authored
-    // snapshot for undo; a real rename removes just those translations below.
-    if (node.id !== tab.id && node.label !== node.id && Object.values(model.i18n ?? {}).some(locale =>
+    const node = stepForTab(tab, nodes);
+    if (!node) return tab;
+    // Keep translated aliases in the authored snapshot for lossless undo.
+    // The display always follows the graph, even before the first edit.
+    if (mode === 'snapshot' && node.id !== tab.id && node.label !== node.id && Object.values(model.i18n ?? {}).some(locale =>
       (locale as { tabs?: Record<string, { label?: string }> } | null)?.tabs?.[tab.id]?.label,
     )) return tab;
     const label = node.label || node.id;

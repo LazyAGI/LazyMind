@@ -71,7 +71,7 @@ export function serializeWorkflowModel(model: WorkflowModel, graphModel?: GraphM
       uiDoc.slots = model.ui.slots;
     }
 
-    const ui = graphModel ? withStepTabLabels(model, graphModel).ui! : model.ui;
+    const ui = graphModel ? withStepTabLabels(model, graphModel, 'snapshot').ui! : model.ui;
     uiDoc.tabs = ui.tabs.map((tab) => {
       const t: Record<string, unknown> = { id: tab.id };
       if (tab.step_id) t.step_id = tab.step_id;

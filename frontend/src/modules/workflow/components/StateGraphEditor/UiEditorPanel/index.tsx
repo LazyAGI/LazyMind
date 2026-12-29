@@ -4,6 +4,7 @@ import { ExpandOutlined, CompressOutlined, CloseOutlined, FileTextOutlined } fro
 import { useTranslation } from 'react-i18next';
 import type { WorkflowModel, WorkflowUiTab, WidgetConfig, CompositePanelNode, WidgetType } from '../core/workflowModel';
 import { collectCompositeSlotIds, SLOT_DEFAULT_WIDGET } from '../core/workflowModel';
+import { stepForTab, withStepTabLabels } from '../core/workflowStepLabels';
 import type { GraphModel } from '../core/model';
 import ArtifactPanel from '../ArtifactPanel';
 import UiWysiwygPreview from './UiWysiwygPreview';
@@ -76,8 +77,20 @@ export default function UiEditorPanel({
   };
 
   const handleRenameTab = (tabId: string, label: string) => {
-    // A deliberate page title is independent of its producer's name.
-    updateTabs(tabs.map(t => t.id === tabId && label !== t.label ? { ...t, label, label_source: 'tab' } : t));
+    const tab = tabs.find(t => t.id === tabId);
+    if (!tab) return;
+    const step = stepForTab(tab, new Map(graphModel.nodes.map(node => [node.id, node])));
+    if (step) {
+      // Use the same history, translation cleanup and autosave as a graph rename.
+      if (label !== (step.label || step.id)) {
+        onGraphModelChange(prev => ({
+          ...prev,
+          nodes: prev.nodes.map(node => node.id === step.id ? { ...node, label } : node),
+        }));
+      }
+      return;
+    }
+    if (label !== tab.label) updateTabs(tabs.map(t => t.id === tabId ? { ...t, label, label_source: 'tab' } : t));
   };
 
   const handleDeleteTab = (tabId: string) => {
@@ -175,7 +188,7 @@ export default function UiEditorPanel({
           }}
         >
           <UiWysiwygPreview
-            workflowModel={workflowModel}
+            workflowModel={withStepTabLabels(workflowModel, graphModel)}
             activeTabId={effectiveActiveTabId}
             activeLayout={activeTab?.layout ?? 'vertical'}
             activeGridCols={activeTab?.gridCols}

@@ -291,7 +291,7 @@ export default function StateGraphEditor({
     // block; do not let the next auto-save serialize that omission back to disk.
     const graph = initialStateYaml ? parseYaml(initialStateYaml) : null;
     return graph
-      ? withStepTabLabels({ ...parsedWorkflow, steps: graph.nodes.map((node) => ({ id: node.id, label: node.label })) }, graph)
+      ? withStepTabLabels({ ...parsedWorkflow, steps: graph.nodes.map((node) => ({ id: node.id, label: node.label })) }, graph, 'snapshot')
       : parsedWorkflow;
   });
 
@@ -599,7 +599,7 @@ export default function StateGraphEditor({
   // workflow.yaml: parse → validate → sync both workflowModel and graphModel.slots
   const handleWorkflowYamlCodeChange = useCallback((text: string) => {
     const parsed = parseWorkflowYaml(text);
-    const pm = parsed && withStepTabLabels(parsed, modelRef.current);
+    const pm = parsed && withStepTabLabels(parsed, modelRef.current, 'snapshot');
     invalidWorkflowYamlRef.current = !pm;
     if (pm) {
       recordHistory();
@@ -680,8 +680,8 @@ export default function StateGraphEditor({
 
   const slotCount = Object.keys(model.slots).length;
   const scriptFiles = parseScriptFiles(scriptsContent);
-  const activeUiTab = workflowModel.ui?.tabs.find((tab) => tab.id === uiActiveTabId)
-    ?? workflowModel.ui?.tabs[0];
+  const previewTabs = contentTab === 'ui' ? withStepTabLabels(workflowModel, model).ui?.tabs : undefined;
+  const activeUiTab = previewTabs?.find((tab) => tab.id === uiActiveTabId) ?? previewTabs?.[0];
   const contextTitle = viewMode === 'code'
     ? t('selfEvolutionRun.sgeCodeContextTitle')
     : viewMode === 'brief'
