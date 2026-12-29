@@ -270,7 +270,7 @@ func TestWorkBuddySwitchesDeploymentsThroughConnect(t *testing.T) {
 				if startupOwner != owner.home || !bytes.Equal(currentServers[serverName], oldServers[serverName]) {
 					t.Fatal("failed connection did not restore the previous startup and registration")
 				}
-				if trusted, enabled, err := workbuddySetup(path); err != nil || !trusted || !enabled {
+				if trusted, enabled, err := workbuddySetup(path, currentServers[serverName]); err != nil || !trusted || !enabled {
 					t.Fatalf("failed connection did not restore the prior approval: %v, %v, %v", trusted, enabled, err)
 				}
 				return

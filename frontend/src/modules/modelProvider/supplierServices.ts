@@ -51,6 +51,7 @@ const brandAliases: ReadonlyArray<readonly [string, readonly string[]]> = [
   ["GLM", ["glm", "zhipu", "bigmodel", "智谱", "智谱ai"]],
   ["Kimi", ["kimi", "moonshot", "moonshotai", "月之暗面"]],
   ["Minimax", ["minimax"]],
+  ["ChatGPT Plan", ["chatgpt plan", "chatgpt 套餐"]],
   ["OpenAI", ["openai"]],
   ["OpenRouter", ["openrouter"]],
   ["Qwen", ["qwen", "tongyi", "dashscope", "通义", "通义千问", "阿里云百炼"]],
@@ -62,6 +63,10 @@ const brandAliases: ReadonlyArray<readonly [string, readonly string[]]> = [
 const brandsByAlias = new Map(brandAliases.flatMap(([brand, aliases]) => aliases.map((alias) => [alias, brand] as const)));
 const custom = (supplier: SupplierServiceIdentity) => supplier.isCustom === true || supplier.is_custom === true;
 const explicitBrand = (supplier: SupplierServiceIdentity) => (supplier.brandKey || supplier.brand_key || "").trim();
+
+export function isChatGPTPlanSupplier(id: string | undefined) {
+  return Boolean(id?.startsWith("chatgpt-plan-"));
+}
 
 export function getSupplierBrandKey(supplier: SupplierServiceIdentity): string | undefined {
   if (custom(supplier)) return undefined;

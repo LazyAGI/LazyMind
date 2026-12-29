@@ -124,7 +124,7 @@ export default function WorkBuddyInstallationGuide({ status, startWithConnect, o
       if (inFlight || busy.current) return;
       inFlight = true;
       try {
-        const result = await agentIntegrationStatuses();
+        const result = await agentIntegrationStatuses(false, agent);
         if (stopped || !mounted.current || !result.ok) return;
         const current = result.data[agent];
         setDiagnostics(current);
@@ -154,7 +154,7 @@ export default function WorkBuddyInstallationGuide({ status, startWithConnect, o
       }
     };
     try {
-      const result = await agentIntegrationStatuses();
+      const result = await agentIntegrationStatuses(false, agent);
       if (!mounted.current) return;
       if (!result.ok) { checkFailed(); return; }
       const current = result.data[agent];

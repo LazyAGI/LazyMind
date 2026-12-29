@@ -33,6 +33,7 @@ import zipfile
 from pathlib import Path
 
 import agent_e2e_platform as host_platform
+import agent_e2e_ppt_review as ppt_review
 import agent_e2e_providers as providers
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -40,8 +41,20 @@ SCRIPT = Path(__file__).resolve()
 AGENTS = ("codex", "workbuddy", "deepseek-harness")
 CASES = {
     "ppt": ("ppt-workflow", "使用 PPT 工作流，根据本目录 materials.md 制作3页中文演示文稿。主题为检索增强生成测试，受众为软件测试工程师，科研风格、白底黑字，禁用AI背景图，不联网、不使用模板。最终输出选择原生 PPTX（presentation_output_format=native_pptx），不选择 HTML 工作流分支。必须交付可下载的PPTX，包含目标、方法和结论，不得把HTML预览当成PPTX交付。"),
-    "paper": ("paper-writing", "使用论文写作工作流，仅根据本目录 materials.md 写一篇约800字的中文短论文，主题为检索增强生成系统的功能测试方法。输入是研究材料，先生成论文大纲，经测试用户确认后生成正文并结束。无需选题、文献搜索、实验、数据分析或同行审稿。不得编造文献、实验或数据，明确本文为方法说明。必须保存大纲和正文。"),
+    "paper": ("paper-writing", "使用论文写作工作流，仅根据本目录 materials.md 写一篇约800字的中文短论文，主题为检索增强生成系统的功能测试方法。"
+              "将材料绑定到 research_materials。首次调用 workflow.start 时，在 clarification_values 中传入 paper_writing_scope=new_paper、"
+              "研究方向、语言和篇幅。投稿目标和参考文献数量留到工作流提问后由测试用户确认，不要自行推断。"
+              "先生成论文大纲，经测试用户确认后生成正文并结束。无需选题、文献搜索、实验、数据分析或同行审稿。"
+              "不得编造文献、实验或数据，明确本文为方法说明。必须保存大纲和正文。"),
     "meme": ("image-workflow", "使用 image-workflow 工作流生成一张最简单的白色小猫图片，512×512。主体清晰，不要求特定动作，不添加字幕或其他文字。验收时，生图服务自动附带的 AI 生成类水印不计为文字。只生成一张静态图片，不要视频、GIF或图片合集。不联网搜索。必须真实调用生图能力，并发布可下载的最终图片文件；不能仅发布路径或文字说明后判成功。"),
+}
+# The test user answers only after the real workflow asks for missing fields.
+PAPER_START_ANSWERS = {
+    "target_venue": "general",
+    "reference_count": "0",
+    "research_direction": "检索增强生成系统的功能测试方法",
+    "paper_language": "zh-CN",
+    "word_target": "约800字",
 }
 MATERIALS = """# 检索增强生成系统的功能测试方法
 
@@ -277,6 +290,24 @@ class MCP:
                 self.process.wait()
 
 
+def paper_question_fields(value):
+    """Keep only known field IDs, never question text, attachments or user data."""
+    if value.get("missing_inputs"):
+        return []
+    fields = value.get("missing_clarification_fields", [])
+    questions = value.get("questions", [])
+    if not isinstance(fields, list) or not isinstance(questions, list):
+        return []
+    fields = list(fields)
+    for question in questions:
+        if not isinstance(question, dict) or question.get("attachment"):
+            return []
+        fields.append(question.get("id"))
+    if any(not isinstance(key, str) or key not in PAPER_START_ANSWERS for key in fields):
+        return []
+    return list(dict.fromkeys(fields))
+
+
 def observe(args):
     """Transparent MCP relay: only allowlisted protocol evidence goes to disk."""
     context = json.loads(Path(args.connection_context).read_text(encoding='utf-8')) if args.connection_context else None
@@ -355,6 +386,9 @@ def observe(args):
                         for key in ("session_id", "workflow_id", "revision_id", "status"):
                             if isinstance(value.get(key), str):
                                 event[key] = value[key]
+                        if (name == "workflow.start" and value.get("workflow_id") == "paper-writing"
+                                and value.get("status") == "needs_input"):
+                            event["paper_question_fields"] = paper_question_fields(value)
                         state = value.get("state") or value
                         event["continuation"] = state.get("control", {}).get("continuation")
                     record(event)
@@ -500,14 +534,35 @@ def doctor(args):
     return 0 if len(result["workflows"]) == 3 else 1
 
 
-def build_cli(args):
+def build_cli(args, *, retry_downloads=False):
     target = Path(args.output).resolve() / 'bin' / host_platform.executable_name('lazymind')
     target.parent.mkdir(parents=True, exist_ok=True)
     source_hash = connector_source_hash()
     temporary = target.with_name("lazymind-build-" + uuid.uuid4().hex[:8])
     try:
-        subprocess.run(["go", "build", "-o", str(temporary), "./cmd/lazymind"],
-                       cwd=ROOT / "local/lazymind-cli", check=True, timeout=300)
+        attempts = 3 if retry_downloads else 1
+        for attempt in range(1, attempts + 1):
+            try:
+                subprocess.run(["go", "build", "-o", str(temporary), "./cmd/lazymind"],
+                               cwd=ROOT / "local/lazymind-cli", check=True, timeout=300,
+                               stderr=subprocess.PIPE if retry_downloads else None, text=True, errors="replace")
+                break
+            except subprocess.CalledProcessError as error:
+                if not retry_downloads:
+                    raise
+                # Match a Go download failure on the same line as the transport error.
+                lines = (error.stderr or "").splitlines()
+                transient = any(re.search(
+                    r'Get "https?://[^"]+": .*'
+                    r'(?:operation timed out|i/o timeout|TLS handshake timeout|connection reset by peer)',
+                    line, re.IGNORECASE) for line in lines)
+                if not transient or attempt == attempts:
+                    for line in lines[-15:]:
+                        print(safe_diagnostic(re.sub(r'(?i)https?://[^\s"]+', '[URL]', line)), file=sys.stderr)
+                    raise
+                delay = 2 ** attempt
+                print(f"Transient Go module download failure. Retrying CLI build in {delay}s.", flush=True)
+                time.sleep(delay)
         if source_hash != connector_source_hash():
             raise ConnectionGuardError("connector_source_changed_during_build")
         record = {**provenance(temporary), "connector_source_hash": source_hash}
@@ -612,6 +667,29 @@ def dsh_connection_patch(command, env, args):
         raise ConnectionGuardError("dsh_configuration_inspection_failed") from None
 
 
+def codex_review_catalog(command, env, profile, model):
+    """Let the independent reviewer use the only LLM allowed by this CI proxy."""
+    path = profile / 'models.json'
+    if not path.exists():
+        # Codex 0.151.0 uses a separate approval model when present in its
+        # catalog. Preserve bundled capabilities and its native fallback for
+        # custom model IDs. The ordinary review_model setting is for /review.
+        clean = {k: v for k, v in env.items() if not k.startswith('LAZYMIND_CI_')
+                 and not k.endswith(('_API_KEY', '_AUTH_TOKEN'))}
+        try:
+            raw = subprocess.check_output([*command, 'debug', 'models', '--bundled'],
+                                          env=clean, stderr=subprocess.DEVNULL, timeout=30)
+            entries = json.loads(raw)['models']
+            models = [entry for entry in entries if entry['slug'] == model
+                      or entry['slug'] not in ('codex-auto-review', 'gpt-5.6-luna')]
+            if not models:
+                raise ValueError
+        except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError):
+            raise providers.ProviderConfigurationError('无法加载 Codex 内置审批模型目录。') from None
+        private_config(path, json.dumps({'models': models}))
+    return path
+
+
 def agent_command(name, directory, args, command, session=None):
     entry = {"command": sys.executable,
              "args": [str(SCRIPT), "observe", "--cli", args.cli, "--trace", str(directory / "mcp.jsonl"),
@@ -657,12 +735,16 @@ def agent_command(name, directory, args, command, session=None):
                     overrides.extend(["--config", dotted + "=" + json.dumps(item)])
         flatten(settings)
         if managed:
-            # The fixed CI fixture invokes the trusted image provider helper.
-            # Give that job's workspace sandbox its required network access;
-            # keep filesystem write limits and the approval reviewer enabled.
+            # Keep the image workflow's routing enum in the ~36 KB step.begin result.
+            # Codex CLI 0.151.0 otherwise truncates the middle of the contract.
+            overrides += ['--config', 'tool_output_token_limit=12000']
+            # The trusted helpers need network access to the per-turn proxy.
             overrides += ['--config', 'sandbox_workspace_write.network_access=true']
-            if host_platform.IS_WINDOWS and os.environ.get('LAZYMIND_CI_CODEX_HOME'):
-                overrides += ['--config', 'windows.sandbox="elevated"']
+            if host_platform.IS_WINDOWS:
+                catalog = codex_review_catalog(command, env, profile, managed['llm']['model'])
+                overrides += ['--config', 'model_catalog_json=' + json.dumps(str(catalog))]
+                if os.environ.get('LAZYMIND_CI_CODEX_HOME'):
+                    overrides += ['--config', 'windows.sandbox="elevated"']
         cmd = command + ["exec"]
         if session:
             cmd += ["resume", session]
@@ -944,8 +1026,73 @@ def collect_artifacts(client, args, session, directory, case):
     return public, checks, slots
 
 
+def pending_paper_start(events):
+    """Only a real, unanswered start can accept test-user input."""
+    latest = None
+    for event in events:
+        if event.get("tool") != "workflow.start":
+            continue
+        if event.get("session_id"):
+            return None
+        if event.get("event") == "tool_result":
+            latest = event
+    if (latest and not latest.get("error") and latest.get("workflow_id") == "paper-writing"
+            and latest.get("status") == "needs_input"):
+        return latest
+    return None
+
+
+def answer_paper_start(args, result, directory, commands, pending, previous_count):
+    """Reply once in the original Agent conversation, before a Workflow session exists."""
+    fields = pending.get("paper_question_fields")
+    if pending.get("revision_id") != result["revision_id"]:
+        result.update(status="failed", reason="workflow_revision_mismatch")
+        return
+    if not fields or result.get("paper_answer_fields") or any(key not in PAPER_START_ANSWERS for key in fields):
+        result.update(status="blocked", reason="paper_start_input_required")
+        return
+    turns = result["turns"]
+    session = turns[-1].get("host_session_id") if turns else None
+    if not session:
+        result.update(status="blocked", reason="host_session_id_unavailable_for_resume")
+        return
+    budget = int(args.timeout - result.get("connection_probe_seconds", 0) - sum(t.get("seconds", 0) for t in turns))
+    if budget <= 0 or len(turns) >= args.max_turns:
+        result.update(status="failed", reason="execution_budget_exhausted")
+        return
+    answers = {key: PAPER_START_ANSWERS[key] for key in fields}
+    prompt = (f"测试用户已确认本次启动答案 {json.dumps(answers, ensure_ascii=False)}。"
+              "把答案合并到上次返回的 clarification_values 中，保留原 workflow_id、revision_id、request_context 和研究材料，"
+              "使用新的 idempotency_key 再调用一次 workflow.start。启动成功后直接生成并保存大纲，等待测试用户审核。"
+              "不要检索文献或自行审批。若仍需输入，请停下。")
+    assert_connection(args, result["connection_context"])
+    command, env = agent_command(result["agent"], directory, args, commands[result["agent"]], session)
+    result["paper_answer_fields"] = fields
+    turn = invoke(command, env, prompt, directory, budget)
+    turns.append(turn)
+    assert_connection(args, result["connection_context"])
+    write_json(directory / "result.json", result)
+    if turn.get("host_error") or turn.get("exit_code") or turn.get("timed_out"):
+        reason = provider_block_reason(turn)
+        failure = "execution_budget_exhausted" if turn.get("timed_out") else "host_execution_error"
+        result.update(status="blocked" if reason else "failed", reason=reason or failure)
+        return
+    events = trace_events(directory)
+    result["tools_called"] = sorted({e["tool"] for e in events if e.get("event") == "tool_call"})
+    if pending_paper_start(events[previous_count:]):
+        result.update(status="blocked", reason="paper_start_input_required")
+        return
+    return events
+
+
 def finish_run(args, result, directory, client, commands):
     events = trace_events(directory)
+    if result.get("case") == "paper" and (pending := pending_paper_start(events)):
+        last = result["turns"][-1] if result["turns"] else {}
+        if not (last.get("exit_code") or last.get("timed_out") or last.get("host_error")):
+            events = answer_paper_start(args, result, directory, commands, pending, len(events))
+            if events is None:
+                return
     starts = [e for e in events if e.get("tool") == "workflow.start" and e.get("session_id")]
     sessions = {e["session_id"] for e in starts}
     if len(sessions) != 1:
@@ -959,31 +1106,44 @@ def finish_run(args, result, directory, client, commands):
     deadline = time.monotonic() + max(0, args.timeout - result.get("connection_probe_seconds", 0)
                                      - sum(t.get("seconds", 0) for t in result["turns"]))
     result.setdefault("review_receipts", [])
-    previous_version, idle_turns = None, 0
-    for _ in range(args.max_turns + 1):
-        state = client.call("workflow.state", session_id=session)
+
+    def settle_if_terminal(state):
         control = state.get("control", {})
         result["continuation"] = control.get("continuation")
         result["workflow_completed"] = state.get("projection", {}).get("completed", False)
         write_json(directory / "state.json", state)
         if control.get("automatic_retry_steps"):
             result.update(status="failed", reason="business_step_failed:" + ",".join(control["automatic_retry_steps"]))
-            return
+            return True
         if result["continuation"] == "completed" and result["workflow_completed"]:
             inventory, checks, slots = collect_artifacts(client, args, session, directory, result["case"])
             result.update(artifacts=inventory, artifact_checks=checks)
             expected = {"write_outline_document", "write_document_document"} if result["case"] == "paper" else {"native_pptx"} if result["case"] == "ppt" else {"generated_image_output"}
             if checks and expected <= slots:
+                if result.get('ppt_review_required'):
+                    receipts = [r for turn in result['turns'] for r in turn.get('ppt_reviews', [])]
+                    if not all(any(ppt_review.verified(r, check['sha256']) for r in receipts) for check in checks):
+                        result.update(status='failed', reason='published_pptx_visual_review_not_verified')
+                        return True
+                    for check in checks:
+                        check['visual_or_scientific_quality'] = 'final_pptx_pixel_review_passed'
                 result['business_artifacts_verified'] = True
                 abnormal_exit = any(t.get('exit_code') or t.get('timed_out') or t.get('host_error') for t in result['turns'])
                 result.update(status='failed' if abnormal_exit else 'passed',
                               reason='host_execution_failed_after_business_completion' if abnormal_exit else None)
             else:
                 result.update(status="failed", reason="required_published_artifact_not_verified")
-            return
+            return True
         if result["continuation"] in ("stopped", "failed", "binding_required"):
             result.update(status="blocked" if result["continuation"] == "binding_required" else "failed",
                           reason="workflow_" + str(result["continuation"]))
+            return True
+        return False
+
+    previous_version, idle_turns = None, 0
+    for _ in range(args.max_turns + 1):
+        state = client.call("workflow.state", session_id=session)
+        if settle_if_terminal(state):
             return
         if state.get("state_version") == previous_version:
             idle_turns += 1
@@ -994,6 +1154,7 @@ def finish_run(args, result, directory, client, commands):
             result.update(status="blocked", reason="agent_did_not_advance_workflow")
             return
         if result["continuation"] == "awaiting_user":
+            control = state["control"]
             if control.get("input_request"):
                 result.update(status="blocked", reason="unexpected_user_input_required")
                 return
@@ -1011,6 +1172,9 @@ def finish_run(args, result, directory, client, commands):
                     "review_id": review["id"], "review_version": review["version"], "manifest_hash": review["manifest_hash"]})
                 result["review_receipts"].append({"review_id": review["id"], "version": review["version"], "receipt": receipt.get("receipt")})
                 state = client.call("workflow.state", session_id=session)
+                # Approval can finish the run without another Agent turn.
+                if settle_if_terminal(state):
+                    return
         if time.monotonic() >= deadline or len(result["turns"]) >= args.max_turns:
             break
         host_session = next((t["host_session_id"] for t in reversed(result["turns"]) if t.get("host_session_id")), None)
@@ -1071,6 +1235,10 @@ def report(args):
             skipped += 1
             ET.SubElement(test, "skipped", message=value.get("reason") or value["status"])
         evidence = {k: value.get(k) for k in ('directory', 'session_id', 'revision_id', 'artifact_checks', 'business_artifacts_verified')}
+        if value.get("paper_answer_fields"):
+            evidence["paper_answer_fields"] = value["paper_answer_fields"]
+        if value.get('ppt_review_required'):
+            evidence['ppt_reviews'] = [r for t in value.get('turns', []) for r in t.get('ppt_reviews', [])]
         evidence['host_execution'] = [{k: turn.get(k) for k in ('exit_code', 'timed_out', 'host_error', 'seconds')}
                                       for turn in value.get('turns', [])]
         ET.SubElement(test, "system-out").text = json.dumps(evidence, ensure_ascii=False)
@@ -1152,8 +1320,8 @@ def resume_locked(args, path):
     return 0 if result["status"] == "passed" else 1
 
 
-def ppt_export_callback(directory, env):
-    """Trusted, offline native capability restricted to this fixed three-slide fixture."""
+def ppt_export_callback(directory, env, review=None):
+    """Offline export with optional final pixel review for the fixed three-slide fixture."""
     root = directory.resolve()
     lock = threading.Lock()
     calls = 0
@@ -1211,8 +1379,16 @@ def ppt_export_callback(directory, env):
                             if line.startswith('{') and line.endswith('}')), {})
             if tree.process.returncode or not payload.get('success') or payload.get('converted') != 3:
                 return {'status': 'failed', 'error': safe_diagnostic(payload.get('error') or stderr.decode('utf-8', errors='replace'))}
-            check = validate_file(deck / 'presentation.pptx', 'ppt')
-            return {'status': 'ok', 'path': str(deck / 'presentation.pptx'), **check}
+            path = deck / 'presentation.pptx'
+            check = validate_file(path, 'ppt')
+            if review:
+                receipt = review(path, export_env)
+                check = validate_file(path, 'ppt')
+                if not ppt_review.verified(receipt, check['sha256']):
+                    return {'status': 'failed', 'error': 'final_pptx_review_not_passed',
+                            'fallback_path': str(path), 'review': receipt}
+                check.update(review=receipt, visual_or_scientific_quality='final_pptx_pixel_review_passed')
+            return {'status': 'ok', 'path': str(path), **check}
         finally:
             lock.release()
     return export
@@ -1224,9 +1400,21 @@ def invoke(command, env, prompt, directory, timeout):
         supplied = providers.load(config_path, required=True)
         context_file = directory / 'connection.json'
         context = json.loads(context_file.read_text(encoding='utf-8')) if context_file.is_file() else {}
-        native_export = ppt_export_callback(directory, env) if (context.get('mode') == 'business'
-                        and context.get('workflow_id') == 'ppt-workflow' and env.get('LAZYMIND_CI_MANAGED_AGENT')) else None
-        with providers.ModelProxy(supplied, ppt_export=native_export) as proxy:
+        native_export = (context.get('mode') == 'business' and context.get('workflow_id') == 'ppt-workflow'
+                         and env.get('LAZYMIND_CI_MANAGED_AGENT'))
+        static_image = (host_platform.IS_WINDOWS and env.get('LAZYMIND_CI_MANAGED_AGENT') == 'codex'
+                        and context.get('mode') == 'business' and context.get('workflow_id') == 'image-workflow')
+        with providers.ModelProxy(supplied, static_image=static_image) as proxy:
+            receipts = []
+            if native_export:
+                def review(path, export_env):
+                    row = {'base_url': proxy.base_url, 'api_key': proxy.token,
+                           'model': supplied['llm']['model'], 'api': supplied['llm']['api']}
+                    receipt = ppt_review.review_export(path, export_env, row)
+                    receipts.append(receipt)
+                    return receipt
+                proxy.ppt_export = ppt_export_callback(directory, env,
+                    review if os.environ.get('LAZYMIND_CI_RUNTIME_PROVENANCE') else None)
             child_env = {k: v for k, v in env.items() if not k.startswith('LAZYMIND_CI_') and not k.endswith(('_API_KEY', '_AUTH_TOKEN'))}
             child_env.update(CODEBUDDY_BASE_URL=proxy.base_url, CODEBUDDY_API_KEY=proxy.token,
                              LAZYMIND_CI_LLM_BASE_URL=proxy.base_url, LAZYMIND_CI_IMAGE_BASE_URL=proxy.base_url,
@@ -1248,6 +1436,8 @@ def invoke(command, env, prompt, directory, timeout):
                     {'id': 'agent-default-model', 'config': {'provider': 'lazymind-ci',
                                                           'model': supplied['llm']['model']}}]))
             result = invoke_process(command, child_env, prompt, directory, timeout)
+            if receipts:
+                result['ppt_reviews'] = receipts
             result['provider_diagnostics'] = proxy.diagnostics[-8:]
             return result
     return invoke_process(command, env, prompt, directory, timeout)
@@ -1309,6 +1499,14 @@ def invoke_process(command, env, prompt, directory, timeout):
             item = event.get("item", {})
             if isinstance(item, dict) and item.get("type") == "agent_message":
                 last_message = diagnostic(item.get("text", ""))
+            elif (kind == 'item.completed' and isinstance(item, dict) and item.get('type') == 'command_execution'
+                  and 'provider-image' in str(item.get('command')) and item.get('status') != 'completed'):
+                # Never retain command text, output, prompts or signed storage URLs.
+                code = item.get('exit_code')
+                diagnostics.append('provider_image_exit_' + (str(code) if type(code) is int else 'unavailable'))
+                for marker in ('ci_image_loopback_required', 'ci_image_proxy_failed', 'ci_image_write_failed'):
+                    if marker in str(item.get('aggregated_output')):
+                        diagnostics.append(marker)
             elif kind == 'assistant' and isinstance(event.get('message'), dict):
                 for part in event['message'].get('content', []):
                     if isinstance(part, dict) and part.get('type') == 'text':
@@ -1384,7 +1582,8 @@ def invoke_process(command, env, prompt, directory, timeout):
 
 def failure_diagnostics(result, directory):
     """Publish only bounded summaries; never raw events, tool inputs or profiles."""
-    fields = ("exit_code", "timed_out", "host_error", "seconds", "event_types", "diagnostics", "last_message", "provider_diagnostics")
+    fields = ("exit_code", "timed_out", "host_error", "seconds", "event_types", "diagnostics", "last_message",
+              "provider_diagnostics", "ppt_reviews")
     details = {"agent": result["agent"], "case": result["case"], "reason": result.get("reason"),
                "turns": [{k: turn.get(k) for k in fields} for turn in result.get("turns", [])],
                "connection_attempts": [{"status": attempt["status"],
@@ -1463,21 +1662,36 @@ def run_case(args, agent, case, commands):
         if supplied:
             result['provider_routes'] = providers.public(supplied)
             if case == 'ppt' and getattr(args, 'managed_models', False):
+                result['ppt_review_required'] = not args.probe and bool(os.environ.get('LAZYMIND_CI_RUNTIME_PROVENANCE'))
+                if result['ppt_review_required'] and not ppt_review.runtime_available():
+                    raise ConnectionGuardError('ppt_review_runtime_missing')
                 route_path = args.private_profile_root / directory.name / 'providers.json'
                 helper = host_platform.shell_command([sys.executable, str(SCRIPT), 'provider-ppt-export',
                     '--providers-config', str(route_path), '--deck-dir', str(directory / 'deck')])
                 prompt += ('\n本次 CI 的可信原生导出服务可调用已安装的 Chromium。请先在 deck/pages 写入上述三个 HTML 文件，'
+                           '讲稿分别写在同目录的 page_001.notes.txt、page_002.notes.txt、page_003.notes.txt，随导出写入备注。'
                            '然后通过宿主终端执行以下辅助命令导出真实 PPTX：\n' + helper +
                            '\n本次导出应使用该服务，避免 Agent 沙箱无法启动 Chromium。服务仅接受本测试 deck 目录、离线资源、'
                            '固定三页和禁用字体嵌入；不得伪造返回结果。这些 HTML 仅为内部导出材料，工作流仍须选择 native_pptx。'
                            '成功后通过 output.local_path、output.content_type=file 发布实际文件到 native_pptx，再完成工作流步骤。')
+                if result['ppt_review_required']:
+                    prompt += ('\n上述辅助命令同时承担宿主最终视觉审核。执行时给足 1200 秒，等待同一进程返回。'
+                               '它用 LibreOffice 渲染最终 PPTX 的每一页，由本轮配置的模型检查真实像素，'
+                               '并按交付规则最多修复两次局部几何问题。以返回的 review 为审核回执，'
+                               '只在 status=ok、review.quality_status=passed、review.reviewed_pages=3 且 '
+                               'review.final_sha256 与文件哈希一致时，原样发布返回的 path，不能再改文件或另加备注。'
+                               '这就是宿主原生审核，无需再调用可选的 ppt_review_pptx。审核失败时保留原文件并如实报告。')
             if case == 'meme' and 'image' in supplied:
                 route_path = args.private_profile_root / directory.name / 'providers.json'
-                helper = host_platform.shell_command([sys.executable, str(SCRIPT), 'provider-image', '--providers-config', str(route_path),
+                managed_image = host_platform.IS_WINDOWS and agent == 'codex' and getattr(args, 'managed_models', False)
+                route = ['--managed-models'] if managed_image else ['--providers-config', str(route_path)]
+                helper = host_platform.shell_command([sys.executable, str(SCRIPT), 'provider-image', *route,
                                      '--image-output', str(directory / 'generated-base.png'), '--image-prompt', '<本步骤的无文字英文生图提示词>'])
+                wait_hint = ('使用 PowerShell 在沙箱内执行，命令超时设置为 300000 毫秒。若命令仍在执行，等待同一进程返回。'
+                             if managed_image else '')
                 prompt += ('\n本次 CI 使用已验证的独立生图服务。generate_image 步骤通过宿主终端执行以下可信辅助程序发起真实生图：\n'
-                           + helper + '\n不要使用 Agent 默认生图工具或替代模型，不要读取配置内容或环境变量。'
-                           '辅助程序从私有配置读取密钥并返回真实512方图路径和哈希；将同一个真实文件发布到 generated_base_image 和 generated_image_output。'
+                           + helper + '\n' + wait_hint + '不要使用 Agent 默认生图工具或替代模型，不要读取配置内容或环境变量。'
+                           '在本次测试目录内执行一次，辅助程序通过本轮代理返回真实512方图路径和哈希。将同一个真实文件发布到 generated_base_image 和 generated_image_output。'
                            '本用例为普通静态生图，不调用字幕工具，不添加文字。验收时仅豁免生图服务自动附带的 AI 生成类水印。按工作流契约结束。')
         if args.probe:
             prompt = ("只调用lazymind MCP的workflow.list和workflow.get，不创建运行、不生成文件。"
@@ -1564,18 +1778,23 @@ def main():
         supplied = providers.load(args.providers_config, required=True)
         if urllib.parse.urlsplit(supplied['llm']['base_url']).hostname != '127.0.0.1' or not args.deck_dir:
             raise ValueError('Native CI export requires this turn\'s loopback capability')
-        result = providers.request_json(supplied['llm'], '/ci/ppt-export', {'deck_dir': str(args.deck_dir)}, timeout=260)
+        result = providers.request_json(supplied['llm'], '/ci/ppt-export', {'deck_dir': str(args.deck_dir)}, timeout=1200)
         print(json.dumps(result, ensure_ascii=False))
         return 0 if result.get('status') == 'ok' else 1
     if args.action in ('config-check', 'provider-image'):
         try:
+            if args.action == 'provider-image':
+                if not args.image_output or not args.image_prompt:
+                    parser.error('provider-image 需要 --image-output 和 --image-prompt')
+                if args.managed_models:
+                    result = providers.proxy_image(args.image_prompt, args.image_output)
+                    print(json.dumps(result, ensure_ascii=False))
+                    return 0
             supplied = providers.load(args.providers_config, required=True,
                 require_image=args.action == 'provider-image' or args.case in ('meme', 'all'))
             if args.action == 'config-check':
                 print(json.dumps({'configured': True, 'providers': providers.public(supplied), 'keys': 'omitted'}, ensure_ascii=False, indent=2))
             else:
-                if not args.image_output or not args.image_prompt:
-                    parser.error('provider-image 需要 --image-output 和 --image-prompt')
                 print(json.dumps(providers.generate_image(supplied, args.image_prompt, args.image_output), ensure_ascii=False))
             return 0
         except providers.ProviderConfigurationError as error:

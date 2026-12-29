@@ -73,8 +73,16 @@ export function serializeWorkflowModel(model: WorkflowModel, graphModel?: GraphM
     uiDoc.tabs = model.ui.tabs.map((tab) => {
       const t: Record<string, unknown> = { id: tab.id };
       if (tab.step_id) t.step_id = tab.step_id;
+      if (tab.status_step_ids?.length) t.status_step_ids = tab.status_step_ids;
+      if (tab.label_source) t.label_source = tab.label_source;
       if (tab.slot_scope) t.slot_scope = tab.slot_scope;
-      if (tab.label) t.label = tab.label;
+      // The editor falls back to the node ID even if no rename event ran.
+      // Preserve separately authored pages, including shared result tabs.
+      const node = nodesById.get(tab.step_id ?? tab.id);
+      const fallback = node && node.label === node.id && node.outputs.length > 0 &&
+        tab.label_source !== 'tab' && tab.slot_scope !== 'selected' && (tab.status_step_ids?.length ?? 0) <= 1;
+      if (fallback) t.label = node.id;
+      else if (tab.label) t.label = tab.label;
       if (tab.layout) t.layout = tab.layout;
       if (tab.gridCols != null) t.grid_cols = tab.gridCols;
       // In composite mode the tree is authoritative. Derive the flat list on

@@ -45,14 +45,12 @@ export interface CatalogModelChoice {
   model_settings?: ModelSettings;
 }
 
-interface Props {
+interface CatalogViewProps {
   open: boolean;
-  providerId: string;
   providerName: string;
   runtimeIdentity?: string;
   providerLogoDataUrl?: string;
   protocolName: string;
-  groupId: string;
   models: ProviderModel[];
   initialRemoteModels?: RemoteGroupModel[];
   initialDiscoveryError?: string;
@@ -61,11 +59,25 @@ interface Props {
   onCheckConnection?: () => void;
   onClose: () => void;
   onRefreshModels: () => void;
+  onChanged?: () => void;
+}
+
+type Props = CatalogViewProps & ({
+  providerId: string;
+  groupId: string;
+  managedCatalog?: never;
   onAdd: (model: CatalogModelChoice) => Promise<void>;
   onAddMany?: (models: CatalogModelChoice[]) => Promise<{ succeeded: number; failed: number }>;
   onRemove: (model: ProviderModel) => Promise<boolean>;
-  onChanged?: () => void;
-}
+} | {
+  providerId?: never;
+  groupId?: never;
+  managedCatalog: {
+    models: RemoteGroupModel[];
+    error?: string;
+    change: (names: string[], remove: boolean) => Promise<void>;
+  };
+});
 
 type Category = "all" | "unavailable" | ModelTaskType;
 const normalizedName = (name: string) => name.trim().toLowerCase();
@@ -100,10 +112,12 @@ export function ProviderModelCatalogDrawer(props: Props) {
   const focusModality = useFocusModality();
   const copy = (key: string, values?: Record<string, unknown>) =>
     t(`modelProvider.catalog.${key}`, values);
-  const [remote, setRemote] = useState<RemoteGroupModel[]>([]);
+  const [discovered, setRemote] = useState<RemoteGroupModel[]>([]);
+  const remote = props.managedCatalog?.models ?? discovered;
   const [loading, setLoading] = useState(false);
   const [loaded, setLoaded] = useState(false);
-  const [error, setError] = useState("");
+  const [discoveryError, setError] = useState("");
+  const error = props.managedCatalog?.error || discoveryError;
   const [refresh, setRefresh] = useState(0);
   const [search, setSearch] = useState("");
   const [category, setCategory] = useState<Category>("all");
@@ -119,7 +133,7 @@ export function ProviderModelCatalogDrawer(props: Props) {
   const tabRefs = useRef(new Map<Category, HTMLButtonElement>());
 
   useEffect(() => {
-    if (!props.open) return;
+    if (!props.open || props.managedCatalog) return;
     const request = ++sequence.current;
     const catalogKey = `${props.providerId}\0${props.groupId}`;
     const keepResults = succeededCatalog.current === catalogKey;
@@ -177,6 +191,7 @@ export function ProviderModelCatalogDrawer(props: Props) {
     };
   }, [
     props.open,
+    props.managedCatalog,
     props.providerId,
     props.groupId,
     props.requiresVerification,
@@ -304,6 +319,7 @@ export function ProviderModelCatalogDrawer(props: Props) {
     let failed = 0;
     const failures = new Set<string>();
     const worker = async () => {
+      if (props.managedCatalog) return;
       while (index < items.length) {
         const model = items[index++];
         const key = normalizedName(model.name);
@@ -335,12 +351,17 @@ export function ProviderModelCatalogDrawer(props: Props) {
       }
     };
     try {
-      if (!remove && props.onAddMany && items.length > 1) {
+      if (props.managedCatalog || (!remove && props.onAddMany && items.length > 1)) {
         setPending(new Set(items.map((model) => normalizedName(model.name))));
         try {
-          const result = await props.onAddMany(items.map(({ name, model_type, max_input_tokens, vision, model_settings }) => ({ name, model_type, max_input_tokens, vision, ...(model_settings ? { model_settings } : {}) })));
-          succeeded = result.succeeded;
-          failed = result.failed;
+          if (props.managedCatalog) {
+            await props.managedCatalog.change(items.map(model => model.name), remove);
+            succeeded = items.length;
+          } else if (props.onAddMany) {
+            const result = await props.onAddMany(items.map(({ name, model_type, max_input_tokens, vision, model_settings }) => ({ name, model_type, max_input_tokens, vision, ...(model_settings ? { model_settings } : {}) })));
+            succeeded = result.succeeded;
+            failed = result.failed;
+          }
         } catch {
           failed = items.length;
         } finally {

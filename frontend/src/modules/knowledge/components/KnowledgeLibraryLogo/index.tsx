@@ -30,5 +30,5 @@ export default function KnowledgeLibraryLogo({ scene, compact = false }: { scene
   const key = scene || "general";
   const { Icon, label, tone } = types[key as keyof typeof types] || types.custom;
   return <span className={`knowledge-library-logo tone-${tone}${compact ? " is-compact" : ""}`}
-    role="img" aria-label={t(label)} title={t(label)}><Icon aria-hidden /></span>;
+    role="img" aria-label={t(label)}><Icon aria-hidden /></span>;
 }

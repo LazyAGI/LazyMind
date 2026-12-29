@@ -19,7 +19,6 @@ import (
 	"lazymind/core/algo"
 	"lazymind/core/asyncjob"
 	"lazymind/core/common/orm"
-	"lazymind/core/modelconfig"
 	"lazymind/core/store"
 	"lazymind/core/workflow/graphengine"
 )
@@ -107,7 +106,6 @@ type workflowDraftRepairPayload struct {
 	Warnings                []string                  `json:"warnings,omitempty"`
 	Diagnostics             []map[string]any          `json:"diagnostics,omitempty"`
 	PrevStatus              string                    `json:"prev_status"`
-	LLMConfig               map[string]any            `json:"llm_config,omitempty"`
 	DraftVersion            int                       `json:"draft_version"`
 	Mode                    string                    `json:"mode,omitempty"`
 	RepairRunID             string                    `json:"repair_run_id,omitempty"`
@@ -816,7 +814,7 @@ func alignWorkflowUITabsWithStateSteps(workflowYAML, stateYAML string) (string, 
 		return workflowYAML, false, err
 	}
 	steps := workflowStepTabCandidates(workflowDoc, stateYAML)
-	if len(steps) <= 1 {
+	if len(steps) == 0 {
 		return workflowYAML, false, nil
 	}
 	slotDefs := workflowSlotDefsByID(workflowDoc["slots"])
@@ -826,6 +824,21 @@ func alignWorkflowUITabsWithStateSteps(workflowYAML, stateYAML string) (string, 
 	}
 	existingTabs := listValue(ui["tabs"])
 	oldTabsYAML, _ := yaml.Marshal(existingTabs)
+	if len(steps) == 1 {
+		// Do not expand or reorder a single-step layout. Its explicitly or
+		// implicitly bound tabs still need the same display name.
+		for _, raw := range existingTabs {
+			tab := mapValue(raw)
+			if stepTabID(tab) == steps[0].ID {
+				steps[0].applyTabLabel(tab)
+			}
+		}
+		if after, _ := yaml.Marshal(existingTabs); string(after) == string(oldTabsYAML) {
+			return workflowYAML, false, nil
+		}
+		out, err := yaml.Marshal(workflowDoc)
+		return string(out), true, err
+	}
 	nextTabs := make([]any, 0, len(steps))
 	usedExisting := map[int]bool{}
 	existingStepByIndex := map[int]string{}
@@ -851,11 +864,9 @@ func alignWorkflowUITabsWithStateSteps(workflowYAML, stateYAML string) (string, 
 			usedExisting[index] = true
 			existingStepByIndex[index] = step.ID
 		}
+		step.applyTabLabel(tab)
 		tab["id"] = step.ID
 		tab["step_id"] = step.ID
-		if strings.TrimSpace(scalarAny(tab["label"])) == "" {
-			tab["label"] = step.Label
-		}
 		if strings.TrimSpace(scalarAny(tab["layout"])) == "" {
 			tab["layout"] = "vertical"
 		}
@@ -917,12 +928,45 @@ func alignWorkflowUITabsWithStateSteps(workflowYAML, stateYAML string) (string, 
 	return string(out), true, nil
 }
 
-func workflowStepTabCandidates(workflowDoc map[string]any, stateYAML string) []workflowStepTabCandidate {
-	stateOutputs := stateStepOutputsByID(stateYAML)
+// Match the editor and panel: an explicit binding wins, then the tab ID.
+func stepTabID(tab map[string]any) string {
+	if id := scalarAny(tab["step_id"]); id != "" {
+		return id
+	}
+	return scalarAny(tab["id"])
+}
+
+func (step workflowStepTabCandidate) displayName() string {
+	if step.Label != "" {
+		return step.Label
+	}
+	return step.ID
+}
+
+// A dedicated stage uses the editor name, including its ID fallback. A result
+// page, a review of another step's artifacts or a shared tab owns its title.
+func (step workflowStepTabCandidate) applyTabLabel(tab map[string]any) {
+	if title := scalarAny(tab["label"]); title != "" {
+		// A page matched by outputs alone owns its title. Preserve this fact
+		// before normalization assigns the producer's ID and step_id.
+		if (stepTabID(tab) != step.ID && title != step.displayName()) || len(step.Outputs) == 0 {
+			tab["label_source"] = "tab"
+		}
+		if tab["label_source"] == "tab" || tab["slot_scope"] == "selected" || len(listValue(tab["status_step_ids"])) > 1 {
+			return
+		}
+	}
+	tab["label"] = step.displayName()
+}
+
+// The graph editor reads state.yml and falls back to the node ID. A legacy
+// declaration in workflow.yaml is authoritative only if there is no graph node.
+func workflowStepMetadata(workflowDoc map[string]any, stateYAML string) []workflowStepTabCandidate {
+	stateSteps := stateStepsByID(stateYAML)
 	stepsRaw := listValue(workflowDoc["steps"])
 	steps := make([]workflowStepTabCandidate, 0, len(stepsRaw))
 	for _, raw := range stepsRaw {
-		stepMap := mapValue(raw)
+		stepMap := catalogStringMap(raw)
 		if stepMap == nil {
 			continue
 		}
@@ -930,16 +974,22 @@ func workflowStepTabCandidates(workflowDoc map[string]any, stateYAML string) []w
 		if id == "" {
 			continue
 		}
-		label := strings.TrimSpace(scalarAny(stepMap["label"]))
-		if label == "" {
-			label = humanizeWorkflowID(id)
+		state, inGraph := stateSteps[id]
+		label := scalarAny(state["label"])
+		if !inGraph {
+			label = scalarAny(stepMap["label"])
 		}
 		steps = append(steps, workflowStepTabCandidate{
 			ID:      id,
 			Label:   label,
-			Outputs: stateOutputs[id],
+			Outputs: materialIDsFromList(state["outputs"]),
 		})
 	}
+	return steps
+}
+
+func workflowStepTabCandidates(workflowDoc map[string]any, stateYAML string) []workflowStepTabCandidate {
+	steps := workflowStepMetadata(workflowDoc, stateYAML)
 	// Use the shared graph compiler for deterministic default presentation order.
 	// It understands both state step formats, branches and virtual terminals.
 	// Nodes missing from a partial order retain declaration order at the end.
@@ -965,23 +1015,23 @@ func workflowStepTabCandidates(workflowDoc map[string]any, stateYAML string) []w
 	return steps
 }
 
-func stateStepOutputsByID(stateYAML string) map[string][]string {
+func stateStepsByID(stateYAML string) map[string]map[string]any {
 	var stateDoc map[string]any
 	if err := yaml.Unmarshal([]byte(stateYAML), &stateDoc); err != nil {
 		return nil
 	}
-	out := map[string][]string{}
+	out := map[string]map[string]any{}
 	switch rawSteps := stateDoc["steps"].(type) {
 	case map[string]any:
 		for stepID, raw := range rawSteps {
-			out[stepID] = materialIDsFromList(mapValue(raw)["outputs"])
+			out[stepID] = mapValue(raw)
 		}
 	case []any:
 		for _, raw := range rawSteps {
 			stepMap := mapValue(raw)
 			stepID := strings.TrimSpace(scalarAny(stepMap["id"]))
 			if stepID != "" {
-				out[stepID] = materialIDsFromList(stepMap["outputs"])
+				out[stepID] = stepMap
 			}
 		}
 	}
@@ -1051,7 +1101,7 @@ func findExistingTabForStep(tabs []any, step workflowStepTabCandidate, used map[
 		if tab == nil {
 			continue
 		}
-		if scalarAny(tab["step_id"]) == step.ID || scalarAny(tab["id"]) == step.ID {
+		if stepTabID(tab) == step.ID {
 			return tab, i
 		}
 	}
@@ -1607,19 +1657,6 @@ func handleWorkflowDraftRepairJob(ctx context.Context, job asyncjob.Job, _ async
 	log.Printf("[repair_job] draft loaded draft_id=%s workflow_yaml_len=%d state_yaml_len=%d version=%d",
 		payload.DraftID, len(draft.WorkflowYAMLContent), len(draft.StateYAMLContent), draft.Version)
 
-	llmConfig := payload.LLMConfig
-	if llmConfig == nil {
-		if loaded, err := modelconfig.LoadLLMConfig(ctx, db, payload.UserID); err == nil {
-			llmConfig = loaded
-			log.Printf("[repair_job] llm_config loaded from DB for user_id=%s", payload.UserID)
-		} else {
-			llmConfig = map[string]any{}
-			log.Printf("[repair_job] llm_config load failed (using empty), err=%v", err)
-		}
-	} else {
-		log.Printf("[repair_job] llm_config from payload (keys=%d)", len(llmConfig))
-	}
-
 	restoreStatus := func(repairErr string, diagnostics ...repairDiagnostic) {
 		updates := map[string]any{
 			"generate_status": payload.PrevStatus,
@@ -1646,6 +1683,19 @@ func handleWorkflowDraftRepairJob(ctx context.Context, job asyncjob.Job, _ async
 		restoreStatus(diagnostic.Message, diagnostic)
 	}
 
+	// Resolve credentials only when the job runs. A stored bearer handle
+	// could be stale after a restart or an account switch.
+	model, modelErr := resolveWorkflowModel(ctx, db, payload.UserID)
+	if modelErr != nil {
+		result := asyncjob.Result{ErrorCode: modelErr.Code, Permanent: modelErr.Code == "MODEL_NOT_CONFIGURED"}
+		if payload.RepairRunID != "" {
+			finishErr := finishNodeIntegrationFailure(db, payload, "failed", modelErr.Code, modelErr.Message)
+			return result, errors.Join(modelErr, finishErr)
+		}
+		restoreStatus(modelErr.Message)
+		return result, modelErr
+	}
+	llmConfig := model.Config
 	if isCurrentWorkflowRepair(payload) {
 		return handleNodeIntegrationRepair(ctx, db, draft, payload, llmConfig)
 	}

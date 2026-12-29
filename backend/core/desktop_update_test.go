@@ -184,6 +184,48 @@ func TestDesktopUpdateGatesMultiplexedChatWithoutCountingIdleSocket(t *testing.T
 	}
 	updateControlRequest(t, r, "resume", 1)
 }
+func TestDesktopUpdateBootstrapPendingJobDoesNotBlockStartup(t *testing.T) {
+	db := updateActivityDB(t)
+	if err := db.Exec(`CREATE TABLE IF NOT EXISTS plugin_session_steps (validity TEXT, status TEXT)`).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Create(&orm.AsyncJob{ID: "queued", Status: "pending"}).Error; err != nil {
+		t.Fatal(err)
+	}
+	c := &desktopUpdateControl{token: "fixture-token", count: func(ctx context.Context) (int64, error) {
+		return desktopUpdateTaskCount(ctx, db, nil, false)
+	}}
+	tx := strings.Repeat("a", 32)
+	if err := c.BeginUpdateBootstrap(tx, "owner"); err != nil {
+		t.Fatal(err)
+	}
+	defer c.CompleteUpdateBootstrap(tx, "owner")
+	status := func(wantCode int, wantActive int64) {
+		t.Helper()
+		r := httptest.NewRequest("POST", "/internal/desktop-update", strings.NewReader(`{"action":"status","transactionId":"`+tx+`","owner":"owner"}`))
+		r.RemoteAddr = "127.0.0.1:1234"
+		r.Header.Set("X-LazyMind-Internal-Token", c.token)
+		w := httptest.NewRecorder()
+		c.control(w, r)
+		var state struct{ Active *int64 }
+		if w.Code != wantCode || wantCode == 200 && (json.Unmarshal(w.Body.Bytes(), &state) != nil || state.Active == nil || *state.Active != wantActive) {
+			t.Fatalf("expected HTTP %d, active %d, got %d %s", wantCode, wantActive, w.Code, w.Body.String())
+		}
+	}
+	status(200, 0)
+	c.active++
+	status(200, 1)
+	c.active--
+	count := c.count
+	c.count = func(context.Context) (int64, error) { return 0, errors.New("unreadable") }
+	status(503, 0)
+	c.count = count
+	if err := c.CompleteUpdateBootstrap(tx, "owner"); err != nil {
+		t.Fatal(err)
+	}
+	status(200, 1)
+}
+
 func TestDesktopUpdateCountsDurableWorkIncludingArchivedAndRemoteDocuments(t *testing.T) {
 	t.Setenv("LAZYMIND_READONLY_SCHEMA", "")
 	db, err := gorm.Open(sqlite.Open(filepath.Join(t.TempDir(), "core.db")), &gorm.Config{})

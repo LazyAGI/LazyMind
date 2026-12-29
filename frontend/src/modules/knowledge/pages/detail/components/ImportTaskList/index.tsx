@@ -1,4 +1,5 @@
-import { Alert, Button, message, Modal, Radio, Table, Tooltip } from "antd";
+import OverflowTooltip from "@/modules/knowledge/components/OverflowTooltip";
+import { Alert, Button, message, Modal, Radio, Table } from "antd";
 import { CloseOutlined } from "@ant-design/icons";
 import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
@@ -239,9 +240,9 @@ const ImportTaskList = (props: IProps) => {
       width: 200,
       render: (text: string) => {
         return (
-          <Tooltip title={text}>
+          <OverflowTooltip title={text}>
             <div className="ellipsis-text">{text || t("knowledge.importing")}</div>
-          </Tooltip>
+          </OverflowTooltip>
         );
       },
     },
@@ -290,9 +291,9 @@ const ImportTaskList = (props: IProps) => {
               if (record.ffmpeg_missing) {
                 return (
                   <div>
-                    <Tooltip title={display}>
+                    <OverflowTooltip title={display}>
                       <div className="ellipsis-text">{display}</div>
-                    </Tooltip>
+                    </OverflowTooltip>
                     <Button
                       onClick={() => navigate("/settings?section=system_tools#ffmpeg-dependency")}
                       size="small"
@@ -304,9 +305,9 @@ const ImportTaskList = (props: IProps) => {
                 );
               }
               return (
-                <Tooltip title={display}>
+                <OverflowTooltip title={display}>
                   <div className="ellipsis-text">{display}</div>
-                </Tooltip>
+                </OverflowTooltip>
               );
             },
           },

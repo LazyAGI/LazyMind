@@ -1089,6 +1089,8 @@ func registerAllRoutes(r *mux.Router) {
 	handleAPI(r, "POST", "/inner/word_group:apply", nil, wordgroup.ApplyWordGroupAction)
 
 	// ----- Model provider -----
+	handleAPI(r, "GET", "/model_providers/chatgpt-plan", []string{"model.read"}, modelprovider.GetChatGPTProvider)
+	handleAPI(r, "POST", "/model_providers/chatgpt-plan", []string{"model.write"}, modelprovider.UpdateChatGPTProvider)
 	handleAPI(r, "GET", "/model_providers/features", []string{"model.read"}, modelprovider.GetModelFeatures)
 	handleAPI(r, "GET", "/model_providers", []string{"model.read"}, modelprovider.ListUserProviders)
 	handleAPI(r, "POST", "/model_providers", []string{"model.write"}, modelprovider.CreateCustomProvider)

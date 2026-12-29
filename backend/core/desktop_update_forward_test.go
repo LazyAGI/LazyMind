@@ -20,11 +20,7 @@ import (
 // Start the regular Core entry point with a real earlier migration and a saved
 // conversation. Ready must mean the on-disk target schema is already usable.
 func TestDesktopUpdateForwardCoreMigratesBeforeReady(t *testing.T) {
-	for _, drift := range []bool{false, true} {
-		name := "preserves conversation"
-		if drift {
-			name = "rejects unexpected target schema"
-		}
+	for _, name := range []string{"preserves conversation", "extra table", "failed migration"} {
 		t.Run(name, func(t *testing.T) {
 			dir := t.TempDir()
 			path := filepath.Join(dir, "core.db")
@@ -47,8 +43,13 @@ func TestDesktopUpdateForwardCoreMigratesBeforeReady(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if drift {
+			if name == "extra table" {
 				if _, err := db.Exec("CREATE TABLE unexpected_target_object (id INTEGER)"); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if name == "failed migration" {
+				if _, err := db.Exec("UPDATE schema_migrations SET dirty = 1"); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -103,13 +104,12 @@ func TestDesktopUpdateForwardCoreMigratesBeforeReady(t *testing.T) {
 				select {
 				case <-done:
 					log, _ := os.ReadFile(logfile.Name())
-					if !drift || exitErr == nil || ctx.Err() != nil || !strings.Contains(string(log), "update_bootstrap_invalid") {
+					if name != "failed migration" || exitErr == nil || ctx.Err() != nil || !strings.Contains(string(log), "dirty database version") {
 						t.Fatalf("Core exited before ready: %v: %s", exitErr, log)
 					}
-					// An early rejection before the migrator ran would also produce this error.
-					var count int
-					if err := db.QueryRow("SELECT count(*) FROM schema_migration_history").Scan(&count); err != nil || count <= 1 {
-						t.Fatalf("target was rejected before existing migrations ran: history=%d err=%v", count, err)
+					var dirty bool
+					if err := db.QueryRow("SELECT dirty FROM schema_migrations").Scan(&dirty); err != nil || !dirty {
+						t.Fatalf("migration failure was cleared: dirty=%v err=%v", dirty, err)
 					}
 					return
 				case <-time.After(50 * time.Millisecond):
@@ -123,11 +123,20 @@ func TestDesktopUpdateForwardCoreMigratesBeforeReady(t *testing.T) {
 				if response.StatusCode != http.StatusOK {
 					continue
 				}
-				if drift {
-					t.Fatal("Core became ready with unexpected target schema")
+				if name == "failed migration" {
+					t.Fatal("Core became ready after a failed migration")
 				}
-				if err := verifyBootstrapDatabase(ctx, path, expectedCoreFormatSHA, true, false); err != nil {
-					t.Fatalf("Core became ready before target schema verification: %v", err)
+				var dirty bool
+				if err := db.QueryRow("SELECT dirty FROM schema_migrations").Scan(&dirty); err != nil || dirty {
+					t.Fatalf("Core became ready with dirty migration: dirty=%v err=%v", dirty, err)
+				}
+				if _, err := db.Exec("SELECT report_version FROM external_chat_hosts LIMIT 0"); err != nil {
+					t.Fatalf("Core became ready before the target migration: %v", err)
+				}
+				if name == "extra table" {
+					if _, err := db.Exec("SELECT id FROM unexpected_target_object"); err != nil {
+						t.Fatal(err)
+					}
 				}
 				var saved string
 				if err := db.QueryRow("SELECT create_user_name FROM conversations WHERE id='forward-test'").Scan(&saved); err != nil || saved != "saved conversation" {

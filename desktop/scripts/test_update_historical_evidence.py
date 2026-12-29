@@ -100,7 +100,7 @@ class HistoricalEvidenceTests(unittest.TestCase):
         self.verify_published_pair(self.pair(target_core_format='b' * 64))
 
     def test_forward_index_probe_never_runs_database_migrations(self):
-        for outcome in ('passed', 'other family changed', 'index unreadable', 'index modified'):
+        for outcome in ('passed', 'other family changed', 'service marker', 'index unreadable', 'index modified'):
             with self.subTest(outcome=outcome), tempfile.TemporaryDirectory(dir=self.root) as temp:
                 platform = 'darwin'
                 root = Path(temp)
@@ -113,6 +113,8 @@ class HistoricalEvidenceTests(unittest.TestCase):
                     auth_digest = 'e' if outcome == 'other family changed' and version == 'C' else 'b'
                     recipe = {'version': 2, 'families': {'core': schema_sha, 'auth': auth_digest * 64},
                               'segments': [], 'lazyllmVariants': None}
+                    if outcome == 'service marker' and version == 'C':
+                        recipe = {'version': 2, 'migration': 'service'}
                     (config / 'update-format-v2.json').write_text(json.dumps(recipe))
                     release = {'releaseId': version, 'platform': platform,
                                'package': {'sha256': core_digest * 64}, 'components': {'sha256': 'd' * 64}}
@@ -154,19 +156,13 @@ class HistoricalEvidenceTests(unittest.TestCase):
                                 verify_runtime=lambda resources, *a: (resources / 'runtime', 'new-python'),
                                 check_pair=lambda *a: None, extract_overlay=Mock(), index_worker=index_worker), \
                         patch.object(subprocess, 'run', side_effect=AssertionError('unexpected migration runner')):
-                    if outcome == 'other family changed':
-                        with self.assertRaisesRegex(ValueError, 'Only Core'):
-                            PROBE['generate_evidence'](args)
-                        self.assertFalse(args.output.exists())
-                        self.assertFalse(args.source_record_output.exists())
-                        continue
                     PROBE['generate_evidence'](args)
                 self.assertEqual([(python, action) for python, action, _ in index_steps],
                                  [('old-python', 'create-index'), ('new-python', 'read-index')])
                 self.assertEqual(index_steps[0][2], index_steps[1][2])
                 report = json.loads(args.output.read_text())
                 self.assertNotIn('coreMigration', report)
-                self.assertEqual(report['passed'], outcome == 'passed')
+                self.assertEqual(report['passed'], outcome in ('passed', 'other family changed', 'service marker'))
                 if report['passed']:
                     self.assertEqual(report['packagePair'], {
                         'sourcePackageSHA256': source['release']['package']['sha256'],

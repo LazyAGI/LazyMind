@@ -39,6 +39,16 @@ func seedWorkflowModelSelection(t *testing.T, db *orm.DB, user string) {
 	}
 }
 
+func newRepairTestDB(t *testing.T) *orm.DB {
+	t.Helper()
+	db := newHandlerTestDB(t)
+	if err := db.AutoMigrate(&orm.UserModelProvider{}, &orm.UserSelectedModel{}, &orm.UserModelProviderGroupModel{}, &orm.UserModelProviderGroup{}); err != nil {
+		t.Fatal(err)
+	}
+	seedWorkflowModelSelection(t, db, "owner")
+	return db
+}
+
 func TestGenerationLoadsCurrentOwnerSelectionAtExecution(t *testing.T) {
 	db := newHandlerTestDB(t)
 	if err := db.AutoMigrate(&orm.UserModelProvider{}, &orm.UserSelectedModel{}, &orm.UserModelProviderGroupModel{}, &orm.UserModelProviderGroup{}); err != nil {

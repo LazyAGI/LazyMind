@@ -17,6 +17,10 @@ type updateWorkState struct {
 	Epoch  uint64 `json:"epoch"`
 }
 
+func (s updateWorkState) readyForInstall(epoch uint64, taskWaitExpired bool) bool {
+	return s.Paused && s.Epoch == epoch && s.Active >= 0 && (s.Active == 0 || taskWaitExpired)
+}
+
 func desktopUpdateRuntime(cfg RuntimeConfig, paths RuntimePaths) (RuntimeConfig, RuntimeState, error) {
 	s, err := readRuntimeState(paths.StateFile)
 	if err != nil || cfg.Profile != "desktop" || s.Profile != "desktop" || s.OverallStatus != "ready" || s.Config.MaintenanceMode != "" || validateRequestedRuntimeOwner(cfg) != nil || activeRuntimeOwnershipError(s, cfg) != nil || !sameRuntimePath(s.RuntimeRoot, paths.RuntimeRoot) {
@@ -107,10 +111,11 @@ func (c *CLI) desktopUpdateCommand(ctx context.Context, manager *RuntimeManager,
 	opts := addRuntimeFlags(flags)
 	action := flags.String("action", "status", "")
 	epoch := flags.Uint64("epoch", 0, "")
+	taskWaitExpired := flags.Bool("task-wait-expired", false, "")
 	if err := flags.Parse(args); err != nil {
 		return err
 	}
-	if len(flags.Args()) != 0 || (*action != "status" && *action != "pause" && *action != "resume" && *action != "stop") || (*action != "status" && *epoch == 0) {
+	if len(flags.Args()) != 0 || (*action != "status" && *action != "pause" && *action != "resume" && *action != "stop") || (*action != "status" && *epoch == 0) || (*taskWaitExpired && *action != "stop") {
 		return updateStateFailure("update_control_invalid")
 	}
 	cfg, paths, err := newRuntimeConfigWithOptions(opts(), true)
@@ -133,7 +138,7 @@ func (c *CLI) desktopUpdateCommand(ctx context.Context, manager *RuntimeManager,
 		if err != nil {
 			return err
 		}
-		if work.Active != 0 {
+		if !work.readyForInstall(*epoch, *taskWaitExpired) {
 			return updateStateFailure("tasks_active")
 		}
 		// Use the regular supervisor shutdown, without Down's emergency cleanup

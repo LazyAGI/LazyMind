@@ -1,3 +1,4 @@
+import OverflowTooltip from "@/modules/knowledge/components/OverflowTooltip";
 import { useCallback, useEffect, useId, useRef, useState, type CSSProperties } from "react";
 import { FileTextOutlined } from "@ant-design/icons";
 import { Alert, Button, Modal, Space, Spin, Tooltip, theme } from "antd";
@@ -156,7 +157,7 @@ export default function KnowledgeMarketUpdateModal({ item, onClose, onUpdate }: 
             <ul>
               {ids.map((id) => {
                 const title = preview.document_titles?.[id];
-                return <li key={id} title={id}>
+                return <li key={id}>
                   <FileTextOutlined aria-hidden="true" />
                   <span>{typeof title === "string" && title ? title : id}</span>
                 </li>;
@@ -172,11 +173,11 @@ export default function KnowledgeMarketUpdateModal({ item, onClose, onUpdate }: 
       <dl className="market-update-versions">
         <div>
           <dt>{t("knowledge.marketUpdateInstalledVersion")}</dt>
-          <dd><code title={preview.installed_version}>{preview.installed_version}</code></dd>
+          <dd><OverflowTooltip title={preview.installed_version}><code>{preview.installed_version}</code></OverflowTooltip></dd>
         </div>
         <div>
           <dt>{t("knowledge.marketUpdateTargetVersion")}</dt>
-          <dd><code title={preview.target_version}>{preview.target_version}</code></dd>
+          <dd><OverflowTooltip title={preview.target_version}><code>{preview.target_version}</code></OverflowTooltip></dd>
         </div>
       </dl>
     </>}

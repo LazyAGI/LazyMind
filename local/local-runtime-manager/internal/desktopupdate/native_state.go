@@ -116,9 +116,13 @@ type NativeRecord struct {
 	WantedComponents []string                         `json:"wantedComponents,omitempty"`
 }
 
-// ForwardMigration is authorized only for the original, signed target of the transaction.
+// The protocol marker stays constant across schema changes. Both an upgrade
+// and a separately authorized repair can require migrations before readiness.
 func (r *NativeRecord) ForwardMigration() bool {
-	return r.RepairTarget == nil && r.SourceDataProfile != r.TargetDataProfile
+	if r.RepairTarget != nil {
+		return r.RepairTarget.DataProfile == ServiceMigrationProfile()
+	}
+	return r.SourceDataProfile != r.TargetDataProfile || r.TargetDataProfile == ServiceMigrationProfile()
 }
 
 func (r *NativeRecord) EffectiveTarget() (string, string, string, *ComponentDescriptor) {
@@ -539,6 +543,7 @@ func runNativeUpdateState(ctx context.Context, root, action string, input []byte
 		ComponentMode         string            `json:"componentMode"`
 		SourcePaused          bool              `json:"sourcePaused"`
 		SourceActive          int64             `json:"sourceActive"`
+		TaskWaitExpired       bool              `json:"taskWaitExpired"`
 		Dirty                 bool              `json:"dirty"`
 		BootID                string            `json:"bootId,omitempty"`
 		Components            map[string]string `json:"components"`
@@ -671,7 +676,9 @@ func runNativeUpdateState(ctx context.Context, root, action string, input []byte
 		r.ComponentStage = req.Stage
 		status = "prepared"
 	case "installing":
-		if r.Phase != "pending" || req.DataProfile != r.SourceDataProfile || req.ComponentMode != r.ComponentMode || !req.SourcePaused || req.SourceActive != 0 || len(r.WantedComponents) == 0 && len(targets) != 0 && r.ComponentStage == nil {
+		if r.Phase != "pending" || req.DataProfile != r.SourceDataProfile || req.ComponentMode != r.ComponentMode ||
+			!req.SourcePaused || req.SourceActive < 0 || (req.SourceActive != 0 && !req.TaskWaitExpired) ||
+			len(r.WantedComponents) == 0 && len(targets) != 0 && r.ComponentStage == nil {
 			return blocked("update_transaction_conflict")
 		}
 		r.Phase = "installing"

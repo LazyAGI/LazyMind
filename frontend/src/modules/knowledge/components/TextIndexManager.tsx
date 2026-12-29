@@ -1,3 +1,4 @@
+import OverflowTooltip from "@/modules/knowledge/components/OverflowTooltip";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Alert, Button, Empty, Modal, Select, Table, Tag, Tooltip, message } from "antd";
 import { DatabaseOutlined, FileTextOutlined, ReloadOutlined, SettingOutlined, DeleteOutlined, SearchOutlined } from "@ant-design/icons";
@@ -188,7 +189,7 @@ export default function TextIndexManager({ datasetId, autoOpen = false, onAutoOp
           rowSelection={{ selectedRowKeys: selected, onChange: (keys: React.Key[]) => setSelected(keys.slice(0, 20)),
             getCheckboxProps: (row: IndexDocument) => ({ disabled: busy || maintenance || ["queued", "running", "processing"].includes(row.index_status) || ["queued", "running", "processing"].includes(row.parse_status) || (selected.length >= 20 && !selected.includes(row.id)) }) }}
           columns={[
-            { title: "文档", dataIndex: "name", width: "44%", render: (name: string, row: IndexDocument) => <div className="text-index-document-name"><FileTextOutlined /><span title={name || row.id}>{name || row.id}</span></div> },
+            { title: "文档", dataIndex: "name", width: "44%", render: (name: string, row: IndexDocument) => <div className="text-index-document-name"><FileTextOutlined /><OverflowTooltip title={name || row.id}><span>{name || row.id}</span></OverflowTooltip></div> },
             { title: "解析状态", dataIndex: "parse_status", width: 110, render: (value: string) => statusTag(value) },
             { title: "向量索引", dataIndex: "index_status", width: 130, render: (value: string, row: IndexDocument) => statusTag(value, row) },
             { title: "说明", dataIndex: "error", render: (value: string) => value ? <Tooltip title={value}><span className="text-index-document-error">{value}</span></Tooltip> : <span className="text-index-muted">—</span> },

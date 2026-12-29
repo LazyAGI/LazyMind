@@ -5,6 +5,7 @@ import { CloseOutlined, DownloadOutlined, FolderOpenOutlined, ReloadOutlined } f
 import { Link } from "react-router-dom";
 import { useTranslation } from "react-i18next";
 import { desktopUpdateStatus, desktopUpdateCheck, desktopUpdateDismissNotice, desktopUpdateDownload, desktopUpdateCancel, desktopUpdateReveal, desktopUpdateResume, desktopUpdateInstall, desktopUpdateLater, onDesktopUpdateState, type DesktopUpdateState } from "@/runtime/desktopUpdates";
+import { numericAppVersion } from "@/runtime/appVersion";
 import "./desktopUpdates.scss";
 
 function useDesktopUpdate() {
@@ -89,21 +90,21 @@ export default function DesktopUpdateSettings({ headingRef }: { headingRef?: Ref
     {(actionError || state?.phase === "error" || state?.phase === "blocked" || state?.phase === "repair") && <Alert type="warning" showIcon message={errorText} />}
     {state && <div className="settings-detail-group">
       <div className="settings-detail-row"><div>
-        <strong>{t("desktopUpdates.currentVersion", { version: state.currentVersion })}</strong>
+        <strong>{t("desktopUpdates.currentVersion", { version: numericAppVersion(state.currentVersion) })}</strong>
         {state.phase === "disabled" && <p>{t("desktopUpdates.reasons.not_configured")}</p>}
         {state.phase === "up_to_date" && <p role="status">{t("desktopUpdates.upToDate")}</p>}
         {state.phase === "checking" && <p role="status">{t("desktopUpdates.checking")}</p>}
-        {state.phase === "installed" && <p role="status">{t("desktopUpdates.installed", { version: state.currentVersion })}</p>}
+        {state.phase === "installed" && <p role="status">{t("desktopUpdates.installed", { version: numericAppVersion(state.currentVersion) })}</p>}
       </div>
         <Button icon={<ReloadOutlined />} loading={state.phase === "checking"} disabled={transferring || busy || state.pendingDownload || state.pendingUpdate || state.updating || state.phase === "repair" || state.phase === "downloaded" || state.phase === "disabled"}
           onClick={() => void perform(desktopUpdateCheck)} aria-label={t("desktopUpdates.check")}>{t("desktopUpdates.check")}</Button>
       </div>
       {(state.nextVersion || state.pendingDownload || state.pendingUpdate) && <div className="settings-detail-row"><div>
-        {state.nextVersion && <strong>{t("desktopUpdates.nextVersion", { version: state.nextVersion })}</strong>}
+        {state.nextVersion && <strong>{t("desktopUpdates.nextVersion", { version: numericAppVersion(state.nextVersion) })}</strong>}
         {(state.pendingDownload || state.pendingUpdate) && !state.pendingCancellation && <p role="status">{t(state.pendingUpdate ? "desktopUpdates.interruptedUpdate" : "desktopUpdates.interrupted")}</p>}
         {["preparing", "waiting", "countdown", "installing"].includes(state.phase) && <p role="status">{t(`desktopUpdates.${state.phase}`, { count: state.secondsRemaining })}</p>}
         {state.phase === "repair" && <p>{t("desktopUpdates.repair")}</p>}
-        {(state.route?.length || 0) > 1 && <p>{t("desktopUpdates.bridge", { count: state.route!.length, version: state.targetVersion })}</p>}
+        {(state.route?.length || 0) > 1 && <p>{t("desktopUpdates.bridge", { count: state.route!.length, version: numericAppVersion(state.targetVersion) })}</p>}
         {state.totalBytes ? <p>{t("desktopUpdates.downloadSize", { size: byteSize(state.totalBytes) })}</p> : null}
       </div><Space wrap>
         {state.pendingUpdate && state.phase !== "repair" && <>
@@ -140,11 +141,13 @@ export function DesktopUpdateNotice() {
   const failed = state.phase === "error" || state.phase === "blocked" || state.phase === "repair";
   const failureText = actionError ? t("desktopUpdates.reasons.check_failed") : failed
     ? t(`desktopUpdates.reasons.${state.reason}`, { defaultValue: t("desktopUpdates.reasons.check_failed") }) : null;
-  const availableText = state.targetVersion && state.nextVersion && state.targetVersion !== state.nextVersion
-    ? t("desktopUpdates.availableVia", { version: state.nextVersion, targetVersion: state.targetVersion })
-    : t("desktopUpdates.available", { version: state.nextVersion });
+  const nextVersion = numericAppVersion(state.nextVersion);
+  const targetVersion = numericAppVersion(state.targetVersion);
+  const availableText = targetVersion && nextVersion && targetVersion !== nextVersion
+    ? t("desktopUpdates.availableVia", { version: nextVersion, targetVersion })
+    : t("desktopUpdates.available", { version: nextVersion });
   return <div className="desktop-update-notice" role="status" aria-live="polite">
-    <span>{failureText || (state.pendingUpdate ? t("desktopUpdates.interruptedUpdate") : ["preparing", "waiting", "countdown", "installing", "installed"].includes(state.phase) ? t(`desktopUpdates.${state.phase}`, { count: state.secondsRemaining, version: state.currentVersion }) : state.pendingDownload ? t("desktopUpdates.interrupted") : state.phase === "available" ? availableText
+    <span>{failureText || (state.pendingUpdate ? t("desktopUpdates.interruptedUpdate") : ["preparing", "waiting", "countdown", "installing", "installed"].includes(state.phase) ? t(`desktopUpdates.${state.phase}`, { count: state.secondsRemaining, version: numericAppVersion(state.currentVersion) }) : state.pendingDownload ? t("desktopUpdates.interrupted") : state.phase === "available" ? availableText
       : state.phase === "downloaded" ? t("desktopUpdates.noticeDownloaded")
         : state.phase === "cancelling" ? t("desktopUpdates.cancelling") : t("desktopUpdates.downloading"))}</span>
     <Space size={12} wrap>

@@ -4,7 +4,7 @@ import { MemoryRouter } from 'react-router-dom';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import type { CloudDocumentProvidersVm } from '../hooks/useCloudDocumentProviders';
 import GitHubAccountPage from './GitHubAccountPage';
-import { writeGitHubStar } from '@/modules/githubStar/api';
+import { readDeferredGitHubStarIntent, writeGitHubStar } from '@/modules/githubStar/api';
 
 const { navigate, identity } = vi.hoisted(() => ({ navigate: vi.fn(), identity: { userId: 'owner-1' } }));
 vi.mock('react-router-dom', async original => ({
@@ -17,7 +17,7 @@ vi.mock('@/components/auth', () => ({
 vi.mock('@/modules/githubStar/api', async original => ({
   ...await original<typeof import('@/modules/githubStar/api')>(),
   readDeferredGitHubStarIntent: vi.fn().mockResolvedValue({
-    repository: 'LazyAGI/LazyMind', can_receive: false, local_supported: false, accounts: [], intent: null,
+    repository: 'LazyAGI/LazyMind', can_receive: true, local_supported: true, accounts: [], intent: null,
   }),
   writeGitHubStar: vi.fn(),
 }));
@@ -53,6 +53,17 @@ function page(intent: unknown = returnIntent) {
     <ConfigProvider theme={{ token: { motion: false } }}><GitHubAccountPage /></ConfigProvider>
   </MemoryRouter>;
 }
+
+it('keeps account management independent of project support history', async () => {
+  vm.githubDialogOpen = false;
+  await act(async () => { render(page(null)); });
+  expect(screen.getByRole('heading', { name: 'GitHub 账号管理' })).toBeVisible();
+  expect(screen.getByRole('button', { name: '添加账号' })).toBeEnabled();
+  expect(document.body).not.toHaveTextContent(/支持项目|LazyAGI\/LazyMind|感谢您的支持|取消本次支持请求/);
+  expect(readDeferredGitHubStarIntent).not.toHaveBeenCalled();
+  expect(writeGitHubStar).not.toHaveBeenCalled();
+  expect(vm.github.start).not.toHaveBeenCalled();
+});
 
 it('Star intent uses the existing local-probe then web-fallback CLI path, after user confirmation', () => {
   render(page());

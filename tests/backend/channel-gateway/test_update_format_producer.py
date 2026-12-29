@@ -8,8 +8,8 @@ PRODUCER = runpy.run_path(str(ROOT / 'local/local-runtime-manager/testdata/updat
 
 
 class UpdateFormatChannelOwnerTest(unittest.TestCase):
-    def test_channel_schema_matches_captured_owner(self):
-        PRODUCER['check_fixture'](ROOT, 'channel')
+    def test_channel_initializes_store(self):
+        PRODUCER['check_fixture'](ROOT, 'channel', 'channel_accounts')
 
 
 if __name__ == '__main__':

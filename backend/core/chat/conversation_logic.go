@@ -1746,6 +1746,7 @@ func buildChatRequestBody(ctx context.Context, db *gorm.DB, convID, sessionID, q
 		body["workflow_context"] = mergedPC
 		// Execution shortcuts are granted only after Core admits a native control.
 		delete(mergedPC, "native_continuation")
+		delete(mergedPC, "user_authorized_retry")
 	}
 	if resourceContext != nil {
 		body["disabled_tools"] = toolpolicy.Merge(
@@ -2510,11 +2511,18 @@ func handleStreamChat(
 			replyChatTerminalError(w, err.Error(), http.StatusConflict, terminal, persistedID)
 			return
 		}
-		if (control.Kind == "resume" || control.Kind == "approve" || control.Kind == "continue") && isExactWorkflowContinue(query) {
+		if (control.Kind == "resume" || control.Kind == "approve" || control.Kind == "continue") && isExactWorkflowContinue(query) ||
+			(control.Kind == "continue" && isExactWorkflowRegenerate(query)) {
 			workflowContext, _ := reqBody["workflow_context"].(map[string]any)
-			if workflowContext != nil {
+			if workflowContext["session_id"] == control.SessionID && syntheticSourceFromChatReq(reqBody) == "" {
 				workflowContext["native_continuation"] = control.Kind
 			}
+		}
+		// Only an admitted control may authorize recovery. A parallel failure's
+		// retry action also resumes the workflow, unlike an ordinary resume.
+		retryResume := control.Kind == "resume" && reqBody["query"] == query && (query == "重试" || query == "Retry")
+		if (control.Kind == "retry" || control.Kind == "rewind" || retryResume) && syntheticSourceFromChatReq(reqBody) == "" {
+			grantBoundWorkflowRetry(reqBody, control.SessionID)
 		}
 		defer func() {
 			finishCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)

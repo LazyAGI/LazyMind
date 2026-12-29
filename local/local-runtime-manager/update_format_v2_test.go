@@ -1,11 +1,8 @@
 package main
 
 import (
-	"archive/zip"
-	"context"
 	"database/sql"
 	"encoding/json"
-	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -59,30 +56,7 @@ func generateCoreFormatFixture(t *testing.T) ([]byte, error) {
 	return os.ReadFile(filename)
 }
 
-// Historical profile assertions use the release's own recipe and owner schemas.
-func publishedFormatFixture(t *testing.T) fs.FS {
-	t.Helper()
-	archive, err := zip.OpenReader(filepath.Join("testdata", "update-format", "published-e5f1ba46.zip"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = archive.Close() })
-	recipe, err := fs.ReadFile(archive, "update-format-v2.json")
-	if err != nil {
-		t.Fatal(err)
-	}
-	current := updateFormatRecipe
-	updateFormatRecipe = recipe
-	t.Cleanup(func() { updateFormatRecipe = current })
-	return archive
-}
-
 func actualUpdateFormatFixture(t *testing.T, version int) *updateStateFixture {
-	t.Helper()
-	return ownerFormatFixture(t, version, nil)
-}
-
-func ownerFormatFixture(t *testing.T, version int, published fs.FS) *updateStateFixture {
 	t.Helper()
 	f := newUpdateStateFixtureLayout(t)
 	coreFixtureOnce.Do(func() {
@@ -95,7 +69,7 @@ func ownerFormatFixture(t *testing.T, version int, published fs.FS) *updateState
 		if err := os.MkdirAll(filepath.Dir(filename), 0700); err != nil {
 			t.Fatal(err)
 		}
-		if published == nil && family == "core" {
+		if family == "core" {
 			if err := os.WriteFile(filename, coreFixtureBytes, 0600); err != nil {
 				t.Fatal(err)
 			}
@@ -110,20 +84,6 @@ func ownerFormatFixture(t *testing.T, version int, published fs.FS) *updateState
 			t.Fatal(err)
 		}
 		f.databases[family] = database
-		if published != nil && (family == "core" || family == "auth") {
-			schema, err := fs.ReadFile(published, family+".sql")
-			if err != nil {
-				t.Fatal(err)
-			}
-			if _, err := database.Exec(string(schema)); err != nil {
-				t.Fatal(err)
-			}
-			// SQLite's dump restores FTS virtual tables using writable_schema.
-			if _, err := database.Exec("PRAGMA writable_schema=RESET"); err != nil {
-				t.Fatal(err)
-			}
-			continue
-		}
 		if family == "core" {
 			continue
 		}
@@ -170,7 +130,7 @@ func ownerFormatFixture(t *testing.T, version int, published fs.FS) *updateState
 		t.Fatal(err)
 	}
 	// Version 1 retains the legacy exact-instance measurement contract.
-	// Version 2 introduces the stable-format resolved-storage contract.
+	// Version 2 delegates database migrations to each service.
 	f.cfg.UpdateStorage.Version = version
 	st.Config.UpdateStorage.Version = version
 	if err := writeRuntimeState(f.paths.StateFile, st); err != nil {
@@ -350,41 +310,76 @@ func TestUpdateFormatV2RowsAndLegalOptionalAbsenceDoNotChangeFormat(t *testing.T
 	}
 }
 
-func TestUpdateFormatV2RejectsUnknownStructureAndBrokenDynamicObjects(t *testing.T) {
-	for _, scenario := range []string{"extra-fixed-column", "extra-table", "core-extra-table", "broken-group", "orphan-fts", "dirty", "history-name"} {
-		t.Run(scenario, func(t *testing.T) {
+func TestUpdateFormatV2ServiceOwnedSchemas(t *testing.T) {
+	for _, family := range []string{"core", "core-state", "auth", "auth-state", "scan", "scan-state", "channel", "lazyllm", "segments"} {
+		t.Run(family, func(t *testing.T) {
 			f := actualUpdateFormatFixture(t, 2)
-			_ = f.measure(t)
-			var db *sql.DB
-			var statement string
-			switch scenario {
-			case "extra-fixed-column":
-				db, statement = f.databases["core-state"], "ALTER TABLE state_kv ADD COLUMN unexpected TEXT"
-			case "extra-table":
-				db, statement = f.databases["auth"], "CREATE TABLE unexpected_table(id TEXT)"
-			case "core-extra-table":
-				db, statement = f.databases["core"], "CREATE TABLE unexpected_table(id TEXT)"
-			case "broken-group":
-				mutateActualSegmentStore(t, f, "write:col_finechunk")
-				db, statement = f.databases["segments"], "ALTER TABLE col_finechunk ADD COLUMN unexpected TEXT"
-			case "orphan-fts":
-				db, statement = f.databases["segments"], "CREATE VIRTUAL TABLE orphan_fts USING fts5(content)"
-			case "dirty":
-				db, statement = f.databases["core"], "UPDATE schema_migrations SET dirty=1"
-			case "history-name":
-				db, statement = f.databases["core"], "UPDATE schema_migration_history SET name='unknown-history' WHERE version=(SELECT MIN(version) FROM schema_migration_history)"
+			before := f.measure(t).DataProfile
+			if before != "format-v2-"+hexDigest([]byte(`{"version":2,"migration":"service"}`)) {
+				t.Errorf("expected the service migration protocol, got %q", before)
 			}
-			if _, err := db.Exec(statement); err != nil {
-				t.Fatal(err)
+			db := f.databases[family]
+			exec := func(statement string) {
+				t.Helper()
+				if _, err := db.Exec(statement); err != nil {
+					t.Fatal(err)
+				}
 			}
-			got, err := measureDesktopUpdateState(context.Background(), f.cfg, f.paths)
-			if err == nil && !got.Dirty {
-				t.Fatalf("invalid structure accepted: %+v", got)
+			exec("CREATE TABLE extra (id INTEGER, note TEXT); INSERT INTO extra VALUES (42, 'saved')")
+
+			if family == "core" {
+				exec("UPDATE schema_migration_history SET name='alternate_history' WHERE version=(SELECT MIN(version) FROM schema_migration_history)")
+				exec("ALTER TABLE conversations ADD COLUMN existing_flag INTEGER")
 			}
-			if err != nil && got.DataProfile != "" {
-				t.Fatal("failed inspection returned an authorizing format")
+			state, err := measureDesktopUpdateState(t.Context(), f.cfg, f.paths)
+			if err != nil || state.Dirty || state.DataProfile != before {
+				t.Errorf("discovery blocked by local structure: %+v %v", state, err)
+			}
+			got, err := inspectStoredUpdateFormat(t.Context(), f.cfg.UpdateStorage, true)
+			if err != nil || got != before {
+				t.Errorf("target blocked by local structure: %q %v", got, err)
+			}
+			var value string
+			if err := db.QueryRow("SELECT note FROM extra WHERE id=42").Scan(&value); err != nil || value != "saved" {
+				t.Fatalf("update check changed stored data: %q %v", value, err)
 			}
 		})
+	}
+}
+
+func TestUpdateFormatV2LeavesMigrationHistoryToCore(t *testing.T) {
+	for _, tc := range []struct{ name, change, probe string }{
+		{"missing history", "DROP TABLE schema_migration_history", "SELECT NOT EXISTS(SELECT 1 FROM sqlite_schema WHERE name='schema_migration_history')"},
+		{"dirty", "UPDATE schema_migrations SET dirty=1", "SELECT dirty FROM schema_migrations"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := actualUpdateFormatFixture(t, 2)
+			profile := f.measure(t).DataProfile
+			db := f.databases["core"]
+			_, err := db.Exec(tc.change)
+			requireOwnerFixture(t, err)
+			state, err := measureDesktopUpdateState(t.Context(), f.cfg, f.paths)
+			if err != nil || state.Dirty || state.DataProfile != profile {
+				t.Errorf("discovery inspected migration state: %+v %v", state, err)
+			}
+			got, err := inspectStoredUpdateFormat(t.Context(), f.cfg.UpdateStorage, true)
+			if err != nil || got != profile {
+				t.Errorf("target inspected migration state: %q %v", got, err)
+			}
+			var unchanged bool
+			if err := db.QueryRow(tc.probe).Scan(&unchanged); err != nil || !unchanged {
+				t.Fatalf("update check changed migration state: %v", err)
+			}
+		})
+	}
+}
+
+func TestUpdateFormatV2StorageBinding(t *testing.T) {
+	f := actualUpdateFormatFixture(t, 2)
+	storage := cloneUpdateStorage(f.cfg.UpdateStorage)
+	storage.Databases["auth"] = storage.Databases["core"]
+	if value, err := inspectStoredUpdateFormat(t.Context(), storage, true); err == nil || value != "" {
+		t.Fatal("accepted overlapping database paths")
 	}
 }
 

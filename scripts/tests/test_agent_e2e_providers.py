@@ -141,6 +141,35 @@ class PrivateProviderTests(unittest.TestCase):
                 providers.generate_image(configuration(), 'cat', root.parent / 'outside.png')
             request.assert_not_called()
 
+    def test_proxy_helper_rejects_outside_paths_or_remote_endpoints_before_sending_the_token(self):
+        with (tempfile.TemporaryDirectory() as tmp, patch.object(providers, 'request_json') as request,
+              patch.object(providers.Path, 'cwd', return_value=Path(tmp)),
+              patch.dict(os.environ, {'LAZYMIND_CI_IMAGE_BASE_URL': 'http://127.0.0.1:1234/v1',
+                                      'LAZYMIND_CI_PROXY_SESSION': 'session-only'})):
+            with self.assertRaisesRegex(providers.ProviderConfigurationError, '工作目录'):
+                providers.proxy_image('cat', Path(tmp).parent / 'outside.png')
+            os.environ['LAZYMIND_CI_IMAGE_BASE_URL'] = 'http://127.0.0.1:1234@remote.example/v1'
+            with self.assertRaisesRegex(providers.ProviderConfigurationError, 'loopback_required'):
+                providers.proxy_image('cat', Path(tmp) / 'image.png')
+            request.assert_not_called()
+
+    def test_transient_storage_failure_retries_only_the_storage_get(self):
+        stream = io.BytesIO()
+        Image.new('RGB', (512, 512), 'red').save(stream, format='PNG')
+        url = 'https://storage.example/image?signature=private'
+        with (patch.object(providers, 'request_json', return_value={'data': [{'url': url}]}) as generate,
+              patch.object(urllib.request, 'build_opener') as opener):
+            opener.return_value.open.side_effect = [TimeoutError('private'), io.BytesIO(stream.getvalue())]
+            png, metadata = providers.render_image(configuration()['image'], 'cat')
+        generate.assert_called_once()
+        self.assertEqual(metadata['original_size'], [512, 512])
+        self.assertTrue(png.startswith(b'\x89PNG'))
+        self.assertEqual(opener.return_value.open.call_count, 2)
+        for call in opener.return_value.open.call_args_list:
+            self.assertEqual(call.args, (url,))
+            self.assertEqual(call.kwargs, {'timeout': 60})
+        self.assertEqual(opener.call_args.args, (providers.NoRedirect,))
+
 
 class ModelProxyTests(unittest.TestCase):
     def setUp(self):
@@ -197,6 +226,84 @@ class ModelProxyTests(unittest.TestCase):
                 with self.assertRaises(urllib.error.HTTPError) as raised:
                     urllib.request.urlopen(request, timeout=5)
                 self.assertEqual(raised.exception.code, status)
+            self.assertEqual(proxy.diagnostics, [{'status': 400, 'route': '/chat/completions',
+                                                  'code': 'ci_proxy_model_mismatch'}])
+        self.assertEqual(self.received, [])
+
+    def test_static_image_accepts_only_an_authenticated_prompt(self):
+        with providers.ModelProxy(self.config, static_image=True) as proxy:
+            request = urllib.request.Request(proxy.base_url + '/images/generations',
+                data=b'{"model":"fixture-image","prompt":"cat"}', headers={'Authorization': 'Bearer ' + proxy.token})
+            with self.assertRaises(urllib.error.HTTPError) as raised:
+                urllib.request.urlopen(request, timeout=5)
+            self.assertEqual(raised.exception.code, 404)
+            for body, token, status in (({'prompt': 'cat'}, 'wrong', 401), ({'prompt': '  '}, proxy.token, 400),
+                    ({'prompt': 'cat', 'model': 'wrong'}, proxy.token, 400),
+                    ({'prompt': 'cat', 'url': 'https://private.example'}, proxy.token, 400),
+                    ({'prompt': 'cat', 'output': '../outside.png'}, proxy.token, 400)):
+                request = urllib.request.Request(proxy.base_url + '/ci/static-image',
+                    data=json.dumps(body).encode(), headers={'Authorization': 'Bearer ' + token})
+                with self.assertRaises(urllib.error.HTTPError) as raised:
+                    urllib.request.urlopen(request, timeout=5)
+                self.assertEqual(raised.exception.code, status)
+        self.assertEqual(self.received, [])
+
+    def test_static_image_distinguishes_unsafe_download_and_invalid_content_without_exposing_urls(self):
+        self.config['image']['base_url'] = self.config['llm']['base_url']
+        self.content_type = 'application/json'
+        with providers.ModelProxy(self.config, static_image=True) as proxy:
+            for item, code in (({'url': 'http://storage.example/?signature=private'}, 'ci_image_invalid_url'),
+                               ({'url': 42}, 'ci_image_invalid_url'),
+                               ({'b64_json': 'bad bytes'}, 'ci_image_decode_failed'),
+                               ({'b64_json': 'aGVsbG8='}, 'ci_image_decode_failed')):
+                self.reply_body = json.dumps({'images': [item]}).encode()
+                request = urllib.request.Request(proxy.base_url + '/ci/static-image',
+                    data=b'{"prompt":"private prompt"}', headers={'Authorization': 'Bearer ' + proxy.token})
+                with self.assertRaises(urllib.error.HTTPError) as raised:
+                    urllib.request.urlopen(request, timeout=5)
+                self.assertEqual(raised.exception.code, 502)
+                self.assertEqual(proxy.diagnostics[-1], {'status': 502, 'route': '/ci/static-image', 'code': code})
+                self.assertNotIn('private', raised.exception.read().decode() + json.dumps(proxy.diagnostics))
+        self.assertEqual(len(self.received), 4)
+        self.assertEqual(self.received[0]['authorization'], 'Bearer fixture-private-image-key')
+        self.assertEqual(self.received[0]['path'], '/v1/images/generations')
+
+    def test_static_image_preserves_upstream_status_without_echoing_provider_body(self):
+        self.config['image']['base_url'] = self.config['llm']['base_url']
+        self.reply_error = True
+        with providers.ModelProxy(self.config, static_image=True) as proxy:
+            request = urllib.request.Request(proxy.base_url + '/ci/static-image',
+                data=b'{"prompt":"cat"}', headers={'Authorization': 'Bearer ' + proxy.token})
+            with self.assertRaises(urllib.error.HTTPError) as raised:
+                urllib.request.urlopen(request, timeout=5)
+            self.assertEqual(proxy.diagnostics[0]['status'], 400)
+            self.assertEqual(proxy.diagnostics[0]['code'], 'unsupported_parameter')
+            self.assertEqual(proxy.diagnostics[-1]['code'], 'ci_image_provider_failed')
+            self.assertNotIn('private', raised.exception.read().decode() + json.dumps(proxy.diagnostics))
+        self.assertEqual(len(self.received), 1)
+
+    def test_static_image_limits_json_and_base64_before_decoding(self):
+        self.config['image']['base_url'] = self.config['llm']['base_url']
+        self.content_type = 'application/json'
+        with (patch.object(providers, 'MAX_IMAGE_BASE64', 16),
+              patch.object(base64, 'b64decode') as decode):
+            for size in (20, 66000):
+                self.reply_body = json.dumps({'data': [{'b64_json': 'A' * size}]}).encode()
+                with self.assertRaises(providers.ImageFailure) as raised:
+                    providers.render_image(self.config['image'], 'cat')
+                self.assertEqual(raised.exception.code, 'ci_image_too_large')
+            decode.assert_not_called()
+
+    def test_guardian_model_is_not_allowed_to_bypass_the_configured_llm(self):
+        with providers.ModelProxy(self.config) as proxy:
+            request = self.request(proxy, model='codex-auto-review')
+            request.full_url = proxy.base_url + '/responses'
+            request.add_header('x-openai-subagent', 'guardian')
+            with self.assertRaises(urllib.error.HTTPError) as raised:
+                urllib.request.urlopen(request, timeout=5)
+            self.assertEqual(raised.exception.code, 400)
+            self.assertEqual(proxy.diagnostics, [{'status': 400, 'route': '/responses',
+                                                  'code': 'ci_proxy_model_mismatch'}])
         self.assertEqual(self.received, [])
 
     def test_native_export_requires_current_token_and_is_not_forwarded_to_model_provider(self):

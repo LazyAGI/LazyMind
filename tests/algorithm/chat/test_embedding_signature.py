@@ -6,6 +6,7 @@ from unittest.mock import patch
 
 from fastapi import FastAPI
 import httpx
+import pytest
 import requests
 
 from lazymind.chat.api import model_probe_routes
@@ -99,3 +100,22 @@ def test_signature_route_returns_only_safe_metadata():
         'status', 'code', 'model_type', 'dimensions', 'passage_signature', 'query_signature',
     }
     assert 'secret-do-not-return' not in response.text
+
+
+@pytest.mark.parametrize('message, expected', [
+    ('Account balance is insufficient', 'quota_exceeded'),
+    ('余额不足', 'quota_exceeded'),
+    ('insufficient_quota', 'quota_exceeded'),
+    ('Permission denied', 'connection_error'),
+])
+def test_signature_classifies_balance_errors_without_provider_details(message, expected):
+    def post(*args, **kwargs):
+        response = requests.Response()
+        response.status_code = 403
+        response._content = json.dumps({'message': message, 'account': 'private-account'}, ensure_ascii=False).encode()
+        response._content_consumed = True
+        return response
+
+    with patch('requests.post', side_effect=post), patch('requests.Session.post', side_effect=post):
+        result = sign_embedding_model(ProbeInput('vector', 'embed', 'openai', 'https://provider.example/v1/'))
+    assert result == {'status': 'failed', 'code': expected, 'model_type': 'embed'}

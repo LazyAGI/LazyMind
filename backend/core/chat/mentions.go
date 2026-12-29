@@ -456,10 +456,38 @@ func workflowSessionTerminal(session *orm.WorkflowSession) bool {
 		session.Status == workflow.SessionStatusFailed
 }
 
+var errPrivateWorkflow = errors.New("workflow mention is not accessible")
+
+// Resolve the catalog policy through the immutable baseline, even after the
+// conversation has adopted a different private revision.
+func workflowBaseline(db *gorm.DB, sessionID string) (orm.WorkflowResource, error) {
+	var base orm.WorkflowResource
+	ids := db.Model(&orm.WorkflowConversationVersion{}).Select("base_resource_id").Where("session_id=? AND ordinal=0", sessionID)
+	err := db.Where("id IN (?)", ids).Take(&base).Error
+	return base, err
+}
+
+func ownsGeneratedWorkflowVersion(db *gorm.DB, userID string, session *orm.WorkflowSession, base orm.WorkflowResource) (bool, error) {
+	if userID == "" || session.CreateUserID != userID || base.OwnerUserID != userID || base.SourceType != "generated" ||
+		base.Status != "conversation" || base.SourceDraftID != session.ID || base.WorkflowID != session.WorkflowID ||
+		session.WorkflowRef != "conversation:"+session.ID || base.WorkflowRef != session.WorkflowRef {
+		return false, nil
+	}
+	var count int64
+	err := db.Table("workflow_conversation_versions v").
+		Joins("JOIN conversations c ON c.id=? AND c.create_user_id=? AND c.deleted_at IS NULL AND c.enable_plugin IS NOT FALSE", session.ConversationID, userID).
+		Joins("JOIN plugin_revisions r ON r.plugin_resource_id=v.base_resource_id AND r.id=v.revision_id AND r.conversation_session_id=v.session_id").
+		Joins("LEFT JOIN user_plugin_settings u ON u.plugin_ref=? AND u.user_id=?", base.WorkflowRef, userID).
+		Where("v.id=? AND v.session_id=? AND v.base_resource_id=? AND v.revision_id=?", session.AdaptiveVersionID, session.ID, base.ID, session.WorkflowRevisionID).
+		Where("u.user_id IS NULL OR (u.enabled=true AND u.call_mode<>?)", workflow.WorkflowCallModeDisabled).
+		Count(&count).Error
+	return count == 1, err
+}
+
 func resolveConversationWorkflowBinding(
 	ctx context.Context,
 	db *gorm.DB,
-	conversationID string,
+	userID, conversationID string,
 	currentRefs, excludedRefs []string,
 	enabled, persist bool,
 ) ([]string, error) {
@@ -508,17 +536,23 @@ func resolveConversationWorkflowBinding(
 			return nil, nil
 		}
 		if latest.WorkflowRef != "" {
+			previous := boundRef
 			boundRef = latest.WorkflowRef
 			if boundRef == "conversation:"+latest.ID {
-				// The private revision stays pinned to this session. Catalog selection
-				// and user enable/disable policy still belong to its original workflow.
-				var baseline orm.WorkflowConversationVersion
-				if err := db.WithContext(ctx).Where("session_id=? AND ordinal=0", latest.ID).First(&baseline).Error; err != nil {
+				base, err := workflowBaseline(db.WithContext(ctx), latest.ID)
+				if err != nil {
 					return nil, err
 				}
-				var base orm.WorkflowResource
-				if err := db.WithContext(ctx).First(&base, "id=?", baseline.BaseResourceID).Error; err != nil {
-					return nil, err
+				if base.WorkflowRef == latest.WorkflowRef {
+					if latest.CreateUserID != userID || base.OwnerUserID != userID {
+						return nil, errPrivateWorkflow
+					}
+					// The session supplies its pinned revision. Remove stale private
+					// selections left behind by older versions on submission only.
+					if persist && previous == latest.WorkflowRef {
+						return nil, writeConversationWorkflowBinding(ctx, db, conversationID, "")
+					}
+					return nil, nil
 				}
 				boundRef = base.WorkflowRef
 			}
@@ -788,30 +822,82 @@ func mergeMentionedWorkflows(ctx context.Context, db *gorm.DB, userID string, re
 	return selected, forcedBuiltins, nil
 }
 
-func applyWorkflowContextCallMode(db *gorm.DB, userID string, reqBody map[string]any) error {
-	workflowContext, ok := reqBody["workflow_context"].(map[string]any)
-	if !ok || workflowContext == nil {
-		return nil
+// Execution and preview bind the same server-owned snapshot after all feature,
+// mention and catalog decisions. Never re-use execution fields from the client.
+func bindWorkflowSessionContext(ctx context.Context, db *gorm.DB, userID, conversationID, query string, raw, body map[string]any, mentions resolvedChatMentions, refs []string) (*orm.WorkflowSession, error) {
+	wc, _ := body["workflow_context"].(map[string]any)
+	if wc == nil {
+		wc = map[string]any{}
+		body["workflow_context"] = wc
 	}
-	workflowRef := strings.TrimSpace(fmt.Sprint(workflowContext["workflow_ref"]))
-	if workflowRef == "" {
-		return nil
+	for _, key := range []string{"session_id", "workflow_id", "current_step", "workflow_ref", "revision_id", "revision_no", "tree_hash", "remote_root", "runtime", "user_authorized_retry"} {
+		delete(wc, key)
 	}
-	callMode, err := workflow.UserWorkflowCallMode(db, userID, workflowRef)
-	if err != nil {
-		return fmt.Errorf("load active workflow call mode: %w", err)
+	if body["enable_workflow"] != true || conversationID == "" || userID == "" {
+		return nil, nil
 	}
-	if callMode != workflow.WorkflowCallModeDisabled {
-		return nil
+	session, err := workflow.GetLatestSession(ctx, db, conversationID)
+	if err != nil || session == nil || session.CreateUserID != userID {
+		return nil, nil
 	}
-	for _, key := range []string{
-		"session_id", "workflow_id", "current_step", "workflow_ref",
-		"revision_id", "revision_no", "tree_hash", "remote_root", "runtime",
-	} {
-		delete(workflowContext, key)
+	if !workflowSessionAvailableForRequest(session, raw) && !workflowExplicitTaskContinuation(session, raw, query, userID, refs) {
+		return nil, nil
 	}
-	reqBody["workflow_context"] = workflowContext
-	return nil
+	ref := session.WorkflowRef
+	if slices.Contains(mentions.ExcludedWorkflowRefs, ref) {
+		return nil, nil
+	}
+	if strings.HasPrefix(ref, "conversation:") {
+		if ref != "conversation:"+session.ID {
+			return nil, errPrivateWorkflow
+		}
+		base, err := workflowBaseline(db.WithContext(ctx), session.ID)
+		if err != nil {
+			return nil, err
+		}
+		if base.WorkflowRef == ref {
+			if len(mentions.WorkflowRefs) > 0 {
+				return nil, nil
+			}
+			owned, err := ownsGeneratedWorkflowVersion(db.WithContext(ctx), userID, session, base)
+			if err != nil {
+				return nil, err
+			}
+			if !owned {
+				return nil, errPrivateWorkflow
+			}
+			ref = ""
+		} else {
+			ref = base.WorkflowRef
+		}
+	}
+	if slices.Contains(mentions.ExcludedWorkflowRefs, ref) || len(mentions.WorkflowRefs) > 0 && !slices.Contains(mentions.WorkflowRefs, ref) {
+		return nil, nil
+	}
+	if ref != "" {
+		mode, err := workflow.UserWorkflowCallMode(db, userID, ref)
+		if err != nil {
+			return nil, err
+		}
+		if mode == workflow.WorkflowCallModeDisabled {
+			return nil, nil
+		}
+	}
+	wc["session_id"], wc["workflow_id"], wc["current_step"] = session.ID, session.WorkflowID, session.CurrentStepID
+	wc["workflow_ref"], wc["revision_id"], wc["revision_no"] = session.WorkflowRef, session.WorkflowRevisionID, session.WorkflowRevisionNo
+	wc["tree_hash"], wc["remote_root"] = session.WorkflowTreeHash, session.WorkflowRemoteRoot
+	wc["workflow_mode"] = "dynamic"
+	if session.WorkflowMode == "auto" {
+		wc["workflow_mode"] = "auto"
+	}
+	refOrID := session.WorkflowRef
+	if refOrID == "" {
+		refOrID = session.WorkflowID
+	}
+	if policy, ok := workflow.RuntimePolicyForRevision(ctx, db, userID, refOrID, session.WorkflowRevisionID); ok {
+		wc["runtime"] = policy
+	}
+	return session, nil
 }
 
 // applyWorkflowSelection is the single catalog/allowlist assembly path used by
@@ -838,9 +924,6 @@ func applyWorkflowSelection(
 		delete(reqBody, "allowed_workflow_refs")
 		delete(reqBody, "workflow_activations")
 		return nil
-	}
-	if err := applyWorkflowContextCallMode(db, userID, reqBody); err != nil {
-		return err
 	}
 	if len(mentionedRefs) > 1 {
 		return fmt.Errorf("at most one workflow mention is allowed per turn")

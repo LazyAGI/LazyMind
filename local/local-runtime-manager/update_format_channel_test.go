@@ -1,76 +1,31 @@
 package main
 
 import (
-	"encoding/json"
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 	"testing"
 )
 
-func TestUpdateFormatChannelMigratedFrom758(t *testing.T) {
-	publishedFormatFixture(t)
-	// SQLiteGatewayStore.initialize at 38ef21dca, followed by the current
-	// initializer, differs from a fresh channel database only in this table.
-	dir := filepath.Join("testdata", "update-format")
-	var captured struct{ Shape updateDatabaseShape }
-	raw, err := os.ReadFile(filepath.Join(dir, "channel.json"))
-	if err != nil {
-		t.Fatal(err)
+func TestUpdateFormatChannelColumnOrder(t *testing.T) {
+	f := actualUpdateFormatFixture(t, 2)
+	profile := f.measure(t).DataProfile
+	db := f.databases["channel"]
+	legacy, err := os.ReadFile(filepath.Join("testdata", "update-format", "channel-accounts-after-758.sql"))
+	requireOwnerFixture(t, err)
+	const original = "id TEXT PRIMARY KEY,\n                owner_user_id TEXT NOT NULL,"
+	reordered := strings.Replace(string(legacy), original, "owner_user_id TEXT NOT NULL,\n                id TEXT PRIMARY KEY,", 1)
+	if reordered == string(legacy) {
+		t.Fatal("fixture has not changed column order")
 	}
-	if err := json.Unmarshal(raw, &captured); err != nil {
-		t.Fatal(err)
-	}
-	legacy, err := os.ReadFile(filepath.Join(dir, "channel-accounts-after-758.sql"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	var recipe localFormatRecipe
-	if err := json.Unmarshal(updateFormatRecipe, &recipe); err != nil {
-		t.Fatal(err)
-	}
-	shapes := map[string]updateDatabaseShape{}
-	for family := range recipe.Families {
-		shapes[family] = updateDatabaseShape{}
-	}
-	shapes["channel"] = captured.Shape
-	// This profile was emitted by the release packager at ecb77cdf6.
-	const published = "format-v2-e5f1ba46c439f67bda43648758f5e860cb9df417a634f789da7f7176c71fa5fc"
-	fresh, err := stableUpdateFormat(shapes)
-	if err != nil || fresh != published {
-		t.Fatalf("fresh layout = (%q, %v), want published profile %q", fresh, err, published)
-	}
-	for i, entry := range captured.Shape.Schema {
-		if entry.Name != "channel_accounts" || entry.Type != "table" {
-			continue
+	var index string
+	requireOwnerFixture(t, db.QueryRow("SELECT sql FROM sqlite_schema WHERE name='channel_accounts_owner_idx'").Scan(&index))
+	for i, ddl := range []string{string(legacy), reordered} {
+		_, err := db.Exec("DROP TABLE channel_accounts; " + ddl + "; " + index)
+		requireOwnerFixture(t, err)
+		got, err := measureDesktopUpdateState(t.Context(), f.cfg, f.paths)
+		if err != nil || got.DataProfile != profile {
+			t.Errorf("channel reordered=%t profile=%q err=%v", i == 1, got.DataProfile, err)
 		}
-		migrated := strings.TrimSuffix(string(legacy), "\n")
-		if entry.SQL == migrated {
-			t.Fatal("expected distinct fresh and migrated SQLite definitions")
-		}
-		captured.Shape.Schema[i].SQL = migrated
-		got, err := stableUpdateFormat(shapes)
-		if err != nil || got != fresh {
-			t.Errorf("recognized migrated layout = (%q, %v), want %q", got, err, fresh)
-		}
-		captured.Shape.Schema[i].SQL = strings.Replace(migrated, "label_custom BOOLEAN NOT NULL", "label_custom BOOLEAN", 1)
-		if _, err := stableUpdateFormat(shapes); err == nil {
-			t.Fatal("accepted a migrated layout with its NOT NULL constraint removed")
-		}
-		captured.Shape.Schema[i].SQL = migrated
-		index := slices.IndexFunc(captured.Shape.Schema, func(e updateSchemaEntry) bool {
-			return e.Type == "index" && e.Name == "channel_inbox_claim_idx"
-		})
-		if index < 0 {
-			t.Fatal("captured channel_inbox_claim_idx missing")
-		}
-		captured.Shape.Schema = slices.Delete(captured.Shape.Schema, index, index+1)
-		shapes["channel"] = captured.Shape
-		if _, err := stableUpdateFormat(shapes); err == nil {
-			t.Fatal("accepted a migrated layout with a missing inbox index")
-		}
-		return
 	}
-	t.Fatal("captured channel_accounts table missing")
 }

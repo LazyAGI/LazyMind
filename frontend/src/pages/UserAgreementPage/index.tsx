@@ -6,10 +6,8 @@ import { useTranslation } from 'react-i18next';
 import { useLocation, useNavigate } from 'react-router-dom';
 import LegalLanguageToggle from '@/legal/LegalLanguageToggle';
 import { getUserAgreementMarkdown } from '@/legal/agreementContent';
-import {
-  markUserAgreementRead,
-  USER_AGREEMENT_VERSION,
-} from '@/legal/consent';
+import { markUserAgreementRead } from '@/legal/consent';
+import { useAppVersion } from '@/runtime/useAppVersion';
 import logoImage from '@/public/Lazy.png';
 import './index.scss';
 
@@ -28,7 +26,10 @@ export default function UserAgreementPage() {
     requestedFrom !== '/legal/user-agreement'
       ? requestedFrom
       : '/';
-  const agreementMarkdown = getUserAgreementMarkdown(i18n.language);
+  const appVersion = useAppVersion();
+  if (!appVersion) return null;
+  const version = `v${appVersion}`;
+  const agreementMarkdown = getUserAgreementMarkdown(i18n.language, version);
 
   const handleReadAndReturn = () => {
     markUserAgreementRead();
@@ -54,7 +55,7 @@ export default function UserAgreementPage() {
       <main className="user-agreement-page-main">
         <div className="user-agreement-page-title">
           <h1>{t('legal.consentTitle')}</h1>
-          <p>{t('legal.consentVersion', { version: USER_AGREEMENT_VERSION })}</p>
+          <p>{t('legal.consentVersion', { version })}</p>
         </div>
 
         <article className="user-agreement-page-content">

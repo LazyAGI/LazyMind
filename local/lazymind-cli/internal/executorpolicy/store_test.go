@@ -10,7 +10,7 @@ import (
 )
 
 func TestStatusSerializesNegativeProbeResults(t *testing.T) {
-	body, err := json.Marshal(Status{Provider: "codex", Installed: new(bool), Ready: new(bool), BridgeState: BridgeReady})
+	body, err := json.Marshal(Status{Provider: "codex", Installed: new(bool), Ready: new(bool)})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -87,11 +87,14 @@ func TestStoreDefaultsDisabledAndPersistsExplicitEnable(t *testing.T) {
 	if enabled, err := reloaded.Enabled("codex"); err != nil || !enabled {
 		t.Fatalf("reloaded enabled=%v err=%v", enabled, err)
 	}
-	if _, err := os.Stat(legacyDisabled); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("legacy policy marker was not removed: %v", err)
+	if _, err := os.Stat(legacyDisabled); err != nil {
+		t.Fatalf("opening the policy store changed the legacy marker: %v", err)
 	}
 	if _, err := reloaded.SetEnabled("codex", false); err != nil {
 		t.Fatal(err)
+	}
+	if _, err := os.Stat(legacyDisabled); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("setting policy did not remove the legacy marker: %v", err)
 	}
 	if enabled, err := reloaded.Enabled("codex"); err != nil || enabled {
 		t.Fatalf("disabled=%v err=%v", enabled, err)
@@ -152,25 +155,5 @@ func TestLegacyEnabledMarkerGetsNewRevisionOnActivation(t *testing.T) {
 	}
 	if got, err := reopened.ActivationRevision(provider); err != nil || got != current {
 		t.Fatalf("reopened revision=%q want=%q err=%v", got, current, err)
-	}
-}
-
-func TestStoreRecheckBroadcastsWithoutChangingPolicy(t *testing.T) {
-	store, err := New(t.TempDir())
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := store.SetEnabled("cursor", true); err != nil {
-		t.Fatal(err)
-	}
-	changed := store.Changes()
-	store.Recheck()
-	select {
-	case <-changed:
-	default:
-		t.Fatal("recheck was not broadcast")
-	}
-	if enabled, err := store.Enabled("cursor"); err != nil || !enabled {
-		t.Fatalf("enabled=%v err=%v", enabled, err)
 	}
 }

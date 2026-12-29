@@ -1,3 +1,4 @@
+import OverflowTooltip from "@/modules/knowledge/components/OverflowTooltip";
 import { ReadOutlined } from '@ant-design/icons';
 import PaperReadingWorkspace from "@/modules/knowledge/components/PaperReadingWorkspace";
 import ExternalLink from '@/components/ExternalLink';
@@ -972,9 +973,9 @@ const KnowledgeDocumentContent = () => {
           maxWidth: "100%",
         }}
       >
-        <Tooltip title={displayName}>
+        <OverflowTooltip title={displayName}>
           <span className="detail-title-text">{displayName}</span>
-        </Tooltip>
+        </OverflowTooltip>
         {learningCapabilities.length ? <Tooltip title={t("learning.quickReference")}>
           <Button
             type="text"
@@ -1031,7 +1032,6 @@ const KnowledgeDocumentContent = () => {
                 href={isPdfDocument ? originalPreviewFile : previewFile}
                 rel="noreferrer noopener"
                 target="_blank"
-                title={knowledgeDetail?.display_name}
               >
                 {knowledgeDetail?.display_name}
               </ExternalLink>
@@ -1103,7 +1103,7 @@ const KnowledgeDocumentContent = () => {
           onReturnSource={guidePreviousPdfPosition?()=>{setPdfNavigateToPosition({...guidePreviousPdfPosition,requestId:++navigationSequence.current});setGuidePreviousPdfPosition(undefined);}:undefined}
           onNavigate={e=>{setGuidePreviousPdfPosition(pdfViewPosition);setPdfNavigateTo(undefined);const bbox=e.locator.kind==="page"?undefined:e.locator.bbox;setPdfNavigateToPosition({page:e.locator.page+1,progress:Math.max(0,(bbox?.[1]||0)-.1),requestId:++navigationSequence.current,sourceLocator:true,bbox});}}
           source={(readingModeSwitch) => <>        <div ref={sourcePaneRef} className="knowledge-preview-file-column paper-reader-pane">
-          {!isPdfDocument && <header className="document-reader-header">{readerBackButton}<span title={knowledgeDetail?.display_name}>{knowledgeDetail?.display_name}</span>{readerDocumentActions}</header>}
+          {!isPdfDocument && <header className="document-reader-header">{readerBackButton}<OverflowTooltip title={knowledgeDetail?.display_name}><span>{knowledgeDetail?.display_name}</span></OverflowTooltip>{readerDocumentActions}</header>}
           {prebuiltSourcePath && missingCitation?.group === group && missingCitation.segmentId === segmentId && (
             <Alert banner showIcon type="warning" message={t("knowledge.missingHistoricalCitation")} />
           )}
@@ -1176,7 +1176,7 @@ const KnowledgeDocumentContent = () => {
                 onPointerUp={()=>{panelDrag.current=undefined;}} onPointerCancel={()=>{panelDrag.current=undefined;}} onLostPointerCapture={()=>{panelDrag.current=undefined;}}
                 onKeyDown={event=>{if(panelLayout!=='floating'||event.target!==event.currentTarget)return;const offset=event.key==='ArrowLeft'?[-24,0]:event.key==='ArrowRight'?[24,0]:event.key==='ArrowUp'?[0,-24]:event.key==='ArrowDown'?[0,24]:undefined;if(offset){event.preventDefault();moveFloatingPanel(floatingPosition.x+offset[0],floatingPosition.y+offset[1]);}}}
               >
-                <strong title={previewSideTab === "chat" ? activeChat?.title : undefined}>{previewSideTab==="study"?<ReadOutlined/>:previewSideTab==="navigation"?<MenuOutlined/>:previewSideTab==="translation"?<TranslationOutlined/>:previewSideTab==="notes"?<EditOutlined/>:<MessageOutlined/>} {previewSideTab==="study" ? "研读结果" : previewSideTab==="navigation" ? t("paperShell.documentNavigation") : previewSideTab==="translation" ? (i18n.language.startsWith("zh") ? "翻译" : "Translation") : previewSideTab==="notes" ? paperNotesLabel : activeChat?.title || (isPaperDocument?t("paperShell.assistant",{defaultValue:"Paper assistant"}):t("paperShell.documentAssistant",{defaultValue:"Document assistant"}))}</strong>
+                <strong>{previewSideTab==="study"?<ReadOutlined/>:previewSideTab==="navigation"?<MenuOutlined/>:previewSideTab==="translation"?<TranslationOutlined/>:previewSideTab==="notes"?<EditOutlined/>:<MessageOutlined/>} {previewSideTab==="study" ? "研读结果" : previewSideTab==="navigation" ? t("paperShell.documentNavigation") : previewSideTab==="translation" ? (i18n.language.startsWith("zh") ? "翻译" : "Translation") : previewSideTab==="notes" ? paperNotesLabel : activeChat?.title || (isPaperDocument?t("paperShell.assistant",{defaultValue:"Paper assistant"}):t("paperShell.documentAssistant",{defaultValue:"Document assistant"}))}</strong>
                 {previewSideTab === "translation" && (
                   <div className="knowledge-translation-modes" role="group" aria-label={zh ? "翻译模式" : "Translation mode"}>
                     <button type="button" aria-pressed={translationPanelMode === "selection"} onClick={() => setTranslationPanelMode("selection")}>划词翻译</button>
@@ -1194,7 +1194,7 @@ const KnowledgeDocumentContent = () => {
                       await chat.deleteConversation(id);
                     }} />
                 </>}
-                <PaperPanelLayoutMenu value={panelLayout} onChange={choosePanelLayout}/><Button type="text" icon={<CloseOutlined/>} title={previewSideTab === "chat" && isPaperDocument ? (zh ? "关闭论文助手" : "Close paper assistant") : undefined} aria-label={previewSideTab==="study"?"关闭研读结果":isPaperDocument && previewSideTab === "chat" ? (zh ? "关闭论文助手" : "Close paper assistant") : isPaperDocument?t("paperShell.collapseChat",{defaultValue:"Collapse assistant"}):t("paperShell.collapseDocumentAssistant",{defaultValue:"Collapse document assistant"})} onClick={()=>setPreviewSideCollapsed(true)}/>
+                <PaperPanelLayoutMenu value={panelLayout} onChange={choosePanelLayout}/><Tooltip title={previewSideTab === "chat" && isPaperDocument ? (zh ? "关闭论文助手" : "Close paper assistant") : undefined}><Button type="text" icon={<CloseOutlined/>} aria-label={previewSideTab==="study"?"关闭研读结果":isPaperDocument && previewSideTab === "chat" ? (zh ? "关闭论文助手" : "Close paper assistant") : isPaperDocument?t("paperShell.collapseChat",{defaultValue:"Collapse assistant"}):t("paperShell.collapseDocumentAssistant",{defaultValue:"Collapse document assistant"})} onClick={()=>setPreviewSideCollapsed(true)}/></Tooltip>
               </div></div>
               {isPaperDocument && previewSideTab === "study" && !previewSideCollapsed && <div className="paper-assistant-pane" ref={setStudyResultsHost}/>}
               {!isPaperDocument && <div className="paper-assistant-pane document-navigation-pane" hidden={previewSideTab !== "navigation"}>

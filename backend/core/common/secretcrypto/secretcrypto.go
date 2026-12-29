@@ -7,6 +7,7 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"io"
 	"strings"
 )
@@ -49,6 +50,9 @@ func DecodeAESGCM(raw json.RawMessage, key string) ([]byte, bool, error) {
 	aead, err := aeadFromKey(key)
 	if err != nil {
 		return nil, true, err
+	}
+	if len(nonce) != aead.NonceSize() {
+		return nil, true, errors.New("invalid AES-GCM nonce size")
 	}
 	plaintext, err := aead.Open(nil, nonce, ciphertext, nil)
 	return plaintext, true, err

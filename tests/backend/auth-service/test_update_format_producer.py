@@ -1,5 +1,4 @@
 from contextlib import closing
-import json
 import os
 from pathlib import Path
 import runpy
@@ -15,8 +14,8 @@ PRODUCER = runpy.run_path(str(ROOT / 'local/local-runtime-manager/testdata/updat
 
 
 class UpdateFormatAuthOwnerTest(unittest.TestCase):
-    def test_auth_schema_matches_captured_owner(self):
-        PRODUCER['check_fixture'](ROOT, 'auth')
+    def test_auth_initializes_store(self):
+        PRODUCER['check_fixture'](ROOT, 'auth', 'roles')
 
     def test_installed_auth_startup_migrates_existing_roles_to_target_format(self):
         with tempfile.TemporaryDirectory() as temp:
@@ -28,12 +27,9 @@ class UpdateFormatAuthOwnerTest(unittest.TestCase):
             with closing(sqlite3.connect(database.as_uri() + '?mode=ro', uri=True)) as db:
                 self.assertEqual(db.execute("SELECT name FROM roles WHERE id=?", (ROLE_ID,)).fetchone(), ('stored-role',))
                 self.assertEqual(db.execute("SELECT count(*) FROM github_star_intents").fetchone(), (0,))
-                digest, _ = runpy.run_path(str(ROOT / 'desktop/scripts/generate-update-format.py'))['shape_hash'](db)
-            recipe = json.loads((ROOT / 'local/local-runtime-manager/update-format-v2.json').read_text())
-            self.assertEqual(digest, recipe['families']['auth'])
 
-    def test_auth_state_schema_matches_captured_owner(self):
-        PRODUCER['check_fixture'](ROOT, 'auth-state')
+    def test_auth_state_initializes_store(self):
+        PRODUCER['check_fixture'](ROOT, 'auth-state', 'state_kv')
 
 
 ROLE_ID = '0123456789abcdef0123456789abcdef'

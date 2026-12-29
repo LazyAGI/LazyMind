@@ -90,10 +90,13 @@ func TestOrganizerProductPath(t *testing.T) {
 		return run
 	}
 	run := start()
-	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Minute)
-	defer cancel()
-	runner := asyncjob.Start(ctx, db.DB, asyncjob.Options{WorkerID: "product-test", Concurrency: 1, PollInterval: 50 * time.Millisecond, LockTTL: 30 * time.Second, JobTypes: []string{"conversation_organize"}})
-	defer func() { cancel(); <-runner.Done() }()
+	startWorker := func(id string) (context.Context, func()) {
+		ctx, cancel := context.WithTimeout(t.Context(), 3*time.Minute)
+		runner := asyncjob.Start(ctx, db.DB, asyncjob.Options{WorkerID: id, Concurrency: 1, PollInterval: 50 * time.Millisecond, LockTTL: 30 * time.Second, JobTypes: []string{"conversation_organize"}})
+		return ctx, func() { cancel(); <-runner.Done() }
+	}
+	ctx, stop := startWorker("product-test")
+	defer func() { stop() }()
 	wait := func(run *orm.ConversationOrganizerRun, status string) {
 		for {
 			if err := db.Where("id=?", run.ID).Take(run).Error; err != nil {
@@ -140,8 +143,7 @@ func TestOrganizerProductPath(t *testing.T) {
 		}
 	}
 	// Cancel a second frozen run before the worker starts; retry must retain the snapshot.
-	cancel()
-	<-runner.Done()
+	stop()
 	second := start()
 	w = invoke(conversationgroup.CancelOrganizer, "POST", nil, map[string]string{"run_id": second.ID})
 	if w.Code != 200 {
@@ -151,8 +153,7 @@ func TestOrganizerProductPath(t *testing.T) {
 	if w.Code != 202 && w.Code != 200 {
 		t.Fatalf("retry %d %s", w.Code, w.Body)
 	}
-	ctx, cancel = context.WithTimeout(t.Context(), 3*time.Minute)
-	runner = asyncjob.Start(ctx, db.DB, asyncjob.Options{WorkerID: "product-test-retry", Concurrency: 1, PollInterval: 50 * time.Millisecond, LockTTL: 30 * time.Second, JobTypes: []string{"conversation_organize"}})
+	ctx, stop = startWorker("product-test-retry")
 	wait(&second, "succeeded")
 	if control := os.Getenv("ORGANIZER_TEST_CONTROL_URL"); control != "" {
 		setDelay := func(seconds int) {
@@ -176,8 +177,7 @@ func TestOrganizerProductPath(t *testing.T) {
 			}
 			return value.Calls
 		}
-		cancel()
-		<-runner.Done()
+		stop()
 		w = invoke(conversationgroup.UndoOrganizer, "POST", nil, map[string]string{"run_id": second.ID})
 		if w.Code != 200 {
 			t.Fatalf("second undo %d %s", w.Code, w.Body)
@@ -186,8 +186,7 @@ func TestOrganizerProductPath(t *testing.T) {
 		defer setDelay(0)
 		before := calls()
 		third := start()
-		ctx, cancel = context.WithTimeout(t.Context(), 3*time.Minute)
-		runner = asyncjob.Start(ctx, db.DB, asyncjob.Options{WorkerID: "product-active-cancel", Concurrency: 1, PollInterval: 50 * time.Millisecond, LockTTL: 30 * time.Second, JobTypes: []string{"conversation_organize"}})
+		ctx, stop = startWorker("product-active-cancel")
 		deadline := time.Now().Add(20 * time.Second)
 		for calls() == before {
 			if time.Now().After(deadline) {

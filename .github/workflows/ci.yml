@@ -372,12 +372,16 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           go test ./... -count=1 -v -skip $updateTests
           exit $LASTEXITCODE
-      - name: Test Core schema compatibility during desktop upgrade
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Prepare the model catalog for Core startup tests
+        if: runner.os == 'macOS' || runner.os == 'Windows'
+        run: python frontend/scripts/generate_upstream_model_catalog.py --backend-out backend/core/config/upstream_model_catalog.json
+      - name: Test Core migrations before desktop upgrade readiness
         if: runner.os == 'macOS' || runner.os == 'Windows'
         working-directory: backend/core
-        run: >-
-          go test -count=1 -run '^Test(DesktopUpdateCoreFormatFixtureMatchesSchemaOwner|CoreSchemaQuotedLineEndings)$'
-          update_bootstrap.go update_format_recipe.go core_schema_sql.go desktop_update_format_producer_test.go
+        run: go test -count=1 -run '^TestDesktopUpdateForwardCoreMigratesBeforeReady$' .
       - name: Test external conversation sync and workflow results
         if: runner.os == 'macOS' || runner.os == 'Windows'
         working-directory: backend/core
@@ -394,10 +398,6 @@ jobs:
           go test -tags lazymind_unsigned_test -count=1 -v
           -run '^(TestInPlace|TestCachedUnsignedHelper|TestUnsignedV2|TestVerifyUnsignedV2MacBundle|TestCompletedUnsignedInstall|TestUnsignedWorkspace|TestUnsignedRuntime)'
           . ./internal/desktopupdate ./cmd/update-helper ./cmd/unsigned-update-helper
-      - uses: actions/setup-python@v5
-        if: runner.os == 'Linux'
-        with:
-          python-version: '3.11'
       - name: Test signed update history
         if: runner.os == 'Linux'
         run: >-
@@ -491,7 +491,6 @@ jobs:
           desktop/scripts/test_macos_release_coordination.py
           desktop/scripts/test_shared_update_signing_key.py
           desktop/scripts/test_update_ci_plan.py
-          desktop/scripts/test_core_schema_line_endings.py
           desktop/scripts/test_desktop_delta_build.py
           desktop/scripts/test_update_evidence_artifacts.py
           desktop/scripts/test_update_historical_evidence.py

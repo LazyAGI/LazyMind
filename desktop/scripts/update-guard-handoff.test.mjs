@@ -47,7 +47,7 @@ test("the actual main entry preserves the resident guard during update shutdown"
   agent.kill = () => calls.push("agent killed");
   monitor.kill = () => calls.push("monitor stopped");
   const context = { module: { exports: {} }, createUpdateRuntimeClient,
-    desktopUpdateWork: 0, runtimeRestartPromise: null, inputRecorder: { isActive: () => false }, nativeRecording: null,
+    desktopUpdateWork: 0, runtimeRestartPromise: null, runtimeResetCount: 0, inputRecorder: { isActive: () => false }, nativeRecording: null,
     browserRecorders: new Set(), desktopUpdateAdmission: true, runtimeStopping: false,
     agentHostRestartTimer: undefined, agentHostStableTimer: undefined, clearTimeout,
     agentHostProcess: agent, runtimeProcess: monitor, guardProcess: guard, setTimeout,
@@ -57,6 +57,12 @@ test("the actual main entry preserves the resident guard during update shutdown"
   };
   vm.runInNewContext(`${stopSource}\n${runtimeSource}\nmodule.exports=updateRuntime;`, context);
   await context.module.exports.pause(7);
+  context.runtimeResetCount = 1;
+  await assert.rejects(context.module.exports.stop(7, true), { code: "tasks_active" });
+  context.runtimeResetCount = 0;
+  context.runtimeRestartPromise = Promise.resolve();
+  await assert.rejects(context.module.exports.stop(7, true), { code: "tasks_active" });
+  context.runtimeRestartPromise = null;
   const stopping = context.module.exports.stop(7);
   await settle();
   monitor.emit("close");

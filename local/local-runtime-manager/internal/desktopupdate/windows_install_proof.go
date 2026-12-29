@@ -85,10 +85,24 @@ func VerifyAndRecordWindowsPolicyInstallation(ctx context.Context, root string, 
 }
 
 // VerifyForwardInstall checks the accepted policy again before admitting writes to the bound databases.
-func VerifyForwardInstall(root string, c Config, record *NativeRecord, now time.Time) error {
+func VerifyForwardInstall(ctx context.Context, root string, c Config, record *NativeRecord, now time.Time) error {
 	envelope, err := ReadAcceptedEnvelope(c, root)
 	if err != nil {
 		return err
+	}
+	if repair := record.RepairTarget; repair != nil {
+		accepted, err := AcceptedRepair(ctx, envelope, c, root, record, now)
+		if err != nil {
+			return err
+		}
+		target := accepted.Next
+		if accepted.Status != "accepted" || target == nil || accepted.PolicyDigest != repair.AcceptanceDigest ||
+			target.ID != repair.ReleaseID || target.Version != repair.Version || record.SourceDataProfile != repair.DataProfile ||
+			target.Package.SHA256 != repair.PackageSHA256 || target.Components.SHA256 != repair.ComponentsSHA256 ||
+			target.Components.Size != repair.ComponentsSize {
+			return failure("repair_target_not_accepted", nil)
+		}
+		return nil
 	}
 	_, err = signedInstallTarget(envelope, c, record, now)
 	return err

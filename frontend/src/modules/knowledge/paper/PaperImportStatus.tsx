@@ -1,3 +1,4 @@
+import OverflowTooltip from "@/modules/knowledge/components/OverflowTooltip";
 import { useEffect, useId, useRef, useState, type KeyboardEvent } from 'react';
 import { Badge, Button, Empty, Popover, Tabs, Tooltip } from 'antd';
 import { BellOutlined, CloseOutlined, DownOutlined, RightOutlined } from '@ant-design/icons';
@@ -209,7 +210,7 @@ export default function PaperImportStatus({ datasetId, page, currentPage, canWri
     const rawErrorDetail = item.error_detail || (message !== errorSummary ? message : '') || '';
     const errorDetail = enrichmentFailed ? rawErrorDetail.replace(/[，,]?论文尚未入库/g, '') : rawErrorDetail;
     const failed = ['failed', 'processing_failed'].includes(item.current_state);
-    const content = <Tooltip title={item.title}><span className="paper-library-import-paper-title">{item.title}</span></Tooltip>;
+    const content = <OverflowTooltip title={item.title}><span className="paper-library-import-paper-title">{item.title}</span></OverflowTooltip>;
     return <li key={item.item_id} className={`paper-library-import-paper${item.resolved_later ? ' is-resolved' : ''}`}>
       {item.current_document && !item.document_deleted
         ? <a className="paper-library-import-title-link" href={`/lib/knowledge/knowledge/${encodeURIComponent(item.target_dataset_id)}/${encodeURIComponent(item.current_document.document_id)}`}>{content}</a>
@@ -237,7 +238,7 @@ export default function PaperImportStatus({ datasetId, page, currentPage, canWri
       <div className="paper-library-import-operation-head">
         <button type="button" className="paper-library-import-operation-toggle" disabled={loading} aria-expanded={selected} aria-controls={selected ? `${panelId}-${shown.id}` : undefined}
           aria-label={`${selected ? '收起' : '展开'}导入记录：${operationTitle(shown)}，${shown.summary.total} 篇`} onClick={() => toggle(operation.id)}>
-          {selected ? <DownOutlined aria-hidden /> : <RightOutlined aria-hidden />}<span title={operationTitle(shown)}>{operationNames[shown.entry_type] || shown.entry_type}{shown.source.format ? ` · ${shown.source.format.toUpperCase()}` : ''} · {shown.summary.total} 篇</span>
+          {selected ? <DownOutlined aria-hidden /> : <RightOutlined aria-hidden />}<Tooltip title={operationTitle(shown)}><span>{operationNames[shown.entry_type] || shown.entry_type}{shown.source.format ? ` · ${shown.source.format.toUpperCase()}` : ''} · {shown.summary.total} 篇</span></Tooltip>
         </button>
         <Badge className="paper-library-import-status" status={retrying === shown.id || waiting ? 'processing' : shown.summary.needs_action ? 'error' : shown.summary.active ? 'processing' : ['succeeded', 'metadata_only'].includes(shown.status) ? 'success' : 'default'} text={retrying === shown.id ? '正在提交' : waiting ? '排队中' : `${shown.entry_type === 'bibliography' && shown.summary.active ? '文献已入库 · 补全信息与获取附件中' : statusNames[shown.status] || shown.status}${resolved ? '（已解决）' : ''}`} />
       </div>
@@ -287,7 +288,7 @@ export default function PaperImportStatus({ datasetId, page, currentPage, canWri
         </div> },
       ]} />
     </section>}>
-    <Button type="text" className={`paper-library-tool paper-library-notification ${open ? 'is-active' : ''}`} aria-label={`通知：${summary}`} aria-haspopup="dialog" aria-expanded={open} aria-controls={open ? panelId : undefined} title={`通知：${summary}`}
+    <Button type="text" className={`paper-library-tool paper-library-notification ${open ? 'is-active' : ''}`} aria-label={`通知：${summary}`} aria-haspopup="dialog" aria-expanded={open} aria-controls={open ? panelId : undefined}
       onKeyDown={(event: KeyboardEvent<HTMLButtonElement>) => { if (event.key === 'Escape') onOpenChange(false); }}>
       <Badge count={pendingCount} dot={!pendingCount && page.notification.active > 0} color={pendingCount ? undefined : '#2858b8'} offset={[2, 3]}><BellOutlined /></Badge>
     </Button>

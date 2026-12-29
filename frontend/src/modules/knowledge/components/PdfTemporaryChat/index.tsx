@@ -1,5 +1,5 @@
 import { forwardRef, useEffect, useImperativeHandle, useRef, useState } from "react";
-import { Alert, Button, message } from "antd";
+import { Tooltip, Alert, Button, message } from "antd";
 import { CloseOutlined, MessageOutlined, PlusOutlined, SaveOutlined } from "@ant-design/icons";
 import { useTranslation } from "react-i18next";
 import { ChatConversationsRequestActionEnum, type Query } from "@/api/generated/chatbot-client";
@@ -618,7 +618,7 @@ const PdfTemporaryChat = forwardRef<PdfTemporaryChatHandle, PdfTemporaryChatProp
           <strong>{isPaper ? copy.assistant : t("knowledge.pdfChatPanelLabel")}</strong>
           <span>{isPaper ? copy.hint : t("knowledge.pdfChatTemporaryHint")}</span>
         </div>
-        {isPaper && !newConversationInToolbar && <Button type="text" icon={<PlusOutlined />} aria-label={t("knowledge.pdfChatNew")} title={t("knowledge.pdfChatNew")} onClick={() => void startNewConversation()} />}
+        {isPaper && !newConversationInToolbar && <Tooltip title={t("knowledge.pdfChatNew")}><Button type="text" icon={<PlusOutlined />} aria-label={t("knowledge.pdfChatNew")} onClick={() => void startNewConversation()} /></Tooltip>}
         <Button type="text" icon={<CloseOutlined />} aria-label={t("common.close")} onClick={onClose} />
       </header>
       {isPaper && parseState === "parsed" && <div className="paper-assistant-ready" role="status"><span />{copy.ready}<span className="paper-assistant-ready__scope">{copy.scope}</span></div>}

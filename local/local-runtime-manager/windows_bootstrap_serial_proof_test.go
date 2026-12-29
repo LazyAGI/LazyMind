@@ -276,18 +276,19 @@ func TestWindowsBootstrapSerialActionProof(t *testing.T) {
 		}
 		checkCalls(action, before)
 	}
-	coreDB := f.state.databases["core"]
-	_, err = coreDB.Exec("UPDATE schema_migrations SET dirty=1")
+	_, err = f.state.databases["core"].Exec("CREATE TABLE new_feature (id INTEGER)")
 	requireOwnerFixture(t, err)
+	state.OverallStatus = "failed"
+	requireOwnerFixture(t, writeRuntimeState(f.state.paths.StateFile, state))
 	for _, action := range []string{"verify", "complete"} {
 		if v := run(action); v["status"] != "blocked" || v["reason"] != "update_startup_failed" {
-			t.Fatalf("%s admitted dirty data: %v", action, v)
+			t.Fatalf("%s admitted a failed startup: %v", action, v)
 		}
 	}
-	_, err = coreDB.Exec("UPDATE schema_migrations SET dirty=0")
-	requireOwnerFixture(t, err)
+	state.OverallStatus = "ready"
+	requireOwnerFixture(t, writeRuntimeState(f.state.paths.StateFile, state))
 	if v := run("verify"); v["status"] != "ready" {
-		t.Fatalf("restored clean DB control: %v", v)
+		t.Fatalf("ready service with migrated database: %v", v)
 	}
 	original, err := os.ReadFile(f.subject)
 	requireOwnerFixture(t, err)

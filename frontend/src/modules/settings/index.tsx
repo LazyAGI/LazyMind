@@ -811,6 +811,12 @@ function SettingsPageContent() {
         {integratedSurface(<ModelProvidersPage
           onConfigurationChanged={syncOverview}
           highlightProviderId={modelProviderTarget}
+          onProviderSelect={(id) => {
+            if (id === modelProviderTarget) return;
+            const next = new URLSearchParams(searchParams);
+            next.set("provider_id", id);
+            setSearchParams(next, { replace: true, preventScrollReset: true });
+          }}
           highlightModelTypes={settingsSupplierModelTypes(searchParams.get("supplier_capability"))}
         />, "is-models")}
       </>;

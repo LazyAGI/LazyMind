@@ -37,7 +37,7 @@ export default function PaperTranslationPanel(props: Props) {
     const label = item.group_name && item.group_name !== item.provider_name ? `${name} · ${item.group_name}` : name;
     return {
       key: `provider:${item.group_id}`,
-      label: <span title={label}>{label}</span>,
+      label: <span>{label}</span>,
       icon: item.group_id === props.providerGroupId ? <CheckOutlined aria-hidden="true" /> : <span aria-hidden="true" />,
       disabled: props.providerSaving,
     };
@@ -115,7 +115,7 @@ export default function PaperTranslationPanel(props: Props) {
             },
           }}
         >
-          <Button className="knowledge-reader-translation-provider" aria-label={provider ? `选择翻译引擎，当前：${providerLabel}` : "选择翻译引擎"} title={providerLabel} aria-haspopup="menu" aria-expanded={menuOpen} htmlType="button" icon={<SettingOutlined aria-hidden="true" />} loading={props.providerSaving} disabled={props.providerSaving}><span>{providerLabel}</span><DownOutlined aria-hidden="true" /></Button>
+          <Button className="knowledge-reader-translation-provider" aria-label={provider ? `选择翻译引擎，当前：${providerLabel}` : "选择翻译引擎"} aria-haspopup="menu" aria-expanded={menuOpen} htmlType="button" icon={<SettingOutlined aria-hidden="true" />} loading={props.providerSaving} disabled={props.providerSaving}><span>{providerLabel}</span><DownOutlined aria-hidden="true" /></Button>
         </Dropdown>
         <Tooltip title="翻译 · Enter" placement="top"><Button className="knowledge-reader-translation-send" type="primary" shape="circle" htmlType="submit" icon={<ArrowUpOutlined />} aria-label="翻译输入文字" disabled={!draft.trim() || props.providerSaving} /></Tooltip>
       </div>

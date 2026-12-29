@@ -32,9 +32,6 @@ func NewChatRunnerWithContext(ctx context.Context, binary string) (*ChatRunner, 
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	if err := CleanupLegacyControl(); err != nil {
-		return nil, fmt.Errorf("clean up legacy Codex control configuration: %w", err)
-	}
 	if _, err := findRunnableBinary(ctx, binary); err != nil {
 		return nil, err
 	}

@@ -425,7 +425,7 @@ def _handoff_tool(
             except WorkflowClientError as exc:
                 if exc.code == 'WORKFLOW_PAUSED':
                     return _paused_workflow_result({'outcome': 'workflow_paused', 'session_id': selected_session_id})
-                pending = _approval_blocked_result(exc)
+                pending = _workflow_blocked_result(exc)
                 if pending:
                     return pending
                 if exc.code != 'STATE_VERSION_CONFLICT' or attempt > 0:
@@ -599,9 +599,9 @@ def _paused_rerun_tool(session_id: str, state: Dict[str, Any], user_input: str,
                 handoff=handoff, retry_origin='user', resume_for_rerun=True,
             )).result)
         except WorkflowClientError as exc:
-            approval = _approval_blocked_result(exc)
-            if approval:
-                return approval
+            pending = _workflow_blocked_result(exc)
+            if pending:
+                return pending
             raise
         result = HostWorkflowToolkit.execution_result(result, str(result.get('command_id') or ''))
         result = _with_terminal_agent_control(result, workflow_id, user_retry=True)
@@ -650,6 +650,9 @@ def _with_terminal_agent_control(result: Dict[str, Any], workflow_id: str = '', 
             'final_text': '论文步骤执行失败，已保留当前材料并停止自动重试和回退。请在工作流查看原因，修复后重试。',
         }}
     display = workflow_state.get('display') or {}
+    if (isinstance(display, dict) and display.get('status') == 'waiting'
+            and display.get('reason') == 'inputs_changed' and display.get('user_notice')):
+        return {**result, **_waiting_result('workflow_inputs_changed', display['user_notice'])}
     if isinstance(display, dict) and display.get('status') == 'waiting' and display.get('approval_step_id'):
         notice = '本阶段结果已保存，请在工作流面板审核后点击“继续执行”。'
         return {**result, 'status': 'waiting', 'outcome': 'workflow_approval_required',
@@ -684,12 +687,17 @@ def _with_terminal_agent_control(result: Dict[str, Any], workflow_id: str = '', 
     }
 
 
-def _approval_blocked_result(error: WorkflowClientError) -> Optional[Dict[str, Any]]:
-    if error.code != 'WORKFLOW_APPROVAL_REQUIRED':
-        return None
-    notice = '当前阶段等待审批，请在工作流面板点击“继续执行”后继续。'
-    return {'status': 'waiting', 'outcome': 'workflow_approval_required', 'user_notice': notice,
-            '_agent_control': {'stop': True, 'reason': 'workflow_approval_required', 'final_text': notice}}
+def _workflow_blocked_result(error: WorkflowClientError) -> Optional[Dict[str, Any]]:
+    if error.code == 'EDITS_PENDING_CONTINUE':
+        return _waiting_result('workflow_inputs_changed', error.message)
+    if error.code == 'WORKFLOW_APPROVAL_REQUIRED':
+        return _waiting_result('workflow_approval_required', '当前阶段等待审批，请在工作流面板点击“继续执行”后继续。')
+    return None
+
+
+def _waiting_result(reason: str, notice: str) -> Dict[str, Any]:
+    return {'status': 'waiting', 'outcome': reason, 'user_notice': notice,
+            '_agent_control': {'stop': True, 'reason': reason, 'final_text': notice}}
 
 
 def _adaptive_input_required_result(result: Dict[str, Any]) -> Optional[Dict[str, Any]]:
@@ -915,7 +923,7 @@ def _safe_session_tools(
             except WorkflowClientError as exc:
                 if exc.code == 'WORKFLOW_PAUSED':
                     return _paused_workflow_result({'outcome': 'workflow_paused', 'session_id': selected_session_id})
-                pending = _approval_blocked_result(exc)
+                pending = _workflow_blocked_result(exc)
                 if pending:
                     return pending
                 if exc.code == 'STATE_VERSION_CONFLICT' and bounded:
@@ -3173,6 +3181,7 @@ def resolve_workflow_injection(
             'authorizes only that recovery; do not ask for a separate Continue click. '
             'For ordinary discussion or status questions, preserve the pause. Never '
             'infer a stop-after-step boundary merely from a request to rerun a step. '
+            + 'For edited inputs, relay display.user_notice verbatim. Never guess a button name. '
             + 'If a Workflow tool returns user_notice, explicitly relay that notice to the '
             + 'user. advance_step waits for '
             + 'terminal execution. A failed result never means success and never permits a '

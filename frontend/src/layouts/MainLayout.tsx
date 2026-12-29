@@ -145,6 +145,7 @@ export default function MainLayout() {
   const [userInfo, setUserInfo] = useState(() => AgentAppsAuth.getUserInfo());
   const conversationPrincipal = principalFor(userInfo);
   const appVersion = useAppVersion();
+  const versionLabel = appVersion && `v${appVersion}`;
   const isLoggedIn = Boolean(userInfo?.token);
   const datasetUserKey = JSON.stringify([
     userInfo?.userId || userInfo?.username || '',
@@ -377,7 +378,7 @@ export default function MainLayout() {
     loading: agreementLoading,
     checkFailed: agreementCheckFailed,
     retryCheck: retryAgreementCheck,
-  } = useUserAgreementConsentGate(isLoggedIn);
+  } = useUserAgreementConsentGate(isLoggedIn, versionLabel);
 
   useEffect(() => {
     if (datasetOwner.current !== datasetUserKey) {
@@ -1330,7 +1331,7 @@ export default function MainLayout() {
             {!isMenuCollapsed && appVersion && (
               <Tooltip title={t("settingsPage.appVersion", { version: appVersion })}>
                 <span className="sider-app-version" aria-label={t("settingsPage.appVersion", { version: appVersion })}>
-                  v{appVersion}
+                  {versionLabel}
                 </span>
               </Tooltip>
             )}
@@ -1531,10 +1532,13 @@ export default function MainLayout() {
           </Form.Item>
         </Form>
       </Modal>
-      <UserAgreementConsentModal
-        open={needsConsent}
-        onAccepted={markAccepted}
-      />
+      {versionLabel && (
+        <UserAgreementConsentModal
+          open={needsConsent}
+          version={versionLabel}
+          onAccepted={markAccepted}
+        />
+      )}
     </Layout>
   );
 }

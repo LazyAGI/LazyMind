@@ -506,29 +506,27 @@ export default function LocalWorkspaceControl({ approvalContainer, draftWorkspac
         <span role="alert">{t("chat.workspace.loadFailed")}</span>
         <Button size="small" disabled={busy} onClick={retryWorkspaceState}>{t("chat.workspace.retry")}</Button>
       </Space>}
-      {!conversationId && initialProject && <Space>
-       <span className="local-workspace-current" title={initialProject.path}><FolderOpenOutlined /> {initialProject.name}</span>
-       {!selected && <span>{t("conversationProject.directoryUnavailable")}</span>}
-       <Button size="small" onClick={() => { setManageOpen(true); void loadManagedItems(); }}>{t("chat.workspace.manage")}</Button>
-      </Space>}
-      {!conversationId && !initialProject && <Popover trigger="click" {...composerMenuPlacement} classNames={{ root: "chat-composer-menu" }} open={workspaceMenuOpen} onOpenChange={setWorkspaceMenuOpen}
+      {!conversationId && <Popover trigger="click" {...composerMenuPlacement} classNames={{ root: initialProject ? "chat-composer-menu local-workspace-project-menu" : "chat-composer-menu" }} open={workspaceMenuOpen} onOpenChange={setWorkspaceMenuOpen}
         content={<div className="local-workspace-menu">
-          <Input allowClear prefix={<SearchOutlined />} value={workspaceQuery} placeholder={t("chat.workspace.searchShort")} onChange={(event: ChangeEvent<HTMLInputElement>) => setWorkspaceQuery(event.target.value)} />
-          <div className="local-workspace-menu-list">
-            {visibleItems.map((item) => <button type="button" key={item.workspace_id} disabled={item.status !== "active"} onClick={() => selectDraftWorkspace(item)}>
-              <span className="local-workspace-menu-icon"><FolderOpenOutlined /></span><span><strong>{item.display_name}</strong><small>{item.path}</small></span>
-            </button>)}
-          </div>
+          {!initialProject && <>
+            <Input allowClear prefix={<SearchOutlined />} value={workspaceQuery} placeholder={t("chat.workspace.searchShort")} onChange={(event: ChangeEvent<HTMLInputElement>) => setWorkspaceQuery(event.target.value)} />
+            <div className="local-workspace-menu-list">
+              {visibleItems.map((item) => <button type="button" key={item.workspace_id} disabled={item.status !== "active"} onClick={() => selectDraftWorkspace(item)}>
+                <span className="local-workspace-menu-icon"><FolderOpenOutlined /></span><span><strong>{item.display_name}</strong><small>{item.path}</small></span>
+              </button>)}
+            </div>
+          </>}
           <div className="local-workspace-menu-actions">
-            <button type="button" onClick={() => { setWorkspaceMenuOpen(false); void choose(); }}><span className="local-workspace-menu-icon"><FolderOpenOutlined /></span>{t("chat.workspace.openFolder")}</button>
-            <button type="button" onClick={() => selectDraftWorkspace()}><span className="local-workspace-menu-icon"><CloseOutlined /></span>{t("chat.workspace.none")}</button>
+            {!initialProject && <button type="button" onClick={() => { setWorkspaceMenuOpen(false); void choose(); }}><span className="local-workspace-menu-icon"><FolderOpenOutlined /></span>{t("chat.workspace.openFolder")}</button>}
+            {!initialProject && <button type="button" onClick={() => selectDraftWorkspace()}><span className="local-workspace-menu-icon"><CloseOutlined /></span>{t("chat.workspace.none")}</button>}
             <button type="button" onClick={() => { setWorkspaceMenuOpen(false); setManageOpen(true); void loadManagedItems(); }}><span className="local-workspace-menu-icon"><SettingOutlined /></span>{t("chat.workspace.manage")}</button>
           </div>
         </div>}>
-        <Button className="local-workspace-trigger" size="small" icon={<FolderOpenOutlined />} disabled={disabled || busy} loading={busy}>
-          {selected?.display_name ?? t("chat.workspace.select")} <DownOutlined />
+        <Button className="local-workspace-trigger" title={initialProject?.path} size="small" icon={<FolderOpenOutlined />} disabled={disabled || busy} loading={busy}>
+          <span className="local-workspace-name">{initialProject?.name ?? selected?.display_name ?? t("chat.workspace.select")}</span> <DownOutlined />
         </Button>
       </Popover>}
+      {!conversationId && initialProject && !selected && <span>{t("conversationProject.directoryUnavailable")}</span>}
       {conversationId && <span className="local-workspace-current" title={selected?.path}><FolderOpenOutlined /> {selected?.display_name ?? t("chat.workspace.unselected")}</span>}
       <Select className="local-workspace-permission" size="small" value={mode} disabled={busy || !permissionReady || initializationError || Boolean(!conversationId && disabled)}
         popupMatchSelectWidth={false} dropdownAlign={composerMenuPlacement.align}

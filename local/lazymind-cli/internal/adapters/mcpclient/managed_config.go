@@ -17,6 +17,7 @@ import (
 )
 
 type managedConfigState struct {
+	raw                json.RawMessage
 	configured         bool
 	managedHome        string
 	owned              bool
@@ -49,7 +50,9 @@ func readManagedConfig(kind Kind, path, self, home, hostID string) (managedConfi
 	if err := json.Unmarshal(rawEntry, &entry); err != nil {
 		return managedConfigState{}, fmt.Errorf("decode %s in %s: %w", serverName, path, err)
 	}
-	return stateForStdio(entry, self, home, hostID, kind), nil
+	state := stateForStdio(entry, self, home, hostID, kind)
+	state.raw = rawEntry
+	return state, nil
 }
 
 func writeManagedConfig(kind Kind, path, self, home, hostID string, controlled bool) error {

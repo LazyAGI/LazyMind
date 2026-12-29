@@ -17,7 +17,7 @@ import (
 	"lazymind/agentconnector/internal/workflowconnector"
 )
 
-func TestStatusKeepsInstalledConfigurationWhenPathRepairFails(t *testing.T) {
+func TestStatusReadsInstalledConfigurationWithoutRepair(t *testing.T) {
 	for _, failure := range []string{"configuration_lock", "invalid_launcher_record"} {
 		for _, nativeEnabled := range []bool{true, false} {
 			name := failure + map[bool]string{true: "/enabled", false: "/disabled"}[nativeEnabled]
@@ -48,9 +48,6 @@ func TestStatusKeepsInstalledConfigurationWhenPathRepairFails(t *testing.T) {
 						t.Fatal(err)
 					}
 					defer unlock()
-					bounded, cancel := context.WithTimeout(ctx, 30*time.Millisecond)
-					defer cancel()
-					ctx = bounded
 				} else {
 					path := filepath.Join(filepath.Dir(connectorlauncher.Path(adapter.home)), "target.json")
 					if err := os.WriteFile(path, []byte("{"), 0600); err != nil {
@@ -59,20 +56,27 @@ func TestStatusKeepsInstalledConfigurationWhenPathRepairFails(t *testing.T) {
 				}
 				status := adapter.Status(ctx)
 				if status.Enabled == nil || !*status.Enabled || !status.CanDisconnect || status.Connection == nil || !status.Connection.MCPConfigured || status.Connection.MCPEnabled != nativeEnabled {
-					t.Fatalf("path repair failure lost saved native state: %+v", status)
+					t.Fatalf("inspection lost saved native state: %+v", status)
 				}
-				wantIssue := "configuration_failed"
+				wantIssue := workflowconnector.ConnectionPending
+				if failure == "invalid_launcher_record" {
+					wantIssue = "configuration_failed"
+					path := filepath.Join(filepath.Dir(connectorlauncher.Path(adapter.home)), "target.json")
+					if data, err := os.ReadFile(path); err != nil || string(data) != "{" {
+						t.Fatalf("status repaired target: %q, %v", data, err)
+					}
+				}
 				if !nativeEnabled {
 					wantIssue = "mcp_enable_required"
 				}
 				if status.Issue == nil || status.Issue.Code != wantIssue {
 					t.Fatalf("issue=%+v want %s", status.Issue, wantIssue)
 				}
-				if nativeEnabled && status.State != agentintegration.Failed {
-					t.Fatalf("repair failure was not reported: %+v", status)
+				if nativeEnabled && failure == "invalid_launcher_record" && status.State != agentintegration.Failed {
+					t.Fatalf("invalid launcher was not reported: %+v", status)
 				}
 				if status.DiagnosticID == "" || status.DiagnosticLog == "" {
-					t.Fatal("path repair failure lost diagnostics")
+					t.Fatal("inspection lost diagnostics")
 				}
 				if _, err := os.Stat(status.DiagnosticLog); err != nil {
 					t.Fatal(err)

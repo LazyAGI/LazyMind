@@ -87,6 +87,16 @@
     }
   }
 
+  &__toggle {
+    margin-inline-start: auto;
+  }
+
+  &__package > &__file > pre {
+    padding: 12px;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+  }
+
   &__file-title {
     display: flex;
     justify-content: space-between;

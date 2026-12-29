@@ -107,8 +107,6 @@ type modelRow struct {
 	GroupName                string `gorm:"column:group_name"`
 	GroupID                  string `gorm:"column:group_id"`
 	BaseURL                  string `gorm:"column:base_url"`
-	APIKey                   string `gorm:"column:api_key"`
-	APIKeyCiphertext         string `gorm:"column:api_key_ciphertext"`
 	IsVerified               bool   `gorm:"column:is_verified"`
 	ProviderDeletedAtPresent bool   `gorm:"column:provider_deleted"`
 	GroupDeletedAtPresent    bool   `gorm:"column:group_deleted"`
@@ -373,25 +371,37 @@ func (s *Service) InvokeExternalModel(ctx context.Context, call capability.Invoc
 	if available, reason := modelAvailability(row); !available {
 		return result, capability.NewError(capability.Unavailable, op, reason+"; verify the model connection in Settings", false, nil)
 	}
-	baseURL, apiKey, err := modelprovider.ResolveProviderRuntimeCredential(ctx, s.db, row.GroupID)
+	config, err := modelprovider.ResolveProviderRuntimeConfiguration(ctx, s.db, row.GroupID)
 	if err != nil {
 		return result, capability.NewError(capability.Unavailable, op, "model credentials cannot be loaded; save the connection again", false, err)
 	}
-	payload := map[string]any{"model": row.Name, "messages": input.Messages, "stream": false}
+	responses := config.Protocol == "openai-responses"
+	payload := map[string]any{"model": row.Name, "stream": false}
+	root := strings.TrimRight(strings.TrimSpace(config.BaseURL), "/")
+	root = strings.TrimSuffix(root, "/chat/completions")
+	endpoint := root + "/chat/completions"
+	limitKey := "max_tokens"
+	if responses {
+		endpoint = strings.TrimSuffix(root, "/responses") + "/responses"
+		payload["input"], payload["store"] = input.Messages, false
+		limitKey = "max_output_tokens"
+	} else {
+		payload["messages"] = input.Messages
+	}
 	if input.Temperature != nil {
 		payload["temperature"] = *input.Temperature
 	}
 	if input.MaxTokens > 0 {
-		payload["max_tokens"] = input.MaxTokens
+		payload[limitKey] = input.MaxTokens
 	}
 	body, _ := json.Marshal(payload)
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, chatCompletionsURL(baseURL), bytes.NewReader(body))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(body))
 	if err != nil {
 		return result, capability.NewError(capability.Internal, op, "cannot prepare model request", false, err)
 	}
 	req.Header.Set("Content-Type", "application/json")
-	if apiKey != "" {
-		req.Header.Set("Authorization", "Bearer "+apiKey)
+	if config.APIKey != "" {
+		req.Header.Set("Authorization", "Bearer "+config.APIKey)
 	}
 	resp, err := s.httpClient.Do(req)
 	if err != nil {
@@ -410,6 +420,9 @@ func (s *Service) InvokeExternalModel(ctx context.Context, call capability.Invoc
 			resp.StatusCode >= 500,
 			nil,
 		)
+	}
+	if responses {
+		return decodeModelResponse(raw, row.Name)
 	}
 	var response struct {
 		ID      string `json:"id"`
@@ -489,10 +502,10 @@ func (s *Service) InvokeExternalTool(ctx context.Context, call capability.Invoca
 func (s *Service) models(ctx context.Context, userID string) ([]modelRow, error) {
 	var rows []modelRow
 	err := s.db.WithContext(ctx).Table("user_model_provider_group_models AS m").
-		Select("m.id, m.name, m.model_type, m.provider_name, g.name AS group_name, g.id AS group_id, g.base_url, g.api_key, g.api_key_ciphertext, g.is_verified, "+
+		Select("m.id, m.name, m.model_type, m.provider_name, g.name AS group_name, g.id AS group_id, g.base_url, g.is_verified, "+
 			"CASE WHEN p.deleted_at IS NULL THEN false ELSE true END AS provider_deleted, CASE WHEN g.deleted_at IS NULL THEN false ELSE true END AS group_deleted").
-		Joins("JOIN user_model_provider_groups AS g ON g.id = m.user_model_provider_group_id").
-		Joins("JOIN user_model_providers AS p ON p.id = m.user_model_provider_id").
+		Joins("JOIN user_model_provider_groups AS g ON g.id = m.user_model_provider_group_id AND g.user_model_provider_id = m.user_model_provider_id AND g.create_user_id = m.create_user_id").
+		Joins("JOIN user_model_providers AS p ON p.id = m.user_model_provider_id AND p.create_user_id = m.create_user_id").
 		Where("m.create_user_id = ? AND m.deleted_at IS NULL", strings.TrimSpace(userID)).
 		Order("m.provider_name, g.name, m.name").Scan(&rows).Error
 	return rows, err
@@ -798,14 +811,6 @@ func capabilityGranted(grants map[string]bool, kind, id string) bool {
 }
 
 func grantKey(kind, id string) string { return kind + ":" + id }
-
-func chatCompletionsURL(baseURL string) string {
-	baseURL = strings.TrimRight(strings.TrimSpace(baseURL), "/")
-	if strings.HasSuffix(baseURL, "/chat/completions") {
-		return baseURL
-	}
-	return baseURL + "/chat/completions"
-}
 
 func (s *Service) startAudit(ctx context.Context, call capability.InvocationContext, kind, id string) *orm.ExternalCapabilityInvocation {
 	now := time.Now().UTC()

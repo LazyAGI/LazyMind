@@ -7,6 +7,7 @@ import { Link, MemoryRouter, Route, Routes, useLocation } from "react-router-dom
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import MainLayout from "./MainLayout";
+import { version as projectVersion } from "../../project-version.json";
 import { TASKS_REMOVED_EVENT } from '@/modules/taskCenter/events';
 import {
   CHAT_CONVERSATION_LIST_REFRESH_EVENT,
@@ -20,6 +21,13 @@ const mocks = vi.hoisted(() => ({
   initialOnRemove: null as null | ((conversation: { conversation_id?: string }) => void),
   latestRecordListProps: null as any,
   refreshRecordList: vi.fn(),
+  agreementGate: vi.fn(() => ({
+    needsConsent: false,
+    markAccepted: vi.fn(),
+    loading: false,
+    checkFailed: false,
+    retryCheck: vi.fn(),
+  })),
   getDataset: vi.fn(),
   fetchPreferences: vi.fn().mockResolvedValue({ document_directories_enabled: true }),
 }));
@@ -95,13 +103,7 @@ vi.mock("@/runtime/useLocalSessionGate", () => ({
 
 vi.mock("@/components/UserAgreementConsentModal", () => ({
   default: () => null,
-  useUserAgreementConsentGate: () => ({
-    needsConsent: false,
-    markAccepted: vi.fn(),
-    loading: false,
-    checkFailed: false,
-    retryCheck: vi.fn(),
-  }),
+  useUserAgreementConsentGate: mocks.agreementGate,
 }));
 
 vi.mock("@/modules/channelGateway/components/TerminalConnectionQuickPanel", () => ({
@@ -155,13 +157,20 @@ describe("MainLayout conversation removal", () => {
     expect(readChatConversationFilters()).toEqual({ filter: "normal", sources: ["codex", "workbuddy"] });
   });
 
-  it("shows the desktop patch version without the prerelease suffix", async () => {
+  it.each([
+    ["0.5.123", "v0.5.123"],
+    ["0.5.1-alpha.3", "v0.5.1"],
+    ["0.6.0-alpha.0", "v0.6.0"],
+    ["0.6.2-beta.1", "v0.6.2"],
+    ["0.6.2-rc.1", "v0.6.2"],
+    ["0.6.2", "v0.6.2"],
+  ])("uses the numeric part of %s for both the sidebar and consent", async (installed, label) => {
     vi.stubEnv("VITE_APP_VERSION", "0.5.0");
-    vi.stubGlobal("lazymindDesktop", { appVersion: async () => "0.6.2-beta.1" });
+    vi.stubGlobal("lazymindDesktop", { appVersion: async () => installed });
     try {
       render(<MemoryRouter><MainLayout /></MemoryRouter>);
-      expect(await screen.findByText("v0.6.2")).toBeVisible();
-      expect(screen.queryByText(/beta/)).not.toBeInTheDocument();
+      expect(await screen.findByText(label)).toBeVisible();
+      expect(mocks.agreementGate).toHaveBeenLastCalledWith(true, label);
       expect(screen.queryByText("v0.5.0")).not.toBeInTheDocument();
     } finally {
       vi.unstubAllGlobals();
@@ -169,30 +178,39 @@ describe("MainLayout conversation removal", () => {
     }
   });
 
-  it("shows the configured web version and hides it when the sidebar collapses", async () => {
-    vi.stubEnv("VITE_APP_VERSION", "v0.5.1-alpha.0");
+  it.each(["0.5.1-alpha.0", "0.5.1-dev.abc1234"])("uses the same web version %s when the sidebar reopens", async (version) => {
+    const label = "v0.5.1";
+    vi.stubEnv("VITE_APP_VERSION", `v${version}`);
     vi.stubGlobal("lazymindDesktop", undefined);
     try {
       render(<MemoryRouter><MainLayout /></MemoryRouter>);
-      expect(await screen.findByText("v0.5.1")).toBeVisible();
-      expect(screen.queryByText(/alpha/)).not.toBeInTheDocument();
+      expect(await screen.findByText(label)).toBeVisible();
+      expect(mocks.agreementGate).toHaveBeenLastCalledWith(true, label);
       fireEvent.click(screen.getByRole("button", { name: "layout.collapseMenu" }));
-      expect(screen.queryByText("v0.5.1")).not.toBeInTheDocument();
+      expect(screen.queryByText(label)).not.toBeInTheDocument();
       fireEvent.click(screen.getByRole("button", { name: "layout.expandMenu" }));
-      expect(screen.getByText("v0.5.1")).toBeVisible();
+      expect(screen.getByText(label)).toBeVisible();
     } finally {
       vi.unstubAllGlobals();
       vi.unstubAllEnvs();
     }
   });
 
-  it.each([undefined, "", "   "])("shows the default version in local mode when the build version is %s", async (version) => {
-    vi.stubEnv("VITE_LAZYMIND_MODE", "local");
+  it.each([
+    ["local", undefined],
+    ["local", ""],
+    ["local", "   "],
+    ["cloud", undefined],
+    ["cloud", "latest"],
+  ])("uses the project version for the sidebar and consent in %s mode with build version %s", async (mode, version) => {
+    vi.stubEnv("VITE_LAZYMIND_MODE", mode);
     vi.stubEnv("VITE_APP_VERSION", version);
     vi.stubGlobal("lazymindDesktop", undefined);
     try {
       render(<MemoryRouter><MainLayout /></MemoryRouter>);
-      expect(await screen.findByText("v0.5.1")).toBeVisible();
+      const label = `v${projectVersion.split(/[-+]/, 1)[0]}`;
+      expect(await screen.findByText(label)).toBeVisible();
+      expect(mocks.agreementGate).toHaveBeenLastCalledWith(true, label);
     } finally {
       vi.unstubAllGlobals();
       vi.unstubAllEnvs();

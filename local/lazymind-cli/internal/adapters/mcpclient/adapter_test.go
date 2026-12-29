@@ -14,6 +14,7 @@ import (
 	"lazymind/agentconnector/internal/agentexec"
 	"lazymind/agentconnector/internal/agentintegration"
 	"lazymind/agentconnector/internal/connectorconfig"
+	"lazymind/agentconnector/internal/connectorlauncher"
 )
 
 func TestCursorStatusUsesFilesystemRequirementWithoutRunningDesktop(t *testing.T) {
@@ -226,14 +227,54 @@ func TestManagedJSONConfigPreservesOtherServersAndRemovesOnlyLazyMind(t *testing
 }
 
 func TestForeignLazyMindEntryBecomesConflict(t *testing.T) {
-	home := t.TempDir()
-	setTestHome(t, home)
-	path := filepath.Join(home, ".workbuddy", "mcp.json")
-	writeTestFile(t, path, `{"mcpServers":{"lazymind":{"command":"foreign","args":["run"]}}}`)
-	adapter := testAdapter(WorkBuddy)
-	status := adapter.Status(context.Background())
-	if status.State != agentintegration.Conflict {
-		t.Fatalf("status=%#v", status)
+	for _, kind := range []Kind{WorkBuddy, Cursor} {
+		t.Run(string(kind), func(t *testing.T) {
+			root := t.TempDir()
+			setTestHome(t, root)
+			path := configPath(kind)
+			writeTestFile(t, path, `{"mcpServers":{"lazymind":{"command":"foreign","args":["run"]}}}`)
+			adapter := testAdapter(kind)
+			if kind == Cursor {
+				adapter.home = filepath.Join(root, "state")
+				t.Setenv("LAZYMIND_HOME", adapter.home)
+				t.Setenv(connectorconfig.EnvironmentKey, "")
+				bindDesktopForTest(t, agentexec.CursorDesktop)
+				adapter.self = connectorlauncher.Path(adapter.home)
+				adapter.actualSelf = filepath.Join(root, "old-cli")
+				writeTestFile(t, adapter.actualSelf, "old CLI")
+				newCLI := filepath.Join(root, "new-cli")
+				writeTestFile(t, newCLI, "new CLI")
+				if _, err := connectorlauncher.Publish(t.Context(), adapter.home, newCLI); err != nil {
+					t.Fatal(err)
+				}
+				target := filepath.Join(filepath.Dir(adapter.self), "target.json")
+				before, err := os.ReadFile(target)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if status := adapter.Connect(t.Context()); status.State != agentintegration.Conflict || status.CanConnect {
+					t.Fatalf("Cursor accepted a foreign entry: %+v", status)
+				}
+				if after, err := os.ReadFile(target); err != nil || string(after) != string(before) {
+					t.Fatalf("refused install changed the launcher target: %v", err)
+				}
+				if err := os.Remove(adapter.self); err != nil {
+					t.Fatal(err)
+				}
+				writeTestFile(t, path, `{"mcpServers":{}}`)
+				adapter.bridge = dshTestProbe{}
+				if status := adapter.Connect(t.Context()); status.Action == nil || status.Action.Kind != "open_url" {
+					t.Fatalf("Cursor installation did not request approval: %+v", status)
+				}
+				if err := connectorlauncher.Check(adapter.home); err != nil {
+					t.Fatalf("explicit install did not restore the launcher: %v", err)
+				}
+				return
+			}
+			if status := adapter.Status(t.Context()); status.State != agentintegration.Conflict {
+				t.Fatalf("status=%+v", status)
+			}
+		})
 	}
 }
 

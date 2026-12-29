@@ -321,6 +321,45 @@ describe("MentionEditor", () => {
     expect(screen.queryByRole('option', { name: 'Reference.pdf' })).toBeNull();
   });
 
+  it('offers only enabled, available tools under / and inserts the mail tool without switching modes', async () => {
+    mocks.listToolAssetsPage.mockResolvedValue({ records: [
+      { id: 'mail', name: '邮箱', isEnabled: true, isAvailable: true },
+      { id: 'search', name: 'Disabled', isEnabled: false, isAvailable: true },
+      { id: 'offline', name: 'Unavailable', isEnabled: true, isAvailable: false },
+    ] });
+    const onMentionsChange = vi.fn();
+    const { container } = render(<MentionEditor value="" placeholder="message" onEntryModeChange={vi.fn()}
+      onChange={vi.fn()} onMentionsChange={onMentionsChange} onPaste={vi.fn()} onSend={vi.fn()} onCompositionChange={vi.fn()} />);
+    enterQuery('@');
+    await screen.findByText('chat.mentionNoResults');
+    expect(mocks.listToolAssetsPage).not.toHaveBeenCalled();
+    enterQuery('/');
+    const mail = await screen.findByRole('option', { name: '邮箱' });
+    expect(screen.getByText('/tool:')).toBeInTheDocument();
+    expect(screen.getAllByRole('option')).toHaveLength(1);
+    fireEvent.click(mail);
+    expect(mocks.listShowcaseCases).not.toHaveBeenCalled();
+    expect(container.querySelector('[data-mention-type="tool"]')).toHaveAttribute('data-trigger', '/');
+    expect(onMentionsChange).toHaveBeenLastCalledWith([expect.objectContaining({
+      type: 'tool', resource_id: 'mail', display_name: '邮箱', start: 0, end: 2,
+    })]);
+  });
+
+  it.each(['/邮箱', '/tool:mail'])('finds mail with %s and refreshes availability on reopening', async (query) => {
+    mocks.listToolAssetsPage.mockResolvedValueOnce({ records: [{ id: 'mail', name: '邮箱', isEnabled: true }] });
+    const onMentionsChange = vi.fn();
+    render(<MentionEditor value="" placeholder="message" runInBackground onChange={vi.fn()}
+      onMentionsChange={onMentionsChange} onPaste={vi.fn()} onSend={vi.fn()} onCompositionChange={vi.fn()} />);
+    enterQuery(query);
+    await screen.findByRole('option', { name: '邮箱' });
+    fireEvent.keyDown(screen.getByRole('textbox'), { key: 'ArrowDown' });
+    fireEvent.keyDown(screen.getByRole('textbox'), { key: 'Enter' });
+    expect(onMentionsChange).toHaveBeenLastCalledWith([expect.objectContaining({ type: 'tool', resource_id: 'mail' })]);
+    enterQuery(query);
+    await screen.findByText('chat.mentionNoResults');
+    expect(mocks.listToolAssetsPage).toHaveBeenCalledTimes(2);
+  });
+
   it('keeps keyboard selection on the same file when another group loads late', async () => {
     let resolveKnowledge!: (value: unknown) => void;
     mocks.listDatasets.mockReturnValue(new Promise(resolve => { resolveKnowledge = resolve; }));
@@ -590,7 +629,7 @@ describe("MentionEditor", () => {
     expect(mocks.listDatasets).not.toHaveBeenCalled();
   });
 
-  it.each(['@', '/skill:', '/workflow:', '@tool:', '@kb:', '@chat:', '@prompt:'])(
+  it.each(['@', '/skill:', '/workflow:', '/tool:', '@tool:', '@kb:', '@chat:', '@prompt:'])(
     'keeps %s as plain text without loading resources when mentions are unavailable',
     (text) => {
       const onSend = vi.fn();

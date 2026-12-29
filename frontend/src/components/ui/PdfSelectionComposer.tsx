@@ -40,7 +40,15 @@ export function PdfSelectionComposer({selection,onAsk,onNote,initialMode,onModeC
   catch(error){setSaveError(error instanceof Error?error.message:'笔记保存失败，请重试。');}
   finally{setSaving(false);}
  };
- return <div className={`pdf-selection-composer${composing?' is-composing':''}${mode==='note'?' is-note-mode':''}`} role="dialog" aria-label="选中文本操作" aria-busy={saving} onKeyDown={event=>{if(event.key==='Escape'&&!saving){event.stopPropagation();onClose();}if(event.key==='Enter'&&(event.metaKey||event.ctrlKey)){event.preventDefault();void submit();}}}>
+ return <div className={`pdf-selection-composer${composing?' is-composing':''}${mode==='note'?' is-note-mode':''}`} role="dialog" aria-label="选中文本操作" aria-busy={saving} onKeyDown={event=>{
+  if(event.defaultPrevented||event.nativeEvent.isComposing||event.keyCode===229)return;
+  if(event.key==='Escape'&&!saving){event.stopPropagation();onClose();return;}
+  if(event.key!=='Enter'||event.shiftKey||event.altKey)return;
+  const shortcut=event.metaKey||event.ctrlKey;
+  if(!shortcut&&(!(event.target instanceof HTMLTextAreaElement)||(!onAsk&&!onNote)))return;
+  event.preventDefault();
+  if(!event.repeat&&(composing||shortcut))void submit();
+ }}>
   <button className="pdf-selection-close" type="button" aria-label="关闭" data-tooltip="关闭" disabled={saving} onClick={onClose}><CloseOutlined/></button>
   <textarea aria-label="向 AI 提问或记笔记" placeholder={mode==='note'?'记下这段文字带给你的想法…':'向 AI 提问或记笔记'} value={draft} disabled={saving} onChange={event=>{if(saveError&&event.target.value!==draft){noteId.current=uuidv4();setSaveError('');}setDraft(event.target.value);}} rows={2}/>
   {saveError&&<p className="pdf-selection-save-error" role="alert">{saveError}</p>}

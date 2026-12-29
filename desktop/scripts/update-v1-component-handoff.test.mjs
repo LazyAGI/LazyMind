@@ -10,20 +10,22 @@ const { createUpdateInstallFlow } = require("../electron/src/update-install-flow
 const { createInstallIntentStore } = require("../electron/src/update-install-intent");
 const { createUpdateRuntimeClient } = require("../electron/src/update-runtime-client");
 
-for (const scenario of ["idle", "handoff write fails", "busy on the first final pause"]) {
-  test(`v1 persists the verified component selection after the final idle check: ${scenario}`, async t => {
+for (const scenario of ["idle", "handoff write fails", "busy on the first final pause", "busy until timeout"]) {
+  test(`v1 persists the verified component selection after the final task check: ${scenario}`, async t => {
     const dir = mkdtempSync(path.join(os.tmpdir(), "v1-component-handoff-"));
     t.after(() => rmSync(dir, { recursive: true, force: true }));
     const events = [], profile = "sqlite-v1-" + "c".repeat(64);
     let awaitingFinalPause = false;
     let busyOnce = scenario === "busy on the first final pause";
+    const expired = scenario === "busy until timeout";
+    let elapsed = 0;
     const release = { releaseId: "target", version: "1.1.0", package: { sha256: "a".repeat(64), size: 9 },
       components: { sha256: "b".repeat(64), size: 6 } };
     const receipt = { releaseId: "target", version: release.version, dataProfile: profile,
       packagePath: path.join(dir, "target.zip"), componentsPath: path.join(dir, "components.json") };
     const decision = { status: "direct", next: release };
     const runtime = createUpdateRuntimeClient({
-      localWork: () => 0, setAdmission() {}, stopAuxiliary: async () => { events.push("stop-auxiliary"); },
+      localWork: () => Number(expired), setAdmission() {}, stopAuxiliary: async () => { events.push("stop-auxiliary"); },
       async runSidecar(command, args) {
         if (command === "update-components-check") {
           if (args.includes("--prepare-handoff")) {
@@ -40,6 +42,7 @@ for (const scenario of ["idle", "handoff write fails", "busy on the first final 
         }
         assert.equal(command, "update-control", "v1 should not create a native-v2 transaction");
         const action = args[args.indexOf("--action") + 1];
+        assert.equal(args.includes("--task-wait-expired"), expired && action === "stop");
         events.push(action);
         const epoch = action === "pause" ? Number(args[args.indexOf("--epoch") + 1]) : 0;
         if (action === "pause" && awaitingFinalPause) {
@@ -61,7 +64,7 @@ for (const scenario of ["idle", "handoff write fails", "busy on the first final 
         awaitingFinalPause = true;
         return { decision, local: { dataProfile: profile } };
       },
-      clock: { setTimeout: setImmediate, clearTimeout: clearImmediate },
+      clock: { now: () => elapsed, setTimeout: (fn, ms) => setImmediate(() => { elapsed += ms; fn(); }), clearTimeout: clearImmediate },
       nativeInstaller: { capability: () => ({ supported: true }), dispose() {}, prepare: async () => ({ install: async () => {
         events.push("native"); return { handoff: true };
       } }) },
@@ -69,7 +72,7 @@ for (const scenario of ["idle", "handoff write fails", "busy on the first final 
     });
     t.after(() => flow.dispose());
     await flow.begin("target");
-    for (let i = 0; i < 100 && !events.includes("native") && view.phase !== "error"; i++) {
+    for (let i = 0; i < 130 && !events.includes("native") && view.phase !== "error"; i++) {
       await new Promise(resolve => setImmediate(resolve));
     }
     const idle = events.lastIndexOf("final-idle");
@@ -78,7 +81,8 @@ for (const scenario of ["idle", "handoff write fails", "busy on the first final 
       const busy = events.indexOf("final-busy"), resumed = events.indexOf("resume");
       assert.ok(busy >= 0 && busy < resumed && resumed < idle);
     }
-    assert.ok(events.indexOf("persist") > idle, "only the final idle admission can authorize the durable handoff");
+    if (expired) assert.equal(elapsed, 190_000);
+    assert.ok(events.indexOf("persist") > idle, "the final pause must precede the durable handoff");
     assert.ok(!events.slice(0, idle).some(event => ["persist", "stop-auxiliary", "stop", "native"].includes(event)));
     if (scenario === "handoff write fails") {
       assert.equal(view.reason, "update_record_write");

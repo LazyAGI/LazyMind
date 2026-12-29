@@ -1,6 +1,7 @@
 """Fingerprint the two real text-embedding paths without exposing vectors."""
 import hashlib
 import math
+import re
 import struct
 
 import lazyllm
@@ -14,6 +15,14 @@ from .runtime_support import supports_runtime_type
 
 _SAMPLE = 'lazymind'
 _MAX_DIMENSIONS = 65536
+# LazyLLM can wrap the provider response body in a ModuleExecutionError.
+# Only expose the normalized reason, never the exception or provider payload.
+_QUOTA_ERROR = re.compile(
+    r'insufficient[ _-](?:account[ _-])?(?:balance|quota|credits?)|'
+    r'(?:balance|quota|credits?)[ _-]?(?:is[ _-])?(?:insufficient|exhausted|exceeded|too low)|'
+    r'余额不足|额度不足|配额已用尽',
+    re.IGNORECASE,
+)
 
 
 def _fingerprint(vector) -> tuple[int, str]:
@@ -64,11 +73,11 @@ def sign_embedding_model(request: ProbeInput) -> dict:
             query_dimensions, query_signature = _fingerprint(model(embedding_query(_SAMPLE)))
         if passage_dimensions != query_dimensions:
             raise ValueError('embedding dimensions differ')
-    except (ValueError, TypeError, OverflowError):
-        return {'status': 'failed', 'code': 'invalid_response', 'model_type': 'embed'}
-    except Exception:
-        # Provider exceptions may contain credentials, URLs, or response bodies.
-        return {'status': 'failed', 'code': 'connection_error', 'model_type': 'embed'}
+    except Exception as exc:
+        code = 'invalid_response' if isinstance(exc, (ValueError, TypeError, OverflowError)) else 'connection_error'
+        if _QUOTA_ERROR.search(str(exc)) or getattr(getattr(exc, 'response', None), 'status_code', None) == 402:
+            code = 'quota_exceeded'
+        return {'status': 'failed', 'code': code, 'model_type': 'embed'}
     return {
         'status': 'ready', 'code': 'ok', 'model_type': 'embed',
         'dimensions': passage_dimensions,

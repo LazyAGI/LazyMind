@@ -72,10 +72,26 @@ describe("browser Assistant Bridge session synchronization", () => {
   it("reads the requested agent through the native desktop bridge when available", async () => {
     mocks.user.mockReturnValue(null);
     const status = { agent: "deepseek-harness", state: "enabled" };
+    const getStatus = vi.fn().mockResolvedValue({ agents: { "deepseek-harness": status } });
     Object.defineProperty(window, "lazymindDesktop", {
-      configurable: true, value: { agentIntegrationStatuses: async () => ({ agents: { "deepseek-harness": status } }) },
+      configurable: true, value: { agentIntegrationStatuses: getStatus },
     });
     await expect(readAgentIntegrationStatus("deepseek-harness")).resolves.toEqual(status);
+    expect(getStatus).toHaveBeenCalledWith(false, "deepseek-harness");
+  });
+
+  it("scopes manual discovery and executor checks to one browser card", async () => {
+    mocks.user.mockReturnValue(null);
+    const status = { agent: "codex", state: "ready" };
+    const fetchMock = mockBridgeRequests()
+      .mockResolvedValueOnce(Response.json(status))
+      .mockResolvedValueOnce(Response.json({ executors: { codex: { provider: "codex" } } }));
+    await expect(agentIntegrationStatuses(true, "codex")).resolves.toEqual({ ok: true, data: { codex: status } });
+    await executorIntegrationPolicies("codex");
+    expect(fetchMock.mock.calls.map(([url]) => url)).toEqual([
+      "http://127.0.0.1:19091/v1/agents/codex?refresh_installations=true",
+      "http://127.0.0.1:19091/v1/executors?provider=codex",
+    ]);
   });
 
   it("passes the Electron status timeout through to the Agent settings page", async () => {

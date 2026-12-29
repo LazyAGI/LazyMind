@@ -20,7 +20,7 @@ export default function PaperPanelLayoutMenu({value='right',onChange}:PaperPanel
   onClick:({key})=>{const option=options.find(item=>item.key===key);if(option)onChange(option.key);close();},
   onKeyDown:event=>{if(event.key==='Escape'){event.preventDefault();event.stopPropagation();close();}},
  }}>
-  <Button ref={triggerRef} className="paper-panel-layout-trigger" type="text" icon={<EllipsisOutlined/>} aria-label={zh?'面板布局':'Panel layout'} title={zh?'面板布局':'Panel layout'} aria-haspopup="menu" aria-expanded={open} onKeyDown={event=>{
+  <Button ref={triggerRef} className="paper-panel-layout-trigger" type="text" icon={<EllipsisOutlined/>} aria-label={zh?'面板布局':'Panel layout'} aria-haspopup="menu" aria-expanded={open} onKeyDown={event=>{
    if(['ArrowDown','Enter',' '].includes(event.key)){event.preventDefault();setOpen(true);}
    if(event.key==='Escape')close();
   }}/>

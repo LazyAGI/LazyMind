@@ -291,6 +291,7 @@ let isQuitting = false;
 let allowWindowClose = false;
 let desktopUpdateAdmission = true;
 let desktopUpdateWork = 0;
+let runtimeResetCount = 0;
 const browserRecorders = new Set();
 function assertDesktopUpdateAdmission() {
   if (!desktopUpdateAdmission) throw Object.assign(new Error("update_preparing"), { code: "update_preparing" });
@@ -2887,9 +2888,15 @@ ipcMain.handle('lazymind:openExternal', async (event, url) => {
   catch { throw new Error('EXTERNAL_BROWSER_OPEN_FAILED'); }
 });
 ipcMain.handle("lazymind:appVersion", () => app.getVersion());
-ipcMain.handle("lazymind:agentIntegrationStatuses", (_event, refreshInstallations) => runAgentConnector("all", "status", refreshInstallations === true));
+ipcMain.handle("lazymind:agentIntegrationStatuses", async (_event, refreshInstallations, agent = "all") => {
+  const result = await runAgentConnector(agent, "status", refreshInstallations === true);
+  return agent === "all" || result.reason ? result : { agents: { [agent]: result } };
+});
 handleDesktopWork("lazymind:agentIntegrationAction", (_event, agent, action) => runAgentConnector(agent, action));
-ipcMain.handle("lazymind:executorIntegrationPolicies", () => runExecutorConnector("all", "status"));
+ipcMain.handle("lazymind:executorIntegrationPolicies", async (_event, provider = "all") => {
+  const result = await runExecutorConnector(provider, "status");
+  return provider === "all" ? result : { executors: { [provider]: result } };
+});
 handleDesktopWork("lazymind:executorIntegrationAction", (_event, provider, action) => runExecutorConnector(provider, action));
 ipcMain.handle("lazymind:ankiIntegrationStatus", async () => {
   const candidates = isMac
@@ -2970,6 +2977,7 @@ const nativeUpdateInstaller = unsignedTestProfile
   : createNativeUpdateInstaller(updateInstallerOptions);
 const updateRuntime = createUpdateRuntimeClient({
   runSidecar,
+  maintenanceActive: () => Boolean(runtimeRestartPromise) || runtimeResetCount > 0,
   localWork: () => desktopUpdateWork + Number(Boolean(runtimeRestartPromise)) + Number(inputRecorder.isActive()) + Number(Boolean(nativeRecording?.isActive()))
     + [...browserRecorders].reduce((sum, recorder) => sum + recorder.sessions.size, 0),
   setAdmission: (value) => { desktopUpdateAdmission = value; },
@@ -3002,9 +3010,9 @@ const desktopUpdater = createDesktopUpdater({
     invokeSync: (action, tx) => require("node:child_process").execFileSync(sidecarPath,
       sidecarArgs("update-bootstrap", ["--action", action, ...(tx ? ["--transaction-id", tx] : [])]),
       { env: sidecarEnv(), encoding: "utf8", timeout: 180_000, maxBuffer: 1024 * 1024, windowsHide: isWindows }),
-    invoke: (action, tx, epoch, selected) => runSidecar("update-bootstrap",
+    invoke: (action, tx, epoch, selected, taskWaitExpired) => runSidecar("update-bootstrap",
       ["--action", action, "--transaction-id", tx, ...(epoch ? ["--epoch", String(epoch)] : []),
-        ...(selected ? ["--selected-release-id", selected] : [])], { timeout: 180_000 }),
+        ...(selected ? ["--selected-release-id", selected] : []), ...(taskWaitExpired ? ["--task-wait-expired"] : [])], { timeout: 180_000 }),
   }) : createInstallIntentStore(path.join(app.getPath("userData"), "update-install-intent.json")),
   nativeInstaller: nativeUpdateInstaller, runtime: updateRuntime,
   invokeHelper: invokeUpdateHelper,
@@ -3184,8 +3192,11 @@ handleDesktopWork("lazymind:restartRuntime", async (_event, options) => {
   return restartRuntimeAfterFolderAccessChange({ reload: options?.reload !== false });
 });
 handleDesktopWork("lazymind:resetRuntime", async (_event, scope = "kb") => {
-  await runSidecar("reset", ["--scope", scope]);
-  return readStatus();
+  runtimeResetCount++;
+  try {
+    await runSidecar("reset", ["--scope", scope]);
+    return await readStatus();
+  } finally { runtimeResetCount--; }
 });
 ipcMain.handle("lazymind:openLogsDir", async () => {
   try {
