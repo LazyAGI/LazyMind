@@ -103,6 +103,34 @@ ui:
     },
   );
 
+  it('synchronizes a new producer when it receives its first output, then renames it without renaming its material', () => {
+    const draft = parseWorkflowYaml(`id: smoke
+name: Smoke
+steps: [{id: write}]
+slots: [{id: summary, type: text, label: Summary}]
+ui:
+  tabs: [{id: page, label: Summary, slots: [summary]}]
+`)!;
+    const empty = parseYaml('steps: {write: {label: Collect}}')!;
+    const added = parseYaml('steps: {write: {label: Collect, outputs: [summary]}}')!;
+    const renamed = parseYaml('steps: {write: {label: Review, outputs: [summary]}}')!;
+    const first = syncWorkflowStepLabels(draft, empty, added);
+    expect(first.ui?.tabs[0].label).toBe('Collect');
+    const second = syncWorkflowStepLabels(first, added, renamed);
+    const saved = parseWorkflowYaml(serializeWorkflowModel(second, {
+      ...renamed, slots: { summary: { id: 'summary', label: 'Summary', type: 'text' } },
+    }))!;
+    expect(saved.ui?.tabs[0].label).toBe('Review');
+    expect(saved.slots[0].label).toBe('Summary');
+    expect(draft.ui?.tabs[0].label).toBe('Summary');
+  });
+
+  it('does not transfer an unbound page if a different step takes over its material', () => {
+    const next = parseYaml('steps: {prepare: {label: Other, outputs: [report]}, write: {label: Changed, outputs: [brief]}}')!;
+    const model = workflow('id: result');
+    expect(syncWorkflowStepLabels(model, state, next).ui?.tabs[0].label).toBe('New step');
+  });
+
   it('keeps presentation titles and translations when only execution details change', () => {
     const model = workflow('id: result, step_id: write');
     const graph = { ...state, nodes: state.nodes.map(node => ({ ...node, prompt: 'Updated instructions' })) };

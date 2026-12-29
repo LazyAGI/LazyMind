@@ -76,7 +76,8 @@ export default function UiEditorPanel({
   };
 
   const handleRenameTab = (tabId: string, label: string) => {
-    updateTabs(tabs.map((t) => (t.id === tabId ? { ...t, label } : t)));
+    // A deliberate page title is independent of its producer's name.
+    updateTabs(tabs.map(t => t.id === tabId && label !== t.label ? { ...t, label, label_source: 'tab' } : t));
   };
 
   const handleDeleteTab = (tabId: string) => {
