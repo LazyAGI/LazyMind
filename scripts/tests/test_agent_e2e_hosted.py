@@ -4,14 +4,69 @@ import io
 import json
 import os
 from pathlib import Path
+import subprocess
 import sys
 import tempfile
 from types import SimpleNamespace
 import unittest
-from unittest.mock import patch
+from unittest.mock import call, patch
 
 sys.path.insert(0, str(Path(__file__).parents[1]))
 import agent_e2e_hosted as hosted
+
+
+class HostedCliBuildTests(unittest.TestCase):
+    timeout = ('internal/adapters/codex/adapter.go:12:2: github.com/pelletier/go-toml/v2@v2.4.3: '
+               'Get "https://proxy.example.invalid/v2.zip?signature=private-fixture": '
+               'dial tcp 192.0.2.1:443: connect: operation timed out')
+
+    def test_download_timeout_recovers_before_publishing_cli(self):
+        def build(command, **kwargs):
+            self.assertEqual(kwargs['stderr'], subprocess.PIPE)
+            if run.call_count == 1:
+                raise subprocess.CalledProcessError(1, command, stderr=self.timeout)
+            Path(command[3]).write_bytes(b'fixture')
+
+        with (
+            tempfile.TemporaryDirectory() as tmp,
+            patch.object(hosted.e2e, 'connector_source_hash', return_value='digest'),
+            patch.object(hosted.e2e, 'provenance', return_value={}),
+            patch.object(subprocess, 'run', side_effect=build) as run,
+            patch.object(hosted.time, 'sleep') as sleep,
+            contextlib.redirect_stdout(io.StringIO()) as output,
+            contextlib.redirect_stderr(io.StringIO()) as errors,
+        ):
+            hosted.e2e.build_cli(SimpleNamespace(output=tmp), retry_downloads=True)
+            self.assertEqual(run.call_count, 2)
+            sleep.assert_called_once_with(2)
+            self.assertNotIn('private-fixture', output.getvalue() + errors.getvalue())
+            folder = Path(tmp) / 'bin'
+            self.assertEqual((folder / hosted.platform.executable_name('lazymind')).read_bytes(), b'fixture')
+            self.assertEqual(json.loads((folder / 'provenance.json').read_text())['connector_source_hash'], 'digest')
+
+    def test_download_retries_are_bounded_and_hosted_only(self):
+        for enabled, message, delays in (
+            (True, self.timeout, [call(2), call(4)]),
+            (True, 'go: downloading example.org/module v1.0.0\nmain.go:1: undefined: value', []),
+            (True, 'Get "https://proxy.example.invalid/v2.zip": 403 Forbidden', []),
+            (False, self.timeout, []),
+        ):
+            failure = subprocess.CalledProcessError(1, ['go', 'build'], stderr=message)
+            with (
+                self.subTest(enabled=enabled, message=message),
+                tempfile.TemporaryDirectory() as tmp,
+                patch.object(hosted.e2e, 'connector_source_hash', return_value='digest'),
+                patch.object(subprocess, 'run', side_effect=failure) as run,
+                patch.object(hosted.time, 'sleep') as sleep,
+                contextlib.redirect_stdout(io.StringIO()) as output,
+                contextlib.redirect_stderr(io.StringIO()) as errors,
+            ):
+                with self.assertRaises(subprocess.CalledProcessError):
+                    hosted.e2e.build_cli(SimpleNamespace(output=tmp), retry_downloads=enabled)
+                self.assertEqual(run.call_count, len(delays) + 1)
+                self.assertEqual(sleep.call_args_list, delays)
+                self.assertNotIn('private-fixture', output.getvalue() + errors.getvalue())
+                self.assertFalse(list((Path(tmp) / 'bin').iterdir()))
 
 
 class HostedAgentInstallTests(unittest.TestCase):
