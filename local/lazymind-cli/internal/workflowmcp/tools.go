@@ -92,6 +92,22 @@ type InputGetResult struct {
 	Rendered     bool           `json:"rendered_as_mcp_content,omitempty"`
 }
 
+// DSH's stdio reader has a 10 MiB message limit. MCP can include both
+// text and structured copies, and a list can contain an entire deck.
+const maxInlinePPTBytes = 256 << 10
+
+func (a Artifact) pptPreviewBytes() int {
+	if a.SlotID != "preview_html" && a.Slot != "preview_html" {
+		return 0
+	}
+	text, ok := a.Value.(string)
+	if !ok {
+		value, _ := a.Value.(map[string]any)
+		text, _ = value["text"].(string)
+	}
+	return len(text)
+}
+
 type ArtifactListInput struct {
 	MetadataOnly bool   `json:"metadata_only,omitempty" jsonschema:"Return artifact identifiers and revision metadata without artifact values; use for controller routing and final inventory"`
 	SessionID    string `json:"session_id" jsonschema:"required,Workflow session identifier"`
@@ -244,22 +260,29 @@ func Register(server *mcp.Server, client *Client) {
 			return nil, value, err
 		})
 	mcp.AddTool(server, &mcp.Tool{Name: "workflow.artifact.list", Title: "List LazyMind Workflow artifacts",
-		Description: "List the selected artifact revisions currently owned by a Workflow session.", Annotations: readOnly},
+		Description: "List the selected artifact revisions currently owned by a Workflow session. For omitted slide bodies use workflow.artifact.get with the artifact_id.", Annotations: readOnly},
 		func(ctx context.Context, _ *mcp.CallToolRequest, input ArtifactListInput) (*mcp.CallToolResult, any, error) {
 			value, err := client.ListArtifacts(ctx, input.SessionID)
-			if input.MetadataOnly {
-				for i := range value {
+			remaining := maxInlinePPTBytes
+			for i := range value {
+				size := value[i].pptPreviewBytes()
+				if input.MetadataOnly || (client.HostProvider == "deepseek-harness" && size > remaining) {
 					value[i].Value = nil
+					continue
 				}
+				remaining -= size
 			}
 			return nil, ArtifactListResult{Artifacts: value}, err
 		})
 	mcp.AddTool(server, &mcp.Tool{Name: "workflow.artifact.get", Title: "Get a LazyMind Workflow artifact",
-		Description: "Read an immutable artifact by artifact_id from step inputs or workflow.artifact.list. A slot key must first be resolved to an artifact ID. Images are returned as MCP image content. result_directory saves files locally for handoff.", Annotations: readOnly},
+		Description: "Read an immutable artifact by artifact_id from step inputs or workflow.artifact.list. A slot key must first be resolved to an artifact ID. Images are returned as MCP image content. result_directory saves files locally for handoff. Large DSH slides use artifact_file.result_path automatically.", Annotations: readOnly},
 		func(ctx context.Context, _ *mcp.CallToolRequest, input ArtifactGetInput) (*mcp.CallToolResult, any, error) {
 			artifact, err := client.GetArtifact(ctx, input.ArtifactID)
 			if err != nil {
 				return nil, nil, err
+			}
+			if input.ResultDirectory == "" && client.HostProvider == "deepseek-harness" && artifact.pptPreviewBytes() > maxInlinePPTBytes {
+				input.ResultDirectory = os.TempDir()
 			}
 			if input.ResultDirectory != "" {
 				ref, err := saveJSONValue(input.ResultDirectory, ArtifactGetResult{Artifact: artifact})

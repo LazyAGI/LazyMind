@@ -281,8 +281,8 @@ func (s *Service) Call(ctx context.Context, owner, sessionID, attemptID string, 
 			}
 			return Result{}, &ToolError{Code: "TOOL_CALL_IN_PROGRESS", Message: "The tool call is running or its outcome is uncertain; retry this same command to retrieve its receipt", Retryable: true}
 		}
-		var replay Result
-		if err := json.Unmarshal(previous.ResponseJSON, &replay); err != nil {
+		replay, err := decodeReceipt(previous.ResponseJSON)
+		if err != nil {
 			return Result{}, err
 		}
 		return s.deliver(ctx, owner, sessionID, attemptID, input, replay)
@@ -322,16 +322,43 @@ func (s *Service) Call(ctx context.Context, owner, sessionID, attemptID string, 
 	if err != nil {
 		return Result{}, err
 	}
+	var directory string
 	if len(encoded) > maxResultBytes {
 		result = Result{Error: &ToolError{Code: "TOOL_RESULT_TOO_LARGE", Message: "Tool result exceeds the supported resource transport limit"}}
 		encoded, _ = json.Marshal(result)
+	} else if source == "package" && input.ToolName == preparePPTPage && result.Error == nil {
+		compact, dir, err := encodePageReceipt(sessionID, commandID, result)
+		if err != nil {
+			result = Result{Error: publicToolError(err)}
+			encoded, _ = json.Marshal(result)
+		} else if compact != nil {
+			encoded, directory = compact, dir
+		}
 	}
 	// Record the tool outcome independently of delivery. A disconnected client
 	// or an unavailable authorization query must not overwrite a real result.
 	saveCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
 	defer cancel()
-	if err := s.DB.WithContext(saveCtx).Model(&orm.WorkflowCommand{}).Where("command_id = ?", commandID).Updates(map[string]any{"http_status": http.StatusOK, "response_json": json.RawMessage(encoded)}).Error; err != nil {
-		return Result{}, err
+	save := func(body []byte) *gorm.DB {
+		return s.DB.WithContext(saveCtx).Model(&orm.WorkflowCommand{}).
+			Where("command_id = ? AND http_status = ?", commandID, http.StatusAccepted).
+			Updates(map[string]any{"http_status": http.StatusOK, "response_json": json.RawMessage(body)})
+	}
+	saved := save(encoded)
+	if err := saved.Error; err != nil {
+		if directory == "" {
+			return Result{}, err
+		}
+		// A rejected page receipt must not leave its reservation in progress.
+		// Only remove the file if we replaced the pending row, never a committed receipt.
+		result = Result{Error: &ToolError{Code: "PPT_PAGE_RECEIPT_FAILED", Message: "Could not record the generated page. Check LazyMind storage before regenerating this page."}}
+		failure, _ := json.Marshal(result)
+		if saved := save(failure); saved.Error != nil || saved.RowsAffected != 1 {
+			return Result{}, err
+		}
+		_ = os.RemoveAll(directory)
+	} else if saved.RowsAffected != 1 {
+		return Result{}, &ToolError{Code: "TOOL_OUTCOME_UNKNOWN", Message: "The tool reservation changed. Check existing results before retrying."}
 	}
 	return s.deliver(saveCtx, owner, sessionID, attemptID, input, result)
 }
