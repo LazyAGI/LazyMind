@@ -29,11 +29,6 @@
     "path": "workflows/image-workflow",
     "updated_at": "2026-12-25T18:00:43+08:00"
   },
-  "8c18fef550d0396732d48ce8f8b22c41f6b7dfc1d64a1e1dbbf7571ee24b60db": {
-    "commit": "2dcbb069a04ea5fa2d80261d7854ea95f78af0b9",
-    "path": "workflows/ppt-workflow",
-    "updated_at": "2026-12-30T17:34:12+08:00"
-  },
   "9fef501182e5e93f2e1729d22a332cd1351d4e3cdbfc972c1f9c9ea948f153e5": {
     "commit": "8eccbe8aaa448a0f6fa06fcab954bdbb09aba8af",
     "path": "workflows/writer-workflow",
@@ -53,6 +48,11 @@
     "commit": "b1cc4bef8c81410755ae6109d69161ade3e17a4e",
     "path": "workflows/paper_ppt_with_reflection_mock",
     "updated_at": "2026-12-02T16:40:31+08:00"
+  },
+  "ca59af6f00867a82d0a9fcb9e1eb563be831364a0f521f0851126ffddc77b8f2": {
+    "commit": "98c51e26a7795e1ea7e6d841ba4136b36586449d",
+    "path": "workflows/ppt-workflow",
+    "updated_at": "2026-12-30T18:30:49+08:00"
   },
   "e680f6c25369c8f6bb5b9ba3fb5af3ce28501d1a4a06d8254edb1ac3e6b71307": {
     "commit": "3b2fa99c203e2c101d50457cf0a48bff292e738a",
