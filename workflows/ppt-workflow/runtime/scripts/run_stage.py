@@ -118,6 +118,8 @@ def _background_process_kwargs() -> dict[str, int]:
 
 def _subprocess_env() -> dict[str, str]:
     env = os.environ.copy()
+    if env.get("LAZYMIND_NODE_RUN_AS_NODE", "").strip().lower() == "true":
+        env["ELECTRON_RUN_AS_NODE"] = "1"
     env["LAZYMIND_FONT_SUBSET_PYTHON"] = sys.executable
     env.setdefault("PYTHONIOENCODING", "utf-8")
     env.setdefault("PYTHONUTF8", "1")
@@ -2356,13 +2358,19 @@ def _resolve_output_format(deck: Path, requested: str | None = None) -> str:
     return "pptx"
 
 
+def _renderer_command(name: str) -> tuple[str, Path]:
+    cli = os.environ.get("LAZYMIND_PPT_EXPORT_CLI", "").strip()
+    script = Path(cli).with_name(name) if cli else SKILL_DIR / "scripts" / "export_pptx" / name
+    return os.environ.get("LAZYMIND_PPT_EXPORT_NODE", "").strip() or "node", script
+
+
 def cmd_export(deck: Path, output_format: str | None = None) -> int:
     fmt = _resolve_output_format(deck, output_format)
     converter_name = "html_to_pdf.mjs" if fmt == "pdf" else "html_to_pptx.mjs"
-    converter = SKILL_DIR / "scripts" / "export_pptx" / converter_name
+    node, converter = _renderer_command(converter_name)
     if not converter.exists():
         return _fail(f"export_pptx/{converter_name} missing — run npm install in scripts/export_pptx")
-    cmd = ["node", str(converter), "--deck-dir", str(deck), "--force"]
+    cmd = [node, str(converter), "--deck-dir", str(deck), "--force"]
     proc = _run_text_subprocess(cmd)
     if proc.returncode != 0:
         return _fail(f"export failed: {proc.stderr.strip()[:500]}")
@@ -2411,14 +2419,12 @@ def cmd_export(deck: Path, output_format: str | None = None) -> int:
 # pipeline picks up the .refined.html automatically. To adopt the refined
 # version, manually overwrite `page_NNN.html` with `page_NNN.refined.html`.
 
-_SCREENSHOT_MJS = SKILL_DIR / "scripts" / "export_pptx" / "screenshot.mjs"
-
-
 def _screenshot_page(deck: Path, page_no: int, *, viewport: str = "1600x900",
                      html_path: Path | None = None, out_path: Path | None = None) -> Path:
     """Capture a page or report why the renderer could not produce an image."""
-    if not _SCREENSHOT_MJS.is_file():
-        raise ValueError(f"screenshot failed: missing {_SCREENSHOT_MJS.name}")
+    node, renderer = _renderer_command("screenshot.mjs")
+    if not renderer.is_file():
+        raise ValueError(f"screenshot failed: missing {renderer.name}")
     html_path = html_path or deck / "pages" / f"page_{page_no:03d}.html"
     if not html_path.exists():
         raise ValueError(f"screenshot failed: missing {html_path.name}")
@@ -2428,7 +2434,7 @@ def _screenshot_page(deck: Path, page_no: int, *, viewport: str = "1600x900",
     try:
         proc = _run_text_subprocess(
             [
-                "node", str(_SCREENSHOT_MJS),
+                node, str(renderer),
                 "--html", str(html_path),
                 "--out", str(out_path),
                 "--viewport", viewport,

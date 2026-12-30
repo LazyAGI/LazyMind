@@ -61,8 +61,18 @@ def test_html_refinement_can_change_structure_colors_charts_and_unanchored_eleme
 def test_refine_reports_renderer_exit_and_diagnostic(runtime, deck, monkeypatch):
     from subprocess import CompletedProcess
 
-    failure = CompletedProcess(['node'], 17, stdout='{"error":"no capture target"}', stderr='')
-    monkeypatch.setattr(runtime, '_run_text_subprocess', lambda *args, **kwargs: failure)
+    renderer = deck / 'screenshot.mjs'
+    renderer.touch()
+    monkeypatch.setenv('LAZYMIND_PPT_EXPORT_CLI', str(deck / 'html_to_pptx.mjs'))
+    monkeypatch.setenv('LAZYMIND_PPT_EXPORT_NODE', 'LazyMindApp')
+    monkeypatch.setenv('LAZYMIND_NODE_RUN_AS_NODE', 'true')
+
+    def render(cmd, **kwargs):
+        assert cmd[:2] == ['LazyMindApp', str(renderer)]
+        assert kwargs['env']['ELECTRON_RUN_AS_NODE'] == '1'
+        return CompletedProcess(cmd, 17, stdout='{"error":"no capture target"}', stderr='')
+
+    monkeypatch.setattr(runtime.subprocess, 'run', render)
     code, result = runtime._capture_cmd(runtime.cmd_refine_page, deck, 1)
     assert code == 1
     assert 'refine p1' in result['error'] and 'code 17' in result['error'] and 'no capture target' in result['error']
