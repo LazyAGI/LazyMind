@@ -24,15 +24,15 @@
     "path": "workflows/bid_tech_proposal_writer",
     "updated_at": "2026-12-02T16:40:31+08:00"
   },
-  "6d563d7a8cafacf766d2be31a8ea8ae801569c1b525abe78f2aa04953a288ea3": {
-    "commit": "9159e2fc5839dd37d4da0a6c09432d0f58b05ff9",
-    "path": "workflows/ppt-workflow",
-    "updated_at": "2026-12-25T18:18:39+08:00"
-  },
   "89face4277d8580bf2b18b4623b66980f7897f3c8166041d08bd60154bc00bd5": {
     "commit": "116731143bee4016735ffdcf4026df81251ad59a",
     "path": "workflows/image-workflow",
     "updated_at": "2026-12-25T18:00:43+08:00"
+  },
+  "8c18fef550d0396732d48ce8f8b22c41f6b7dfc1d64a1e1dbbf7571ee24b60db": {
+    "commit": "2dcbb069a04ea5fa2d80261d7854ea95f78af0b9",
+    "path": "workflows/ppt-workflow",
+    "updated_at": "2026-12-30T17:34:12+08:00"
   },
   "9fef501182e5e93f2e1729d22a332cd1351d4e3cdbfc972c1f9c9ea948f153e5": {
     "commit": "8eccbe8aaa448a0f6fa06fcab954bdbb09aba8af",
