@@ -666,6 +666,87 @@ func TestCatalogSeedPreservesDeletedModelTombstone(t *testing.T) {
 	}
 }
 
+// TestOpenAICatalogExcludesRetiredModels guards against seeding OpenAI model
+// ids that OpenAI has retired or scheduled for shutdown (issue #1131).
+func TestOpenAICatalogExcludesRetiredModels(t *testing.T) {
+	data, err := os.ReadFile("../config/model_catalog.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	catalog, err := loadModelCatalog(data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := LoadContextWindows("../config/model_context_windows.yaml"); err != nil {
+		t.Fatal(err)
+	}
+	for _, supplier := range catalog["model_providers"].Suppliers {
+		if supplier.Name != "OpenAI" {
+			continue
+		}
+		models := make(map[string]catalogModel, len(supplier.Models))
+		for _, model := range supplier.Models {
+			if model.Name == "" {
+				continue
+			}
+			models[model.Name] = model
+		}
+		// Retired on 2026-12-11: these ids now return 404 from the OpenAI API.
+		for _, name := range []string{"gpt-5", "gpt-5-mini", "gpt-5-nano", "gpt-5-pro", "o3"} {
+			if _, ok := models[name]; ok {
+				t.Errorf("retired OpenAI model %q must not be seeded", name)
+			}
+		}
+		// Deprecated with shutdown dates 2027-01-14 (chat) and 2027-02-26 (stt).
+		for _, name := range []string{"gpt-4.1", "gpt-4.1-mini", "gpt-4o-mini", "gpt-4o-mini-transcribe", "gpt-4o-transcribe", "whisper-1"} {
+			if _, ok := models[name]; ok {
+				t.Errorf("deprecated OpenAI model %q must not be seeded", name)
+			}
+		}
+		replacements := map[string]string{
+			"gpt-6-astra":    "llm",
+			"gpt-6-luna":     "vlm",
+			"gpt-5.6-luna":   "llm",
+			"gpt-5.5":        "vlm",
+			"gpt-transcribe": "stt",
+		}
+		for name, wantType := range replacements {
+			model, ok := models[name]
+			if !ok {
+				t.Errorf("OpenAI catalog must offer replacement %q", name)
+				continue
+			}
+			if model.Type != wantType {
+				t.Errorf("replacement %q type = %q, want %q", name, model.Type, wantType)
+			}
+			if wantType == "llm" || wantType == "vlm" {
+				if got, found := lookupMaxInputTokens(name, wantType); !found || got == "" {
+					t.Errorf("replacement %q must resolve a context window, got %q (found %v)", name, got, found)
+				}
+			}
+		}
+		// The opencode allowlist must stay in sync with the catalog chat models.
+		spec, ok := openCodeProviders["openai"]
+		if !ok {
+			t.Fatal("openai opencode spec missing")
+		}
+		for name, model := range models {
+			if model.Type == "llm" || model.Type == "vlm" {
+				if _, ok := spec.models[strings.ToLower(name)]; !ok {
+					t.Errorf("catalog model %q missing from opencode allowlist", name)
+				}
+			}
+		}
+		for name := range spec.models {
+			if _, ok := models[name]; !ok {
+				t.Errorf("opencode allowlist model %q missing from catalog", name)
+			}
+		}
+		return
+	}
+	t.Fatal("OpenAI supplier missing from catalog")
+}
+
 func TestGLMCatalogUsesSupportedAPIModels(t *testing.T) {
 	data, err := os.ReadFile("../config/model_catalog.yaml")
 	if err != nil {
