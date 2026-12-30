@@ -641,6 +641,7 @@ async def test_remote_executor_persists_artifact_before_task_center_event(monkey
     workflow_value = runtime.workflow_artifact['value']['path']
     assert task_value == '/var/lib/lazymind/uploads/workflow-artifacts/session-1/attempt-1/result.png'
     assert task_value == workflow_value
+    assert runtime.workflow_artifact['value']['filename'] == 'result.png'
     assert runtime.uploaded == ('attempt-1', 'lease-1', 'result.png', b'png')
 
 

@@ -18,7 +18,7 @@ export async function prepareCodexBrowser(loadModule = (url: string): Promise<Re
     // second service with its own subscriptions and browser registrations.
     const entries = Array.from(document.querySelectorAll<HTMLScriptElement>('script[type="module"][src]'))
       .map(element => element.src).filter(url => /^app:\/\/-\/assets\/\d+\.[a-zA-Z0-9_-]+\.js$/.test(url))
-    for (const url of [...new Set(entries)].slice(0, 8)) {
+    for (const url of [...new Set(entries)].slice(0, 32)) {
       let exports: Record<string, any>
       try { exports = await loadModule(url) } catch { continue }
       const runtime = exports.__webpack_require__

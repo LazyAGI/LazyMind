@@ -2702,6 +2702,15 @@ async def test_subagent_forwards_knowledge_confirmation_during_tool_execution(mo
     assert [event['ask_pending'] for event in events if event.get('type') == 'ask_pending'] == [card]
 
 
+def test_pinned_ppt_generation_omits_legacy_html_export(monkeypatch):
+    tools = ['ppt_publish_pages', 'ppt_export_deck', 'ppt_generate_native_pptx']
+    loaded = []
+    monkeypatch.setattr(runner_mod, 'load_workflow_tools', lambda params, names: loaded.extend(names) or {})
+    params = {'workflow_id': 'ppt-workflow', 'step_id': 'generate_ppt'}
+    runner_mod._resolve_runtime_tools(tools, params, agent_type='workflow_step')
+    assert loaded == ['ppt_publish_pages', 'ppt_generate_native_pptx']
+
+
 @pytest.mark.parametrize('rag_enabled', ['1', '0'])
 def test_old_pinned_workflow_kb_retains_query_shims_but_new_group_uses_five_reads(monkeypatch, rag_enabled):
     from types import SimpleNamespace

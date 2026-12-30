@@ -14,6 +14,14 @@ from lazymind.chat.engine.subagent.tools import (
 )
 
 
+@pytest.fixture(autouse=True)
+def isolate_artifact_session(request):
+    sid = request.node.nodeid
+    with lazyllm.globals._bind_sid(sid):
+        yield
+    lazyllm.globals._clear_sid(sid)
+
+
 def _context(workspace_path: str) -> SubAgentContext:
     return SubAgentContext(
         task_id='task-1',
@@ -126,6 +134,19 @@ def test_get_artifact_returns_remote_image_with_caption(tmp_path):
             'caption': 'validated source',
         },
     }
+
+
+def test_background_image_lookup_keeps_png_as_a_file(tmp_path, monkeypatch):
+    path = tmp_path / 'background.png'
+    path.write_bytes(b'\x89PNG\r\n\x1a\n')
+    ctx = _context(str(tmp_path))
+    set_context(ctx)
+    lazyllm.globals['agentic_config'] = {'workflow_session_id': 'session-1'}
+    image = {'slot': 'background_images', 'content_type': 'image', 'value': {'path': str(path)}}
+    monkeypatch.setattr(subagent_tools, '_public_workflow_artifacts', lambda *_: [image])
+    assert get_artifact('background_images')['path'] == str(path)
+    assert subagent_tools.find_artifact('background_images')['path'] == str(path)
+    assert ctx.read_draft('background_images') is None
 
 
 def test_get_artifact_preserves_remote_list_input_order(tmp_path):

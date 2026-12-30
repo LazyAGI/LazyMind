@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -75,6 +76,45 @@ func TestWaitTaskStatusesReturnsConcreteFailureReason(t *testing.T) {
 	want := `MEDIA_CAPABILITY_DEPENDENCY_MISSING {"status":"blocked","missing":[{"id":"video_generator"}]}`
 	if got := statuses[taskID].FailureReason; got != want {
 		t.Fatalf("failure reason = %q, want %q", got, want)
+	}
+}
+
+func TestBackgroundAttemptReceipts(t *testing.T) {
+	repo := testRepo(t)
+	if err := repo.db.AutoMigrate(&orm.SubAgentTask{}, &orm.SubAgentStep{}, &orm.WorkflowSessionStep{}); err != nil {
+		t.Fatal(err)
+	}
+	for i, status := range []string{"failed", "succeeded"} {
+		step := orm.WorkflowSessionStep{
+			ID: status, SessionID: "session", StepID: "generate_backgrounds",
+			Attempt: i + 1, TaskID: status, Status: status, Validity: "effective", ResultJSON: "{}",
+		}
+		if err := repo.db.Create(&step).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	for i, event := range []struct{ task, result string }{
+		{"failed", `{"ok": false, "value": "provider HTTP 402"}`},
+		{"failed", `{"ok":false,"value":"exceeded the per-step call cap (1)"}`},
+		{"succeeded", `{"ok":true,"value":{"generated_count":4,"reused_count":0}}`},
+	} {
+		content, _ := json.Marshal(map[string]any{"tool_results": []any{attemptToolResult{
+			Name: "ppt_generate_background_images", Result: event.result,
+		}}})
+		row := orm.SubAgentStep{ID: fmt.Sprint(i), TaskID: event.task, Role: "tool", Seq: i + 1, Content: content}
+		if err := repo.db.Create(&row).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	statuses, err := repo.WaitTaskStatuses(t.Context(), "session", []string{"failed", "succeeded"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := statuses["failed"].FailureReason; !strings.Contains(got, "HTTP 402") {
+		t.Fatalf("original failure lost: %q", got)
+	}
+	if counts := statuses["succeeded"].BackgroundCounts; counts == nil || *counts.Generated != 4 || *counts.Reused != 0 {
+		t.Fatalf("wrong background counts: %+v", counts)
 	}
 }
 

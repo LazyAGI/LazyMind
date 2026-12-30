@@ -119,16 +119,15 @@ class BackgroundImageGenerationTest(unittest.TestCase):
             ), mock.patch.object(
                 TOOLS, '_save_artifact', return_value={'stored': True},
             ):
-                result = TOOLS.ppt_generate_background_images(str(deck), [
-                    {'page_no': 1, 'prompt': 'series anchor, opening variation'},
-                    {'page_no': 2, 'prompt': 'series anchor, closing variation'},
-                ])
+                prompts = ['series anchor, opening variation', 'series anchor, closing variation']
+                result = TOOLS.ppt_generate_background_images(str(deck), prompts)
+                self.assertEqual([call['prompt'] for call in calls], prompts)
+                calls.clear()
+                revised = TOOLS.ppt_generate_background_images(str(deck), [prompts[0], 'new closing'])
 
             self.assertEqual(result['generated_count'], 2)
-            self.assertEqual([call['prompt'] for call in calls], [
-                'series anchor, opening variation',
-                'series anchor, closing variation',
-            ])
+            self.assertEqual((revised['generated_count'], revised['reused_count']), (1, 1))
+            self.assertEqual([call['prompt'] for call in calls], ['new closing'])
             self.assertFalse((deck / 'outline.json').exists())
 
     def test_targeted_regeneration_uses_approved_prompts_and_overwrites_positions(self) -> None:
@@ -268,6 +267,17 @@ class BackgroundImageGenerationTest(unittest.TestCase):
             self.assertEqual(
                 [entry['page_no'] for entry in manifest['pages']], [1, 2, 3],
             )
+
+    def test_retries_only_rejected_background_size_with_default(self):
+        kwargs = {'prompt': 'approved', 'batch_size': 1, 'image_size': '1280x720'}
+        rejected = {'ok': False, 'http_status': 400, 'param': 'size'}
+        blocked = dict(rejected, param='prompt', value='content policy')
+        responses = [rejected, {'local_path': 'ok'}, blocked]
+        with mock.patch.object(TOOLS, 'image_generator', side_effect=responses) as generate:
+            self.assertEqual(TOOLS._generate_background_with_retry(kwargs), {'local_path': 'ok'})
+            self.assertEqual(generate.call_args.kwargs, {'prompt': 'approved', 'batch_size': 1})
+            self.assertIs(TOOLS._generate_background_with_retry(kwargs), blocked)
+            self.assertEqual(generate.call_count, 3)
 
     def test_surfaces_image_model_failure_reason(self) -> None:
         with tempfile.TemporaryDirectory() as temp:

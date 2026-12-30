@@ -885,13 +885,19 @@ func (r *Repository) UpdateSessionIntent(ctx context.Context, sessionID, intentC
 }
 
 type TaskAttemptStatus struct {
-	Validity      string `json:"validity,omitempty"`
-	TaskID        string `json:"task_id"`
-	StepID        string `json:"step_id"`
-	Status        string `json:"status"`
-	Attempt       int    `json:"attempt"`
-	TerminalCode  string `json:"terminal_code,omitempty"`
-	FailureReason string `json:"failure_reason,omitempty"`
+	Validity         string            `json:"validity,omitempty"`
+	TaskID           string            `json:"task_id"`
+	StepID           string            `json:"step_id"`
+	Status           string            `json:"status"`
+	Attempt          int               `json:"attempt"`
+	TerminalCode     string            `json:"terminal_code,omitempty"`
+	FailureReason    string            `json:"failure_reason,omitempty"`
+	BackgroundCounts *BackgroundCounts `json:"background_counts,omitempty"`
+}
+
+type BackgroundCounts struct {
+	Generated *int `json:"generated_count"`
+	Reused    *int `json:"reused_count"`
 }
 
 const mediaCapabilityDependencyMarker = "MEDIA_CAPABILITY_DEPENDENCY_MISSING"
@@ -964,32 +970,67 @@ func markedFailureFromValue(value any) string {
 	return ""
 }
 
-func toolStepFailureReason(content json.RawMessage) string {
+type attemptToolResult struct {
+	Name   string `json:"name"`
+	Result any    `json:"result"`
+}
+
+func attemptToolResults(content json.RawMessage) []attemptToolResult {
 	var payload struct {
-		ToolResults []struct {
-			Name   string `json:"name"`
-			Result any    `json:"result"`
-		} `json:"tool_results"`
+		ToolResults []attemptToolResult `json:"tool_results"`
 	}
 	if json.Unmarshal(content, &payload) != nil {
-		return ""
+		return nil
 	}
-	for i := len(payload.ToolResults) - 1; i >= 0; i-- {
-		result := payload.ToolResults[i]
+	return payload.ToolResults
+}
+
+func (r attemptToolResult) text() string {
+	if value, ok := r.Result.(string); ok {
+		return value
+	}
+	encoded, _ := json.Marshal(r.Result)
+	return string(encoded)
+}
+
+func backgroundCounts(content json.RawMessage) *BackgroundCounts {
+	results := attemptToolResults(content)
+	for i := len(results) - 1; i >= 0; i-- {
+		if results[i].Name != "ppt_generate_background_images" {
+			continue
+		}
+		var receipt struct {
+			OK    bool             `json:"ok"`
+			Value BackgroundCounts `json:"value"`
+		}
+		if json.Unmarshal([]byte(results[i].text()), &receipt) == nil && receipt.OK &&
+			receipt.Value.Generated != nil && receipt.Value.Reused != nil {
+			return &receipt.Value
+		}
+	}
+	return nil
+}
+
+func toolStepFailureReason(content json.RawMessage) string {
+	results := attemptToolResults(content)
+	for i := len(results) - 1; i >= 0; i-- {
+		result := results[i]
 		if marked := markedFailureFromValue(result.Result); marked != "" {
 			return marked
 		}
-		var text string
-		switch value := result.Result.(type) {
-		case string:
-			text = value
-		default:
-			if encoded, err := json.Marshal(value); err == nil {
-				text = string(encoded)
-			}
+		text := result.text()
+		// A later call rejected by the guard must not mask the provider failure.
+		if result.Name == "ppt_generate_background_images" && strings.Contains(text, "exceeded the per-step call cap") {
+			continue
 		}
-		failed := strings.Contains(text, "'ok': False") || strings.Contains(text, `"ok":false`)
-		if !failed {
+		var receipt struct {
+			OK *bool `json:"ok"`
+		}
+		if json.Unmarshal([]byte(text), &receipt) == nil {
+			if receipt.OK == nil || *receipt.OK {
+				continue
+			}
+		} else if !strings.Contains(text, "'ok': False") {
 			continue
 		}
 		text = strings.TrimSpace(text)
@@ -1099,6 +1140,14 @@ func (r *Repository) WaitTaskStatuses(ctx context.Context, sessionID string, tas
 				Find(&toolSteps).Error
 			toolFailures := make(map[string]string, len(toolSteps))
 			for _, step := range toolSteps {
+				status := statuses[step.TaskID]
+				if status.Status == "succeeded" {
+					if status.StepID == "generate_backgrounds" && status.Validity != "stale" && status.BackgroundCounts == nil {
+						status.BackgroundCounts = backgroundCounts(step.Content)
+						statuses[step.TaskID] = status
+					}
+					continue
+				}
 				if toolFailures[step.TaskID] != "" {
 					continue
 				}

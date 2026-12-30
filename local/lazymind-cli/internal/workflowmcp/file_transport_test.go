@@ -23,10 +23,10 @@ func TestToolFileTransportOnMCPWire(t *testing.T) {
 	argsPath := filepath.Join(root, "arguments.json")
 	_ = os.WriteFile(argsPath, []byte(`{"pages":[{"html":"<html>exact worker content</html>","notes":"exact notes"}]}`), 0600)
 	data := []byte("actual file bytes")
-	hash := fmt.Sprintf("%x", sha256.Sum256(data))
+	largeHTML := "<html>saved body" + strings.Repeat("x", maxInlinePPTBytes) + "</html>"
 	var sent map[string]any
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		artifact := map[string]any{"artifact_id": "saved", "slot": "preview_html", "revision": 2, "content_type": "text", "value": "saved body must stay out of controller"}
+		artifact := map[string]any{"artifact_id": "saved", "slot": "preview_html", "revision": 2, "content_type": "text", "value": map[string]any{"text": largeHTML}}
 		if strings.Contains(r.URL.Path, "/workflow-artifacts/") {
 			_ = json.NewEncoder(w).Encode(artifact)
 			return
@@ -51,8 +51,12 @@ func TestToolFileTransportOnMCPWire(t *testing.T) {
 		if err := json.NewDecoder(r.Body).Decode(&sent); err != nil {
 			t.Error(err)
 		}
+		name, content := "deck.pptx", data
+		if sent["tool_name"] == "ppt_prepare_page" {
+			name, content = "page.html", []byte(largeHTML)
+		}
 		_ = json.NewEncoder(w).Encode(map[string]any{"result": map[string]any{"status": "ready", "files": []any{
-			map[string]any{"name": "deck.pptx", "mime_type": "application/octet-stream", "content_base64": base64.StdEncoding.EncodeToString(data), "sha256": hash},
+			map[string]any{"name": name, "mime_type": "application/octet-stream", "content_base64": base64.StdEncoding.EncodeToString(content), "sha256": fmt.Sprintf("%x", sha256.Sum256(content))},
 		}}})
 	}))
 	defer upstream.Close()
@@ -62,7 +66,7 @@ func TestToolFileTransportOnMCPWire(t *testing.T) {
 	}
 	api, _ := coreapi.New(store)
 	server := mcp.NewServer(&mcp.Implementation{Name: "test", Version: "1"}, nil)
-	Register(server, &Client{api: api})
+	Register(server, &Client{api: api, HostProvider: "deepseek-harness"})
 	ct, st := mcp.NewInMemoryTransports()
 	ss, err := server.Connect(t.Context(), st, nil)
 	if err != nil {
@@ -107,6 +111,25 @@ func TestToolFileTransportOnMCPWire(t *testing.T) {
 	if err != nil || string(decoded) != string(data) {
 		t.Fatal("actual file did not transfer")
 	}
+	for _, key := range []string{"TMPDIR", "TMP", "TEMP"} {
+		t.Setenv(key, root)
+	}
+	page, err := cs.CallTool(t.Context(), &mcp.CallToolParams{Name: "workflow.tool.call", Arguments: map[string]any{
+		"session_id": "run", "execution_id": "attempt", "execution_handle": "grant", "tool_name": "ppt_prepare_page",
+		"command_id": "ready-page", "arguments": map[string]any{"page_no": 1},
+	}})
+	if err != nil || page.IsError {
+		t.Fatalf("page handoff failed: %v", err)
+	}
+	wirePage, _ := json.Marshal(page)
+	if len(wirePage) > 4096 || strings.Contains(string(wirePage), "content_base64") {
+		t.Fatal("large page leaked into DSH history")
+	}
+	path := page.StructuredContent.(map[string]any)["files"].([]any)[0].(map[string]any)["local_path"].(string)
+	html, err := os.ReadFile(path)
+	if err != nil || string(html) != largeHTML {
+		t.Fatal("page handoff truncated the file")
+	}
 	claimed, err := cs.CallTool(t.Context(), &mcp.CallToolParams{Name: "workflow.step.claim", Arguments: map[string]any{
 		"session_id": "run", "execution_id": "attempt", "contract_directory": root,
 	}})
@@ -128,6 +151,7 @@ func TestToolFileTransportOnMCPWire(t *testing.T) {
 		ref  string
 	}{
 		{"workflow.artifact.get", map[string]any{"artifact_id": "saved", "result_directory": root}, "artifact_file"},
+		{"workflow.artifact.get", map[string]any{"artifact_id": "saved"}, "artifact_file"},
 		{"workflow.input.get", map[string]any{"resource_id": "source", "result_directory": root}, "resource_file"},
 	} {
 		got, err := cs.CallTool(t.Context(), &mcp.CallToolParams{Name: call.name, Arguments: call.args})
@@ -145,13 +169,15 @@ func TestToolFileTransportOnMCPWire(t *testing.T) {
 			t.Fatal("resource not saved")
 		}
 	}
-	listed, err := cs.CallTool(t.Context(), &mcp.CallToolParams{Name: "workflow.artifact.list", Arguments: map[string]any{"session_id": "run", "metadata_only": true}})
-	if err != nil || listed.IsError {
-		t.Fatalf("list metadata failed: %v %+v", err, listed)
-	}
-	listJSON, _ := json.Marshal(listed.StructuredContent)
-	if strings.Contains(string(listJSON), "saved body") || !strings.Contains(string(listJSON), `"artifact_id":"saved"`) {
-		t.Fatal("metadata inventory lost identity or leaked body")
+	for _, metadataOnly := range []bool{false, true} {
+		listed, err := cs.CallTool(t.Context(), &mcp.CallToolParams{Name: "workflow.artifact.list", Arguments: map[string]any{"session_id": "run", "metadata_only": metadataOnly}})
+		if err != nil || listed.IsError {
+			t.Fatalf("list metadata failed: %v", err)
+		}
+		listJSON, _ := json.Marshal(listed.StructuredContent)
+		if strings.Contains(string(listJSON), "saved body") || !strings.Contains(string(listJSON), `"artifact_id":"saved"`) {
+			t.Fatal("metadata inventory lost identity or leaked body")
+		}
 	}
 }
 

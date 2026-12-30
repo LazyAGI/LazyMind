@@ -117,6 +117,45 @@ describe('Codex renderer native API mapping',()=>{
   expect(await codexOperation({kind:'probe'})).toEqual({ready:false})
   expect((globalThis as any).__lazymindCodexManager).toBeUndefined()
  })
+ it('loads earlier Codex history for a run outside the restored window', async () => {
+  const time = Date.now()
+  const items = [{ type: 'userMessage', text: 'request', startedAtMs: time - 10 },
+   { type: 'mcpToolCall', server: 'lazymind', tool: 'workflow.start', status: 'completed',
+     result: { structuredContent: { session_id: 'run' } } }]
+  const history = { isComplete: false, islands: [{ entries: [{ value: 'turn' }] }],
+   entitiesByKey: { turn: { id: 'turn', items: items.slice(1) } } }
+  const load = vi.fn(async () => { history.entitiesByKey.turn.items = items; history.isComplete = true })
+  rpcFixture(Object.assign(() => {}, { getHostId: async () => 'local', loadOlderConversationTurnsPage: load,
+   getConversation: async () => ({ id: 'chat', turnHistory: history }) }))
+  const result = await (0,eval)(nativeExpression({ kind: 'logs', threadId: 'chat', run_id: 'run',
+   started_ms: time, cutoff_ms: time + 10, include_conversation: true }))
+  expect(load).toHaveBeenCalledWith('chat')
+  expect(result.logs).toContainEqual(expect.objectContaining({ event: 'conversation.user', text: 'request' }))
+ })
+ it('exports a restored prompt and the final answer through the snapshot only', async () => {
+  const time = Date.parse('2026-12-30T00:00:00Z')
+  rpcFixture(Object.assign(() => {}, {
+   getHostId: async () => 'local',
+   getConversation: async () => ({ id: 'chat', turns: [{
+    id: 'turn', status: 'completed', startedAtMs: time, finishedAtMs: time + 900,
+    params: { input: [{ type: 'text', text: 'prompt' }] }, items: [
+     { type: 'mcpToolCall', server: 'lazymind', tool: 'workflow.step.complete', status: 'completed',
+       arguments: { session_id: 'run', execution_id: 'step' }, startedAtMs: time + 400 },
+     { type: 'mcpToolCall', server: 'lazymind', tool: 'workflow.state', arguments: { session_id: 'run' } },
+     { type: 'mcpToolCall', server: 'lazymind', tool: 'workflow.artifact.get' },
+     { type: 'agentMessage', text: 'final', phase: 'final_answer' },
+    ],
+   }] }),
+  }))
+  const dialogue = async (cutoff: number, include = true) => {
+   const result = await (0,eval)(nativeExpression({ kind: 'logs', threadId: 'chat', run_id: 'run',
+    started_ms: time + 100, cutoff_ms: time + 500, results_cutoff_ms: time + cutoff, include_conversation: include }))
+   return result.logs.map((row: { text?: string }) => row.text).filter(Boolean)
+  }
+  expect(await dialogue(1000)).toEqual(['prompt', 'final'])
+  expect(await dialogue(800)).toEqual(['prompt'])
+  expect(await dialogue(1000, false)).toEqual([])
+ })
  it('scopes dialogue and failure text to their Workflow input segment', async () => {
   const time = Date.parse('2026-11-26T00:00:00Z')
   const rpc = Object.assign(() => {}, {
@@ -129,7 +168,11 @@ describe('Codex renderer native API mapping',()=>{
      { type: 'mcpToolCall', server: 'lazymind', tool: 'workflow.start', status: 'completed', result: { structuredContent: { session_id: 'run' } } },
      { id: 'run-failure', type: 'dynamicToolCall', tool: 'run_task', error: { message: 'run error', stack: 's'.repeat(8200) },
        startedAtMs: time + 410, completedAtMs: time + 450 },
-     { id: 'answer', type: 'agentMessage', text: 'run answer' },
+     { type: 'mcpToolCall', server: 'lazymind', tool: 'workflow.tool.call', arguments: { session_id: 'run' },
+       result: { isError: true, content: [{ type: 'text', text: JSON.stringify({ error: { message: 'render failed', stack_trace: 'at render' } }) }] } },
+     { type: 'mcpToolCall', server: 'lazymind', tool: 'workflow.tool.call', arguments: { session_id: 'run' },
+       result: { structuredContent: { ok: false, value: 'image failed', error_stack: 'at image' } } },
+     { id: 'answer', type: 'agentMessage', content: [{ type: 'Text', text: 'run answer' }] },
      { id: 'late-untimed', type: 'steered', text: 'appended after cutoff without a host timestamp' },
      { type: 'mcpToolCall', server: 'lazymind', tool: 'workflow.step.complete', status: 'completed',
        arguments: { session_id: 'run' }, startedAtMs: time + 800, result: { structuredContent: { session_id: 'run' } } },
@@ -142,6 +185,8 @@ describe('Codex renderer native API mapping',()=>{
   expect(optedIn.logs).toContainEqual(expect.objectContaining({ event: 'conversation.user', text: 'start workflow' }))
   expect(optedIn.logs).toContainEqual(expect.objectContaining({ event: 'conversation.assistant', text: 'run answer' }))
   expect(optedIn.logs).toContainEqual(expect.objectContaining({ error_detail: 'run error', truncated_fields: ['error_stack'] }))
+  expect(optedIn.logs).toContainEqual(expect.objectContaining({ error_detail: 'render failed', error_stack: 'at render' }))
+  expect(optedIn.logs).toContainEqual(expect.objectContaining({ status: 'failed', error_detail: 'image failed', error_stack: 'at image' }))
   expect(JSON.stringify(optedIn.logs)).not.toContain('unrelated')
   expect(JSON.stringify(optedIn.logs)).not.toContain('appended after cutoff')
   expect(optedIn.logs).toContainEqual(expect.objectContaining({ event: 'conversation.untimed', omitted_count: 1 }))

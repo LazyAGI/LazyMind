@@ -261,14 +261,25 @@ func nativeToolLogs(attempt runLog, steps []orm.SubAgentStep) []runLog {
 				entry.Tool, entry.DurationMS = call.Tool, &duration
 			}
 			entry.Status = "completed"
+			raw := result.Result
+			// Persisted tool events may wrap the JSON result in a string.
+			var encoded string
+			if len(raw) > 0 && raw[0] == '"' && json.Unmarshal(raw, &encoded) == nil {
+				raw = []byte(encoded)
+			}
 			var outcome struct {
+				OK       *bool           `json:"ok"`
 				IsError  bool            `json:"is_error"`
 				MCPError bool            `json:"isError"`
 				Error    json.RawMessage `json:"error"`
 			}
-			if json.Unmarshal(result.Result, &outcome) == nil && (outcome.IsError || outcome.MCPError || (len(outcome.Error) > 0 && string(outcome.Error) != "null" && string(outcome.Error) != "false" && string(outcome.Error) != `""`)) {
-				entry.Status, entry.ErrorCode, entry.ErrorSummary = "failed", "TOOL_ERROR", "Tool reported an error"
-				entry.readFailure(result.Result)
+			if json.Unmarshal(raw, &outcome) == nil {
+				reportedError := string(outcome.Error)
+				hasError := reportedError != "" && reportedError != "null" && reportedError != "false" && reportedError != `""`
+				if hasError || outcome.IsError || outcome.MCPError || (outcome.OK != nil && !*outcome.OK) {
+					entry.Status, entry.ErrorCode, entry.ErrorSummary = "failed", "TOOL_ERROR", "Tool reported an error"
+					entry.readFailure(raw)
+				}
 			}
 			logs = append(logs, entry)
 		}

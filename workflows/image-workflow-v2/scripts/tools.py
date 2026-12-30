@@ -311,40 +311,6 @@ def validate_image_ref(url: str) -> str:
     return _legacy_image_tools().validate_image_ref(url)
 
 
-def meme_add_caption(
-    image_url: str,
-    caption: str,
-    caption_box: Optional[List[float]] = None,
-    text_color: str = '#FFFFFF',
-    stroke_color: str = '#000000',
-    stroke_width_ratio: float = 0.08,
-) -> dict[str, Any]:
-    """Render exact text locally onto a still image or animated GIF.
-
-    Choose ``caption_box`` only after inspecting the generated media.  The
-    media model must not render the caption itself.
-
-    Args:
-        image_url: Generated still image or GIF reference.
-        caption: Exact user-visible text; it is never translated or rewritten.
-        caption_box: Normalized [left, top, right, bottom] rectangle.
-        text_color: Hex or Pillow-compatible text color.
-        stroke_color: Hex or Pillow-compatible outline color.
-        stroke_width_ratio: Outline width divided by font size.
-
-    Returns:
-        The captioned file path, signed URL, and calculated layout metadata.
-    """
-    return _legacy_image_tools().meme_add_caption(
-        image_url=image_url,
-        caption=caption,
-        caption_box=caption_box,
-        text_color=text_color,
-        stroke_color=stroke_color,
-        stroke_width_ratio=stroke_width_ratio,
-    )
-
-
 def meme_video_to_captioned_gif(
     video_url: str,
     caption: str,
@@ -383,7 +349,7 @@ def meme_video_to_captioned_gif(
     if not gif_path:
         raise RuntimeError('video_to_gif did not return a local GIF path')
     if caption:
-        result = meme_add_caption(
+        result = _legacy_image_tools().meme_add_caption(
             image_url=gif_path,
             caption=caption,
             caption_box=caption_box,

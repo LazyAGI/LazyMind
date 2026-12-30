@@ -207,7 +207,7 @@ def test_apply_rejects_stale_preview(monkeypatch, tmp_path):
 
 @pytest.mark.parametrize('long_windows_path, existing_draft', [(False, False), (True, False), (True, True)])
 def test_pptx_template_application_runs_in_main_chat_and_preserves_uploads(
-    monkeypatch, tmp_path, long_windows_path, existing_draft,
+    monkeypatch, tmp_path, long_windows_path, existing_draft, workspace_runtime,
 ):
     import builtins
     from pptx import Presentation
@@ -230,9 +230,8 @@ def test_pptx_template_application_runs_in_main_chat_and_preserves_uploads(
         attachment_tools, '_resolve_attachment',
         lambda filename, turn=None: (str({name: source, 'template.pptx': template}[filename]), None),
     )
-    monkeypatch.setattr(attachment_edit.lazyllm, 'globals', {
-        'agentic_config': {'user_id': 'user-1', 'conversation_id': 'conversation-1'},
-    })
+    destination = tmp_path / 'PPT制作'
+    runtime, core, config = workspace_runtime(destination, extra_tools=[chat_artifact.save_presentation_copy])
     workspace = tmp_path / 'workspace'
     if long_windows_path:
         # Exercise the reported 249-character root and a pre-existing draft
@@ -263,7 +262,7 @@ def test_pptx_template_application_runs_in_main_chat_and_preserves_uploads(
     expected_title = 'Source title'
     if existing_draft:
         import hashlib
-        identity = '\n'.join(('user-1', 'conversation-1', str(source.resolve())))
+        identity = '\n'.join((config['user_id'], config['conversation_id'], str(source.resolve())))
         legacy_dir = workspace / 'attachment-edits' / hashlib.sha256(identity.encode('utf-8')).hexdigest()
         legacy_dir.mkdir(parents=True)
         expected_title = 'Previously edited title'
@@ -288,3 +287,17 @@ def test_pptx_template_application_runs_in_main_chat_and_preserves_uploads(
     assert source.read_bytes() == original_source
     assert template.read_bytes() == original_template
     assert Presentation(applied).slides[0].shapes.title.text == expected_title
+
+    arguments = {'artifact_id': result['artifact_id'], 'file_path': '成品.pptx'}
+    call = {'id': 'save', 'function': {'name': 'save_presentation_copy', 'arguments': arguments}}
+    target = destination / '成品.pptx'
+    core.on_poll = lambda op: op.update(status='rejected', decision='denied')
+    assert not runtime.execute_with_records(call).results[0]['ok']
+    assert not target.exists()
+    core.on_poll = None
+    saved = runtime.execute_with_records(call).results[0]
+    assert saved['ok'] and Path(saved['value']['file_path']) == target.resolve()
+    assert target.read_bytes() == applied.read_bytes()
+    target.write_bytes(b'existing')
+    assert not runtime.execute_with_records(call).results[0]['ok']
+    assert target.read_bytes() == b'existing'

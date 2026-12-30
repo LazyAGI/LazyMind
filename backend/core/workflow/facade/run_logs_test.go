@@ -35,6 +35,8 @@ func TestRunLogsExportFiltersOwnerCutoffAndPayloads(t *testing.T) {
 			Content: json.RawMessage(`{"tool_calls":[{"id":"c1","function":{"name":"search","arguments":"PRIVATE_ARGUMENT"}}],"text":"PRIVATE_MESSAGE"}`)},
 		&orm.SubAgentStep{ID: "failure", TaskID: "task", Role: "tool", Seq: 1, CreatedAt: start.Add(2 * time.Second),
 			Content: json.RawMessage(`{"tool_results":[{"tool_call_id":"c1","result":{"isError":true,"error":{"message":"Search timed out","stack":"at search.go:42\nX-Auth-Token: PRIVATE_CREDENTIAL\nclient_secret: -----BEGIN PRIVATE KEY-----\nPRIVATE_MULTILINE_CREDENTIAL\n-----END PRIVATE KEY-----"},"content":"PRIVATE_RESULT"}}]}`)},
+		&orm.SubAgentStep{ID: "wrapped", TaskID: "task", Role: "tool", Seq: 3, CreatedAt: start.Add(2 * time.Second),
+			Content: json.RawMessage(`{"tool_results":[{"name":"ppt_run_stage","result":"{\"ok\":false,\"value\":\"renderer exited with code 17\"}"}]}`)},
 		&orm.SubAgentStep{ID: "late", TaskID: "task", Role: "assistant", Seq: 2, CreatedAt: cutoff.Add(time.Second),
 			Content: json.RawMessage(`{"tool_calls":[{"id":"c2","name":"LATE_TOOL"}]}`)},
 		&orm.WorkflowEvent{SessionID: "run", OwnerUserID: "owner", EventType: "control.changed", CreatedAt: start.Add(time.Second),
@@ -61,6 +63,7 @@ func TestRunLogsExportFiltersOwnerCutoffAndPayloads(t *testing.T) {
 		!strings.Contains(body, `"duration_ms":1000`) || !strings.Contains(body, `"conversation_id":"conversation"`) ||
 		!strings.Contains(body, `"correlation_version":1`) ||
 		!strings.Contains(body, `"attempt_id":"attempt","task_id":"task"`) || strings.Contains(body, "PRIVATE_") ||
+		!strings.Contains(body, `"error_detail":"renderer exited with code 17"`) ||
 		!strings.Contains(body, `"error_detail":"Search timed out"`) || !strings.Contains(body, "at search.go:42") ||
 		strings.Contains(body, "Bound prompt") || strings.Contains(body, "Visible answer") ||
 		strings.Contains(body, "LATE_TOOL") || strings.Contains(body, `"status":"succeeded"`) {

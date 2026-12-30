@@ -868,6 +868,8 @@ class RemoteWorkflowExecutor:
                     resolved.relative_to(pathlib.Path(workspace).resolve())
                     stable_path = await self.runtime.upload_artifact_file(
                         client, attempt, lease, resolved.name, resolved.read_bytes())
+                    if content_type == 'image' and scalar:
+                        result.setdefault('filename', resolved.name)
                     persisted.append(stable_path)
                 except (OSError, ValueError):
                     persisted.append('')

@@ -4,8 +4,10 @@ import json
 import hashlib
 import os
 import shutil
+import tempfile
 import unicodedata
 import uuid
+from pathlib import Path
 from typing import Any, Dict, Literal, Optional
 from lazyllm.tools import fc_register
 from lazyllm.tools.agent import ToolExecutionError
@@ -292,3 +294,53 @@ def save_chat_file(
         'file_markdown': _file_markdown(filename, artifact_id),
         'message': f"Saved downloadable artifact '{filename}'.",
     }
+
+
+def _resolve_presentation_copy(arguments):
+    files = FileResolution()
+    arguments['file_path'] = files.local(arguments['file_path'], 'write')
+    return files.finish(arguments)
+
+
+@fc_register(host_file=_resolve_presentation_copy)
+def save_presentation_copy(artifact_id: str, file_path: str) -> Dict[str, Any]:
+    """Save a published chat PPTX to a new file only when the user requests local delivery.
+
+    Use the artifact_id returned by edit_presentation and a .pptx file_path in an existing
+    directory. Relative paths use the current workspace. Keep the chat download available
+    if permission is denied or the file already exists. Never retry via shell.
+    """
+    guard = get_host_access_guard()
+    if not guard or not any(t.path == file_path and t.operation == 'write' for t in guard.targets):
+        raise ToolExecutionError('Saving a local copy requires workspace write authorization.')
+    target = Path(file_path)
+    if target.suffix.lower() != '.pptx' or ':' in target.name:
+        raise ToolExecutionError('Choose a new .pptx filename.')
+    try:
+        key = str(uuid.UUID(artifact_id))
+    except ValueError as exc:
+        raise ToolExecutionError('Use the artifact_id returned by edit_presentation.') from exc
+    directory = Path(_published_file_directory(*_current_artifact_scope(), key))
+    sources = [p for p in directory.glob('*') if p.suffix.lower() == '.pptx' and p.is_file()]
+    if len(sources) != 1:
+        raise ToolExecutionError('Expected one published PPTX in this conversation.')
+    guard.validate()
+    if not target.parent.is_dir():
+        raise ToolExecutionError('Choose an existing destination folder.')
+    if target.exists():
+        raise ToolExecutionError('The destination already exists. Choose a different filename.')
+    with open_input_file(str(sources[0])) as source:
+        fd, temporary = tempfile.mkstemp(dir=target.parent, prefix='')
+        try:
+            with os.fdopen(fd, 'wb') as stream:
+                shutil.copyfileobj(source, stream)
+                size = stream.tell()
+            guard.validate()
+            # Both operations fail if another writer created the destination.
+            if os.name == 'nt':
+                os.rename(temporary, target)
+            else:
+                os.link(temporary, target)
+        finally:
+            Path(temporary).unlink(missing_ok=True)
+    return {'file_path': file_path, 'size': size, 'artifact_id': key}
