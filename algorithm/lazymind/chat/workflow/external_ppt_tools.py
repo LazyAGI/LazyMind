@@ -250,14 +250,16 @@ def _run(command: list[str], timeout: int) -> dict[str, Any]:
 
     # File-backed output avoids waiting for pipe EOF from an orphan Chromium
     # child after the launcher exits. Own and reap the entire process group.
+    env = os.environ.copy()
+    env['LAZYMIND_PPT_EXTERNAL_OFFLINE'] = '1'
+    env['LAZYMIND_FONT_SUBSET_PYTHON'] = env.get('LAZYMIND_FONT_SUBSET_PYTHON') or sys.executable
+    if env.get('LAZYMIND_NODE_RUN_AS_NODE', '').strip().lower() == 'true':
+        env['ELECTRON_RUN_AS_NODE'] = '1'
     try:
         with workflow_phase('renderer_process', timeout_seconds=timeout) as measured:
             with tempfile.TemporaryFile(mode='w+t') as output, tempfile.TemporaryFile(mode='w+t') as errors:
                 process = subprocess.Popen(
-                    command, stdout=output, stderr=errors, start_new_session=os.name != 'nt',
-                    env={**os.environ, 'LAZYMIND_PPT_EXTERNAL_OFFLINE': '1',
-                         'LAZYMIND_FONT_SUBSET_PYTHON':
-                             os.environ.get('LAZYMIND_FONT_SUBSET_PYTHON') or sys.executable},
+                    command, stdout=output, stderr=errors, start_new_session=os.name != 'nt', env=env,
                 )
                 try:
                     process.wait(timeout=timeout)
