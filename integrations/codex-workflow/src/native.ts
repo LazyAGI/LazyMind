@@ -233,15 +233,23 @@ export async function codexOperation(input: any, readEvidence = workflowTurnEvid
       let completed = false
       let activeRun: string | undefined
       for (const [index, item] of items.entries()) {
+        const lazyMindTool = item?.type === 'mcpToolCall' && ['lazymind', 'lazymind-workflow'].includes(item.server)
+        const runId = lazyMindTool ? item.arguments?.session_id : undefined
         const user = isInput(item)
-        if (user) activeRun = undefined
-        if (user || item?.type === 'mcpToolCall') {
-          const began = item.startedAtMs ?? turn.itemTimings?.[item.id]?.startedAtMs ?? turn.startedAt
-          completed = item.tool === 'workflow.step.complete' && evidence[index] === input.run_id && began <= input.cutoff_ms
-        }
-        activeRun = evidence[index] ?? activeRun
-        const dialogueRun = user ? inputOwnership.get(index) : activeRun
         const timing = turn.itemTimings?.[item?.id]
+        // Post-completion checks can precede the final answer. Only a new input
+        // or a different Workflow may change which run owns that answer.
+        if (user || (lazyMindTool && (item.tool === 'workflow.start' || (runId && runId !== input.run_id)))) {
+          activeRun = undefined
+          completed = false
+        }
+        if (typeof runId === 'string' && runId !== input.run_id) continue
+        if (evidence[index]) {
+          activeRun = evidence[index]
+          const began = item.startedAtMs ?? timing?.startedAtMs ?? turn.startedAt
+          completed = item.tool === 'workflow.step.complete' && began <= input.cutoff_ms
+        }
+        const dialogueRun = user ? inputOwnership.get(index) : activeRun
         if (input.include_conversation === true && dialogueRun === input.run_id && (user || item?.type === 'agentMessage')) {
           const stamp = item.completedAtMs ?? timing?.completedAtMs ?? (user ? item.startedAtMs ?? timing?.startedAtMs
             ?? (item.type === 'userMessage' ? startTime : undefined) : finished)
@@ -264,9 +272,6 @@ export async function codexOperation(input: any, readEvidence = workflowTurnEvid
             }
           }
         }
-        const lazyMindTool = item?.type === 'mcpToolCall' && ['lazymind', 'lazymind-workflow'].includes(item.server)
-        const runId = lazyMindTool ? item.arguments?.session_id : undefined
-        if (typeof runId === 'string' && runId !== input.run_id) continue
         const tool = item?.type === 'mcpToolCall' || item?.type === 'dynamicToolCall' ? item.tool
           : ['commandExecution', 'fileChange', 'webSearch', 'collabAgentToolCall'].includes(item?.type) ? item.type : undefined
         if (!tool) continue
@@ -346,9 +351,24 @@ export async function codexOperation(input: any, readEvidence = workflowTurnEvid
     return { id: state.id, turns: [], logs: limited }
   }
   if (input.kind === 'logs') {
-    const state = await manager.getConversation(input.threadId)
-    try { return capture(state) }
-    finally { if (rpc) dispose(state) }
+    // Restored windows can contain only the latest turns. Page back to the
+    // run boundary within the CDP timeout, without resuming or editing the chat.
+    const deadline = Date.now() + 4000
+    for (let page = 0; ; page += 4) {
+      const state = await manager.getConversation(input.threadId)
+      try {
+        const history = state?.turnHistory?.history ?? state?.turnHistory
+        const oldest = history?.islands?.[0]?.entries?.find((entry: any) => history.entitiesByKey[entry.value]?.items?.length)
+        const turn = history?.entitiesByKey?.[oldest?.value]
+        const first = turn?.items?.[0]?.startedAtMs ?? (turn?.items?.[0]?.type === 'userMessage' ? turn.turnStartedAtMs : undefined)
+        if (!rpc || state?.id !== input.threadId || history?.isComplete !== false || !oldest
+          || (first && first <= input.started_ms) || page >= 40 || Date.now() >= deadline) return capture(state)
+        try {
+          // Avoid transferring the entire conversation over RPC after every page.
+          for (let i = 0; i < 4 && !history.isComplete && Date.now() < deadline; i++) await rpc.loadOlderConversationTurnsPage(input.threadId)
+        } catch { return capture(state) }
+      } finally { if (rpc) dispose(state) }
+    }
   }
   const localSnapshot = () => capture(manager.getConversation(input.threadId), manager.getStreamRole?.(input.threadId), manager.isConversationStreaming?.(input.threadId) === true)
   const snapshot = async () => {

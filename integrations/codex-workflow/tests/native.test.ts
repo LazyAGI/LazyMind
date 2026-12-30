@@ -117,6 +117,21 @@ describe('Codex renderer native API mapping',()=>{
   expect(await codexOperation({kind:'probe'})).toEqual({ready:false})
   expect((globalThis as any).__lazymindCodexManager).toBeUndefined()
  })
+ it('loads earlier Codex history for a run outside the restored window', async () => {
+  const time = Date.now()
+  const items = [{ type: 'userMessage', text: 'request', startedAtMs: time - 10 },
+   { type: 'mcpToolCall', server: 'lazymind', tool: 'workflow.start', status: 'completed',
+     result: { structuredContent: { session_id: 'run' } } }]
+  const history = { isComplete: false, islands: [{ entries: [{ value: 'turn' }] }],
+   entitiesByKey: { turn: { id: 'turn', items: items.slice(1) } } }
+  const load = vi.fn(async () => { history.entitiesByKey.turn.items = items; history.isComplete = true })
+  rpcFixture(Object.assign(() => {}, { getHostId: async () => 'local', loadOlderConversationTurnsPage: load,
+   getConversation: async () => ({ id: 'chat', turnHistory: history }) }))
+  const result = await (0,eval)(nativeExpression({ kind: 'logs', threadId: 'chat', run_id: 'run',
+   started_ms: time, cutoff_ms: time + 10, include_conversation: true }))
+  expect(load).toHaveBeenCalledWith('chat')
+  expect(result.logs).toContainEqual(expect.objectContaining({ event: 'conversation.user', text: 'request' }))
+ })
  it('exports a restored prompt and the final answer through the snapshot only', async () => {
   const time = Date.parse('2026-12-30T00:00:00Z')
   rpcFixture(Object.assign(() => {}, {
@@ -126,6 +141,8 @@ describe('Codex renderer native API mapping',()=>{
     params: { input: [{ type: 'text', text: 'prompt' }] }, items: [
      { type: 'mcpToolCall', server: 'lazymind', tool: 'workflow.step.complete', status: 'completed',
        arguments: { session_id: 'run', execution_id: 'step' }, startedAtMs: time + 400 },
+     { type: 'mcpToolCall', server: 'lazymind', tool: 'workflow.state', arguments: { session_id: 'run' } },
+     { type: 'mcpToolCall', server: 'lazymind', tool: 'workflow.artifact.get' },
      { type: 'agentMessage', text: 'final', phase: 'final_answer' },
     ],
    }] }),
