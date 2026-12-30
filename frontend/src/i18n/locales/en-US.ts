@@ -5155,6 +5155,7 @@ const enUS = {
     workflowLogsIncludeConversation: "Include conversation content",
     workflowLogsConversationConfirmation: "The export will include conversation text explicitly linked to this run. Check it for sensitive information before sharing.",
     workflowLogsPartial: "Some logs were exported. {{reason}}",
+    workflowLogsMissingInput: "The exported Codex conversation contains replies only. No user input could be linked to this run.",
     workflowLogsUntimedSteering: "Steering messages with no recorded time were omitted.",
     workflowLogsTruncated: "Some records in {{file}} were omitted due to the size limit.",
     workflowLogsFieldsClipped: "Some long fields in {{file}} were shortened.",

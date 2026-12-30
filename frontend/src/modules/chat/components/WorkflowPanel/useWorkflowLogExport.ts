@@ -118,8 +118,17 @@ export function useWorkflowLogExport(runId: string) {
             if (!add('external-agent.jsonl', operational, undefined, omitted('export.truncated'))) {
               missing.push(t('chat.workflowLogsHostEmpty', { host }));
             }
-            if (includeConversation) add('external-conversation.jsonl', result.entries.filter(isDialogue),
-              data.host_provider === 'codex' ? undefined : 'conversation_unsupported', omitted('conversation.truncated'), omitted('conversation.untimed'));
+            if (includeConversation) {
+              const dialogue = result.entries.filter(isDialogue);
+              const untimed = omitted('conversation.untimed');
+              const dropped = omitted('conversation.truncated');
+              let reason = data.host_provider === 'codex' ? undefined : 'conversation_unsupported';
+              if (!reason && dialogue.length && !untimed && !dropped && !dialogue.some(row => row.event === 'conversation.user')) {
+                reason = 'user_input_unavailable';
+                missing.push(t('chat.workflowLogsMissingInput'));
+              }
+              add('external-conversation.jsonl', dialogue, reason, dropped, untimed);
+            }
           } catch (error) {
             const code = error instanceof AssistantBridgeRequestError ? error.code : undefined;
             const reason = code === 'LOG_HOST_NOT_PAIRED' || code === 'LOG_HOST_TIMEOUT'

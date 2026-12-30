@@ -117,6 +117,28 @@ describe('Codex renderer native API mapping',()=>{
   expect(await codexOperation({kind:'probe'})).toEqual({ready:false})
   expect((globalThis as any).__lazymindCodexManager).toBeUndefined()
  })
+ it('exports a restored prompt and the final answer through the snapshot only', async () => {
+  const time = Date.parse('2026-12-30T00:00:00Z')
+  rpcFixture(Object.assign(() => {}, {
+   getHostId: async () => 'local',
+   getConversation: async () => ({ id: 'chat', turns: [{
+    id: 'turn', status: 'completed', startedAtMs: time, finishedAtMs: time + 900,
+    params: { input: [{ type: 'text', text: 'prompt' }] }, items: [
+     { type: 'mcpToolCall', server: 'lazymind', tool: 'workflow.step.complete', status: 'completed',
+       arguments: { session_id: 'run', execution_id: 'step' }, startedAtMs: time + 400 },
+     { type: 'agentMessage', text: 'final', phase: 'final_answer' },
+    ],
+   }] }),
+  }))
+  const dialogue = async (cutoff: number, include = true) => {
+   const result = await (0,eval)(nativeExpression({ kind: 'logs', threadId: 'chat', run_id: 'run',
+    started_ms: time + 100, cutoff_ms: time + 500, results_cutoff_ms: time + cutoff, include_conversation: include }))
+   return result.logs.map((row: { text?: string }) => row.text).filter(Boolean)
+  }
+  expect(await dialogue(1000)).toEqual(['prompt', 'final'])
+  expect(await dialogue(800)).toEqual(['prompt'])
+  expect(await dialogue(1000, false)).toEqual([])
+ })
  it('scopes dialogue and failure text to their Workflow input segment', async () => {
   const time = Date.parse('2026-11-26T00:00:00Z')
   const rpc = Object.assign(() => {}, {

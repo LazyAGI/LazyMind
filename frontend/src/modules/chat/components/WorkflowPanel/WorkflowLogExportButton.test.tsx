@@ -182,7 +182,7 @@ it('exports recorded host runtime and identifies missing fields', async () => {
   });
 });
 
-it.each([false, true])('keeps conversation text out of operational logs (opt-in: %s)', async includeConversation => {
+it.each([[false, true], [true, true], [true, false]])('isolates conversation text (opt-in: %s, untimed: %s)', async (includeConversation, untimed) => {
   const time = '2026-11-26T01:00:00Z';
   mocks.read.mockResolvedValue({ data: { result: {
     run_id: 'run', cutoff: time, correlation_version: 1, host_required: true, host_provider: 'codex',
@@ -191,7 +191,7 @@ it.each([false, true])('keeps conversation text out of operational logs (opt-in:
   } } });
   mocks.host.mockResolvedValue({ run_id: 'run', entries: [
     { time, event: 'tool.result', tool: 'search' }, { time, event: 'conversation.assistant', text: 'external text' },
-    { time, event: 'conversation.untimed', omitted_count: 1 },
+    ...(untimed ? [{ time, event: 'conversation.untimed', omitted_count: 1 }] : []),
   ] });
   render(<WorkflowLogExportButton runId="run" includeConversation={includeConversation} />);
   fireEvent.click(screen.getByRole('button'));
@@ -205,7 +205,9 @@ it.each([false, true])('keeps conversation text out of operational logs (opt-in:
   expect(await archive.file('external-agent.jsonl')?.async('string')).not.toContain('conversation.untimed');
   const { sources } = JSON.parse(await archive.file('manifest.json')!.async('string'));
   const transcript = sources.find((source: { file: string }) => source.file === 'external-conversation.jsonl');
-  if (includeConversation) {
+  if (includeConversation && !untimed) {
+    expect(transcript).toMatchObject({ status: 'partial', reason: 'user_input_unavailable', truncated: false });
+  } else if (includeConversation) {
     expect(transcript).toMatchObject({
       status: 'partial', reason: 'steering_timestamp_unavailable', untimed_steering_record_count: 1,
     });

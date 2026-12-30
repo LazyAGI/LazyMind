@@ -5075,6 +5075,7 @@ const zhCN = {
     workflowLogsIncludeConversation: "包含对话内容",
     workflowLogsConversationConfirmation: "导出包将包含与本次运行明确关联的对话文本。分享前请检查是否包含敏感信息。",
     workflowLogsPartial: "部分日志已导出。{{reason}}",
+    workflowLogsMissingInput: "导出的 Codex 对话仅含回复，未能关联本次运行的用户输入。",
     workflowLogsUntimedSteering: "部分追加指令缺少时间戳，已从对话日志中省略。",
     workflowLogsTruncated: "日志文件 {{file}} 超过体积上限，部分记录已省略。",
     workflowLogsFieldsClipped: "{{file}} 中部分字段过长，已截短。",
