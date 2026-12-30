@@ -12,6 +12,8 @@ import (
 	"github.com/gorilla/mux"
 	"gopkg.in/yaml.v3"
 
+	"lazymind/core/algo"
+	"lazymind/core/asyncjob"
 	"lazymind/core/common/orm"
 	"lazymind/core/workflow/graphengine"
 )
@@ -110,6 +112,181 @@ func TestTabAlignmentSeparatesDeclarationsFlowAndPresentationOrder(t *testing.T)
 				t.Fatalf("alignment is not idempotent: changed=%v err=%v", changed, err)
 			}
 		})
+	}
+}
+
+func TestSkillGenerationPersistsStepNamesInsteadOfOutputTitles(t *testing.T) {
+	db := newRepairTestDB(t)
+	seedSkillForWorkflowConversion(t, db, "owner", "sample", "# Sample\nPrepare a report.")
+	draft := orm.WorkflowDraft{ID: uuid.NewString(), Name: "Sample", CreatedBy: "owner", GenerateStatus: "queued",
+		SourceType: "skill", SourceSkillID: "sample", SourceSkillRevisionID: "sample-rev", SourceSkillTreeHash: "tree-sample"}
+	if err := db.Create(&draft).Error; err != nil {
+		t.Fatal(err)
+	}
+	// Only the model response is synthetic. Exercise the staged job and
+	// read its saved draft before the editor has performed any autosave.
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{"output": map[string]string{
+			"design_brief": "Prepare the brief, then assemble the report.",
+			"workflow_yaml": `id: sample
+name: Sample
+steps: [{id: prepare}, {id: assemble_report, label: Assemble Report}]
+slots: [{id: notes, type: text}, {id: report, label: Final output, type: text}]
+ui:
+  tabs: [{id: result, label: Final output, slots: [report]}]
+`,
+			"state_yaml": `steps:
+  prepare: {mode: human, prompt: Write the notes, outputs: [notes]}
+  assemble_report: {mode: human, prompt: Assemble the report, inputs: [notes], outputs: [report]}
+transitions:
+  __start__: [{to: prepare}]
+  prepare: [{to: assemble_report}]
+  assemble_report: [{to: __end__}]
+`,
+			"scenario_md": "### prepare\nWrite notes for the report.\n### assemble_report\nUse the notes to save the final report.",
+		}})
+	}))
+	defer server.Close()
+	t.Setenv("LAZYMIND_CHAT_SERVICE_URL", server.URL)
+	payload, _ := json.Marshal(workflowDraftGeneratePayload{DraftID: draft.ID, UserID: "owner", SkillContent: "# Sample\nPrepare a report."})
+	if _, err := handleWorkflowDraftGenerateJob(t.Context(), asyncjob.Job{PayloadJSON: payload}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.First(&draft, "id = ?", draft.ID).Error; err != nil {
+		t.Fatal(err)
+	}
+	var doc map[string]any
+	if err := yaml.Unmarshal([]byte(draft.WorkflowYAMLContent), &doc); err != nil {
+		t.Fatal(err)
+	}
+	tabs := listValue(mapValue(doc["ui"])["tabs"])
+	if len(tabs) != 2 || mapValue(tabs[1])["label"] != "assemble_report" || mapValue(tabs[1])["label_source"] != nil ||
+		mapValue(listValue(doc["steps"])[1])["label"] != "assemble_report" || mapValue(listValue(doc["slots"])[1])["label"] != "Final output" {
+		t.Fatalf("stored workflow: %s", draft.WorkflowYAMLContent)
+	}
+}
+
+func TestGeneratedStepTabOwnership(t *testing.T) {
+	const source = unorderedWorkflowDeclarations + `ui:
+  tabs: [{id: results, label: Generated result, slots: [final_report]}]
+`
+	aligned, changed, err := alignGeneratedWorkflowTabs(source, orderedWorkflowState)
+	if err != nil || !changed {
+		t.Fatalf("generate: %v, changed=%v", err, changed)
+	}
+	var doc map[string]any
+	if err := yaml.Unmarshal([]byte(aligned), &doc); err != nil {
+		t.Fatal(err)
+	}
+	tabs := listValue(mapValue(doc["ui"])["tabs"])
+	last := mapValue(tabs[len(tabs)-1])
+	if last["step_id"] != "compose_report" || last["label"] != "compose_report" || last["label_source"] != nil {
+		t.Fatalf("generated result should follow the unlabelled terminal node: %+v", last)
+	}
+	if again, changed, err := alignWorkflowUITabsWithStateSteps(aligned, orderedWorkflowState); err != nil || changed || again != aligned {
+		t.Fatalf("publishing changed the generated tabs: %v %s", err, again)
+	}
+	_, revision := publishTabTestRevision(t, aligned)
+	req := httptest.NewRequest(http.MethodGet, "/", nil)
+	req.Header.Set("X-User-Id", "owner")
+	req.Header.Set("Accept-Language", "zh-CN")
+	w := httptest.NewRecorder()
+	GetWorkflowInfo(w, mux.SetURLVars(req, map[string]string{"workflow_id": "tab-order-smoke", "revision_id": revision.ID}))
+	var pinned struct {
+		UI struct{ Tabs []struct{ Label string } }
+	}
+	if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &pinned) != nil || len(pinned.UI.Tabs) != 4 || pinned.UI.Tabs[3].Label != "compose_report" {
+		t.Fatalf("pinned catalog: %s", w.Body.String())
+	}
+}
+
+func TestAddedNodeRepairBindsNewPagesWithoutClaimingExistingResults(t *testing.T) {
+	state := strings.Replace(orderedWorkflowState, "  review:\n", "  review:\n    label: 检查\n", 1)
+	base := workflowRepairSnapshot{StateYAML: state, WorkflowYAML: unorderedWorkflowDeclarations + `ui:
+  tabs: [{id: results, label: Results, slots: [final_report]}]
+`}
+	candidate := unorderedWorkflowDeclarations + `ui:
+  tabs:
+    - {id: prepare, label: Prepare, slots: [brief]}
+    - {id: copy_page, step_id: write, label: Copy, slots: [copy]}
+    - {id: chart, label: Review output, slots: [review_result]}
+    - {id: results, label: Results, slots: [final_report]}
+`
+	repaired := mergeWorkflowRepairResponse(base, &algo.RepairStateMachineResponse{WorkflowYAML: candidate})
+	var doc map[string]any
+	if err := yaml.Unmarshal([]byte(repaired.WorkflowYAML), &doc); err != nil {
+		t.Fatal(err)
+	}
+	tabs := listValue(mapValue(doc["ui"])["tabs"])
+	if len(tabs) != 4 || mapValue(tabs[0])["label"] != "prepare" || mapValue(tabs[1])["label"] != "write" ||
+		mapValue(tabs[2])["label"] != "检查" || mapValue(tabs[2])["step_id"] != "review" ||
+		mapValue(tabs[3])["label"] != "Results" || mapValue(tabs[3])["step_id"] != nil {
+		t.Fatalf("repaired pages: %+v", tabs)
+	}
+}
+
+func TestGeneratedSingleStepDoesNotTakeOverIndependentPages(t *testing.T) {
+	const state = "steps: {write: {label: Draft, outputs: [report]}}\n"
+	for _, tc := range []struct{ binding, want string }{
+		{"", "Draft"}, {"label_source: tab,", "Report"}, {"slot_scope: selected,", "Report"},
+		{"status_step_ids: [write, review],", "Report"},
+	} {
+		before := "steps: [{id: write}]\nui:\n  tabs: [{id: result, " + tc.binding + " label: Report, slots: [report]}]\n"
+		got, _, err := alignGeneratedWorkflowTabs(before, state)
+		if err != nil || !strings.Contains(got, "label: "+tc.want) {
+			t.Errorf("%s: %v %s", tc.binding, err, got)
+		}
+	}
+}
+
+func TestGeneratedTabsKeepSharedLayoutAndDistinctMaterialNames(t *testing.T) {
+	const source = unorderedWorkflowDeclarations + `ui:
+  tabs:
+    - {id: board, label: Shared results, slot_scope: selected, status_step_ids: [prepare, write], slots: [brief, copy]}
+    - {id: summary, label: Output title, slots: [final_report]}
+`
+	aligned, _, err := alignGeneratedWorkflowTabs(source, orderedWorkflowState)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var doc map[string]any
+	if err := yaml.Unmarshal([]byte(aligned), &doc); err != nil {
+		t.Fatal(err)
+	}
+	tabs := listValue(mapValue(doc["ui"])["tabs"])
+	if len(tabs) != 2 || mapValue(tabs[0])["id"] != "board" || mapValue(tabs[0])["label"] != "Shared results" ||
+		!reflect.DeepEqual(materialIDsFromList(mapValue(tabs[0])["slots"]), []string{"brief", "copy"}) ||
+		mapValue(tabs[1])["step_id"] != "compose_report" || mapValue(tabs[1])["label"] != "compose_report" {
+		t.Fatalf("unexpected shared layout: %+v", tabs)
+	}
+	if again, changed, err := alignWorkflowUITabsWithStateSteps(aligned, orderedWorkflowState); err != nil || changed || again != aligned {
+		t.Fatalf("publishing changed shared layout: %v %s", err, again)
+	}
+}
+
+func TestGeneratedTabsRequireOneExactProducer(t *testing.T) {
+	const source = `steps: [{id: first, label: Old}, {id: second}]
+slots: [{id: notes, label: Notes}, {id: report, label: Report}]
+ui:
+  tabs: [{id: page, label: Output, slots: [notes, report]}]
+`
+	for _, tc := range []struct{ state, want string }{
+		{"first: {label: Draft, outputs: [report, notes]}, second: {outputs: [other]}", "Draft"},
+		{"first: {label: Draft, outputs: [report, notes]}, second: {outputs: [notes, report]}", "Output"},
+		{"first: {label: Draft, outputs: [report]}, second: {outputs: [notes]}", "Output"},
+	} {
+		resp := &algo.RepairStateMachineResponse{WorkflowYAML: source, StateYAML: "steps: {" + tc.state + "}"}
+		result := mergeWorkflowRepairResponse(workflowRepairSnapshot{}, resp)
+		var doc map[string]any
+		if err := yaml.Unmarshal([]byte(result.WorkflowYAML), &doc); err != nil {
+			t.Fatal(err)
+		}
+		tab := mapValue(listValue(mapValue(doc["ui"])["tabs"])[0])
+		if tab["label"] != tc.want || mapValue(listValue(doc["steps"])[0])["label"] != "Draft" ||
+			mapValue(listValue(doc["slots"])[0])["label"] != "Notes" || mapValue(listValue(doc["slots"])[1])["label"] != "Report" {
+			t.Fatalf("generation confused steps and slots: %+v", doc)
+		}
 	}
 }
 

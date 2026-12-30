@@ -212,6 +212,25 @@ describe('StateGraphEditor workspace navigation', () => {
     },
   );
 
+  it('uses graph names on first paint and after reload for generated and newly integrated steps', async () => {
+    const onSave = vi.fn().mockResolvedValue(undefined);
+    const initialStateYaml = stateYaml.replace('    label: Gather sources\n', '');
+    const initialWorkflowYaml = workflowYaml.replace('id: result', 'id: output_page\n      step_id: write')
+      .replace('      slots: [{id: report}]', '      slots: [{id: report}]\n    - {id: gather, label: Gather Sources, slots: [{id: source_notes}]}');
+    const view = render(<StateGraphEditor {...initialProps} initialStateYaml={initialStateYaml} initialWorkflowYaml={initialWorkflowYaml} onSave={onSave} />);
+    const titles = () => screen.getByRole('complementary', { name: 'Artifacts' });
+    expect(titles()).toHaveTextContent('Write report, gather');
+    expect(onSave).not.toHaveBeenCalled();
+    fireEvent.change(screen.getByRole('textbox', { name: 'Step name' }), { target: { value: '检查' } });
+    expect(titles()).toHaveTextContent('检查, gather');
+    await flushEditorWork();
+    const saved = onSave.mock.lastCall![0];
+    expect(parseWorkflowYaml(saved.workflowYaml)?.ui?.tabs.map(tab => tab.label)).toEqual(['检查', 'gather']);
+    view.unmount();
+    render(<StateGraphEditor initialStateYaml={saved.stateYaml} initialWorkflowYaml={saved.workflowYaml} />);
+    expect(titles()).toHaveTextContent('检查, gather');
+  });
+
   it('saves a renamed new step in both declarations and restores its name after reopening', async () => {
     const onSave = vi.fn().mockResolvedValue(undefined);
     const view = render(<StateGraphEditor {...initialProps} onSave={onSave} />);

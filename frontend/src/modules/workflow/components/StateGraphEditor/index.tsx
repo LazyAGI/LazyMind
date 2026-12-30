@@ -24,7 +24,7 @@ import { validateStateGraph } from './core/validator';
 import type { ValidationError } from './core/validator';
 import { parseWorkflowYaml } from './core/workflowParser';
 import { serializeWorkflowModel } from './core/workflowSerializer';
-import { syncWorkflowStepLabels } from './core/workflowStepLabels';
+import { syncWorkflowStepLabels, withStepTabLabels } from './core/workflowStepLabels';
 import type { WorkflowModel } from './core/workflowModel';
 import { createEmptyWorkflowModel } from './core/workflowModel';
 import type { ScenarioData } from './ScenarioEditor';
@@ -291,7 +291,7 @@ export default function StateGraphEditor({
     // block; do not let the next auto-save serialize that omission back to disk.
     const graph = initialStateYaml ? parseYaml(initialStateYaml) : null;
     return graph
-      ? { ...parsedWorkflow, steps: graph.nodes.map((node) => ({ id: node.id, label: node.label })) }
+      ? withStepTabLabels({ ...parsedWorkflow, steps: graph.nodes.map((node) => ({ id: node.id, label: node.label })) }, graph, 'snapshot')
       : parsedWorkflow;
   });
 
@@ -598,7 +598,8 @@ export default function StateGraphEditor({
   // Code-editor change handlers for workflow.yaml and scenario.md
   // workflow.yaml: parse → validate → sync both workflowModel and graphModel.slots
   const handleWorkflowYamlCodeChange = useCallback((text: string) => {
-    const pm = parseWorkflowYaml(text);
+    const parsed = parseWorkflowYaml(text);
+    const pm = parsed && withStepTabLabels(parsed, modelRef.current, 'snapshot');
     invalidWorkflowYamlRef.current = !pm;
     if (pm) {
       recordHistory();
@@ -679,8 +680,8 @@ export default function StateGraphEditor({
 
   const slotCount = Object.keys(model.slots).length;
   const scriptFiles = parseScriptFiles(scriptsContent);
-  const activeUiTab = workflowModel.ui?.tabs.find((tab) => tab.id === uiActiveTabId)
-    ?? workflowModel.ui?.tabs[0];
+  const previewTabs = contentTab === 'ui' ? withStepTabLabels(workflowModel, model).ui?.tabs : undefined;
+  const activeUiTab = previewTabs?.find((tab) => tab.id === uiActiveTabId) ?? previewTabs?.[0];
   const contextTitle = viewMode === 'code'
     ? t('selfEvolutionRun.sgeCodeContextTitle')
     : viewMode === 'brief'
