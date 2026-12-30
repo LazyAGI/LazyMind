@@ -2926,6 +2926,12 @@ def _page_publication_state(
     return state
 
 
+def _add_publication_status(deck: Path, result: dict) -> None:
+    publication = _page_publication_state(deck)
+    result['fully_published'] = publication['fully_published']
+    result['expected_pages'] = publication['expected_pages']
+
+
 def _publish_ready_trailing_pages(
     deck: Path,
     after_page: int,
@@ -9029,9 +9035,7 @@ def ppt_publish_pages(
             detail=json.dumps(result, ensure_ascii=False)[:1500],
         )
     if not result['failed_count'] and with_notes:
-        publication = _page_publication_state(deck)
-        result['fully_published'] = publication['fully_published']
-        result['expected_pages'] = publication['expected_pages']
+        _add_publication_status(deck, result)
     return _tool_success('ppt_publish_pages', result)
 
 
@@ -9702,8 +9706,8 @@ def ppt_edit_pages_html(deck_dir: str, edits_json: _HtmlPageEditsInput) -> dict:
             except Exception as rollback_error:
                 failures.append(str(rollback_error))
         return _tool_error(tool, f'Batch failed: {exc}; rollback errors: {failures or "none"}')
-    return _tool_success(tool, {'pages': details, 'published_count': len(prepared),
-                                'edit_mode': 'sparse_patch', 'regenerated_pages': []})
+    _add_publication_status(deck, published)
+    return _tool_success(tool, {**published, 'pages': details, 'edit_mode': 'sparse_patch', 'regenerated_pages': []})
 
 
 def ppt_edit_page_html(

@@ -881,11 +881,13 @@ def test_republication_clears_render_failure_only_after_all_pages_match(monkeypa
             'tool_calls': [{'id': 'b', 'name': 'ppt_run_stage', 'args': {'deck_dir': str(deck), **stage}}],
             'tool_results': [{'id': 'b', 'name': 'ppt_run_stage', 'result': {'ok': False}}],
         }, state)
+    edits = [{'page': page, 'expected_sha256': tools._html_sha256(tools._page_html_path(deck, page).read_text()),
+              'ops': [{'op': 'replace_text', 'match': text, 'value': 'Updated'}]}
+             for page, text in [(2, 'Revised page'), (3, 'Generated page')]]
     for name, result, remaining in [
         ('ppt_list_pages', tools.ppt_list_pages(str(deck)), 3),
         ('ppt_publish_pages', tools.ppt_publish_pages(str(deck), pages=[1]), 3),
-        ('ppt_publish_pages', tools.ppt_publish_pages(str(deck), pages=[2]), 2),
-        ('ppt_publish_pages', tools.ppt_publish_pages(str(deck), pages=[3]), 1),
+        ('ppt_edit_pages_html', tools.ppt_edit_pages_html(str(deck), edits), 1),
         ('ppt_publish_pages', tools.ppt_publish_pages(str(deck), pages=[4]), 0),
     ]:
         assert result['fully_published']

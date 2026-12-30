@@ -8,6 +8,7 @@ from typing import Any
 from lazymind.chat.engine.subagent.extensions import RuntimeExtension
 
 
+_PUBLICATION_TOOLS = ('ppt_list_pages', 'ppt_publish_pages', 'ppt_edit_page_html', 'ppt_edit_pages_html')
 _FONT_UNAVAILABLE_PREFIX = '请求的字体不可用：'
 
 
@@ -99,11 +100,11 @@ def _record_tool_step(step: dict[str, Any], state: dict[str, Any]) -> None:
         if not isinstance(result, dict):
             continue
         name = result.get('name')
-        if name not in ('ppt_generate_pages', 'ppt_run_stage', 'ppt_plan_page_prompts', 'ppt_replace_deck_fonts',
-                        'ppt_list_pages', 'ppt_publish_pages', 'ppt_edit_page_html'):
+        if name not in _PUBLICATION_TOOLS and name not in (
+                'ppt_generate_pages', 'ppt_run_stage', 'ppt_plan_page_prompts', 'ppt_replace_deck_fonts'):
             continue
         payload = _json_object(result.get('result', result.get('content')))
-        if name in ('ppt_list_pages', 'ppt_publish_pages', 'ppt_edit_page_html'):
+        if name in _PUBLICATION_TOOLS:
             publication = _json_object(payload.get('value'))
             if payload.get('ok') is True:
                 _record_publication(state, _deck_key(publication.get('deck_dir')), publication)
