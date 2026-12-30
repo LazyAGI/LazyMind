@@ -14,6 +14,14 @@ from lazymind.chat.engine.subagent.tools import (
 )
 
 
+@pytest.fixture(autouse=True)
+def isolate_artifact_session(request):
+    sid = request.node.nodeid
+    with lazyllm.globals._bind_sid(sid):
+        yield
+    lazyllm.globals._clear_sid(sid)
+
+
 def _context(workspace_path: str) -> SubAgentContext:
     return SubAgentContext(
         task_id='task-1',
