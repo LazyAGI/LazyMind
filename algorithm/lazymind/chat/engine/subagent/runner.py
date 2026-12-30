@@ -400,6 +400,7 @@ def _resolve_runtime_tools(
     if extension.tools is not None:
         return extension.tools()
     disabled = set((lazyllm.globals.get('agentic_config') or {}).get('disabled_tools') or [])
+    disabled.update(extension.disabled_tools)
     if explicit is not None:
         core_tool_names = set(SUBAGENT_CORE_TOOL_NAMES)
         name_list = [

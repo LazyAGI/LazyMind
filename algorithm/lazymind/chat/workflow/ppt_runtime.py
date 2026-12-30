@@ -177,6 +177,8 @@ def runtime_extension(params: dict[str, Any]) -> RuntimeExtension:
     checks_generation = params.get('step_id') in ('generate_ppt', 'plan_page_prompts')
     return RuntimeExtension(
         include_reasoning=False,
+        # Older HTML steps offered an export tool that writes to the native-only slot.
+        disabled_tools=('ppt_export_deck',) if params.get('step_id') == 'generate_ppt' else (),
         tool_call_limits={'ppt_generate_background_images': 1},
         on_tool_step=_record_tool_step if checks_generation else None,
         completion_failure=_completion_failure if checks_generation else None,

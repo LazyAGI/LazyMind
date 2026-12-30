@@ -13,6 +13,7 @@ class RuntimeExtension:
     release_context_slots: bool = False
     tool_failure_limits: dict[str, int] = field(default_factory=dict)
     tool_call_limits: dict[str, int] = field(default_factory=dict)
+    disabled_tools: tuple[str, ...] = ()
     on_tool_results: Callable[[dict, dict], None] | None = None
     # This hook also receives saved tool steps when an attempt resumes.
     on_tool_step: Callable[[dict, dict], None] | None = None
