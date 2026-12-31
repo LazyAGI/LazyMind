@@ -39,6 +39,7 @@ const (
 	googleSearchAcceptedMsg    = "Google Custom Search API key accepted"
 	bochaSearchAcceptedMsg     = "Bocha Search API key accepted"
 	sciverseSearchAcceptedMsg  = "Sciverse API key accepted"
+	searchAPIAcceptedMsg       = "SearchApi API key accepted"
 	keenableSearchAcceptedMsg  = "Keenable search accepted"
 )
 
@@ -176,7 +177,7 @@ func isSupportedOCRCloudProvider(providerName string) bool {
 
 func isSupportedSearchCloudProvider(providerName string) bool {
 	switch normalizeProviderName(providerName) {
-	case "openalex", "tavily", "bing", "bingsearch", "google", "googlesearch", "googlecustomsearch", "bocha", "bochasearch", "sciverse", "sciversesearch", "keenable", "keenablesearch":
+	case "openalex", "tavily", "bing", "bingsearch", "google", "googlesearch", "googlecustomsearch", "bocha", "bochasearch", "sciverse", "sciversesearch", "searchapi", "searchapisearch", "keenable", "keenablesearch":
 		return true
 	default:
 		return false
@@ -233,6 +234,8 @@ func doSearchCloudServiceCheck(ctx context.Context, providerName, baseURL, apiKe
 		return doBochaSearchCloudServiceCheck(ctx, providerName, baseURL, apiKey)
 	case "sciverse", "sciversesearch":
 		return doSciverseSearchCloudServiceCheck(ctx, providerName, baseURL, apiKey)
+	case "searchapi", "searchapisearch":
+		return doSearchAPICloudServiceCheck(ctx, providerName, baseURL, apiKey)
 	case "keenable", "keenablesearch":
 		return doKeenableSearchCloudServiceCheck(ctx, providerName, baseURL, apiKey)
 	default:
@@ -442,6 +445,17 @@ func sciverseMetaSearchEndpoint(baseURL string) string {
 		return base
 	}
 	return common.JoinURL(base, "meta-search")
+}
+
+// doSearchAPICloudServiceCheck reads the account endpoint, so checking a key does not run a search.
+func doSearchAPICloudServiceCheck(ctx context.Context, providerName, baseURL, apiKey string) (*modelCheckResponse, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, common.JoinURL(baseURL, "me"), nil)
+	if err != nil {
+		return &modelCheckResponse{Success: false, Message: safeCheckMessage(err.Error(), apiKey)}, nil
+	}
+	req.Header.Set("Authorization", "Bearer "+apiKey)
+
+	return doSearchServiceCheckRequest(req, providerName, baseURL, apiKey, searchAPIAcceptedMsg)
 }
 
 func doKeenableSearchCloudServiceCheck(ctx context.Context, providerName, baseURL, apiKey string) (*modelCheckResponse, error) {

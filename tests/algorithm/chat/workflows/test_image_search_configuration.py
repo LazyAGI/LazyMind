@@ -14,7 +14,7 @@ from lazymind.chat.engine.tools.infra import image_workflow_support as tools
 @pytest.fixture
 def unconfigured(monkeypatch):
     for engine_type in (tools.GoogleSearch, tools.BingSearch, tools.BochaSearch,
-                        tools.TavilySearch, tools.KeenableSearch):
+                        tools.TavilySearch, tools.SearchApiSearch, tools.KeenableSearch):
         monkeypatch.setattr(engine_type, '__key_source__', lambda self: '')
     network = Mock(side_effect=AssertionError('No network request expected'))
     monkeypatch.setattr(tools.requests, 'request', network)
@@ -137,5 +137,33 @@ def test_ppt_default_search_returns_direct_image_candidates(monkeypatch):
         result = _ppt_tools().ppt_search_web_images('plant photo')
         assert result['urls'] == ['https://example.test/photo.jpg']
         assert result['count'] == 1
+    finally:
+        lazyllm.globals.config['dynamic_tool_auth'] = old_auth
+
+
+def test_ppt_search_with_searchapi_falls_back_to_commons_images(monkeypatch):
+    import httpx
+    import lazyllm
+
+    old_auth = lazyllm.globals.config['dynamic_tool_auth']
+    lazyllm.globals.config['dynamic_tool_auth'] = {'searchapi': 'user-key'}
+    calls = []
+
+    def request(method, url, **kwargs):
+        calls.append(url)
+        return httpx.Response(200, request=httpx.Request(method, url), json={
+            'search_metadata': {'status': 'Success'},
+            'organic_results': [{'title': 'Article', 'link': 'https://example.test/article',
+                                 'thumbnail': 'data:image/png;base64,iVBORw0KGgo='}],
+        })
+
+    photo = {'url': 'https://upload.wikimedia.org/photo.jpg', 'source': 'commons'}
+    monkeypatch.setattr(httpx, 'request', request)
+    monkeypatch.setattr(tools, 'search_commons_images', lambda query, limit: {'status': 'ok', 'items': [photo]})
+    try:
+        result = _ppt_tools().ppt_search_web_images('plant photo')
+        assert calls == ['https://www.searchapi.io/api/v1/search']
+        assert result['urls'] == [photo['url']]
+        assert result['sources'] == [photo]
     finally:
         lazyllm.globals.config['dynamic_tool_auth'] = old_auth

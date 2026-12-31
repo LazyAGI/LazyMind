@@ -5930,6 +5930,7 @@ const zhCN = {
     writingSubtaskTool_bing_search: "Bing 检索",
     writingSubtaskTool_bocha_search: "博查检索",
     writingSubtaskTool_tavily_search: "Tavily 检索",
+    writingSubtaskTool_searchapi_search: "SearchApi 检索",
     writingSubtaskTool_llm: "大模型",
     writingSubtaskStatus_pending: "待执行",
     writingSubtaskStatus_running: "执行中",

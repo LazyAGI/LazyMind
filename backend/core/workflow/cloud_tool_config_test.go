@@ -22,3 +22,12 @@ func TestWorkflowNodeToolConfigDropsPreviousCloudCredentials(t *testing.T) {
 		t.Fatal("mutated the stored base configuration")
 	}
 }
+
+func TestWebSearchCapabilityAcceptsSearchAPICredential(t *testing.T) {
+	if !workflowCapabilityToolConfigPresent("web_search", map[string]any{"searchapi": "search-token"}) {
+		t.Fatal("expected a SearchApi credential to satisfy web_search")
+	}
+	if workflowCapabilityToolConfigPresent("web_search", map[string]any{}) {
+		t.Fatal("a missing SearchApi credential must not satisfy web_search")
+	}
+}

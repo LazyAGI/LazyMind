@@ -37,6 +37,7 @@ from lazyllm.tools.tools.search import (
 )
 
 from lazymind.chat.engine.tools.keenable_search import KeenableSearch, search_result_items
+from lazymind.chat.engine.tools.searchapi_search import SearchApiSearch
 from lazymind.chat.engine.tools.infra.commons_image_search import search_commons_images
 
 from lazymind.chat.service.utils.static_file_url import (
@@ -55,6 +56,7 @@ _SEARCH_ENGINES = [
     BingSearch(),
     BochaSearch(),
     TavilySearch(),
+    SearchApiSearch(),
     KeenableSearch(),
 ]
 
@@ -673,7 +675,7 @@ def _search_image_candidates(query: str, limit: int, *, diagnostics: dict | None
                 _append_unique_urls(urls, fallback, limit, require_direct_path=True)
             except Exception as exc:
                 LOG.warning('Fallback image search failed: %s', type(exc).__name__)
-            if not urls and isinstance(engine, KeenableSearch):
+            if not urls and isinstance(engine, (KeenableSearch, SearchApiSearch)):
                 commons = search_commons_images(query, min(limit, 10))
                 sources = commons['items']
                 _append_unique_urls(urls, [item['url'] for item in sources], limit, require_direct_path=True)

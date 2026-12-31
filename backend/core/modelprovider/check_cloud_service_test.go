@@ -382,3 +382,39 @@ func TestDoKeenableSearchCloudServiceCheckUsesKeyedEndpoint(t *testing.T) {
 		t.Fatalf("expected success, got %+v", result)
 	}
 }
+
+func TestSearchAPICloudServiceCheckReadsAccountWithoutSearching(t *testing.T) {
+	tests := []struct {
+		name        string
+		status      int
+		body        string
+		wantSuccess bool
+		wantMessage string
+	}{
+		{name: "valid key", status: http.StatusOK, body: `{"account":{}}`, wantSuccess: true, wantMessage: searchAPIAcceptedMsg},
+		{name: "invalid key", status: http.StatusUnauthorized, body: `{"error":"Invalid API key."}`, wantMessage: "Invalid API key."},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Method != http.MethodGet || r.URL.Path != "/api/v1/me" || r.URL.RawQuery != "" {
+					t.Errorf("unexpected request: %s %s", r.Method, r.URL)
+				}
+				if got := r.Header.Get("Authorization"); got != "Bearer test-key" {
+					t.Errorf("unexpected authorization header: %q", got)
+				}
+				w.WriteHeader(tt.status)
+				_, _ = w.Write([]byte(tt.body))
+			}))
+			defer server.Close()
+
+			result, err := doSearchCloudServiceCheck(t.Context(), "SearchApi", server.URL+"/api/v1", "test-key")
+			if err != nil {
+				t.Fatalf("doSearchCloudServiceCheck error: %v", err)
+			}
+			if result == nil || result.Success != tt.wantSuccess || result.Message != tt.wantMessage {
+				t.Fatalf("unexpected result: %+v", result)
+			}
+		})
+	}
+}

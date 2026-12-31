@@ -696,7 +696,7 @@ func inferWorkflowToolsForStep(stepID string, step map[string]any, fallbackTools
 				out = append(out, tool)
 			}
 		case "web_search":
-			if containsAnyBoundaryToken(text, "web_search", "search", "lookup", "google", "bing", "bocha", "tavily", "keenable", "搜索", "检索", "全网", "实时") {
+			if containsAnyBoundaryToken(text, "web_search", "search", "lookup", "google", "bing", "bocha", "tavily", "searchapi", "keenable", "搜索", "检索", "全网", "实时") {
 				out = append(out, tool)
 			}
 		case "academic_search":
@@ -1225,7 +1225,7 @@ func requirementsIncludeModelConfig(requirements []skillCapabilityRequirement) b
 func workflowCapabilityToolConfigPresent(capability string, toolConfig map[string]any) bool {
 	switch strings.TrimSpace(capability) {
 	case "web_search":
-		return anyConfigKeyPresent(toolConfig, "google", "bocha", "bing", "tavily", "keenable")
+		return anyConfigKeyPresent(toolConfig, "google", "bocha", "bing", "tavily", "searchapi", "keenable")
 	case "academic_search":
 		return anyConfigKeyPresent(toolConfig, "sciverse")
 	case "cloud_files":

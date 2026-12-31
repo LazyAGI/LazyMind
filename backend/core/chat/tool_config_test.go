@@ -165,6 +165,7 @@ func TestSearchToolConfigEntryMapsBocha(t *testing.T) {
 	}{
 		{name: "bocha", providerName: "Bocha", wantKey: "bocha"},
 		{name: "keenable", providerName: "Keenable", wantKey: "keenable"},
+		{name: "searchapi", providerName: "SearchApi", wantKey: "searchapi"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

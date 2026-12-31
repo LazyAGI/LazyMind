@@ -98,6 +98,20 @@ describe("default-model service configuration", () => {
     expect(mocks.selectProvider).not.toHaveBeenCalled();
   });
 
+  it("lists SearchApi after the existing search engines", async () => {
+    mocks.listProviders.mockResolvedValue({ data: { providers: [
+      { id: "searchapi", name: "SearchApi", category: "search", is_configured: false },
+      { id: "google", name: "Google Custom Search", category: "search", is_configured: false },
+      ...providers.filter((item) => item.category === "search"),
+    ] } });
+    render(<ExternalServicesPage focusCategory="search" variant="default-models" />);
+
+    const names = (await screen.findAllByRole("button", { name: /^配置 / })).map((item) => item.getAttribute("aria-label"));
+    expect(names).toContain("配置 Tavily");
+    expect(names.at(-1)).toBe("配置 SearchApi");
+    expect(names.at(-2)).toBe("配置 Google Custom Search");
+  });
+
   it("keeps the document parsing switch visible when no OCR provider is available", async () => {
     mocks.listProviders.mockResolvedValue({ data: { providers: providers.filter((item) => item.category !== "ocr") } });
     render(<ExternalServicesPage

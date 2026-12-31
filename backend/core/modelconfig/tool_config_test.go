@@ -129,6 +129,21 @@ func TestLoadSearchToolConfigReturnsKeyedKeenable(t *testing.T) {
 	}
 }
 
+func TestLoadToolConfigForCapabilitiesUsesSelectedSearchAPI(t *testing.T) {
+	db := toolConfigTestDB(t)
+	seedToolProvider(t, db, "user-1", "SearchApi", "search", "secret-key")
+
+	config, err := LoadToolConfigForCapabilities(
+		t.Context(), db, "user-1", []string{"web_search"},
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(config, map[string]any{"searchapi": "secret-key"}) {
+		t.Fatalf("unexpected capability config: %#v", config)
+	}
+}
+
 func TestLoadToolConfigForCapabilitiesIncludesPublicKeenable(t *testing.T) {
 	db := toolConfigTestDB(t)
 	seedToolProvider(t, db, "user-1", "Keenable", "search", "")

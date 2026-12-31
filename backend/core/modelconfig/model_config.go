@@ -741,6 +741,8 @@ func normalizeSearchToolName(providerName string) string {
 		return "bing"
 	case "tavily":
 		return "tavily"
+	case "searchapi", "searchapisearch":
+		return "searchapi"
 	case "keenable", "keenablesearch":
 		return "keenable"
 	case "sciverse", "sciversesearch":

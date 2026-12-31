@@ -289,6 +289,7 @@ function WritingSubtaskList({ subtasks }: { subtasks?: WritingSubtask[] }) {
       "bing_search",
       "bocha_search",
       "tavily_search",
+      "searchapi_search",
       "llm",
     ]);
     if (knownTools.has(tool)) return t(`taskCenter.writingSubtaskTool_${tool}`);
