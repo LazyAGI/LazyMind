@@ -508,6 +508,7 @@ function getCredentialRestoreFailureCode(error: unknown) {
 interface ModelProviderPageProps {
   onConfigurationChanged?: () => void | Promise<void>;
   highlightProviderId?: string;
+  onProviderSelect?: (id: string) => void;
   highlightModelTypes?: readonly string[];
   onBack?: () => void;
 }
@@ -518,6 +519,7 @@ type CloudSystemProviderState =
 export default function ModelProviderPage({
   onConfigurationChanged,
   highlightProviderId,
+  onProviderSelect,
   highlightModelTypes,
   onBack,
 }: ModelProviderPageProps) {
@@ -1675,6 +1677,7 @@ export default function ModelProviderPage({
         highlightProviderId={
           highlightProviderId || legacyProviderLocation.item || undefined
         }
+        onProviderSelect={onProviderSelect}
         highlightedSupplierIds={highlightedSupplierIds}
         onBack={onBack}
         capabilityLabel={getCapabilityLabel}

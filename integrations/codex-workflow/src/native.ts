@@ -166,7 +166,8 @@ export async function codexOperation(input: any, readEvidence = workflowTurnEvid
     const turns = records.map((turn: any) => ({ id: turn.turnId ?? turn.id, status: turn.status,
       startedAt: turn.turnStartedAtMs ?? turn.startedAtMs,
       finishedAt: turn.turnCompletedAtMs ?? turn.completedAtMs ?? turn.finishedAtMs,
-      durationMs: turn.durationMs, itemTimings: turn.itemTimingsById, items: turn.items ?? [] }))
+      durationMs: turn.durationMs, itemTimings: turn.itemTimingsById, items: turn.items ?? [],
+      prompt: input.kind === 'logs' && input.include_conversation ? turn.params?.input : undefined }))
     if (input.kind !== 'logs') {
       const role = stream?.role
       const ready = state.resumeState === 'resumed'
@@ -197,15 +198,26 @@ export async function codexOperation(input: any, readEvidence = workflowTurnEvid
     }
     if (start >= 0) for (const turn of turns.slice(start)) {
       const startTime = turn.startedAt ?? input.started_ms
+      // Some restored turns only retain the original input in the turn parameters.
+      const items = turn.prompt && !turn.items.some(isInput)
+        ? [{ type: 'userMessage', input: turn.prompt }, ...turn.items] : turn.items
       // Evidence changes at an input boundary. A later steering instruction
       // cannot give an earlier prompt, response or failure a new owner.
-      const evidence: (string | undefined)[] = turn.items.map((item: any) =>
-        item?.type === 'mcpToolCall' ? readEvidence({ ...turn, items: [item] }).runId : undefined)
+      const evidence: (string | undefined)[] = items.map((item: any) => {
+        if (item?.type !== 'mcpToolCall') return
+        const run = readEvidence({ ...turn, items: [item] }).runId
+        if (item.result?.structuredContent?.ok === false) return
+        if (run || item.result != null) return run
+        // A restored completion receipt can lack its body. Require the exact execution binding.
+        if (['lazymind', 'lazymind-workflow'].includes(item.server) && item.tool === 'workflow.step.complete'
+          && item.status === 'completed' && !item.error && item.arguments?.execution_id
+          && typeof item.arguments.session_id === 'string') return item.arguments.session_id
+      })
       const inputOwnership = new Map<number, string>()
       let segmentStart = -1
       let segmentRuns = new Set<string>()
-      for (let index = 0; index <= turn.items.length; index++) {
-        if (index === turn.items.length || isInput(turn.items[index])) {
+      for (let index = 0; index <= items.length; index++) {
+        if (index === items.length || isInput(items[index])) {
           if (segmentStart >= 0 && segmentRuns.size === 1) inputOwnership.set(segmentStart, [...segmentRuns][0])
           segmentRuns = new Set()
           segmentStart = index
@@ -218,39 +230,53 @@ export async function codexOperation(input: any, readEvidence = workflowTurnEvid
       const turnLog = record('agent.turn', finished ?? startTime, input.cutoff_ms, turn.status, undefined, turn.durationMs)
       if (turnLog) logs.push({ ...turnLog, turn_id: logId(turn.id),
         ...(evidence.includes(input.run_id) ? { run_bound: true } : {}) })
+      let completed = false
       let activeRun: string | undefined
-      for (const [index, item] of turn.items.entries()) {
+      for (const [index, item] of items.entries()) {
+        const lazyMindTool = item?.type === 'mcpToolCall' && ['lazymind', 'lazymind-workflow'].includes(item.server)
+        const runId = lazyMindTool ? item.arguments?.session_id : undefined
         const user = isInput(item)
-        if (user) activeRun = undefined
-        activeRun = evidence[index] ?? activeRun
-        const dialogueRun = user ? inputOwnership.get(index) : activeRun
         const timing = turn.itemTimings?.[item?.id]
+        // Post-completion checks can precede the final answer. Only a new input
+        // or a different Workflow may change which run owns that answer.
+        if (user || (lazyMindTool && (item.tool === 'workflow.start' || (runId && runId !== input.run_id)))) {
+          activeRun = undefined
+          completed = false
+        }
+        if (typeof runId === 'string' && runId !== input.run_id) continue
+        if (evidence[index]) {
+          activeRun = evidence[index]
+          const began = item.startedAtMs ?? timing?.startedAtMs ?? turn.startedAt
+          completed = item.tool === 'workflow.step.complete' && began <= input.cutoff_ms
+        }
+        const dialogueRun = user ? inputOwnership.get(index) : activeRun
         if (input.include_conversation === true && dialogueRun === input.run_id && (user || item?.type === 'agentMessage')) {
           const stamp = item.completedAtMs ?? timing?.completedAtMs ?? (user ? item.startedAtMs ?? timing?.startedAtMs
             ?? (item.type === 'userMessage' ? startTime : undefined) : finished)
-          const parts = item.content ?? item.input
-          const content = typeof item.text === 'string' ? item.text : Array.isArray(parts)
-            ? parts.filter((part: any) => part?.type === 'text' && typeof part.text === 'string')
+          const parts = item.text ?? item.content ?? item.input
+          const content = typeof parts === 'string' ? parts : Array.isArray(parts)
+            ? parts.filter((part: any) => (part?.type === 'text' || part?.type === 'Text') && typeof part.text === 'string')
               .map((part: any) => part.text).join('\n') : ''
           if (content && user && item.type !== 'userMessage' && !stamp) {
             untimedSteering++
           } else if (content && stamp && (user || stamp >= input.started_ms)) {
-            const row = record('agent.turn', stamp, input.cutoff_ms)
+            // The host can finish its answer after Core has closed the run.
+            const final = !user && completed && turn.status === 'completed'
+              && index === items.length - 1 && (!item.phase || item.phase === 'final_answer')
+            const row = record('agent.turn', stamp, final ? resultsCutoff : input.cutoff_ms)
             if (row) {
               const dialogue: CodexHostLogEntry = { ...row, event: user ? 'conversation.user' : 'conversation.assistant',
-                turn_id: logId(turn.id), item_id: logId(item.id) }
+                turn_id: logId(turn.id), item_id: logId(item.id), ...(final ? { run_bound: true } : {}) }
               limitField(dialogue, 'text', content, 8192)
               logs.push(dialogue)
             }
           }
         }
-        const lazyMindTool = item?.type === 'mcpToolCall' && ['lazymind', 'lazymind-workflow'].includes(item.server)
-        const runId = lazyMindTool ? item.arguments?.session_id : undefined
-        if (typeof runId === 'string' && runId !== input.run_id) continue
         const tool = item?.type === 'mcpToolCall' || item?.type === 'dynamicToolCall' ? item.tool
           : ['commandExecution', 'fileChange', 'webSearch', 'collabAgentToolCall'].includes(item?.type) ? item.type : undefined
         if (!tool) continue
-        const status = item.error || item.result?.isError === true || (typeof item.exitCode === 'number' && item.exitCode !== 0)
+        const status = item.error || item.result?.isError === true || (lazyMindTool && item.result?.structuredContent?.ok === false)
+          || (typeof item.exitCode === 'number' && item.exitCode !== 0)
           ? 'failed' : item.status
         const began = item.startedAtMs ?? timing?.startedAtMs
         const reportedDuration = typeof item.durationMs === 'number' && item.durationMs >= 0 ? item.durationMs : undefined
@@ -272,10 +298,26 @@ export async function codexOperation(input: any, readEvidence = workflowTurnEvid
             item.result?.structuredContent?.execution?.execution_id) : undefined
           const boundCall = (lazyMindTool && runId === input.run_id)
             || (activeRun === input.run_id && callTime >= input.started_ms)
-          const failure = row.status === 'failed' && boundCall
-            ? item.result?.structuredContent?.error ?? item.error : undefined
-          const detail = typeof failure === 'string' ? failure : failure?.message
-          const stack = failure?.stack ?? failure?.stack_trace
+          const failed = row.status === 'failed' && boundCall
+          const result = failed ? item.result : undefined
+          let payload = result?.structuredContent
+          let failure = failed ? payload?.error ?? item.error : undefined
+          // MCP may return an error as a single text block without structuredContent.
+          if (!failure && lazyMindTool && result?.isError === true && result.content?.length === 1) {
+            const block = result.content[0]
+            if (block?.type === 'text' && typeof block.text === 'string') {
+              try {
+                payload = JSON.parse(block.text)
+                failure = payload?.error ?? payload
+              } catch {
+                failure = block.text
+              }
+            }
+          }
+          const detail = typeof failure === 'string' ? failure : failure?.message ?? failure?.error_message
+            ?? payload?.error_detail ?? payload?.message ?? (payload?.ok === false ? payload.value : undefined)
+            ?? (failed && Number.isInteger(item.exitCode) ? `Process exited with code ${item.exitCode}` : undefined)
+          const stack = failure?.stack ?? failure?.stack_trace ?? payload?.error_stack ?? payload?.stack_trace ?? payload?.stack
           const receipt: CodexHostLogEntry = { ...row, turn_id: logId(turn.id), item_id: logId(item.id), attempt_id: attempt }
           limitField(receipt, 'error_detail', detail, 2048)
           limitField(receipt, 'error_stack', stack, 8192)
@@ -309,9 +351,24 @@ export async function codexOperation(input: any, readEvidence = workflowTurnEvid
     return { id: state.id, turns: [], logs: limited }
   }
   if (input.kind === 'logs') {
-    const state = await manager.getConversation(input.threadId)
-    try { return capture(state) }
-    finally { if (rpc) dispose(state) }
+    // Restored windows can contain only the latest turns. Page back to the
+    // run boundary within the CDP timeout, without resuming or editing the chat.
+    const deadline = Date.now() + 4000
+    for (let page = 0; ; page += 4) {
+      const state = await manager.getConversation(input.threadId)
+      try {
+        const history = state?.turnHistory?.history ?? state?.turnHistory
+        const oldest = history?.islands?.[0]?.entries?.find((entry: any) => history.entitiesByKey[entry.value]?.items?.length)
+        const turn = history?.entitiesByKey?.[oldest?.value]
+        const first = turn?.items?.[0]?.startedAtMs ?? (turn?.items?.[0]?.type === 'userMessage' ? turn.turnStartedAtMs : undefined)
+        if (!rpc || state?.id !== input.threadId || history?.isComplete !== false || !oldest
+          || (first && first <= input.started_ms) || page >= 40 || Date.now() >= deadline) return capture(state)
+        try {
+          // Avoid transferring the entire conversation over RPC after every page.
+          for (let i = 0; i < 4 && !history.isComplete && Date.now() < deadline; i++) await rpc.loadOlderConversationTurnsPage(input.threadId)
+        } catch { return capture(state) }
+      } finally { if (rpc) dispose(state) }
+    }
   }
   const localSnapshot = () => capture(manager.getConversation(input.threadId), manager.getStreamRole?.(input.threadId), manager.isConversationStreaming?.(input.threadId) === true)
   const snapshot = async () => {

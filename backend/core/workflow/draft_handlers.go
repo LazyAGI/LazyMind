@@ -858,11 +858,6 @@ func AIRepairWorkflowDraft(w http.ResponseWriter, r *http.Request) {
 		body.RepairHint = body.RepairHint + "\nRespect source analysis: " + analysis.CandidatesJSON + "\nCoverage: " + analysis.CoverageReportJSON + "\nTool mappings: " + analysis.ToolMappingReportJSON
 	}
 
-	llmConfig, err := modelconfig.LoadLLMConfig(r.Context(), db, userID)
-	if err != nil {
-		llmConfig = map[string]any{}
-	}
-
 	var warnings []string
 	if draft.GenerateWarning != "" {
 		for _, w := range strings.Split(draft.GenerateWarning, "; ") {
@@ -891,7 +886,6 @@ func AIRepairWorkflowDraft(w http.ResponseWriter, r *http.Request) {
 		Warnings:                warnings,
 		Diagnostics:             repairDiagnosticsPayload(beforeDiagnostics),
 		PrevStatus:              prevStatus,
-		LLMConfig:               llmConfig,
 		DraftVersion:            draft.Version,
 		Mode:                    body.Mode,
 		EditContext:             body.EditContext,
@@ -900,7 +894,7 @@ func AIRepairWorkflowDraft(w http.ResponseWriter, r *http.Request) {
 	repairRun := orm.WorkflowRepairRun{ID: uuid.NewString(), DraftID: draft.ID, UserID: userID, BaseWorkflowRevisionID: draft.BaseRevisionID, DraftVersionBefore: draft.Version, Target: body.Target, Mode: body.Mode, SourceAnalysisID: body.SourceAnalysisID, SourceSkillRevisionID: draft.SourceSkillRevisionID, RepairHint: body.RepairHint, DiagnosticsBeforeJSON: diagnosticsJSON(beforeDiagnostics), ChangesJSON: "{}", DiagnosticsAfterJSON: "{}", Status: "queued", CreatedAt: time.Now().UTC(), UpdatedAt: time.Now().UTC()}
 	payload.RepairRunID = repairRun.ID
 	// Claim this exact editable snapshot and enqueue its repair atomically.
-	err = db.Transaction(func(tx *gorm.DB) error {
+	err := db.Transaction(func(tx *gorm.DB) error {
 		claimed := tx.Model(&orm.WorkflowDraft{}).Where("id = ? AND version = ? AND generate_status = ? AND deleted_at IS NULL", draft.ID, draft.Version, prevStatus).Update("generate_status", generateStatusRepairing)
 		if claimed.Error != nil {
 			return claimed.Error

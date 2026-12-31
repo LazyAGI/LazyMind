@@ -53,7 +53,7 @@ func TestWorkerMCPExposesOnlyBoundToolOperations(t *testing.T) {
 		t.Fatal(err)
 	}
 	server := mcp.NewServer(&mcp.Implementation{Name: "worker-test", Version: "1"}, nil)
-	RegisterToolWorker(server, &Client{api: api}, workerConnection{"run", "attempt", "restricted-worker"})
+	RegisterToolWorker(server, &Client{api: api}, workerConnection{SessionID: "run", ExecutionID: "attempt", WorkerHandle: "restricted-worker"})
 	ct, st := mcp.NewInMemoryTransports()
 	ctx := context.Background()
 	ss, err := server.Connect(ctx, st, nil)

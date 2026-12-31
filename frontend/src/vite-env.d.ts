@@ -7,7 +7,6 @@ interface ImportMetaEnv {
   readonly VITE_APP_LOGO?: string;
   readonly VITE_APP_CHAT_TITLE?: string;
   readonly VITE_APP_VERSION?: string;
-  readonly VITE_USER_AGREEMENT_VERSION?: string;
 }
 
 interface ImportMeta {

@@ -7,7 +7,7 @@ const providerLogoAssets: Array<[RegExp, string]> = [
   [/kimi|moonshot/, "kimi.svg"],
   [/minimax/, "minimax.svg"],
   [/openrouter/, "openrouter.svg"],
-  [/openai/, "openai.svg"],
+  [/openai|chatgpt plan/, "openai.svg"],
   [/qwen|tongyi|通义/, "qwen.svg"],
   [/siliconflow/, "siliconflow.svg"],
   [/^vllm$/, "vllm.svg"],

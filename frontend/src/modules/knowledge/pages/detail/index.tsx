@@ -1,3 +1,4 @@
+import OverflowTooltip from "@/modules/knowledge/components/OverflowTooltip";
 import KnowledgeLibraryLogo from "@/modules/knowledge/components/KnowledgeLibraryLogo";
 import type { PaperUploadContext } from "../../api/academicReferences";
 import {
@@ -452,7 +453,7 @@ const LibraryDetail = () => {
             }}>{t("layout.knowledgeBase")}</Link>
             <span aria-hidden="true">/</span>
             <KnowledgeLibraryLogo scene={detail?.scene} compact />
-            <h1 aria-current="page" title={detail?.display_name}>{detail?.display_name}</h1>
+            <OverflowTooltip title={detail?.display_name}><h1 aria-current="page">{detail?.display_name}</h1></OverflowTooltip>
           </nav>
         </div>
         {developerActive && detail?.dataset_id && <div className="document-library-id">
@@ -694,7 +695,7 @@ const LibraryDetail = () => {
         </aside>
         <section className="paper-library-board" aria-label={detail?.display_name}>
           <div className="paper-library-view-heading document-library-toolbar">
-            <h2 title={folders.active?.rel_path}>{folders.active?.display_name || t("knowledge.documentList")}</h2>
+            <Tooltip title={folders.active?.rel_path}><h2>{folders.active?.display_name || t("knowledge.documentList")}</h2></Tooltip>
             {canImport && showDataSourceSync && detail?.dataset_id && (
               <KnowledgeBaseSyncNow
                 datasetId={detail.dataset_id}

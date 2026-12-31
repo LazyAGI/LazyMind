@@ -36,6 +36,7 @@ import {
   type VerifiedCloudServiceResponse,
 } from "../hooks/useDefaultModelConfig";
 import { formatContextWindow } from "../maxInputTokens";
+import { isChatGPTPlanSupplier } from "../supplierServices";
 import { ModelProbeButton } from "./ModelProbeButton";
 import ProviderLogo from "./ProviderLogo";
 import "./DefaultModelSelect.scss";
@@ -582,7 +583,7 @@ export default function DefaultModelConfigPanel({
                             <span className="model-provider-context-badge">{formatContextWindow(model.maxInputTokens)}</span>
                           ) : null}
                         </span>
-                        {editing && <span
+                        {editing && !isChatGPTPlanSupplier(provider.id) && <span
                           ref={(node) => {
                             if (node) optionActions.current.set(value, node);
                             else optionActions.current.delete(value);

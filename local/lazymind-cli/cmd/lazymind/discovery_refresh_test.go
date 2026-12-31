@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -13,15 +14,19 @@ import (
 
 	"lazymind/agentconnector/internal/agentexec"
 	"lazymind/agentconnector/internal/agentintegration"
+	"lazymind/agentconnector/internal/credentials"
 )
 
-type discoveryOfflineTransport struct{}
+type discoveryOfflineTransport struct{ t *testing.T }
 
-func (discoveryOfflineTransport) RoundTrip(*http.Request) (*http.Response, error) {
+func (transport discoveryOfflineTransport) RoundTrip(request *http.Request) (*http.Response, error) {
+	if transport.t != nil {
+		transport.t.Errorf("unexpected request %s %s", request.Method, request.URL.Path)
+	}
 	return nil, errors.New("fixture Core unavailable")
 }
 
-func TestInternalAgentContinuesAfterCacheRefreshFailure(t *testing.T) {
+func TestInternalCursorUsesBindingWithoutPackageDiscovery(t *testing.T) {
 	transport := http.DefaultTransport
 	http.DefaultTransport = discoveryOfflineTransport{}
 	t.Cleanup(func() { http.DefaultTransport = transport })
@@ -42,11 +47,8 @@ func TestInternalAgentContinuesAfterCacheRefreshFailure(t *testing.T) {
 	if _, err := agentexec.SetExecutableBinding(agentexec.CursorDesktop, desktop); err != nil {
 		t.Fatal(err)
 	}
-	previous := invalidateDesktopApplications
-	t.Cleanup(func() { invalidateDesktopApplications = previous })
-	for _, cacheErr := range []error{os.ErrPermission, context.DeadlineExceeded} {
-		invalidateDesktopApplications = func(context.Context) error { return cacheErr }
-		for _, action := range []string{"status", "connect"} {
+	for _, action := range []string{"status", "connect"} {
+		t.Run(action, func(t *testing.T) {
 			args := []string{"agent", "cursor", action}
 			if action == "status" {
 				args = append(args, "--refresh-installations")
@@ -70,22 +72,52 @@ func TestInternalAgentContinuesAfterCacheRefreshFailure(t *testing.T) {
 			if action == "connect" && (status.State != agentintegration.Failed || !strings.Contains(status.Message, "not logged in")) {
 				t.Fatalf("connection did not reach authentication: %+v", status)
 			}
-			if !strings.Contains(stderr.String(), cacheErr.Error()) {
-				t.Fatalf("cache failure was not diagnosed: %s", &stderr)
+			if stderr.Len() != 0 {
+				t.Fatalf("unexpected cache refresh error: %s", &stderr)
 			}
-		}
+		})
 	}
 }
 
 func TestInternalAgentCacheRefreshPreservesCancellation(t *testing.T) {
-	previous := invalidateDesktopApplications
-	t.Cleanup(func() { invalidateDesktopApplications = previous })
-	invalidateDesktopApplications = func(ctx context.Context) error { return ctx.Err() }
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 	var output bytes.Buffer
 	err := runInternal(ctx, []string{"agent", "cursor", "connect"}, &output, &output)
 	if !errors.Is(err, context.Canceled) || output.Len() != 0 {
 		t.Fatalf("canceled operation continued: output=%s err=%v", &output, err)
+	}
+}
+
+func TestInternalExecutorStatusStaysLocal(t *testing.T) {
+	transport := http.DefaultTransport
+	http.DefaultTransport = discoveryOfflineTransport{t: t}
+	t.Cleanup(func() { http.DefaultTransport = transport })
+	home := t.TempDir()
+	t.Setenv("LAZYMIND_HOME", home)
+	t.Setenv("LAZYMIND_CONNECTOR_CONFIG", "")
+	t.Setenv("LAZYMIND_RUNTIME_PROFILE", "")
+	t.Setenv("LAZYMIND_MCP_URL", "")
+	missingCLI := filepath.Join(home, "missing-cli")
+	t.Setenv("LAZYMIND_CODEX_BIN", missingCLI)
+	t.Setenv("LAZYMIND_CURSOR_AGENT_BIN", missingCLI)
+	t.Setenv("LAZYMIND_WORKBUDDY_AGENT_BIN", missingCLI)
+	store, err := credentials.NewStore(home, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Save(credentials.Credentials{
+		ServerURL: "http://core.invalid", AccessToken: "test", RefreshToken: "test-refresh", ExpiresIn: 3600,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := os.MkdirAll(filepath.Join(home, "executor-policy", "codex.disabled", "keep"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	for _, provider := range []string{"cursor", "all"} {
+		if err := runInternalExecutor(t.Context(), []string{provider, "status"}, io.Discard); err != nil {
+			t.Fatalf("%s status: %v", provider, err)
+		}
 	}
 }

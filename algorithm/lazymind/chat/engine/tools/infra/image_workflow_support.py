@@ -877,7 +877,12 @@ def _font_missing_characters(font_path: str, text: str) -> List[str]:
 
 
 def _caption_font_path(caption: str) -> str:
-    candidates = list(_CJK_FONT_CANDIDATES if _contains_cjk(caption) else _LATIN_FONT_CANDIDATES)
+    cjk = _contains_cjk(caption)
+    candidates = list(_CJK_FONT_CANDIDATES if cjk else _LATIN_FONT_CANDIDATES)
+    if windows := os.getenv('WINDIR'):
+        fonts = Path(windows) / 'Fonts'
+        names = ('msyhbd.ttc', 'msyh.ttc', 'simhei.ttf', 'simsun.ttc') if cjk else ('arialbd.ttf', 'arial.ttf')
+        candidates.extend(str(fonts / name) for name in names)
 
     attempted: List[str] = []
     seen_paths: set[str] = set()
@@ -900,7 +905,7 @@ def _caption_font_path(caption: str) -> str:
         attempted.append(f'{candidate} (missing glyphs: {"".join(missing)})')
 
     attempted_summary = '; '.join(attempted)
-    if _contains_cjk(caption):
+    if cjk:
         raise RuntimeError(
             'CJK caption font is unavailable or does not cover every caption character; '
             'install fonts-noto-cjk or set LAZYMIND_MEME_FONT_PATH to a Chinese-capable '

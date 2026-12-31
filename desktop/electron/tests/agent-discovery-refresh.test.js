@@ -8,9 +8,13 @@ test('polling does not force installation discovery; explicit refresh crosses IP
   await bridge.agentIntegrationStatuses();
   await bridge.agentIntegrationStatuses(true);
   await bridge.agentIntegrationStatuses({ refresh: true });
+  await bridge.agentIntegrationStatuses(true, 'codex');
+  await bridge.executorIntegrationPolicies('cursor');
   assert.deepEqual(calls, [
     ['lazymind:agentIntegrationStatuses', false],
     ['lazymind:agentIntegrationStatuses', true],
     ['lazymind:agentIntegrationStatuses', false],
+    ['lazymind:agentIntegrationStatuses', true, 'codex'],
+    ['lazymind:executorIntegrationPolicies', 'cursor'],
   ]);
 });

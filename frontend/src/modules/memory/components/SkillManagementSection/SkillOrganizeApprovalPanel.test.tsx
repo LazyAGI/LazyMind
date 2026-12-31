@@ -47,6 +47,29 @@ describe("SkillOrganizeApprovalPanel", () => {
     expect(screen.queryByText("merged body")).toBeNull();
   });
 
+  it("folds each proposal independently without changing approval selections", async () => {
+    render(<SkillOrganizeApprovalPanel t={t} expanded refreshToken={1}
+      hiddenRequestId="running-task" onExpandedChange={vi.fn()} />);
+    const first = await screen.findByRole("button", { name: "common.expand 论文精读" });
+    const checkbox = screen.getByRole("checkbox", { name: "论文精读" });
+    expect(first).toHaveAttribute("aria-expanded", "false");
+    expect(screen.queryByText("merged body")).toBeNull();
+    expect(screen.queryByRole("button", { name: /已接受项/ })).toBeNull();
+    fireEvent.click(first);
+    expect(screen.getByText("merged body")).toBeVisible();
+    expect(screen.queryByText("notes")).toBeNull();
+    expect(checkbox).not.toBeChecked();
+    fireEvent.click(checkbox);
+    fireEvent.click(screen.getByRole("button", { name: "common.expand 会议纪要" }));
+    expect(screen.getByText("notes")).toBeVisible();
+    expect(screen.getByText("merged body")).toBeVisible();
+    fireEvent.click(screen.getByRole("button", { name: "common.collapse 论文精读" }));
+    expect(screen.queryByText("merged body")).toBeNull();
+    expect(screen.getByText("notes")).toBeVisible();
+    expect(checkbox).toBeChecked();
+    expect(api.resolveSkillOrganizeApprovals).not.toHaveBeenCalled();
+  });
+
   it("hides the running task and applies one merge item without the independent change", async () => {
     const onApplied = vi.fn();
     render(

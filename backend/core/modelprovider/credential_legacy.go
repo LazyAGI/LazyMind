@@ -24,8 +24,12 @@ func encodeLegacyModelProviderCiphertext(apiKey string) (string, error) {
 	return string(raw), err
 }
 
+func configuredModelProviderKey() string {
+	return strings.TrimSpace(os.Getenv("LAZYMIND_MODEL_PROVIDER_SECRET_KEY"))
+}
+
 func legacyModelProviderEncryptionKey() string {
-	if key := strings.TrimSpace(os.Getenv("LAZYMIND_MODEL_PROVIDER_SECRET_KEY")); key != "" {
+	if key := configuredModelProviderKey(); key != "" {
 		return key
 	}
 	return legacyModelProviderDefaultSecret

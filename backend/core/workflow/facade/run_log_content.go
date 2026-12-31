@@ -33,6 +33,8 @@ func safeLogText(text string, limit int) (string, bool) {
 
 func (entry *runLog) readFailure(raw []byte) {
 	var failure struct {
+		OK         *bool           `json:"ok"`
+		Value      json.RawMessage `json:"value"`
 		Message    string          `json:"message"`
 		Detail     string          `json:"error_message"`
 		Stack      string          `json:"stack"`
@@ -58,6 +60,9 @@ func (entry *runLog) readFailure(raw []byte) {
 	}
 	if message == "" {
 		message = failure.Message
+	}
+	if message == "" && failure.OK != nil && !*failure.OK {
+		_ = json.Unmarshal(failure.Value, &message)
 	}
 	if stack == "" {
 		stack = failure.StackTrace

@@ -68,6 +68,11 @@ _REGISTRY.update({
     name: ('scripts/external_image_tools.py', image_adapter.IMAGE_BINDING, getattr(image_adapter, name))
     for name in image_adapter.TOOL_STEPS
 })
+_REGISTRY['meme_add_caption'] = (
+    'scripts/caption_tools.py',
+    'from lazymind.chat.engine.tools.infra.image_workflow_support import meme_add_caption  # noqa: F401\n',
+    image_adapter.meme_add_caption,
+)
 
 SMOKE_BINDING = '''"""Shared deterministic tools for the Workflow smoke test."""
 from lazymind.chat.workflow.smoke_tools import smoke_generate, smoke_update, smoke_verify

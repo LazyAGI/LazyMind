@@ -184,6 +184,7 @@ def test_trusted_input_alias_survives_deleted_input_and_encoded_file_uri(runtime
     uri = source.as_uri()
     source.unlink()
     rewritten, required = bind_prompt_materials(deck, uri)
+    assert bind_prompt_materials(deck, source.name) == (rewritten, required)
     assert rewritten == '../images/material_01.png'
     assert required == ['images/material_01.png']
 

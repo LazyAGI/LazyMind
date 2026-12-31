@@ -7,6 +7,7 @@
   "main": "src/main.js",
   "type": "commonjs",
   "scripts": {
+    "version": "node ../scripts/sync-project-version.mjs",
     "start": "electron .",
     "dev": "node scripts/dev-runner.js",
     "pack:mac:arm64": "electron-builder --config electron-builder.config.cjs --mac --arm64 --dir",

@@ -22,6 +22,7 @@ type WorkerGrantInput struct {
 }
 
 type workerConnection struct {
+	HostProvider string `json:"host_provider,omitempty"`
 	SessionID    string `json:"session_id"`
 	ExecutionID  string `json:"execution_id"`
 	WorkerHandle string `json:"worker_handle"`
@@ -51,6 +52,7 @@ func registerWorkerGrant(server *mcp.Server, client *Client) {
 				return nil, nil, errors.New("Core returned no worker authorization")
 			}
 			value.SessionID, value.ExecutionID = input.SessionID, input.ExecutionID
+			value.HostProvider = client.HostProvider
 			directory, err := os.MkdirTemp(input.ResultDirectory, "workflow-worker-")
 			if err != nil {
 				return nil, nil, err
@@ -126,6 +128,6 @@ func RunToolWorker(ctx context.Context, store *credentials.Store, grantFile stri
 	server := mcp.NewServer(&mcp.Implementation{Name: "lazymind-step-worker", Version: "v1"}, &mcp.ServerOptions{
 		Instructions: "Read the complete pinned business contract. Directly discover and call its authorized tools. Return candidate files to the controller. You cannot approve reviews, begin/complete steps or publish artifacts. Never reveal connection credentials.",
 	})
-	RegisterToolWorker(server, &Client{api: api}, connection)
+	RegisterToolWorker(server, &Client{api: api, HostProvider: connection.HostProvider}, connection)
 	return server.Run(ctx, &mcp.StdioTransport{})
 }

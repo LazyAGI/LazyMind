@@ -32,7 +32,15 @@ func TestStartupPublishesLauncherWithoutChangingMCPRegistration(t *testing.T) {
 	if err := os.WriteFile(path, body, 0600); err != nil {
 		t.Fatal(err)
 	}
-	if err := ReconcileInstallations(t.Context()); err != nil {
+	// An unreadable Codex configuration must not block startup or take its lock.
+	profile := os.Getenv("CODEX_HOME")
+	if err := os.MkdirAll(profile, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(profile, "config.toml"), []byte("["), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := PublishLauncher(t.Context()); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := os.Stat(connectorlauncher.Path(home)); err != nil {
@@ -42,7 +50,7 @@ func TestStartupPublishesLauncherWithoutChangingMCPRegistration(t *testing.T) {
 	if err != nil || string(got) != string(body) {
 		t.Fatalf("startup changed the existing MCP registration: %s, %v", got, err)
 	}
-	for _, absent := range []string{filepath.Join(user, ".cursor", "mcp.json"), filepath.Join(user, ".workbuddy", "mcp.json"), filepath.Join(user, "codex", "config.toml")} {
+	for _, absent := range []string{filepath.Join(user, ".cursor", "mcp.json"), filepath.Join(user, ".workbuddy", "mcp.json"), filepath.Join(profile, ".lazymind-integration.lock")} {
 		if _, err := os.Stat(absent); !os.IsNotExist(err) {
 			t.Fatalf("startup created a missing integration: %s %v", absent, err)
 		}

@@ -45,6 +45,13 @@ export function useWorkflowLogExport(runId: string) {
       if (!current()) return;
       const zip = new JSZip();
       const sources: WorkflowLogSourceReport[] = [];
+      function addReport(report: WorkflowLogSourceReport) {
+        sources.push(report);
+        if (report.truncated) {
+          const key = report.reason === 'field_limit' ? 'chat.workflowLogsFieldsClipped' : 'chat.workflowLogsTruncated';
+          missing.push(t(key, { file: report.file }));
+        }
+      }
       let runtimeTurns: ExternalRuntimeTurn[] = [];
       const attemptStages = new Map<string, string>();
       for (const row of data.scheduling as (LogRecord & { attempt_id?: string; step_id?: string })[]) {
@@ -73,8 +80,7 @@ export function useWorkflowLogExport(runId: string) {
           report.untimed_steering_record_count = untimedSteering;
           missing.push(t('chat.workflowLogsUntimedSteering'));
         }
-        sources.push(report);
-        if (report.truncated) missing.push(t('chat.workflowLogsTruncated', { file: name }));
+        addReport(report);
         if (content) zip.file(name, content);
         return Boolean(rows.length);
       }
@@ -112,8 +118,17 @@ export function useWorkflowLogExport(runId: string) {
             if (!add('external-agent.jsonl', operational, undefined, omitted('export.truncated'))) {
               missing.push(t('chat.workflowLogsHostEmpty', { host }));
             }
-            if (includeConversation) add('external-conversation.jsonl', result.entries.filter(isDialogue),
-              data.host_provider === 'codex' ? undefined : 'conversation_unsupported', omitted('conversation.truncated'), omitted('conversation.untimed'));
+            if (includeConversation) {
+              const dialogue = result.entries.filter(isDialogue);
+              const untimed = omitted('conversation.untimed');
+              const dropped = omitted('conversation.truncated');
+              let reason = data.host_provider === 'codex' ? undefined : 'conversation_unsupported';
+              if (!reason && dialogue.length && !untimed && !dropped && !dialogue.some(row => row.event === 'conversation.user')) {
+                reason = 'user_input_unavailable';
+                missing.push(t('chat.workflowLogsMissingInput'));
+              }
+              add('external-conversation.jsonl', dialogue, reason, dropped, untimed);
+            }
           } catch (error) {
             const code = error instanceof AssistantBridgeRequestError ? error.code : undefined;
             const reason = code === 'LOG_HOST_NOT_PAIRED' || code === 'LOG_HOST_TIMEOUT'
@@ -133,6 +148,9 @@ export function useWorkflowLogExport(runId: string) {
       } else if (!add('native-agent.jsonl', data.agent, data.agent_unavailable ?? data.unavailable)
         || data.agent_unavailable || data.unavailable) {
         missing.push(t('chat.workflowLogsNoNativeAgent'));
+      }
+      if (includeConversation && !zip.file('lazymind-conversation.jsonl') && !zip.file('external-conversation.jsonl')) {
+        missing.push(t('chat.workflowLogsNoConversation'));
       }
       if ((data.diagnostics || data.host_provider)
         && (Object.keys(zip.files).length || sources.some(source => source.status === 'unavailable'))) {
@@ -161,9 +179,7 @@ export function useWorkflowLogExport(runId: string) {
         return;
       }
       if (data.correlation_version === 1 && Object.keys(zip.files).some(name => name.endsWith('.jsonl'))) {
-        const timeline = await addWorkflowLogTimeline(zip, data);
-        sources.push(timeline);
-        if (timeline.truncated) missing.push(t('chat.workflowLogsTruncated', { file: timeline.file }));
+        addReport(await addWorkflowLogTimeline(zip, data));
       }
       zip.file('summary.txt', `Workflow run ID: ${runId}\nExport cutoff (UTC): ${data.cutoff}\n`);
       zip.file('manifest.json', JSON.stringify({
@@ -171,8 +187,13 @@ export function useWorkflowLogExport(runId: string) {
         ...(includeConversation ? { include_conversation: true } : {}), sources,
       }, null, 2) + '\n');
       const blob = await zip.generateAsync({ type: 'blob', compression: 'DEFLATE' });
-      if (blob.size > maxWorkflowLogArchiveBytes) throw new Error('Workflow log archive exceeds its size limit');
       if (!current()) return;
+      if (blob.size > maxWorkflowLogArchiveBytes) {
+        message.error(t('chat.workflowLogsTooLarge', {
+          size: blob.size.toLocaleString(), limit: maxWorkflowLogArchiveBytes.toLocaleString(),
+        }));
+        return;
+      }
       const saveInHost = getWorkflowDownloadHost() !== null;
       await downloadWorkflowFile({ blob, filename: `workflow-logs-${runId}.zip` });
       if (!current()) return;

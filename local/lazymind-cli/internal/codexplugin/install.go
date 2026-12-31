@@ -79,25 +79,43 @@ func Enabled(profile, marketplace string) (bool, error) {
 	return enabled, err
 }
 
-// Registration distinguishes saved plugin settings from the native enable switch.
-func Registration(profile, marketplace string) (exists, enabled bool, err error) {
+type MCPEntry struct {
+	Command string            `toml:"command"`
+	Args    []string          `toml:"args"`
+	Env     map[string]string `toml:"env"`
+}
+
+type Configuration struct {
+	MCPServers map[string]MCPEntry `toml:"mcp_servers"`
+	Plugins    map[string]struct {
+		Enabled bool `toml:"enabled"`
+	} `toml:"plugins"`
+}
+
+func ReadConfiguration(profile string) (Configuration, error) {
+	var config Configuration
 	body, err := os.ReadFile(filepath.Join(profile, "config.toml"))
 	if errors.Is(err, os.ErrNotExist) {
-		return false, false, nil
+		return config, nil
 	}
 	if err != nil {
-		return false, false, err
-	}
-	var config struct {
-		Plugins map[string]struct {
-			Enabled bool `toml:"enabled"`
-		} `toml:"plugins"`
+		return config, err
 	}
 	if err := toml.Unmarshal(body, &config); err != nil {
-		return false, false, err
+		return Configuration{}, err
 	}
-	entry, exists := config.Plugins[Name+"@"+marketplace]
-	return exists, entry.Enabled, nil
+	return config, nil
+}
+
+func (c Configuration) Registration(marketplace string) (exists, enabled bool) {
+	entry, exists := c.Plugins[Name+"@"+marketplace]
+	return exists, entry.Enabled
+}
+
+func Registration(profile, marketplace string) (exists, enabled bool, err error) {
+	config, err := ReadConfiguration(profile)
+	exists, enabled = config.Registration(marketplace)
+	return exists, enabled, err
 }
 
 func FindNode(ctx context.Context) (string, error) { return findNode(ctx, "") }

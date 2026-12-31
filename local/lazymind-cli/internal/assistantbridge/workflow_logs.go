@@ -237,8 +237,12 @@ func filterWorkflowHostLogs(read workflowLogRead, entries []workflowHostLog) []w
 		if entry.Time.IsZero() || at > read.ResultsCutoffMS {
 			continue
 		}
-		if at > read.CutoffMS && (entry.Event != "tool.result" || entry.DurationMS == nil || *entry.DurationMS < at-read.CutoffMS) {
-			continue
+		if at > read.CutoffMS {
+			result := entry.Event == "tool.result" && entry.DurationMS != nil && *entry.DurationMS >= at-read.CutoffMS
+			answer := entry.Event == "conversation.assistant" && entry.RunBound && workflowLogTool.MatchString(entry.TurnID)
+			if !result && !answer {
+				continue
+			}
 		}
 		switch entry.Event {
 		case "export.truncated", "conversation.truncated", "conversation.untimed":
@@ -249,7 +253,7 @@ func filterWorkflowHostLogs(read workflowLogRead, entries []workflowHostLog) []w
 		case "agent.turn", "tool.call", "tool.result":
 			entry.Text = ""
 		case "conversation.user", "conversation.assistant":
-			if !read.IncludeConversation || at > read.CutoffMS {
+			if !read.IncludeConversation {
 				continue
 			}
 			entry.Text = limitText("text", entry.Text, 8192)

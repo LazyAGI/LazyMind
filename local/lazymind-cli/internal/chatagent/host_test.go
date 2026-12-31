@@ -103,11 +103,11 @@ func TestIdleHostKeepsReportingDuringSlowProbe(t *testing.T) {
 		ctx, cancel := context.WithTimeout(t.Context(), 40*time.Second)
 		defer cancel()
 		go func() {
-			// Policy refreshes during the same probe must share its wait budget.
+			// Unrelated policy changes during a probe share its wait budget.
 			time.Sleep(11800 * time.Millisecond)
 			policy.InvalidateProbe("codex")
 			time.Sleep(1800 * time.Millisecond)
-			policy.Recheck()
+			policy.InvalidateProbe("workbuddy")
 		}()
 		_ = host.Run(ctx)
 		synctest.Wait()

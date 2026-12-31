@@ -1,17 +1,24 @@
 import { useEffect, useState } from 'react';
+import { version as projectVersion } from '../../project-version.json';
+import { numericAppVersion } from './appVersion';
 import { getDesktopAppVersion } from './desktopBridge';
 
 export function useAppVersion(): string | undefined {
-  const [appVersion, setAppVersion] = useState<string>();
+  const [version, setVersion] = useState<string>();
 
   useEffect(() => {
     let active = true;
-    void getDesktopAppVersion().then((version) => {
-      const rawVersion = version?.trim() || import.meta.env.VITE_APP_VERSION?.trim() || '0.5.1';
-      if (active) setAppVersion(rawVersion.match(/^v?(\d+\.\d+(?:\.\d+)?)/i)?.[1]);
+    void getDesktopAppVersion().then((installed) => {
+      if (active) {
+        setVersion(
+          numericAppVersion(installed) ||
+          numericAppVersion(import.meta.env.VITE_APP_VERSION) ||
+          numericAppVersion(projectVersion),
+        );
+      }
     });
     return () => { active = false; };
   }, []);
 
-  return appVersion;
+  return version;
 }

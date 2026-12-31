@@ -727,6 +727,9 @@ func ListUserModelsByModelType(w http.ResponseWriter, r *http.Request) {
 			continue
 		}
 		if modelType == EvoModelKey {
+			if isChatGPTProviderID(provider.ID) {
+				continue
+			}
 			if _, eligible := ResolveOpenCodeModel(m.ProviderName, m.Name, grp.baseURL, m.ModelType, m.IsDefault); !eligible {
 				continue
 			}
@@ -754,6 +757,7 @@ func ListUserModelsByModelType(w http.ResponseWriter, r *http.Request) {
 			MaxInputTokens:           m.MaxInputTokens,
 			InputTokenLimit:          m.InputTokenLimit, MaxOutputTokens: m.MaxOutputTokens,
 			Availability: "available",
+			ReadOnly:     isChatGPTProviderID(provider.ID),
 			Enabled:      true,
 			Lifecycle:    "active",
 			Capabilities: []string{},

@@ -12,14 +12,14 @@ import (
 	"lazymind/core/workflow/executor"
 )
 
-func acceptsPDFResource(name string) bool {
-	return name == "pdf_read_text" || name == "pdf_extract_images"
+func acceptsFileResource(name string) bool {
+	return name == "pdf_read_text" || name == "pdf_extract_images" || name == "meme_add_caption"
 }
 
 // The public schema accepts an immutable input reference. Bytes stay between
 // Core and the audited adapter, rather than entering the agent's context.
 func withFileResourceSchema(tool Tool) Tool {
-	if tool.Source != "package" || !acceptsPDFResource(tool.Name) || tool.InputSchema == nil {
+	if tool.Source != "package" || !acceptsFileResource(tool.Name) || tool.InputSchema == nil {
 		return tool
 	}
 	properties, ok := tool.InputSchema["properties"].(map[string]any)
@@ -78,7 +78,7 @@ func pinnedFileInput(value any, id string) map[string]any {
 }
 
 func (s *Service) resolveFileArguments(ctx context.Context, owner string, contract executor.AttemptContext, name string, arguments map[string]any) (map[string]any, error) {
-	if !acceptsPDFResource(name) {
+	if !acceptsFileResource(name) {
 		return arguments, nil
 	}
 	raw, present := arguments["resource_ref"]
@@ -105,7 +105,7 @@ func (s *Service) resolveFileArguments(ctx context.Context, owner string, contra
 		return nil, &ToolError{Code: "PERMISSION_DENIED", Message: "The input file is unavailable to this user"}
 	}
 	if len(resource.Content) == 0 || len(resource.Content) > 24<<20 || resource.Size != int64(len(resource.Content)) {
-		return nil, &ToolError{Code: "INVALID_ARGUMENT", Message: "The PDF input is empty or exceeds 24 MiB"}
+		return nil, &ToolError{Code: "INVALID_ARGUMENT", Message: "The file input is empty or exceeds 24 MiB"}
 	}
 	hash := fmt.Sprintf("sha256:%x", sha256.Sum256(resource.Content))
 	if bound["source_revision"] != strconv.FormatInt(resource.Revision, 10) || bound["content_hash"] != hash || resource.ContentHash != hash {
@@ -118,6 +118,8 @@ func (s *Service) resolveFileArguments(ctx context.Context, owner string, contra
 		}
 	}
 	result["content_base64"] = base64.StdEncoding.EncodeToString(resource.Content)
-	result["filename"] = resource.Name
+	if name != "meme_add_caption" {
+		result["filename"] = resource.Name
+	}
 	return result, nil
 }

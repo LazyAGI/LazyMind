@@ -14,6 +14,9 @@ const mocks = vi.hoisted(() => ({
 }));
 
 vi.mock('@/modules/chat/utils/request', () => ({ WorkflowSessionApi: () => ({ getRunLogs: mocks.read }) }));
+vi.mock('react-i18next', () => ({ useTranslation: () => ({
+  t: (key: string, options?: { reason?: string }) => options?.reason ?? key,
+}) }));
 vi.mock('@/components/auth', () => ({ AgentAppsAuth: { getSessionIdentity: () => 'owner' } }));
 vi.mock('@/runtime/assistantSession', () => ({ assistantBridgeJSON: mocks.host, AssistantBridgeRequestError: Error }));
 vi.mock('@/modules/chat/utils/workflowDownload', async importOriginal => ({
@@ -132,13 +135,30 @@ it('keeps recent rows and records the actual UTF-8 truncation', () => {
   expect(report.stages).toContainEqual({ step: 'draft', available: 1, exported: 0, failed: 1 });
 });
 
-it('records clipped fields when all records still fit', () => {
+it('retains a recent record from each stage in chronological order', () => {
+  const rows = ['outline', 'render', 'render'].map((step_id, i) => ({
+    step_id, time: new Date(1000 + i).toISOString(), event: 'x'.repeat(100_000),
+  }));
+  const { content, report } = encodeWorkflowLogSource('lazymind.jsonl', rows);
+  expect(content.trim().split('\n').map(line => JSON.parse(line).time)).toEqual([rows[0].time, rows[2].time]);
+  expect(report.record_count).toBe(2);
+});
+
+it('reports clipped fields without claiming that records were omitted', async () => {
   const row = { time: '2026-11-26T01:00:00Z', event: 'tool.result', truncated_fields: ['error_stack'] };
   const { report } = encodeWorkflowLogSource('external-agent.jsonl', [row]);
   expect(report).toMatchObject({
     record_count: 1, available_record_count: 1, truncated: true,
     reason: 'field_limit', truncated_field_counts: { error_stack: 1 },
   });
+  mocks.read.mockResolvedValue({ data: { result: {
+    run_id: 'run', cutoff: row.time, correlation_version: 1, scheduling: [row], agent: [row],
+  } } });
+  render(<WorkflowLogExportButton runId="run" />);
+  fireEvent.click(screen.getByRole('button'));
+  await waitFor(() => expect(mocks.warning).toHaveBeenCalled());
+  expect(mocks.warning.mock.calls[0][0]).toContain('workflowLogsFieldsClipped');
+  expect(mocks.warning.mock.calls[0][0]).not.toContain('workflowLogsTruncated');
 });
 
 it('exports recorded host runtime and identifies missing fields', async () => {
@@ -162,7 +182,7 @@ it('exports recorded host runtime and identifies missing fields', async () => {
   });
 });
 
-it.each([false, true])('keeps conversation text out of operational logs (opt-in: %s)', async includeConversation => {
+it.each([[false, true], [true, true], [true, false]])('isolates conversation text (opt-in: %s, untimed: %s)', async (includeConversation, untimed) => {
   const time = '2026-11-26T01:00:00Z';
   mocks.read.mockResolvedValue({ data: { result: {
     run_id: 'run', cutoff: time, correlation_version: 1, host_required: true, host_provider: 'codex',
@@ -171,7 +191,7 @@ it.each([false, true])('keeps conversation text out of operational logs (opt-in:
   } } });
   mocks.host.mockResolvedValue({ run_id: 'run', entries: [
     { time, event: 'tool.result', tool: 'search' }, { time, event: 'conversation.assistant', text: 'external text' },
-    { time, event: 'conversation.untimed', omitted_count: 1 },
+    ...(untimed ? [{ time, event: 'conversation.untimed', omitted_count: 1 }] : []),
   ] });
   render(<WorkflowLogExportButton runId="run" includeConversation={includeConversation} />);
   fireEvent.click(screen.getByRole('button'));
@@ -185,7 +205,9 @@ it.each([false, true])('keeps conversation text out of operational logs (opt-in:
   expect(await archive.file('external-agent.jsonl')?.async('string')).not.toContain('conversation.untimed');
   const { sources } = JSON.parse(await archive.file('manifest.json')!.async('string'));
   const transcript = sources.find((source: { file: string }) => source.file === 'external-conversation.jsonl');
-  if (includeConversation) {
+  if (includeConversation && !untimed) {
+    expect(transcript).toMatchObject({ status: 'partial', reason: 'user_input_unavailable', truncated: false });
+  } else if (includeConversation) {
     expect(transcript).toMatchObject({
       status: 'partial', reason: 'steering_timestamp_unavailable', untimed_steering_record_count: 1,
     });

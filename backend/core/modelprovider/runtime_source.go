@@ -7,6 +7,7 @@ package modelprovider
 func LazyLLMSource(providerName string) string {
 	normalized := normalizeProviderName(providerName)
 	aliases := map[string]string{
+		"chatgptplan":   "openai",
 		"anthropic":     "claude",
 		"bigmodel":      "glm",
 		"moonshot":      "kimi",

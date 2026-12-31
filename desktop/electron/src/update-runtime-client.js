@@ -55,7 +55,7 @@ function targetComponentRevisions(plan) {
   return revisions;
 }
 
-function createUpdateRuntimeClient({ runSidecar, localWork, setAdmission, stopAuxiliary, verifyStartup }) {
+function createUpdateRuntimeClient({ runSidecar, localWork, maintenanceActive = () => false, setAdmission, stopAuxiliary, verifyStartup }) {
   let epoch, transactionId, preparation;
   let lastEpoch = Date.now();
   async function bootstrap(action, extra = [], timeout = 180_000) {
@@ -69,10 +69,11 @@ function createUpdateRuntimeClient({ runSidecar, localWork, setAdmission, stopAu
     if (value?.status === "blocked") throw failure(/^[a-z_]{1,64}$/.test(value.reason || "") ? value.reason : "component_maintenance_failed");
     return value;
   }
-  async function invoke(action, requestedEpoch) {
+  async function invoke(action, requestedEpoch, taskWaitExpired = false) {
     let value;
     try {
-      const raw = await runSidecar("update-control", ["--action", action, ...(requestedEpoch ? ["--epoch", String(requestedEpoch)] : [])], { timeout: action === "stop" ? 90_000 : 30_000 });
+      const raw = await runSidecar("update-control", ["--action", action, ...(requestedEpoch ? ["--epoch", String(requestedEpoch)] : []),
+        ...(taskWaitExpired ? ["--task-wait-expired"] : [])], { timeout: action === "stop" ? 90_000 : 30_000 });
       if (typeof raw !== "string" || Buffer.byteLength(raw) > 4096) throw new Error();
       value = JSON.parse(raw);
       if (action === "stop") { if (value.status !== "stopped") throw new Error(); }
@@ -115,6 +116,7 @@ function createUpdateRuntimeClient({ runSidecar, localWork, setAdmission, stopAu
     return value;
   }
   return {
+    maintenanceActive,
     nextEpoch() { return lastEpoch = Math.max(lastEpoch + 1, Date.now()); },
     async prepareComponents(release, receipt) {
       const args = ["--release-id", release.releaseId,
@@ -171,11 +173,11 @@ function createUpdateRuntimeClient({ runSidecar, localWork, setAdmission, stopAu
       await invoke("resume", value);
       epoch = undefined; setAdmission(true);
     },
-    async stop(value) {
-      if (epoch !== value || localWork() !== 0) throw failure("tasks_active");
+    async stop(value, taskWaitExpired = false) {
+      if (!epoch || epoch !== value || maintenanceActive() || (!taskWaitExpired && localWork() !== 0)) throw failure("tasks_active");
       // Stop browser/agent auxiliary owners first, then the service supervisor.
       await stopAuxiliary();
-      return invoke("stop", value);
+      return invoke("stop", value, taskWaitExpired);
     },
     verifyStartup,
   };

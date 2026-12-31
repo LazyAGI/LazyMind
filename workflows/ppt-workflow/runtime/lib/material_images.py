@@ -68,8 +68,11 @@ def _materials(deck: Path) -> tuple[dict[str, str], dict[str, list[str]]]:
 
 def _basename_aliases(aliases: dict[str, str]) -> dict[str, str]:
     matches: dict[str, set[str]] = {}
-    for canonical in set(aliases.values()):
-        matches.setdefault(Path(canonical).name, set()).add(canonical)
+    for source, canonical in aliases.items():
+        # A brief may keep the collected filename after importing into images/.
+        # Remote origins still require their complete URL, including the query.
+        if '://' not in source and not source.startswith('//'):
+            matches.setdefault(Path(source).name, set()).add(canonical)
     return {name: next(iter(paths)) for name, paths in matches.items() if len(paths) == 1}
 
 

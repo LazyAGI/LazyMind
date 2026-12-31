@@ -206,6 +206,14 @@ def test_export_font_subset_uses_service_python_or_explicit_override(monkeypatch
     assert result == {'python': configured or sys.executable, 'offline': '1'}
 
 
+@pytest.mark.parametrize('desktop, expected', [('true', '1'), ('false', None)])
+def test_renderer_uses_node_mode_for_desktop_electron(monkeypatch, desktop, expected):
+    monkeypatch.setenv('LAZYMIND_NODE_RUN_AS_NODE', desktop)
+    monkeypatch.delenv('ELECTRON_RUN_AS_NODE', raising=False)
+    script = 'import json, os; print(json.dumps({"node": os.getenv("ELECTRON_RUN_AS_NODE")}))'
+    assert ppt._run([sys.executable, '-c', script], 10) == {'node': expected}
+
+
 @pytest.mark.parametrize('exit_code', [0, 7])
 def test_renderer_reaps_descendants_even_when_launcher_has_exited(tmp_path, exit_code):
     import os
@@ -246,4 +254,5 @@ def test_renderer_failure_is_classified_without_exposing_child_output():
     with pytest.raises(ppt.ExternalToolError) as failure:
         ppt._run([sys.executable, '-c', script], 10)
     assert failure.value.code == 'RENDER_BROWSER_TIMEOUT'
+    assert failure.value.public_message == str(failure.value)
     assert 'SECRET' not in str(failure.value)

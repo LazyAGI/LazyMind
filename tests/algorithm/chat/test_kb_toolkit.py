@@ -293,6 +293,35 @@ def _authorize_fixture_nodes(monkeypatch):
     )
 
 
+@pytest.mark.parametrize('options, expected_group, expected_sort', [
+    ({}, 'block', 'score'),
+    ({'group': '', 'sort_by': ''}, 'block', 'score'),
+    ({'group': '  ', 'sort_by': '\t'}, 'block', 'score'),
+    ({'group': 'line', 'sort_by': 'number'}, 'line', 'number'),
+    ({'group': ' line ', 'sort_by': ' number '}, 'line', 'number'),
+])
+def test_keyword_search_uses_same_group_for_index_and_store(monkeypatch, options, expected_group, expected_sort):
+    calls = []
+
+    def search(**kwargs):
+        calls.append((kwargs['group'], kwargs['sort_by']))
+        return []
+
+    monkeypatch.setattr('lazymind.chat.engine.tools.kb.DOCUMENT', SimpleNamespace(keyword_search=search))
+    result = KBToolkit(kb_scope=['kb-one']).kb_keyword_search(
+        'Pathfinder', 'doc-one', target_type='docid', **options,
+    )
+
+    assert calls == [(expected_group, expected_sort)]
+    assert result['group'] == expected_group
+    assert result['index'] == f'col_{expected_group}'
+
+
+def test_keyword_search_rejects_unknown_group():
+    with pytest.raises(ValueError, match='group must be'):
+        KBToolkit(kb_scope=['kb-one']).kb_keyword_search('Pathfinder', 'doc-one', group='invalid')
+
+
 def test_parent_node_derives_kb_id_from_target_node(monkeypatch):
     _authorize_fixture_nodes(monkeypatch)
     current = _node('node-one', parent='parent-one')

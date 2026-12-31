@@ -23,12 +23,12 @@ func (f repairTestTransport) RoundTrip(r *http.Request) (*http.Response, error) 
 
 func seedCancelableRepair(t *testing.T, target, previousStatus, jobStatus string) (*orm.DB, orm.WorkflowDraft, orm.WorkflowRepairRun, asyncjob.Job) {
 	t.Helper()
-	db := newHandlerTestDB(t)
+	db := newRepairTestDB(t)
 	base, _ := nodeIntegrationFixture()
 	now := time.Now().UTC()
 	draft := orm.WorkflowDraft{ID: uuid.NewString(), CreatedBy: "owner", Version: 4, GenerateStatus: generateStatusRepairing, GenerateError: "original error", GenerateWarning: "original warning", WorkflowYAMLContent: base.WorkflowYAML, StateYAMLContent: base.StateYAML, ScenarioContent: base.ScenarioMD, ScriptsContent: "{}", CreatedAt: now, UpdatedAt: now}
 	run := orm.WorkflowRepairRun{ID: uuid.NewString(), DraftID: draft.ID, UserID: "owner", DraftVersionBefore: draft.Version, Target: target, Status: "queued", CreatedAt: now, UpdatedAt: now}
-	payload := workflowDraftRepairPayload{DraftID: draft.ID, UserID: "owner", DraftVersion: draft.Version, PrevStatus: previousStatus, Target: target, RepairRunID: run.ID, LLMConfig: map[string]any{"llm": map[string]any{"model": "test"}}}
+	payload := workflowDraftRepairPayload{DraftID: draft.ID, UserID: "owner", DraftVersion: draft.Version, PrevStatus: previousStatus, Target: target, RepairRunID: run.ID}
 	body, err := json.Marshal(payload)
 	if err != nil {
 		t.Fatal(err)

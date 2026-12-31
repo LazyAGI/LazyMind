@@ -1,3 +1,4 @@
+import OverflowTooltip from "@/modules/knowledge/components/OverflowTooltip";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { AppstoreOutlined, FolderOutlined, MoreOutlined } from "@ant-design/icons";
 import { Button, Dropdown, Tree, type MenuProps } from "antd";
@@ -93,7 +94,7 @@ export function DocumentFolders({ navigation, onAction }: {
             titleRender={folder => (
               <div className="paper-directory-folder-title">
                 <FolderOutlined />
-                <span className="paper-directory-node-name" title={folder.title}>{folder.title}</span>
+                <OverflowTooltip title={folder.title}><span className="paper-directory-node-name">{folder.title}</span></OverflowTooltip>
                 {onAction && <Dropdown trigger={["click"]} menu={{
                   items: [
                     { key: "rename", label: t("paperTasks.editFolder") },

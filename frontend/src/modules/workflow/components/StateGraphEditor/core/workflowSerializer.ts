@@ -1,4 +1,5 @@
 import jsYaml from 'js-yaml';
+import { withStepTabLabels } from './workflowStepLabels';
 import { collectCompositeSlotIds, type WorkflowModel } from './workflowModel';
 import type { GraphModel } from './model';
 
@@ -70,9 +71,12 @@ export function serializeWorkflowModel(model: WorkflowModel, graphModel?: GraphM
       uiDoc.slots = model.ui.slots;
     }
 
-    uiDoc.tabs = model.ui.tabs.map((tab) => {
+    const ui = graphModel ? withStepTabLabels(model, graphModel, 'snapshot').ui! : model.ui;
+    uiDoc.tabs = ui.tabs.map((tab) => {
       const t: Record<string, unknown> = { id: tab.id };
       if (tab.step_id) t.step_id = tab.step_id;
+      if (tab.status_step_ids?.length) t.status_step_ids = tab.status_step_ids;
+      if (tab.label_source) t.label_source = tab.label_source;
       if (tab.slot_scope) t.slot_scope = tab.slot_scope;
       if (tab.label) t.label = tab.label;
       if (tab.layout) t.layout = tab.layout;

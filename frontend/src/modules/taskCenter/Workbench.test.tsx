@@ -71,7 +71,7 @@ const failedTask: Task = {
 
 function response(items: Task[], failed = 0): WorkbenchResponse {
   const filtered = {
-    attention: items.filter(task => ['waiting', 'waiting_inputs', 'pending'].includes(task.status)),
+    attention: items.filter(task => ['waiting', 'waiting_input', 'waiting_inputs', 'pending'].includes(task.status)),
     running: items.filter(task => task.status === 'running'),
     paused: items.filter(task => task.status === 'paused'),
     failed: items.filter(task => ['failed', 'interrupted'].includes(task.status)),
@@ -84,6 +84,17 @@ function response(items: Task[], failed = 0): WorkbenchResponse {
 }
 
 describe('Task Center workbench sections', () => {
+  it('distinguishes workflow input from scheduled dependencies in the attention group', async () => {
+    mocks.getWorkbench.mockResolvedValue(response([
+      { ...failedTask, status: 'waiting_input', task_type: 'workflow_run' },
+      { ...failedTask, id: 'schedule', status: 'waiting_inputs', task_type: 'scheduled' },
+    ]));
+    const { container } = render(<Workbench active />);
+    expect(await screen.findByText('taskCenter.statusWaitingInput')).toBeInTheDocument();
+    expect(screen.getByText('taskCenter.statusWaitingInputs')).toBeInTheDocument();
+    expect(container.querySelector('.section-count-badge')).toHaveTextContent(/^2$/);
+  });
+
   it('loads category totals and previews once regardless of historical task count', async () => {
     const older = { ...failedTask, id: 'older-waiting', title: '较早的待审批任务', status: 'waiting' };
     const result = response([older]);

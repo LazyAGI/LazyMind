@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"lazymind/agentconnector/internal/chatagent"
+	"lazymind/agentconnector/internal/connectorlauncher"
 )
 
 func TestCursorAgentAvailabilityUsesOfficialStatus(t *testing.T) {
@@ -16,15 +17,11 @@ func TestCursorAgentAvailabilityUsesOfficialStatus(t *testing.T) {
 		t.Skip("fixture uses a POSIX script")
 	}
 	root := t.TempDir()
-	t.Setenv("LAZYMIND_HOME", filepath.Join(root, "lazymind"))
 	binary := writeCursorFixture(t, root, `#!/bin/sh
 if [ "$1" = "--version" ] || [ "$1" = "status" ]; then exit 0; fi
 exit 1
 `)
-	runner, err := NewChatRunner(binary)
-	if err != nil {
-		t.Fatal(err)
-	}
+	runner := newCursorChatRunnerFixture(t, root, binary)
 	if status := runner.Availability(t.Context()); !status.Ready || status.Reason != "" {
 		t.Fatalf("availability=%+v", status)
 	}
@@ -35,12 +32,8 @@ func TestCursorAgentAvailabilityExplainsLoginRequirement(t *testing.T) {
 		t.Skip("fixture uses a POSIX script")
 	}
 	root := t.TempDir()
-	t.Setenv("LAZYMIND_HOME", filepath.Join(root, "lazymind"))
 	binary := writeCursorFixture(t, root, "#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then exit 0; fi\nif [ \"$1\" = \"status\" ]; then echo 'Not logged in'; exit 0; fi\nexit 1\n")
-	runner, err := NewChatRunner(binary)
-	if err != nil {
-		t.Fatal(err)
-	}
+	runner := newCursorChatRunnerFixture(t, root, binary)
 	if status := runner.Availability(t.Context()); status.Ready || status.TimedOut || status.Reason != "Cursor Agent CLI is not signed in; run `cursor-agent login`" {
 		t.Fatalf("availability=%+v", status)
 	}
@@ -51,12 +44,8 @@ func TestCursorAgentAvailabilityDoesNotMisreportStatusFailureAsSignedOut(t *test
 		t.Skip("fixture uses a POSIX script")
 	}
 	root := t.TempDir()
-	t.Setenv("LAZYMIND_HOME", filepath.Join(root, "lazymind"))
 	binary := writeCursorFixture(t, root, "#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then exit 0; fi\nif [ \"$1\" = \"status\" ]; then echo 'ERROR: SecItemCopyMatching failed -50' >&2; exit 139; fi\nexit 1\n")
-	runner, err := NewChatRunner(binary)
-	if err != nil {
-		t.Fatal(err)
-	}
+	runner := newCursorChatRunnerFixture(t, root, binary)
 	status := runner.Availability(t.Context())
 	if status.Ready || status.TimedOut || status.Reason != "Cursor Agent CLI status check failed; retry or run `cursor-agent status`" {
 		t.Fatalf("availability=%+v", status)
@@ -68,16 +57,12 @@ func TestCursorAgentAvailabilityAllowsSlowOfficialStatus(t *testing.T) {
 		t.Skip("fixture uses a POSIX script")
 	}
 	root := t.TempDir()
-	t.Setenv("LAZYMIND_HOME", filepath.Join(root, "lazymind"))
 	binary := writeCursorFixture(t, root, `#!/bin/sh
 if [ "$1" = "--version" ]; then exit 0; fi
 if [ "$1" = "status" ]; then sleep 6; echo 'Logged in'; exit 0; fi
 exit 1
 `)
-	runner, err := NewChatRunner(binary)
-	if err != nil {
-		t.Fatal(err)
-	}
+	runner := newCursorChatRunnerFixture(t, root, binary)
 	if status := runner.Availability(t.Context()); !status.Ready || status.Reason != "" {
 		t.Fatalf("availability=%+v", status)
 	}
@@ -88,7 +73,6 @@ func TestCursorAgentAvailabilityRetriesTransientStatusFailure(t *testing.T) {
 		t.Skip("fixture uses a POSIX script")
 	}
 	root := t.TempDir()
-	t.Setenv("LAZYMIND_HOME", filepath.Join(root, "lazymind"))
 	attempt := filepath.Join(root, "status-attempted")
 	binary := writeCursorFixture(t, root, `#!/bin/sh
 if [ "$1" = "--version" ]; then exit 0; fi
@@ -98,10 +82,7 @@ if [ "$1" = "status" ]; then
 fi
 exit 1
 `)
-	runner, err := NewChatRunner(binary)
-	if err != nil {
-		t.Fatal(err)
-	}
+	runner := newCursorChatRunnerFixture(t, root, binary)
 	if status := runner.Availability(t.Context()); !status.Ready || status.Reason != "" {
 		t.Fatalf("availability=%+v", status)
 	}
@@ -112,12 +93,8 @@ func TestCursorAgentAvailabilityRecognizesSignedOutFailureOutput(t *testing.T) {
 		t.Skip("fixture uses a POSIX script")
 	}
 	root := t.TempDir()
-	t.Setenv("LAZYMIND_HOME", filepath.Join(root, "lazymind"))
 	binary := writeCursorFixture(t, root, "#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then exit 0; fi\nif [ \"$1\" = \"status\" ]; then echo 'Not logged in' >&2; exit 1; fi\nexit 1\n")
-	runner, err := NewChatRunner(binary)
-	if err != nil {
-		t.Fatal(err)
-	}
+	runner := newCursorChatRunnerFixture(t, root, binary)
 	if status := runner.Availability(t.Context()); status.Ready || status.TimedOut || status.Reason != "Cursor Agent CLI is not signed in; run `cursor-agent login`" {
 		t.Fatalf("availability=%+v", status)
 	}
@@ -167,6 +144,24 @@ echo '{"type":"result","subtype":"success","is_error":false,"result":"ok"}'
 	if !strings.Contains(arguments, "\n--force\n") || !strings.Contains(arguments, "\n--sandbox\nenabled\n") {
 		t.Fatalf("Cursor arguments do not force MCP approval inside the sandbox:\n%s", body)
 	}
+}
+
+func newCursorChatRunnerFixture(t *testing.T, root, binary string) *ChatRunner {
+	t.Helper()
+	home := filepath.Join(root, "lazymind")
+	t.Setenv("LAZYMIND_HOME", home)
+	self, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := connectorlauncher.Publish(t.Context(), home, self); err != nil {
+		t.Fatal(err)
+	}
+	runner, err := NewChatRunner(binary)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return runner
 }
 
 func writeCursorFixture(t *testing.T, root, body string) string {

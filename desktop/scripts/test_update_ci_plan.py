@@ -276,6 +276,14 @@ class HistoricalReleasePlanTests(unittest.TestCase):
         self.assertIn('formatEvidence', edges[older])
         self.assertNotIn('formatEvidence', edges[(same['release']['releaseId'], c['release']['releaseId'])])
 
+    def test_same_profile_index_report_still_requires_both_package_hashes(self):
+        with self.assertRaisesRegex(ci_plan.PlanError, 'package pair'):
+            self.prepare(output_name='missing-pair', release_metadata=True, core_forward=True)
+        self.report(self.b, packagePair=dict(sourcePackageSHA256=self.b['release']['package']['sha256'],
+                                            targetPackageSHA256=self.c['release']['package']['sha256']))
+        plan = self.prepare(release_metadata=True, core_forward=True)
+        self.assertTrue(any('formatEvidence' in edge for edge in plan['edges']))
+
     def test_macos_metadata_accepts_a_bound_index_report_without_trial_migration(self):
         self.c['formatProfile'] = 'format-v2-' + 'b' * 64
         write_json(self.root / 'current' / self.c['release']['releaseId'] / 'release.json', self.c)

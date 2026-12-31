@@ -1,10 +1,12 @@
 """Exercise real pinned-package discovery and validation across the image adapter boundary."""
 import base64
+from io import BytesIO
 import json
 from pathlib import Path
 
 import pytest
 import yaml
+from PIL import Image, ImageChops, ImageFont
 
 from lazymind.chat.workflow.external_ppt_tools import ExternalToolError
 from lazymind.chat.workflow.external_tools import (
@@ -14,13 +16,13 @@ from lazymind.chat.workflow.external_tools import (
 ROOT = Path(__file__).resolve().parents[3] / 'workflows' / 'image-workflow-v2'
 
 
-def request(step='classify_request', change=None):
-    files = {p.relative_to(ROOT).as_posix(): p.read_bytes() for p in ROOT.rglob('*')
+def request(step='classify_request', change=None, root=ROOT):
+    files = {p.relative_to(root).as_posix(): p.read_bytes() for p in root.rglob('*')
              if p.is_file() and '__pycache__' not in p.parts}
     if change:
         change(files)
     digest = package_tree_hash(files)
-    return {'workflow_id': 'image-workflow-v2', 'revision_id': 'pinned', 'step_id': step,
+    return {'workflow_id': root.name, 'revision_id': 'pinned', 'step_id': step,
             'tree_hash': digest, 'package': {'files': {
                 name: base64.b64encode(value).decode() for name, value in files.items()}}}
 
@@ -42,6 +44,38 @@ def test_real_package_discovers_classifier_and_brief_publisher():
         assert tool['available']
         assert 'source_count' not in tool['input_schema']['properties']
         assert 'trusted_context' not in tool['input_schema']['properties']
+
+
+@pytest.mark.parametrize('workflow, step', [
+    ('image-workflow', 'enhance_image'),
+    ('image-workflow-v2', 'caption_static'),
+])
+def test_static_caption_tool_delivers_a_rendered_png(workflow, step, tmp_path, monkeypatch):
+    from lazymind.chat.engine.tools.infra import image_workflow_support
+
+    payload = request(step, root=ROOT.parent / workflow)
+    tools = list_external_tools(ExternalToolRequest(**payload))['tools']
+    assert any(t['name'] == 'meme_add_caption' and t['available'] for t in tools)
+    font = tmp_path / 'Fonts' / 'arial.ttf'
+    font.parent.mkdir()
+    font.write_bytes(ImageFont.load_default(size=16).path.getvalue())
+    monkeypatch.setenv('WINDIR', str(tmp_path))
+    monkeypatch.setattr(image_workflow_support, '_LATIN_FONT_CANDIDATES', ())
+    source = BytesIO()
+    base = Image.new('RGB', (400, 400), 'gray')
+    base.save(source, 'PNG')
+    args = {'content_base64': base64.b64encode(source.getvalue()).decode(), 'caption': 'Hello!'}
+    result = call_external_tool(ExternalToolCallRequest(
+        **payload, tool_name='meme_add_caption', arguments=args,
+    ))['result']
+    assert result['caption'] == 'Hello!'
+    file, = result['files']
+    with Image.open(BytesIO(base64.b64decode(file['content_base64']))) as image:
+        assert image.format == 'PNG' and image.size == (400, 400)
+        left, top, right, bottom = ImageChops.difference(image.convert('RGB'), base).getbbox()
+        assert 60 <= left < right <= 340 and 300 <= top < bottom <= 372
+    with pytest.raises(ExternalToolError, match='schema'):
+        invoke(payload, 'meme_add_caption', {'image_url': '/etc/passwd', 'caption': 'Hello!'})
 
 
 def test_classification_uses_bound_inputs_and_declared_slot():

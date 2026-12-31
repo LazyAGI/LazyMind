@@ -72,7 +72,9 @@ vi.mock('@/modules/chat/utils/sse', () => ({
   },
 }));
 vi.mock('@/modules/chat/hooks/useWorkflow', () => ({
-  useWorkflowSession: () => ({ session: fixture.session, loading: false, refresh: fixture.refresh }),
+  useWorkflowSession: (id: string) => ({
+    session: id === fixture.session.conversation_id ? fixture.session : null, loading: false, refresh: fixture.refresh,
+  }),
 }));
 vi.mock('@/modules/chat/store/workflowPanel', async (original) => {
   const actual = await original<typeof import('@/modules/chat/store/workflowPanel')>();
@@ -288,6 +290,35 @@ describe('shared workflow compact layout', () => {
     await waitFor(() => expect(send).toHaveBeenCalledWith('从「整理辅助文档」开始重新执行，并继续执行后续步骤。', {
       session_id: 'layout-test', kind: 'rewind', step_id: stepId, expected_state_version: 0,
     }));
+  });
+
+  it.each([true, false])('restores a terminal stage after reload (explicit step binding: %s)', async explicit => {
+    const snapshot = {
+      source_type: 'user', steps: [explicit ? { id: 'write_document', label: 'write_document' } : { id: 'write_document' }],
+      ui: { tabs: fixture.ui.tabs!.map((tab, index) => index === 1
+        ? { ...tab, id: 'write_document', step_id: explicit ? 'write_document' : undefined, label: '风险登记册' } : tab) },
+    };
+    for (let load = 0; load < 2; load++) {
+      fixture.ui = hydrateWorkflowUI(JSON.parse(JSON.stringify(snapshot)));
+      const view = render(<WorkflowPanel conversationId='layout-test' />);
+      expect(await screen.findByRole('tab', { name: 'write_document' })).toBeVisible();
+      expect(screen.queryByRole('tab', { name: '风险登记册' })).not.toBeInTheDocument();
+      view.unmount();
+    }
+  });
+
+  it('uses the graph ID in a custom rerun while preserving the separate result page title', async () => {
+    fixture.ui.source_type = 'ai';
+    fixture.ui.stepLabels = { write_document: 'write_document' };
+    fixture.ui.tabs![1].label_source = 'tab';
+    fixture.ui.tabs![1].label = '独立结果页';
+    fixture.ui = hydrateWorkflowUI({ source_type: 'ai', ui: fixture.ui });
+    const send = vi.fn();
+    render(<WorkflowPanel conversationId='layout-test' onSendMessage={send} />);
+    expect(await screen.findByRole('tab', { name: '独立结果页' })).toBeVisible();
+    fireEvent.click(screen.getByRole('button', { name: '重新执行' }));
+    await waitFor(() => expect(send).toHaveBeenCalledWith('从「write_document」开始重新执行，并继续执行后续步骤。',
+      expect.objectContaining({ step_id: 'write_document' })));
   });
 
   it('reruns the current step of a workflow with no stage tabs', async () => {
@@ -1171,6 +1202,17 @@ describe('shared workflow compact layout', () => {
     expect(dialog).not.toHaveTextContent(/已确认的配置|Clarification answers/);
   });
 
+  it('requires opt-in to include conversation text in the log export', async () => {
+    render(<WorkflowPanel conversationId='layout-test' embedded />);
+    fireEvent.click(screen.getByRole('button', { name: '工作流操作' }));
+    fireEvent.click(await screen.findByRole('menuitem', { name: /导出日志/ }));
+    const checkbox = await screen.findByRole('checkbox', { name: '包含对话内容' });
+    expect(checkbox).not.toBeChecked();
+    fireEvent.click(checkbox);
+    expect(checkbox).toBeChecked();
+    expect(screen.getByRole('dialog', { name: '导出日志' })).toHaveTextContent(/分享前请检查是否包含敏感信息/);
+  });
+
   it('opens user intent from the menu and returns focus when dismissed with Escape', async () => {
     fixture.session.intent_context = JSON.stringify({ text: '保留原文和图片' });
     render(<WorkflowPanel conversationId='layout-test' />);
@@ -1178,10 +1220,7 @@ describe('shared workflow compact layout', () => {
     fireEvent.click(trigger);
     const intentItem = await screen.findByRole('menuitem', { name: /用户意图/ });
     const exportItem = screen.getByRole('menuitem', { name: /导出日志$/ });
-    const conversationExport = screen.getByRole('menuitem', { name: /导出日志（含对话内容）/ });
-    for (const item of [exportItem, conversationExport]) {
-      expect(within(item).getByRole('img', { name: 'download' })).toBeInTheDocument();
-    }
+    expect(within(exportItem).getByRole('img', { name: 'download' })).toBeInTheDocument();
     expect(exportItem.compareDocumentPosition(intentItem) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     expect(screen.queryByRole('button', { name: '导出日志' })).not.toBeInTheDocument();
     fireEvent.click(intentItem);
@@ -1660,6 +1699,20 @@ describe('shared workflow compact layout', () => {
     expect(screen.queryByRole('button', { name: '停止' })).not.toBeInTheDocument();
   });
 
+  it.each(['next_step_required', 'inputs_changed'])('prioritizes a live question over a delayed %s snapshot', async reason => {
+    fixture.session.status = 'waiting';
+    fixture.session.projection = {
+      display: { status: 'waiting', reason, approval_step_id: '' },
+      current: [], ready: ['refine_topic'], nodes: {},
+    };
+    const view = render(<WorkflowPanel conversationId='layout-test' pendingChatQuestion />);
+    expect(await screen.findByText('等待输入')).toBeVisible();
+    expect(screen.queryByText('等待下一步')).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: '继续' })).not.toBeInTheDocument();
+    view.rerender(<WorkflowPanel conversationId='layout-test' />);
+    expect(await screen.findByText('等待下一步')).toBeVisible();
+  });
+
   it('shows a successful dynamic yield without failed or approval controls', async () => {
     fixture.session.workflow_mode = 'dynamic';
     fixture.session.status = 'waiting';
@@ -1878,6 +1931,13 @@ describe('shared workflow compact layout', () => {
 
 
 describe('external workflow surface boundary', () => {
+  it('renders the embedded panel once its session is available', async () => {
+    const view = render(<WorkflowPanel conversationId='pending' embedded />);
+    expect(view.container).toBeEmptyDOMElement();
+    view.rerender(<WorkflowPanel conversationId='layout-test' embedded />);
+    expect(await screen.findByText('正文 document')).toBeVisible();
+  });
+
   it.each(['pending', 'dispatching', 'accepted', 'unknown'])(
     'does not add a host delivery lock to native approval: %s', async status => {
       fixture.session.status = 'waiting';

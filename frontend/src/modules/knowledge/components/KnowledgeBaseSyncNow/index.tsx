@@ -1,5 +1,5 @@
 import { useEffect, useState, type FC } from "react";
-import { Button } from "antd";
+import { Tooltip, Button } from "antd";
 import { useTranslation } from "react-i18next";
 import DataSourceSyncPickerModal from "@/modules/dataSource/common/components/DataSourceSyncPickerModal";
 import { useScanSourceSyncFlow } from "@/modules/dataSource/hooks/useScanSourceSyncFlow";
@@ -63,7 +63,11 @@ const KnowledgeBaseSyncNow: FC<Props> = ({
 
   return (
     <>
-      <Button
+      <Tooltip title={isDocumentParsingUnavailable
+          ? documentParsingEnabled === false
+            ? "文档解析已暂停，请在设置中重新启用"
+            : "正在读取文档解析状态"
+          : undefined}><Button
         type="primary"
         ghost
         loading={
@@ -75,17 +79,12 @@ const KnowledgeBaseSyncNow: FC<Props> = ({
           !sourceId ||
           syncFlow.detailLoading
         }
-        title={isDocumentParsingUnavailable
-          ? documentParsingEnabled === false
-            ? "文档解析已暂停，请在设置中重新启用"
-            : "正在读取文档解析状态"
-          : undefined}
         onClick={() => {
           void syncFlow.openSyncPicker();
         }}
       >
         {t("admin.dataSourceDetailSyncNow")}
-      </Button>
+      </Button></Tooltip>
 
       <DataSourceSyncPickerModal
         t={t}

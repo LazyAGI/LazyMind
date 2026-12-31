@@ -412,6 +412,10 @@ def format_profile(runtime):
 
 
 def recipe_profile(recipe):
+    if 'migration' in recipe:
+        require(recipe == {'version': 2, 'migration': 'service'}, 'Unsupported update migration protocol')
+        return 'format-v2-' + hashlib.sha256(b'{"version":2,"migration":"service"}').hexdigest()
+    # Historical packages recorded their release identity using this encoding.
     normalized = {
         'version': recipe['version'],
         'families': dict(sorted(recipe['families'].items())),
@@ -420,13 +424,6 @@ def recipe_profile(recipe):
     }
     encoded = json.dumps(normalized, ensure_ascii=False, separators=(',', ':')).encode('utf-8')
     return 'format-v2-' + hashlib.sha256(encoded).hexdigest()
-
-
-def core_recipe(runtime):
-    recipe = load_json(read_plain_file(runtime, FORMAT_RECIPE))
-    fingerprint = recipe['families'].pop('core')
-    require(isinstance(fingerprint, str) and SHA256.fullmatch(fingerprint), 'Invalid Core fingerprint')
-    return fingerprint, recipe
 
 
 def inspect_runtime(resources, release, catalog_file, descriptor, expected=None, *, mode=None):
@@ -612,7 +609,6 @@ def generate_evidence(args):
         staging = Path(temp).resolve()
         fixture = staging / 'old-index'
         before = None
-        source_other = None
         with ExitStack() as old_app:
             if args.source:
                 source, old_package, old_catalog, old_components = probe('source.validate-artifacts', release_inputs, args.source, args.unsigned_test)
@@ -627,8 +623,6 @@ def generate_evidence(args):
                 if args.source:
                     resources = old_app.enter_context(materialized_app(old_package, source['release'], staging / 'source-app', args.unsigned_test, **mode))
                     runtime, python = probe('source.inspect-runtime', verify_runtime, resources, source, old_catalog)
-                if core_forward and source['formatProfile'] != target['formatProfile']:
-                    source_fingerprint, source_other = core_recipe(runtime)
                 entry = old_components['rag']
                 overlay = probe('source.extract-rag', extract_overlay, entry, staging / 'source-rag', args.source_components_dir, python, source['config'], tools)
                 require(probe('source.create-index', index_worker, python, 'create-index', fixture, overlay, runtime, entry['pythonAbi']),
@@ -640,10 +634,6 @@ def generate_evidence(args):
             with materialized_app(new_package, target['release'], staging / 'target-app', args.unsigned_test, **mode) as resources:
                 runtime, python = probe('target.inspect-runtime', verify_runtime, resources, target, new_catalog)
                 if not reason:
-                    if source_other is not None:
-                        target_fingerprint, target_other = core_recipe(runtime)
-                        require(source_other == target_other and source_fingerprint != target_fingerprint,
-                                'Only Core may change in a forward update')
                     entry = new_components['rag']
                     overlay = probe('target.extract-rag', extract_overlay, entry, staging / 'target-rag', args.target_components_dir, python, target['config'], tools)
                     if not probe('target.read-index', index_worker, python, 'read-index', fixture, overlay, runtime, entry['pythonAbi']):
@@ -667,7 +657,7 @@ def generate_evidence(args):
         evidence['sourceDataProfile'] = source['formatProfile']
         evidence.update(dataProfile=target['formatProfile'], targetComponentsSHA256=target['release']['components']['sha256'],
                         fixtureSHA256=before, sourceClasses=[source_class], passed=True, readOnly=True)
-        if source_other is not None:
+        if core_forward:
             evidence['packagePair'] = {
                 'sourcePackageSHA256': source['release']['package']['sha256'],
                 'targetPackageSHA256': target['release']['package']['sha256'],

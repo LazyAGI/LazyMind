@@ -111,8 +111,8 @@ func TestDesktopUpdateControlRejectsMalformedSuccessfulReplies(t *testing.T) {
 		}
 	}
 }
-func TestDesktopUpdateStopCLIRequiresIdleAndConfirmedShutdown(t *testing.T) {
-	for _, scenario := range []string{"success", "busy", "supervisor-failure", "census-failure", "proxy-listening"} {
+func TestDesktopUpdateStopCLIRequiresIdleOrExpiredWaitAndConfirmedShutdown(t *testing.T) {
+	for _, scenario := range []string{"success", "busy", "busy-expired", "busy-expired-supervisor-failure", "supervisor-failure", "census-failure", "proxy-listening"} {
 		t.Run(scenario, func(t *testing.T) {
 			f := newUpdateStateFixture(t)
 			t.Setenv("LAZYMIND_AUTH_SERVICE_INTERNAL_TOKEN", "fixture-token")
@@ -127,7 +127,7 @@ func TestDesktopUpdateStopCLIRequiresIdleAndConfirmedShutdown(t *testing.T) {
 				}
 				_ = json.NewDecoder(r.Body).Decode(&request)
 				active := int64(0)
-				if scenario == "busy" {
+				if strings.HasPrefix(scenario, "busy") {
 					active = 1
 				}
 				_ = json.NewEncoder(w).Encode(updateWorkState{Active: active, Paused: true, Epoch: request.Epoch})
@@ -154,7 +154,7 @@ func TestDesktopUpdateStopCLIRequiresIdleAndConfirmedShutdown(t *testing.T) {
 				t.Fatal(err)
 			}
 			runner := &fakeRunner{t: t}
-			if scenario == "supervisor-failure" {
+			if strings.HasSuffix(scenario, "supervisor-failure") {
 				runner.handlers = []func(Command) (CommandResult, error){func(Command) (CommandResult, error) { return CommandResult{}, errors.New("fixture stop failed") }}
 			}
 			manager := NewRuntimeManager(runner, "fixture-runtime")
@@ -170,6 +170,9 @@ func TestDesktopUpdateStopCLIRequiresIdleAndConfirmedShutdown(t *testing.T) {
 			cli := NewCLI(&output, io.Discard, runner, "fixture-runtime")
 			cli.newManager = func(CommandRunner, string) *RuntimeManager { return manager }
 			args := []string{"update-control", "--action", "stop", "--epoch", "7", "--profile", "desktop", "--owner-token", f.cfg.OwnerToken, "--repo-root", f.paths.RepoRoot, "--runtime-root", f.paths.RuntimeRoot, "--resources-root", f.paths.ResourcesRoot}
+			if strings.HasPrefix(scenario, "busy-expired") {
+				args = append(args, "--task-wait-expired")
+			}
 			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 			defer cancel()
 			err = cli.Run(ctx, args)
@@ -181,7 +184,7 @@ func TestDesktopUpdateStopCLIRequiresIdleAndConfirmedShutdown(t *testing.T) {
 				strings.Contains(output.String(), `"status":"stopped"`) || !tcpOK(t.Context(), "127.0.0.1", state.Config.LocalProxy.Port, time.Second)) {
 				t.Fatal("live proxy must block installation without disturbing the listener", err, output.String())
 			}
-			if scenario == "success" {
+			if scenario == "success" || scenario == "busy-expired" {
 				if err != nil || after.OverallStatus != "stopped" || !strings.Contains(output.String(), `"status":"stopped"`) {
 					t.Fatal(err, after.OverallStatus, output.String())
 				}

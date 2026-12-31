@@ -391,6 +391,15 @@ const AssistantMessage = (props: any) => {
     sessionId ? (s.sessionByConversation[sessionId] ?? null) : null,
   );
 
+  const questionOwner = workflowSession?.projection?.display?.chat_history_id;
+  const pending = item.ask_pending;
+  const pendingWorkflowQuestion = Boolean(
+    questionOwner && questionOwner === item.history_id && pending?.ask_id && pending.questions?.length &&
+    !item.ask_answered && !item.fork_read_only && !props.supersededAskPending && !hasLaterUserMessage &&
+    !pending.env_input && !pending.mail_draft_only &&
+    (pending.mail_draft_only === false || !(pending.mail_draft || pending.mail_drafts?.length)),
+  );
+
   useEffect(() => {
     dispatch({
       type: "SYNC_FROM_SERVER",
@@ -1574,6 +1583,7 @@ const AssistantMessage = (props: any) => {
               conversationId={sessionId}
               onSendMessage={(text, control) => props.sendMessage?.(text, undefined, control ? { workflow_control: control } : undefined)}
               chatBusy={props.chatBusy}
+              pendingChatQuestion={pendingWorkflowQuestion}
             />
           )}
         </div>
@@ -1652,6 +1662,7 @@ const AssistantMessage = (props: any) => {
             conversationId={sessionId}
             onSendMessage={(text, control) => props.sendMessage?.(text, undefined, control ? { workflow_control: control } : undefined)}
             chatBusy={props.chatBusy}
+            pendingChatQuestion={pendingWorkflowQuestion}
           />
         )}
       </div>

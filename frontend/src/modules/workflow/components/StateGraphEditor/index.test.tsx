@@ -167,6 +167,70 @@ describe('StateGraphEditor workspace navigation', () => {
     expect(onArtifactsChange).toHaveBeenCalledWith(true);
   });
 
+  it.each([
+    ['id: write', 'write'],
+    ['id: result', '风险登记册'],
+    ['id: write\n      status_step_ids: [gather, write]', '风险登记册'],
+    ['id: write\n      label_source: tab', '风险登记册'],
+  ])('saves a terminal node without a label and reopens its %s page', async (binding, title) => {
+    const onSave = vi.fn().mockResolvedValue(undefined);
+    const view = render(<StateGraphEditor {...initialProps} onSave={onSave}
+      initialStateYaml={stateYaml.replace('    label: Write report\n', '')}
+      initialWorkflowYaml={workflowYaml.replace(', label: Write report', '').replace('id: result', binding)
+        .replace('Result page', '风险登记册')} />);
+    expect(screen.getByRole('textbox', { name: 'Step name' })).toHaveValue('write');
+    // Save an unrelated change without touching the fallback node name.
+    fireEvent.click(button('sgeTabUi'));
+    fireEvent.change(screen.getByRole('textbox', { name: 'Workflow title' }), { target: { value: 'Risk' } });
+    await flushEditorWork();
+    const saved = onSave.mock.lastCall![0];
+    expect(parseYaml(saved.stateYaml)?.nodes.find(node => node.id === 'write')?.label).toBe('write');
+    const workflow = parseWorkflowYaml(saved.workflowYaml)!;
+    expect(workflow.steps.find(step => step.id === 'write')?.label).toBe('write');
+    expect(workflow.ui?.tabs[0].step_id).toBeUndefined();
+    expect(workflow.ui?.tabs[0].label).toBe(title);
+    view.unmount();
+    render(<StateGraphEditor initialStateYaml={saved.stateYaml} initialWorkflowYaml={saved.workflowYaml} />);
+    expect(screen.getByRole('textbox', { name: 'Step name' })).toHaveValue('write');
+    expect(screen.getByRole('complementary', { name: 'Artifacts' })).toHaveTextContent(title);
+  });
+
+  it.each(['label_source: tab', 'status_step_ids: [gather, write]', 'slot_scope: selected'])(
+    'keeps the independent page title through a rename and undo (%s)', async ownership => {
+      const onSave = vi.fn().mockResolvedValue(undefined);
+      const source = workflowYaml.replace('id: result', 'id: result\n      ' + ownership);
+      render(<StateGraphEditor {...initialProps} initialWorkflowYaml={source} onSave={onSave} />);
+      fireEvent.change(screen.getByRole('textbox', { name: 'Step name' }), { target: { value: '客户验收' } });
+      await flushEditorWork();
+      const saved = () => parseWorkflowYaml(onSave.mock.lastCall![0].workflowYaml)!;
+      expect(saved().steps.find(step => step.id === 'write')?.label).toBe('客户验收');
+      expect(saved().ui?.tabs[0].label).toBe('Result page');
+      fireEvent.keyDown(window, { key: 'z', ctrlKey: true });
+      await flushEditorWork();
+      expect(saved().steps.find(step => step.id === 'write')?.label).toBe('Write report');
+      expect(saved().ui?.tabs[0].label).toBe('Result page');
+    },
+  );
+
+  it('uses graph names on first paint and after reload for generated and newly integrated steps', async () => {
+    const onSave = vi.fn().mockResolvedValue(undefined);
+    const initialStateYaml = stateYaml.replace('    label: Gather sources\n', '');
+    const initialWorkflowYaml = workflowYaml.replace('id: result', 'id: output_page\n      step_id: write')
+      .replace('      slots: [{id: report}]', '      slots: [{id: report}]\n    - {id: gather, label: Gather Sources, slots: [{id: source_notes}]}');
+    const view = render(<StateGraphEditor {...initialProps} initialStateYaml={initialStateYaml} initialWorkflowYaml={initialWorkflowYaml} onSave={onSave} />);
+    const titles = () => screen.getByRole('complementary', { name: 'Artifacts' });
+    expect(titles()).toHaveTextContent('Write report, gather');
+    expect(onSave).not.toHaveBeenCalled();
+    fireEvent.change(screen.getByRole('textbox', { name: 'Step name' }), { target: { value: '检查' } });
+    expect(titles()).toHaveTextContent('检查, gather');
+    await flushEditorWork();
+    const saved = onSave.mock.lastCall![0];
+    expect(parseWorkflowYaml(saved.workflowYaml)?.ui?.tabs.map(tab => tab.label)).toEqual(['检查', 'gather']);
+    view.unmount();
+    render(<StateGraphEditor initialStateYaml={saved.stateYaml} initialWorkflowYaml={saved.workflowYaml} />);
+    expect(titles()).toHaveTextContent('检查, gather');
+  });
+
   it('saves a renamed new step in both declarations and restores its name after reopening', async () => {
     const onSave = vi.fn().mockResolvedValue(undefined);
     const view = render(<StateGraphEditor {...initialProps} onSave={onSave} />);

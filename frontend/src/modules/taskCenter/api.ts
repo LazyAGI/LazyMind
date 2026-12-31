@@ -87,6 +87,7 @@ export interface TaskListResponse {
     all: number;
     pending: number;
     waiting: number;
+    waiting_input?: number;
     waiting_inputs: number;
     running: number;
     paused?: number;

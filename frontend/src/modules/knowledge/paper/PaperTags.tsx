@@ -1,5 +1,6 @@
+import OverflowTooltip from "@/modules/knowledge/components/OverflowTooltip";
 import { useId, useRef, useState, type ChangeEvent, type KeyboardEvent, type RefObject } from 'react';
-import { Button, Checkbox, Input, Popover, type InputRef } from 'antd';
+import { Tooltip, Button, Checkbox, Input, Popover, type InputRef } from 'antd';
 import type { CheckboxChangeEvent } from 'antd/es/checkbox';
 import { CloseOutlined, DeleteOutlined, PlusOutlined, SearchOutlined } from '@ant-design/icons';
 import { getPaperTags, isUserPaperTag, paperTagOrder, type PaperRecord } from './model';
@@ -39,7 +40,7 @@ export default function PaperTags({ paper, collectionTags, canWrite, disabled, o
 
     return <div className="paper-row-tags">
         {(expanded ? tags : tags.slice(0, collapsedTagCount)).map(tag => <span key={tag} className="paper-row-tag">
-            <span className="paper-row-tag-name" title={tag}>{tag}</span>
+            <OverflowTooltip title={tag}><span className="paper-row-tag-name">{tag}</span></OverflowTooltip>
             {canWrite && <button type="button" className="paper-row-tag-remove" aria-label={`移除标签 ${tag}`} disabled={disabled}
                 onClick={async event => {
                     if (event.detail === 0) trigger.current?.focus({ preventScroll: true });
@@ -138,7 +139,7 @@ function PaperTagPicker({ title, tags, tagCount, collectionTags, disabled, input
         <div className="paper-tag-picker-heading">
             <div className="paper-tag-picker-context">
                 <strong id={headingId}>添加标签</strong>
-                <p title={title}>{title}</p>
+                <OverflowTooltip title={title}><p>{title}</p></OverflowTooltip>
             </div>
             <Button type="text" size="small" icon={<CloseOutlined />} aria-label="关闭添加标签" onClick={onClose} />
         </div>
@@ -156,9 +157,9 @@ function PaperTagPicker({ title, tags, tagCount, collectionTags, disabled, input
                         onChange={(event: CheckboxChangeEvent) => {
                             setDraft(event.target.checked ? [...draft, tag] : draft.filter(item => item !== tag));
                             setError('');
-                        }}><span title={tag}>{tag}</span></Checkbox>
-                    <Button type="text" size="small" disabled={busy} icon={<DeleteOutlined />} aria-label={`删除论文集标签 ${tag}`}
-                        title="从本论文集及其所有论文中删除" onClick={() => void deleteTag(tag)} />
+                        }}><OverflowTooltip title={tag}><span>{tag}</span></OverflowTooltip></Checkbox>
+                    <Tooltip title="从本论文集及其所有论文中删除"><Button type="text" size="small" disabled={busy} icon={<DeleteOutlined />} aria-label={`删除论文集标签 ${tag}`}
+                        onClick={() => void deleteTag(tag)} /></Tooltip>
                 </div>)}
             </fieldset>)}
             {!matches.length && <p className="paper-tag-picker-empty">{term ? '没有匹配的标签' : '论文集还没有标签'}</p>}

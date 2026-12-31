@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import base64
 import hashlib
+import http.client
 import io
 import json
 import os
@@ -17,6 +18,8 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
+MAX_IMAGE_BYTES = 24 * 1024 * 1024
+MAX_IMAGE_BASE64 = (MAX_IMAGE_BYTES + 2) // 3 * 4
 DEFAULT_PATH = Path.home() / '.config/lazymind-ci/providers.json'
 CONFIG_HINT = ('请复制 scripts/agent_e2e.providers.example.json 到仓库外的 '
                '~/.config/lazymind-ci/providers.json，填写自己的模型配置并 chmod 600；'
@@ -126,9 +129,29 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
         return None
 
 
+def http_diagnostic(error, route, row):
+    diagnostic = {'status': error.code, 'route': route}
+    try:
+        detail = json.loads(error.read(65536)).get('error', {})
+        for field in ('code', 'param', 'type'):
+            value = detail.get(field)
+            if (isinstance(value, str) and row['api_key'] not in value
+                    and re.fullmatch(r'[A-Za-z0-9_.\[\]-]{1,80}', value)):
+                diagnostic[field] = value
+    except (OSError, ValueError, AttributeError, http.client.HTTPException):
+        pass
+    return diagnostic
+
+
+class ImageFailure(ProviderConfigurationError):
+    def __init__(self, code, message):
+        super().__init__(message)
+        self.code = code
+
+
 class ModelProxy:
     """Own provider credentials; the Agent receives only a transient loopback token."""
-    def __init__(self, config, ppt_export=None):
+    def __init__(self, config, ppt_export=None, *, static_image=False):
         self.token = secrets.token_urlsafe(32)
         self.config = config
         self.diagnostics = []
@@ -138,36 +161,60 @@ class ModelProxy:
             def log_message(self, *args):
                 pass
 
-            def reject(self, status, code):
-                raw = json.dumps({'error': {'message': code, 'code': code}}).encode()
+            def reply(self, status, result):
+                raw = json.dumps(result, ensure_ascii=False).encode()
                 self.send_response(status)
                 self.send_header('Content-Type', 'application/json')
                 self.send_header('Content-Length', str(len(raw)))
                 self.end_headers()
                 self.wfile.write(raw)
 
+            def reject(self, status, code, route=None):
+                if route:
+                    owner.diagnostics.append({'status': status, 'route': route, 'code': code})
+                self.reply(status, {'error': {'message': code, 'code': code}})
+
+            def static_png(self):
+                route = '/ci/static-image'
+                try:
+                    length = int(self.headers.get('Content-Length', '0'))
+                    if not 0 < length <= 16384:
+                        raise ValueError
+                    body = json.loads(self.rfile.read(length))
+                    if (not isinstance(body, dict) or set(body) != {'prompt'}
+                            or not isinstance(body['prompt'], str) or not body['prompt'].strip()):
+                        raise ValueError
+                except (OSError, ValueError):
+                    self.reject(400, 'ci_image_invalid_request', route)
+                    return
+                try:
+                    png, metadata = render_image(owner.config['image'], body['prompt'], diagnostics=owner.diagnostics)
+                except ImageFailure as error:
+                    self.reject(502, error.code, route)
+                    return
+                self.reply(200, {**metadata, 'png': base64.b64encode(png).decode('ascii')})
+
             def do_POST(self):
                 if self.headers.get('Authorization') != 'Bearer ' + owner.token:
                     self.reject(401, 'ci_proxy_authentication_required')
                     return
                 route = self.path.removeprefix('/v1')
+                if route == '/ci/static-image' and static_image and 'image' in owner.config:
+                    self.static_png()
+                    return
                 if route == '/ci/ppt-export' and owner.ppt_export:
                     try:
                         length = int(self.headers.get('Content-Length', '0'))
                         if not 0 < length <= 4096:
                             raise ValueError('invalid_export_request')
                         result = owner.ppt_export(json.loads(self.rfile.read(length)))
-                        raw = json.dumps(result, ensure_ascii=False).encode()
-                        self.send_response(200)
-                        self.send_header('Content-Type', 'application/json')
-                        self.send_header('Content-Length', str(len(raw)))
-                        self.end_headers()
-                        self.wfile.write(raw)
+                        self.reply(200, result)
                     except (OSError, ValueError, RuntimeError):
                         self.reject(400, 'ci_ppt_export_rejected')
                     return
                 name = 'image' if route == '/images/generations' else 'llm'
-                if route not in ('/chat/completions', '/responses', '/images/generations') or name not in owner.config:
+                if (route not in ('/chat/completions', '/responses', '/images/generations')
+                        or name not in owner.config or (static_image and name == 'image')):
                     self.reject(404, 'ci_proxy_route_unavailable')
                     return
                 row = owner.config[name]
@@ -177,8 +224,8 @@ class ModelProxy:
                         raise ValueError
                     raw = self.rfile.read(length)
                     body = json.loads(raw)
-                    if body.get('model') != row['model']:
-                        self.reject(400, 'ci_proxy_model_mismatch')
+                    if not isinstance(body, dict) or body.get('model') != row['model']:
+                        self.reject(400, 'ci_proxy_model_mismatch', route)
                         return
                     base = row['base_url'].removesuffix('/chat/completions').removesuffix('/responses').removesuffix('/images/generations')
                     request = urllib.request.Request(base + route, data=raw, headers={
@@ -206,22 +253,13 @@ class ModelProxy:
                                 self.wfile.write(chunk)
                                 self.wfile.flush()
                 except urllib.error.HTTPError as error:
-                    diagnostic = {'status': error.code, 'route': route}
-                    try:
-                        detail = json.load(error).get('error', {})
-                        for field in ('code', 'param', 'type'):
-                            value = detail.get(field)
-                            if (isinstance(value, str) and row['api_key'] not in value
-                                    and re.fullmatch(r'[A-Za-z0-9_.\[\]-]{1,80}', value)):
-                                diagnostic[field] = value
-                    except (ValueError, AttributeError):
-                        pass
+                    diagnostic = http_diagnostic(error, route, row)
                     owner.diagnostics.append(diagnostic)
                     self.reject(error.code, 'provider_http_' + str(error.code) + '_' + diagnostic.get('param', 'request'))
                 except (BrokenPipeError, ConnectionResetError):
                     return
-                except (OSError, ValueError):
-                    self.reject(502, 'ci_proxy_provider_request_failed')
+                except (OSError, ValueError, http.client.HTTPException):
+                    self.reject(502, 'ci_proxy_provider_request_failed', route)
         self.server = ThreadingHTTPServer(('127.0.0.1', 0), Handler)
         self.server.daemon_threads = True
         self.base_url = 'http://127.0.0.1:' + str(self.server.server_port) + '/v1'
@@ -237,55 +275,124 @@ class ModelProxy:
         self.thread.join(timeout=2)
 
 
-def request_json(row, suffix, payload, timeout=90):
+def request_json(row, suffix, payload, timeout=90, *, diagnostics=None):
     base = row['base_url'].removesuffix('/chat/completions').removesuffix('/responses').removesuffix('/images/generations')
     request = urllib.request.Request(base + suffix, data=json.dumps(payload).encode(),
                  headers={'Authorization': 'Bearer ' + row['api_key'], 'Content-Type': 'application/json'})
     try:
-        with urllib.request.build_opener(NoRedirect).open(request, timeout=timeout) as response:
+        handlers = [NoRedirect]
+        if urllib.parse.urlsplit(base).hostname == '127.0.0.1':
+            handlers.append(urllib.request.ProxyHandler({}))
+        with urllib.request.build_opener(*handlers).open(request, timeout=timeout) as response:
+            if suffix in ('/images/generations', '/ci/static-image'):
+                limit = MAX_IMAGE_BASE64 + 65536  # one image plus JSON metadata
+                raw = response.read(limit + 1)
+                if len(raw) > limit:
+                    raise ImageFailure('ci_image_too_large', '生图响应超出传输上限。')
+                return json.loads(raw)
             return json.load(response)
     except urllib.error.HTTPError as error:
         # Provider errors sometimes echo credentials. Never return their bodies.
+        if diagnostics is not None:
+            diagnostics.append(http_diagnostic(error, suffix, row))
         raise ProviderConfigurationError(f'模型接口返回 HTTP {error.code}；请检查端点、Key 权限、模型及额度。') from None
 
 
-def generate_image(config, prompt, output, size=512):
+def download_image(url):
+    # Only the provider selects the HTTPS object. Never forward credentials or
+    # follow redirects. A transient storage failure may retry this GET once,
+    # never the billable generation POST.
+    try:
+        parsed = urllib.parse.urlsplit(url if isinstance(url, str) else '')
+        if parsed.scheme != 'https' or not parsed.hostname or parsed.username or parsed.password:
+            raise ValueError
+    except ValueError:
+        raise ImageFailure('ci_image_invalid_url', '生图结果未提供有效 HTTPS 文件。') from None
+    for attempt in range(2):
+        try:
+            with urllib.request.build_opener(NoRedirect).open(url, timeout=60) as response:
+                return response.read(MAX_IMAGE_BYTES + 1)
+        except (OSError, http.client.HTTPException) as error:
+            if attempt or (isinstance(error, urllib.error.HTTPError) and error.code < 500):
+                raise ImageFailure('ci_image_download_failed', '生图文件下载失败。') from None
+
+
+def render_image(row, prompt, size=512, *, diagnostics=None):
     from PIL import Image
-    if 'image' not in config:
-        raise ProviderConfigurationError('未配置生图模型。' + CONFIG_HINT)
-    output = Path(output).resolve()
-    if not output.is_relative_to(Path.cwd().resolve()):
-        raise ProviderConfigurationError('生图输出必须位于本次测试工作目录内。')
-    row = config['image']
     payload = {'model': row['model'], 'prompt': prompt}
     if row['api'] == 'siliconflow-images':
         payload.update(image_size='1024x1024', num_inference_steps=20)
     else:
         payload.update(size='1024x1024', n=1)
-    value = request_json(row, '/images/generations', payload)
-    files = value.get('images') or value.get('data') or []
-    if not files:
-        raise ProviderConfigurationError('生图接口未返回图片。')
+    try:
+        value = request_json(row, '/images/generations', payload, diagnostics=diagnostics)
+    except ImageFailure:
+        raise
+    except (OSError, ValueError, http.client.HTTPException, ProviderConfigurationError) as error:
+        message = str(error) if isinstance(error, ProviderConfigurationError) else '生图接口请求失败。'
+        raise ImageFailure('ci_image_provider_failed', message) from None
+    files = (value.get('images') or value.get('data')) if isinstance(value, dict) else None
+    if not isinstance(files, list) or not files or not isinstance(files[0], dict):
+        raise ImageFailure('ci_image_missing_result', '生图接口未返回图片。')
     item = files[0]
-    if item.get('b64_json'):
-        raw = base64.b64decode(item['b64_json'], validate=True)
-    else:
-        url = item.get('url') or ''
-        if not url.startswith('https://'):
-            raise ProviderConfigurationError('生图结果未提供 HTTPS 文件。')
-        # The storage host receives no provider Authorization header.
-        with urllib.request.build_opener(NoRedirect).open(url, timeout=60) as response:
-            raw = response.read(24 * 1024 * 1024 + 1)
-    if len(raw) > 24 * 1024 * 1024:
-        raise ProviderConfigurationError('图片超出 24 MiB 传输上限。')
-    with Image.open(io.BytesIO(raw)) as image:
-        original = list(image.size)
-        if image.width != image.height or getattr(image, 'n_frames', 1) != 1:
-            raise ProviderConfigurationError('本次静态表情用例要求单帧方图。')
-        image.load()
-        if image.size != (size, size):
-            image = image.resize((size, size), Image.Resampling.LANCZOS)
+    try:
+        if item.get('b64_json'):
+            if len(item['b64_json']) > MAX_IMAGE_BASE64:
+                raise ImageFailure('ci_image_too_large', '图片超出 24 MiB 传输上限。')
+            raw = base64.b64decode(item['b64_json'], validate=True)
+        else:
+            raw = download_image(item.get('url') or '')
+        if len(raw) > MAX_IMAGE_BYTES:
+            raise ImageFailure('ci_image_too_large', '图片超出 24 MiB 传输上限。')
+        with Image.open(io.BytesIO(raw)) as image:
+            original = list(image.size)
+            if image.width != image.height or getattr(image, 'n_frames', 1) != 1:
+                raise ImageFailure('ci_image_invalid_shape', '本次静态表情用例要求单帧方图。')
+            image.load()
+            if image.size != (size, size):
+                image = image.resize((size, size), Image.Resampling.LANCZOS)
+            png = io.BytesIO()
+            image.save(png, format='PNG')
+    except (OSError, TypeError, ValueError, SyntaxError, Image.DecompressionBombError):
+        raise ImageFailure('ci_image_decode_failed', '无法解码生图结果。') from None
+    return png.getvalue(), {'width': size, 'height': size, 'original_size': original, 'model': row['model']}
+
+
+def image_output(output):
+    output = Path(output).resolve()
+    if not output.is_relative_to(Path.cwd().resolve()):
+        raise ProviderConfigurationError('生图输出必须位于本次测试工作目录内。')
+    return output
+
+
+def save_image(output, png, metadata):
+    try:
         output.parent.mkdir(parents=True, exist_ok=True)
-        image.save(output, format='PNG')
-    return {'local_path': str(output), 'width': size, 'height': size, 'original_size': original,
-            'model': row['model'], 'sha256': hashlib.sha256(output.read_bytes()).hexdigest()}
+        output.write_bytes(png)
+    except OSError:
+        raise ProviderConfigurationError('ci_image_write_failed') from None
+    return {**metadata, 'local_path': str(output), 'sha256': hashlib.sha256(png).hexdigest()}
+
+
+def generate_image(config, prompt, output, size=512):
+    if 'image' not in config:
+        raise ProviderConfigurationError('未配置生图模型。' + CONFIG_HINT)
+    output = image_output(output)
+    return save_image(output, *render_image(config['image'], prompt, size))
+
+
+def proxy_image(prompt, output):
+    """Windows sandbox client. Only an in-memory PNG crosses the boundary."""
+    output = image_output(output)
+    base = os.environ.get('LAZYMIND_CI_IMAGE_BASE_URL', '')
+    token = os.environ.get('LAZYMIND_CI_PROXY_SESSION')
+    if not token or not re.fullmatch(r'http://127[.]0[.]0[.]1:[0-9]{1,5}/v1', base):
+        raise ProviderConfigurationError('ci_image_loopback_required')
+    try:
+        result = request_json({'base_url': base, 'api_key': token}, '/ci/static-image',
+                              {'prompt': prompt}, timeout=240)
+        png = base64.b64decode(result['png'], validate=True)
+        metadata = {key: result[key] for key in ('width', 'height', 'original_size', 'model')}
+    except (OSError, ValueError, KeyError, TypeError, http.client.HTTPException):
+        raise ProviderConfigurationError('ci_image_proxy_failed') from None
+    return save_image(output, png, metadata)

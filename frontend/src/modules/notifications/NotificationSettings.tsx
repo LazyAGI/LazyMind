@@ -11,7 +11,7 @@ import { affectedNotificationTasks } from './affectedNotificationTasks';
 import { showDesktopNotificationPermission } from './DesktopNotificationPermission';
 
 const taskStatusKeys: Record<string, string> = {
-  pending: 'statusPending', running: 'statusRunning', waiting: 'statusWaiting', waiting_inputs: 'statusWaitingInputs',
+  pending: 'statusPending', running: 'statusRunning', waiting: 'statusWaiting', waiting_input: 'statusWaitingInput', waiting_inputs: 'statusWaitingInputs',
   succeeded: 'statusSuccess', failed: 'statusFailed', canceled: 'statusCanceled',
 };
 type SaveResult = { saved: boolean; runningTaskIds?: string[] };

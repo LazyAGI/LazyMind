@@ -15,6 +15,9 @@ import { ProviderWorkspace } from "./ProviderWorkspace";
 import type { AddedProvider } from "../pages/ModelProvidersPage";
 
 const mocks = vi.hoisted(() => ({
+  i18n: { resolvedLanguage: "en-US" },
+  chatGPTStatus: vi.fn(),
+  chatGPTAction: vi.fn(),
   addKey: vi.fn(),
   deleteKey: vi.fn(),
   updateEndpoint: vi.fn(),
@@ -39,6 +42,7 @@ vi.mock("./CustomLogoPicker", () => ({
 }));
 vi.mock("react-i18next", () => ({
   useTranslation: () => ({
+    i18n: mocks.i18n,
     t: (key: string) => key,
   }),
 }));
@@ -47,6 +51,8 @@ vi.mock("@/components/request", () => ({
 }));
 vi.mock("../api", () => ({
   modelProvidersApi: {
+    apiCoreModelProvidersChatgptPlanGet: mocks.chatGPTStatus,
+    apiCoreModelProvidersChatgptPlanPost: mocks.chatGPTAction,
     apiCoreModelProvidersModelProviderIdGroupsGroupIdModelsGet: mocks.getModels,
     apiCoreModelProvidersModelProviderIdGroupsPost: mocks.createGroup,
   },
@@ -190,6 +196,7 @@ function openInlineKeyForm() {
 }
 beforeEach(() => {
   vi.clearAllMocks();
+  mocks.i18n.resolvedLanguage = "en-US";
   mocks.logoObservers = [];
   mocks.getRequestConfig.mockResolvedValue({ default_protocol: "openai", protocols: [{ protocol: "openai", name: "OpenAI", base_url: provider.baseUrl, default_base_url: provider.baseUrl, supported: true }], advanced: {} });
   mocks.updateRequestConfig.mockResolvedValue({});
@@ -339,6 +346,56 @@ it("clears an old probe result when only advanced request options are saved", as
 });
 
 describe("compact provider workspace", () => {
+  it.each([
+    ["en-US", "ChatGPT Plan"],
+    ["zh-CN", "ChatGPT 套餐"],
+  ])("marks only the ChatGPT plan as NEW and keeps its connection dot in %s", (language, name) => {
+    mocks.i18n.resolvedLanguage = language;
+    const chatGPT = { ...provider, id: "chatgpt-plan-fixture", name: "ChatGPT Plan" };
+    const suppliers = [provider, chatGPT];
+    setup({ providers: suppliers, configuredProviders: suppliers, highlightProviderId: provider.id });
+    const navigation = within(screen.getByRole("navigation", { name: "modelProvider.workspace.suppliers" }));
+    const button = navigation.getByRole("button", { name });
+    const badge = navigation.getByText("NEW");
+
+    expect(within(button).getByText(name).nextElementSibling).toBe(badge);
+    expect(badge).toHaveAttribute("aria-hidden", "true");
+    expect(button.querySelector("i")).toHaveClass("is-ready");
+  });
+
+  it("connects a ChatGPT account from the supplier list and reloads its models", async () => {
+    const chatGPT: AddedProvider = { ...provider, id: "chatgpt-plan-fixture", name: "ChatGPT Plan", groups: [] };
+    const authorizationURL = "https://auth.openai.com/api/accounts/authorize?state=fixture";
+    const openExternal = vi.fn().mockResolvedValue(undefined);
+    vi.stubGlobal("lazymindDesktop", { openExternal });
+    mocks.chatGPTStatus
+      .mockResolvedValueOnce({ data: { active: "", accounts: [], models: [], result: "" } })
+      .mockResolvedValueOnce({ data: { active: "", accounts: [], models: [], result: "pending" } })
+      .mockResolvedValue({ data: {
+        active: "account",
+        accounts: [{ id: "account", email: "user@example.test", connected: true }],
+        models: [{ slug: "model-slug", display_name: "ChatGPT Test Model" }],
+        result: "connected",
+      } });
+    mocks.chatGPTAction.mockResolvedValue({ data: { authorization_url: authorizationURL } });
+    try {
+      const callbacks = setup({ providers: [provider, chatGPT] });
+      fireEvent.click(screen.getByRole("button", { name: "ChatGPT Plan" }));
+      const signIn = await screen.findByRole("button", { name: "modelProvider.chatgptPlan.continue" });
+      expect(signIn).toHaveAttribute("data-oai-siwc-button");
+      fireEvent.click(signIn);
+      await waitFor(() => expect(openExternal).toHaveBeenCalledWith(authorizationURL));
+      expect(mocks.chatGPTAction).toHaveBeenCalledWith(
+        { chatGPTProviderAction: { action: "signin" } },
+        expect.objectContaining({ silentError: true }),
+      );
+      expect(await screen.findByText("ChatGPT Test Model", {}, { timeout: 3500 })).toBeVisible();
+      await waitFor(() => expect(callbacks.onReload).toHaveBeenCalledOnce());
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it("opens provider information from the existing right header name", async () => {
     setup();
     const heading = screen.getByRole("heading", { name: "OpenAI", level: 2 });

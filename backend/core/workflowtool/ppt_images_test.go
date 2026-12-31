@@ -9,6 +9,7 @@ import (
 	"image"
 	"image/png"
 	"net/http"
+	"os"
 	"reflect"
 	"strings"
 	"testing"
@@ -68,9 +69,11 @@ func TestPPTPreparePageUsesPinnedBriefAndReturnsOfflineImage(t *testing.T) {
 	imageData := pptTestImage(t)
 	imageBase64 := base64.StdEncoding.EncodeToString(imageData)
 	const brief = "## Assets\nPalace panorama\n<!-- ppt-material-images: [\"photo\"] -->"
-	const draftHTML = `<!doctype html><html><head><title>PPT</title></head><body><img data-ppt-image="photo"></body></html>`
+	draftHTML := `<!doctype html><html><head><style>@font-face{src:url(data:font/woff2;base64,` + strings.Repeat("AAAA", 65536) + `)}</style></head><body><img data-ppt-image="photo"></body></html>`
 	var sawBrief bool
+	calls := 0
 	service, input := workflowToolFixture(t, func(request *http.Request) (*http.Response, error) {
+		calls++
 		var payload struct {
 			Arguments struct {
 				Brief     string            `json:"brief"`
@@ -140,5 +143,25 @@ func TestPPTPreparePageUsesPinnedBriefAndReturnsOfflineImage(t *testing.T) {
 	if !strings.Contains(string(raw), `src="data:image/png;base64,`+imageBase64+`"`) ||
 		file["sha256"] != controlstore.Hash(raw) || file["size_bytes"] != len(raw) {
 		t.Fatal("page tool did not return verified offline HTML with the actual photo")
+	}
+	var receipt orm.WorkflowCommand
+	must(db.Where("command_id = ?", "workflow-tool:"+controlstore.Hash([]byte("attempt:"+input.CommandID))).Take(&receipt).Error)
+	if receipt.HTTPStatus != http.StatusOK || len(receipt.ResponseJSON) > 4096 || bytes.Contains(receipt.ResponseJSON, []byte("content_base64")) {
+		t.Fatal("large HTML was not replaced by a compact completed receipt")
+	}
+	replay, err := service.Call(t.Context(), "owner", "run", "attempt", input)
+	must(err)
+	if calls != 2 || pageFile(replay)["content_base64"] != file["content_base64"] {
+		t.Fatal("replay changed the page or re-executed the tool")
+	}
+	var saved struct {
+		Page struct{ Path string } `json:"page_file"`
+	}
+	must(json.Unmarshal(receipt.ResponseJSON, &saved))
+	must(os.WriteFile(saved.Page.Path, []byte("damaged"), 0600))
+	_, err = service.Call(t.Context(), "owner", "run", "attempt", input)
+	var failure *ToolError
+	if !errors.As(err, &failure) || failure.Code != "PPT_PAGE_UNAVAILABLE" || failure.Retryable || calls != 2 {
+		t.Fatalf("corrupt page did not stop replay: %v", err)
 	}
 }

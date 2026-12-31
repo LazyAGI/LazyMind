@@ -208,6 +208,9 @@ func exportOpenAPIArtifacts(openAPIJSON []byte) {
 // handleAPI textPermissiontext。perms text extract_api_permissions.py text api_permissions.json（Kong RBAC），
 // text core text（text Kong + auth-service Authorization）。text gorilla/mux，text path text，text ":action" text。
 func handleAPI(r *mux.Router, method, path string, perms []string, h http.HandlerFunc) *mux.Route {
+	if strings.HasPrefix(path, "/model_providers/{model_provider_id}") {
+		h = modelprovider.GuardChatGPTProviderMutation(h)
+	}
 	return r.HandleFunc(path, withMutationRequestAudit(method, path,
 		withExternalAgentLease(withInvocationConversationScope(h)))).Methods(method)
 }
@@ -655,14 +658,9 @@ func main() {
 		log.Logger.Info().Msg("OpenAPI artifacts exported")
 		return
 	}
-	if b, err := loadCoreBootstrap(); err != nil {
+	if _, err := loadCoreBootstrap(); err != nil {
 		log.Logger.Error().Msg("update_bootstrap_invalid")
 		os.Exit(1)
-	} else if b != nil && !b.forwardMigration() {
-		if err := verifyOwnBootstrapStorage(context.Background(), b); err != nil {
-			log.Logger.Error().Msg("update_bootstrap_invalid")
-			os.Exit(1)
-		}
 	}
 	if err := loadInternalServiceTokenEnvironment(); err != nil {
 		log.Logger.Fatal().Msg("invalid Core internal service token file")
@@ -858,9 +856,6 @@ func run(ctx context.Context) error {
 	}
 	if bootstrap.forwardMigration() {
 		if err := migrateSchema(); err != nil {
-			return err
-		}
-		if err := verifyOwnBootstrapStorage(ctx, bootstrap); err != nil {
 			return err
 		}
 	} else if err := initializeWriteStage(migrateSchema); err != nil {

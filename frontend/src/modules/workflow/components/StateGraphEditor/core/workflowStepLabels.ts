@@ -1,5 +1,34 @@
-import type { GraphModel } from './model';
-import type { WorkflowModel } from './workflowModel';
+import type { GraphModel, StepNode } from './model';
+import type { WorkflowModel, WorkflowUiTab } from './workflowModel';
+
+function ownsTabTitle(tab: WorkflowUiTab) {
+  return tab.label_source === 'tab' || tab.slot_scope === 'selected' || (tab.status_step_ids?.length ?? 0) > 1;
+}
+
+// Only a dedicated step tab edits its producer. Review pages without outputs,
+// independent pages and unbound legacy result pages have their own titles.
+export function stepForTab(tab: WorkflowUiTab, nodes: ReadonlyMap<string, StepNode>) {
+  if (ownsTabTitle(tab)) return undefined;
+  const node = nodes.get(tab.step_id || tab.id);
+  return node?.outputs.length ? node : undefined;
+}
+
+export function withStepTabLabels(model: WorkflowModel, graph: GraphModel, mode: 'display' | 'snapshot' = 'display'): WorkflowModel {
+  if (!model.ui) return model;
+  const nodes = new Map(graph.nodes.map(node => [node.id, node]));
+  const tabs = model.ui.tabs.map(tab => {
+    const node = stepForTab(tab, nodes);
+    if (!node) return tab;
+    // Keep translated aliases in the authored snapshot for lossless undo.
+    // The display always follows the graph, even before the first edit.
+    if (mode === 'snapshot' && node.id !== tab.id && node.label !== node.id && Object.values(model.i18n ?? {}).some(locale =>
+      (locale as { tabs?: Record<string, { label?: string }> } | null)?.tabs?.[tab.id]?.label,
+    )) return tab;
+    const label = node.label || node.id;
+    return tab.label === label ? tab : { ...tab, label };
+  });
+  return { ...model, ui: { ...model.ui, tabs } };
+}
 
 function withoutTranslatedLabels(value: unknown, ids: ReadonlySet<string>): unknown {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return value;
@@ -16,23 +45,26 @@ export function syncWorkflowStepLabels(model: WorkflowModel, previous: GraphMode
   const previousNodes = new Map(previous.nodes.map(node => [node.id, node]));
   const renamed = new Map(next.nodes.filter(node => {
     const old = previousNodes.get(node.id);
-    return old && old.label !== node.label;
-  }).map(node => [node.id, node.label]));
+    return old ? old.label !== node.label || (!old.outputs.length && node.outputs.length > 0) : node.outputs.length > 0;
+  }).map(node => [node.id, node.label || node.id]));
   const steps = next.nodes.map(node => ({ id: node.id, label: node.label }));
   if (!renamed.size) return { ...model, steps };
 
   const renamedTabs = new Set<string>();
   const tabs = model.ui?.tabs.map(tab => {
-    let stepId = tab.step_id ?? (previousNodes.has(tab.id) ? tab.id : undefined);
+    if (ownsTabTitle(tab)) return tab;
+    let stepId = tab.step_id || (next.nodes.some(node => node.id === tab.id) ? tab.id : undefined);
     // Unbound result pages are associated by their exact output set at publish.
     // Sync only a unique producer so a shared results page is not mislabelled.
     if (!stepId && tab.slots.length) {
       const slots = new Set(tab.slots.map(slot => slot.id));
-      const producers = previous.nodes.filter(node => {
+      // An edit can add a producer, but cannot safely transfer ownership
+      // between steps or disambiguate a formerly shared page.
+      const producers = new Set([...previous.nodes, ...next.nodes].filter(node => {
         const outputs = new Set(node.outputs.map(output => output.material));
         return outputs.size === slots.size && [...outputs].every(id => slots.has(id));
-      });
-      if (producers.length === 1) stepId = producers[0].id;
+      }).map(node => node.id));
+      if (producers.size === 1) stepId = [...producers][0];
     }
     if (!stepId || !renamed.has(stepId)) return tab;
     renamedTabs.add(tab.id);

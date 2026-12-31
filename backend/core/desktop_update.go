@@ -135,12 +135,19 @@ func (c *desktopUpdateControl) control(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
 	defer cancel()
 	n, err := c.count(ctx)
-	if err != nil {
+	if err != nil || n < 0 {
 		w.WriteHeader(http.StatusServiceUnavailable)
 		return
 	}
+	tickets := c.tickets
+	if c.bootstrapTx != "" && request.Action == "status" && request.TransactionID == c.bootstrapTx && request.Owner == c.bootstrapOwner {
+		// The target cannot consume persisted work until bootstrap completes.
+		// Keep the database health check above and report only live activity here.
+		n = learning.ActivePreanalysisTasks()
+		tickets = append(tickets, c.bootstrapTickets...)
+	}
 	n += c.active
-	for _, ticket := range c.tickets {
+	for _, ticket := range tickets {
 		if err := ticket.Validate(); err == maintenancegate.ErrActive {
 			n++
 		} else if err != nil {

@@ -106,8 +106,32 @@ func (c *Client) CallExecutionTool(ctx context.Context, input ExecutionToolCallI
 	}
 	var result map[string]any
 	err = c.api.DoJSON(ctx, http.MethodPost, path, payload, &result)
-	if err == nil && input.ResultDirectory != "" {
+	if err != nil {
+		return nil, err
+	}
+	if input.ResultDirectory != "" {
 		return saveExecutionResult(input.ResultDirectory, result)
 	}
-	return result, err
+	// DSH persists MCP results. Do not put an entire offline slide in its
+	// session history just because the caller omitted result_directory.
+	if c.HostProvider != "deepseek-harness" || input.ToolName != "ppt_prepare_page" || !largePPTPage(result) {
+		return result, nil
+	}
+	summary, err := saveExecutionResult("", result)
+	if err != nil {
+		return nil, err
+	}
+	summary["publication_handoff"] = "Publish the HTML with output.value_file set to files[0].local_path and content_type=text."
+	return summary, nil
+}
+
+func largePPTPage(result map[string]any) bool {
+	page, _ := result["result"].(map[string]any)
+	files, _ := page["files"].([]any)
+	if page["status"] != "ready" || len(files) != 1 {
+		return false
+	}
+	file, _ := files[0].(map[string]any)
+	content, _ := file["content_base64"].(string)
+	return len(content) > maxInlinePPTBytes
 }

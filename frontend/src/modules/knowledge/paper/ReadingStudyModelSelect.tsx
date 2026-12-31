@@ -52,11 +52,11 @@ export default function ReadingStudyModelSelect({ open, disabled, value, metadat
       return [{
         value: ref,
         searchText: `${fullLabel} ${getProviderSearchText(provider, i18n?.language ?? 'zh-CN')}`,
-        label: <span className="model-provider-select-value" title={fullLabel}>
+        label: <span className="model-provider-select-value">
           <ProviderLogo provider={logo} logoUrl={model.logo_data_url} compact />
           <span className="model-provider-select-value-text">{model.name} · {name}</span>
         </span>,
-        content: <span className="model-provider-select-option is-child" title={fullLabel}>
+        content: <span className="model-provider-select-option is-child">
           <ProviderLogo provider={logo} logoUrl={model.logo_data_url} compact />
           <span className="model-provider-select-copy">
             <strong>{model.name}</strong>

@@ -8,11 +8,11 @@ PRODUCER = runpy.run_path(str(ROOT / 'local/local-runtime-manager/testdata/updat
 
 
 class UpdateFormatLazyLLMOwnerTest(unittest.TestCase):
-    def test_doc_manager_schema_matches_captured_owner(self):
-        PRODUCER['check_fixture'](ROOT, 'lazyllm')
+    def test_doc_manager_initializes_store(self):
+        PRODUCER['check_fixture'](ROOT, 'lazyllm', 'lazyllm_documents')
 
     def test_empty_segment_store_has_no_business_collections(self):
-        PRODUCER['check_fixture'](ROOT, 'segments')
+        PRODUCER['check_fixture'](ROOT, 'segments', None)
 
 
 if __name__ == '__main__':

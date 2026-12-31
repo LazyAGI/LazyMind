@@ -212,6 +212,7 @@ func TestWorkflowToolPublishesOnlyAuditedArgumentGuidance(t *testing.T) {
 		{"pdf", `{"detail":{"code":"INVALID_ARGUMENT","public_message":"start_page must be between 1 and 5."}}`, "INVALID_ARGUMENT", "start_page must be between 1 and 5."},
 		{"html", `{"error":{"code":"INVALID_ARGUMENT","public_message":"Provide a complete html document with an <html> element."}}`, "INVALID_ARGUMENT", "Provide a complete html document with an <html> element."},
 		{"private", `{"detail":{"code":"INVALID_ARGUMENT","message":"file /private/source.pdf"}}`, "INVALID_ARGUMENT", generic},
+		{"renderer", `{"detail":{"code":"RENDER_PROCESS_EXIT","message":"private stderr","public_message":"Renderer exited with code 17."}}`, "RENDER_PROCESS_EXIT", "Renderer exited with code 17."},
 		{"unapproved code", `{"detail":{"code":"INVALID_PACKAGE","public_message":"file /private/source.pdf"}}`, "INVALID_PACKAGE", generic},
 		{"font unavailable", `{"detail":{"code":"FONT_UNAVAILABLE","message":"missing font /private/fonts/example.ttf"}}`, "FONT_UNAVAILABLE", "Install an embeddable font in LazyMind or select an available font that meets the requested formatting."},
 	} {

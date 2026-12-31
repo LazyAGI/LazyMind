@@ -142,16 +142,10 @@ func Build(cfg config.Config, options ...BuildOption) (Components, error) {
 	if err != nil {
 		return Components{}, err
 	}
-	var migrateBeforeReady *updateBootstrapContext
 	if bootstrap != nil {
-		if !sameBootstrapPath(cfg.DBDSN, bootstrap.Databases["scan"]) || !sameBootstrapPath(os.Getenv("LAZYMIND_STATE_SQLITE_PATH"), bootstrap.Databases["scan-state"]) {
+		if !strings.EqualFold(cfg.DBDriver, "sqlite") || !sameBootstrapPath(cfg.DBDSN, bootstrap.Databases["scan"]) ||
+			!sameBootstrapPath(os.Getenv("LAZYMIND_STATE_SQLITE_PATH"), bootstrap.Databases["scan-state"]) {
 			return Components{}, fmt.Errorf("update_bootstrap_invalid")
-		}
-		if err := verifyOwnBootstrapStorage(context.Background(), bootstrap); err != nil {
-			if os.Getenv("LAZYMIND_UPDATE_BOOTSTRAP_FORWARD") != "1" || !strings.EqualFold(cfg.DBDriver, "sqlite") {
-				return Components{}, err
-			}
-			migrateBeforeReady = bootstrap
 		}
 	}
 
@@ -162,10 +156,10 @@ func Build(cfg config.Config, options ...BuildOption) (Components, error) {
 	for _, option := range options {
 		option(&buildOpts)
 	}
-	return buildSQLComponents(cfg, buildOpts.dbOpener, migrateBeforeReady)
+	return buildSQLComponents(cfg, buildOpts.dbOpener)
 }
 
-func buildSQLComponents(cfg config.Config, opener DBOpener, migrateBeforeReady *updateBootstrapContext) (Components, error) {
+func buildSQLComponents(cfg config.Config, opener DBOpener) (Components, error) {
 	if opener == nil {
 		return Components{}, fmt.Errorf("db opener is required for sql repository")
 	}
@@ -180,7 +174,7 @@ func buildSQLComponents(cfg config.Config, opener DBOpener, migrateBeforeReady *
 	}
 	repo := store.NewSQLRepositoryWithDriver(driver, db)
 	if driver == "sqlite" {
-		if cfg.UpdateBootstrapTx == "" || migrateBeforeReady != nil {
+		if cfg.UpdateBootstrapTx == "" || os.Getenv("LAZYMIND_UPDATE_BOOTSTRAP_FORWARD") == "1" {
 			if err := repo.AutoMigrate(); err != nil {
 				_ = db.Close()
 				return Components{}, fmt.Errorf("migrate sqlite repository: %w", err)
@@ -229,12 +223,6 @@ func buildSQLComponents(cfg config.Config, opener DBOpener, migrateBeforeReady *
 		return Components{}, err
 	} else {
 		adapters.TargetSearchCachePrewarmer = prewarmer
-	}
-	if migrateBeforeReady != nil {
-		if err := verifyOwnBootstrapStorage(context.Background(), migrateBeforeReady); err != nil {
-			_ = db.Close()
-			return Components{}, err
-		}
 	}
 	return adapters, nil
 }
@@ -991,6 +979,12 @@ func defaultWorkerID() string {
 func sameBootstrapPath(a, b string) bool {
 	if !filepath.IsAbs(a) || !filepath.IsAbs(b) {
 		return false
+	}
+	// An optional store can be initialized for the first time during the upgrade.
+	if a == b && os.Getenv("LAZYMIND_UPDATE_BOOTSTRAP_FORWARD") == "1" {
+		if _, err := os.Lstat(a); os.IsNotExist(err) {
+			return true
+		}
 	}
 	aa, ea := filepath.EvalSymlinks(a)
 	bb, eb := filepath.EvalSymlinks(b)

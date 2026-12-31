@@ -9,18 +9,19 @@ import {
   consumeUserAgreementReadFlag,
   persistUserAgreementAccepted,
   syncUserAgreementFromServer,
-  USER_AGREEMENT_VERSION,
 } from '@/legal/consent';
 import { isLocalSessionEnabled, restoreLocalSessionAndGetToken } from '@/runtime/localSession';
 import './index.scss';
 
 interface UserAgreementConsentModalProps {
   open: boolean;
+  version: string;
   onAccepted: () => void;
 }
 
 export default function UserAgreementConsentModal({
   open,
+  version,
   onAccepted,
 }: UserAgreementConsentModalProps) {
   const { t } = useTranslation();
@@ -32,7 +33,7 @@ export default function UserAgreementConsentModal({
   const handleAgree = async () => {
     setSubmitting(true);
     try {
-      await persistUserAgreementAccepted();
+      await persistUserAgreementAccepted(version);
       onAccepted();
     } catch (error) {
       console.error('Failed to persist user agreement:', error);
@@ -104,14 +105,14 @@ export default function UserAgreementConsentModal({
           {t('legal.consentAgreeAndContinue')}
         </Button>
         <span>
-          {t('legal.consentVersion', { version: USER_AGREEMENT_VERSION })}
+          {t('legal.consentVersion', { version })}
         </span>
       </div>
     </Modal>
   );
 }
 
-export function useUserAgreementConsentGate(enabled: boolean) {
+export function useUserAgreementConsentGate(enabled: boolean, version: string | undefined) {
   const [loading, setLoading] = useState(enabled);
   const [accepted, setAccepted] = useState(false);
   const [checkFailed, setCheckFailed] = useState(false);
@@ -128,11 +129,12 @@ export function useUserAgreementConsentGate(enabled: boolean) {
     let cancelled = false;
     setLoading(true);
     setCheckFailed(false);
+    if (!version) return;
     const checkAgreement = async () => {
       if (checkAttempt > 0 && isLocalSessionEnabled()) {
         await restoreLocalSessionAndGetToken();
       }
-      if (!cancelled) return syncUserAgreementFromServer();
+      if (!cancelled) return syncUserAgreementFromServer(version);
       return false;
     };
     void checkAgreement()
@@ -156,7 +158,7 @@ export function useUserAgreementConsentGate(enabled: boolean) {
     return () => {
       cancelled = true;
     };
-  }, [enabled, checkAttempt]);
+  }, [enabled, version, checkAttempt]);
 
   return {
     loading,

@@ -1,3 +1,4 @@
+import OverflowTooltip from "@/modules/knowledge/components/OverflowTooltip";
 import { useEffect, useRef, useState } from "react";
 import { Alert, Button, Empty, Spin, Typography } from "antd";
 import { useTranslation } from "react-i18next";
@@ -86,7 +87,7 @@ export default function KnowledgeMarketTaskFiles({ task, height, busy, onRetry }
       {failed && <Alert type="warning" showIcon message={t("knowledge.taskFilesQueryFailed")} action={<Button size="small" onClick={() => setRevision((value) => value + 1)}>{t("knowledge.taskRecheck")}</Button>} />}
       <Spin spinning={loading && Boolean(data)}>
       {!data && loading ? <div className="market-task-files-empty"><Spin /></div> : data?.file_details_available ? data.items?.length ? data.items.map((file) => <button type="button" key={file.file_id} aria-pressed={selected === file.file_id} className={`market-task-file-row ${file.status}`} onClick={() => setSelected(file.file_id)}>
-        <span title={file.name}>{file.name}</span><span>{t(`knowledge.taskFileStatus_${file.status}`)}</span><span title={t(`knowledge.taskFileNote_${file.reason_code}`)}>{t(`knowledge.taskFileNote_${file.reason_code}`)}</span>
+        <OverflowTooltip title={file.name}><span>{file.name}</span></OverflowTooltip><span>{t(`knowledge.taskFileStatus_${file.status}`)}</span><OverflowTooltip title={t(`knowledge.taskFileNote_${file.reason_code}`)}><span>{t(`knowledge.taskFileNote_${file.reason_code}`)}</span></OverflowTooltip>
       </button>) : <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description={t("knowledge.taskFileEmpty", { status: t(`knowledge.taskFileStatus_${status}`) })} /> : !failed && <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description={t(task.job_type === "knowledge_market_update_all" ? "knowledge.taskBatchFileHint" : polling ? "knowledge.taskFilesPreparing" : task.job_status === "failed" && total === 0 ? "knowledge.taskFailedHint" : "knowledge.taskHistoricalFilesUnavailable")} />}
       </Spin>
     </div>

@@ -62,7 +62,7 @@ export default function DSHInstallationGuide({ status, startWithConnect, onConne
     const request = ++requestVersion.current;
     if (!automatic) { setStage("checking"); setError(""); }
     try {
-      const result = await agentIntegrationStatuses();
+      const result = await agentIntegrationStatuses(false, "deepseek-harness");
       if (!mounted.current || request !== requestVersion.current) return;
       const current = result.ok ? result.data["deepseek-harness"] : undefined;
       if (current) onStatus(current);

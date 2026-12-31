@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -19,7 +20,6 @@ import (
 	"lazymind/core/algo"
 	"lazymind/core/asyncjob"
 	"lazymind/core/common/orm"
-	"lazymind/core/modelconfig"
 	"lazymind/core/store"
 	"lazymind/core/workflow/graphengine"
 )
@@ -107,7 +107,6 @@ type workflowDraftRepairPayload struct {
 	Warnings                []string                  `json:"warnings,omitempty"`
 	Diagnostics             []map[string]any          `json:"diagnostics,omitempty"`
 	PrevStatus              string                    `json:"prev_status"`
-	LLMConfig               map[string]any            `json:"llm_config,omitempty"`
 	DraftVersion            int                       `json:"draft_version"`
 	Mode                    string                    `json:"mode,omitempty"`
 	RepairRunID             string                    `json:"repair_run_id,omitempty"`
@@ -143,6 +142,9 @@ func mergeWorkflowRepairResponse(base workflowRepairSnapshot, resp *algo.RepairS
 		for path, content := range resp.Scripts {
 			next.Scripts[path] = content
 		}
+	}
+	if next.WorkflowYAML != base.WorkflowYAML || next.StateYAML != base.StateYAML {
+		next.WorkflowYAML = bindRepairedWorkflowTabs(base, next)
 	}
 	return next
 }
@@ -409,7 +411,7 @@ func handleWorkflowDraftGenerateJob(ctx context.Context, job asyncjob.Job, repor
 			stateResp.Warnings = append(stateResp.Warnings, "已根据 Skill 依赖补齐 Workflow 工具/能力声明: "+strings.Join(injected, ", "))
 		}
 	}
-	if alignedWorkflowYAML, changed, alignErr := alignWorkflowUITabsWithStateSteps(finalWorkflowYAML, stateResp.StateYAML); alignErr == nil && changed {
+	if alignedWorkflowYAML, changed, alignErr := alignGeneratedWorkflowTabs(finalWorkflowYAML, stateResp.StateYAML); alignErr == nil && changed {
 		finalWorkflowYAML = alignedWorkflowYAML
 		stateResp.Warnings = append(stateResp.Warnings, "已补齐 Workflow 步骤页签，使界面步骤与实际执行步骤一致")
 	}
@@ -437,7 +439,7 @@ func handleWorkflowDraftGenerateJob(ctx context.Context, job asyncjob.Job, repor
 			if repairResp.StateYAML != "" {
 				stateResp.StateYAML = repairResp.StateYAML
 			}
-			if alignedWorkflowYAML, changed, alignErr := alignWorkflowUITabsWithStateSteps(finalWorkflowYAML, stateResp.StateYAML); alignErr == nil && changed {
+			if alignedWorkflowYAML, changed, alignErr := alignGeneratedWorkflowTabs(finalWorkflowYAML, stateResp.StateYAML); alignErr == nil && changed {
 				finalWorkflowYAML = alignedWorkflowYAML
 			}
 			stateDiagnostics = diagnoseWorkflowWithProfile(finalWorkflowYAML, stateResp.StateYAML, "", "{}", graphengine.ProfileGenerationPhase)
@@ -533,7 +535,7 @@ func handleWorkflowDraftGenerateJob(ctx context.Context, job asyncjob.Job, repor
 			scenarioResp.Warnings = append(scenarioResp.Warnings, "已在最终校验前补齐 Skill 依赖工具/能力声明: "+strings.Join(injected, ", "))
 		}
 	}
-	if alignedWorkflowYAML, changed, alignErr := alignWorkflowUITabsWithStateSteps(finalWorkflowYAML, stateResp.StateYAML); alignErr == nil && changed {
+	if alignedWorkflowYAML, changed, alignErr := alignGeneratedWorkflowTabs(finalWorkflowYAML, stateResp.StateYAML); alignErr == nil && changed {
 		finalWorkflowYAML = alignedWorkflowYAML
 	}
 	finalDiagnostics := diagnoseWorkflowWithProfile(finalWorkflowYAML, stateResp.StateYAML, scenarioResp.ScenarioMD, scriptsJSON, graphengine.ProfilePublish)
@@ -577,7 +579,7 @@ func handleWorkflowDraftGenerateJob(ctx context.Context, job asyncjob.Job, repor
 			if skillCapabilityMappings != nil {
 				finalWorkflowYAML, stateResp.StateYAML, _ = injectSkillCapabilitiesIntoWorkflow(finalWorkflowYAML, stateResp.StateYAML, skillCapabilityMappings)
 			}
-			if alignedWorkflowYAML, changed, alignErr := alignWorkflowUITabsWithStateSteps(finalWorkflowYAML, stateResp.StateYAML); alignErr == nil && changed {
+			if alignedWorkflowYAML, changed, alignErr := alignGeneratedWorkflowTabs(finalWorkflowYAML, stateResp.StateYAML); alignErr == nil && changed {
 				finalWorkflowYAML = alignedWorkflowYAML
 			}
 			finalDiagnostics = diagnoseWorkflowWithProfile(finalWorkflowYAML, stateResp.StateYAML, scenarioResp.ScenarioMD, scriptsJSON, graphengine.ProfilePublish)
@@ -807,7 +809,95 @@ func validateGeneratedWorkflowSkeleton(workflowYAML string) error {
 	return nil
 }
 
+// Generation knows that new single-producer pages are steps. Publishing an old
+// draft lacks that provenance: an unbound, titled result page may be intentional.
+func alignGeneratedWorkflowTabs(workflowYAML, stateYAML string) (string, bool, error) {
+	return alignWorkflowTabs(workflowYAML, stateYAML, true)
+}
+
 func alignWorkflowUITabsWithStateSteps(workflowYAML, stateYAML string) (string, bool, error) {
+	return alignWorkflowTabs(workflowYAML, stateYAML, false)
+}
+
+func ownsWorkflowTabTitle(tab map[string]any) bool {
+	return tab["label_source"] == "tab" || tab["slot_scope"] == "selected" || len(listValue(tab["status_step_ids"])) > 1
+}
+
+// Match the complete output set, regardless of the page's widget order.
+// A repeated output set is ambiguous and must not imply ownership.
+func tabMaterialsKey(ids []string) string {
+	ordered := slices.Clone(ids)
+	slices.Sort(ordered)
+	return strings.Join(ordered, "\x00")
+}
+
+func bindGeneratedStepTabs(doc map[string]any, steps []workflowStepTabCandidate, previous []any) bool {
+	byID := make(map[string]workflowStepTabCandidate, len(steps))
+	producer := make(map[string]string, len(steps))
+	for _, step := range steps {
+		byID[step.ID] = step
+		key := tabMaterialsKey(step.Outputs)
+		if _, seen := producer[key]; seen {
+			producer[key] = ""
+		} else if key != "" {
+			producer[key] = step.ID
+		}
+	}
+	changed := false
+	for _, raw := range listValue(doc["steps"]) {
+		decl := mapValue(raw)
+		if step, ok := byID[scalarAny(decl["id"])]; ok && decl["label"] != nil && decl["label"] != step.displayName() {
+			decl["label"] = step.displayName()
+			changed = true
+		}
+	}
+	existing := map[string]bool{}
+	for _, raw := range previous {
+		existing[scalarAny(mapValue(raw)["id"])] = true
+	}
+	for _, raw := range listValue(mapValue(doc["ui"])["tabs"]) {
+		tab := mapValue(raw)
+		if tab == nil || ownsWorkflowTabTitle(tab) {
+			continue
+		}
+		step, bound := byID[stepTabID(tab)]
+		if !bound {
+			// Never appropriate a pre-existing result page during node repair.
+			if scalarAny(tab["step_id"]) != "" || existing[scalarAny(tab["id"])] {
+				continue
+			}
+			step = byID[producer[tabMaterialsKey(materialIDsFromList(tab["slots"]))]]
+			if step.ID == "" {
+				continue
+			}
+			tab["step_id"] = step.ID
+			changed = true
+		}
+		if len(step.Outputs) > 0 && tab["label"] != step.displayName() {
+			tab["label"] = step.displayName()
+			changed = true
+		}
+	}
+	return changed
+}
+
+// Node integration can change the presentation without going through the
+// generation pipeline. Leave its layout, tab order and slot definitions intact.
+func bindRepairedWorkflowTabs(base, next workflowRepairSnapshot) string {
+	var before, after map[string]any
+	if yaml.Unmarshal([]byte(base.WorkflowYAML), &before) != nil || yaml.Unmarshal([]byte(next.WorkflowYAML), &after) != nil {
+		return next.WorkflowYAML
+	}
+	previous := listValue(mapValue(before["ui"])["tabs"])
+	if bindGeneratedStepTabs(after, workflowStepMetadata(after, next.StateYAML), previous) {
+		if out, err := yaml.Marshal(after); err == nil {
+			return string(out)
+		}
+	}
+	return next.WorkflowYAML
+}
+
+func alignWorkflowTabs(workflowYAML, stateYAML string, generated bool) (string, bool, error) {
 	if strings.TrimSpace(workflowYAML) == "" || strings.TrimSpace(stateYAML) == "" {
 		return workflowYAML, false, nil
 	}
@@ -816,7 +906,7 @@ func alignWorkflowUITabsWithStateSteps(workflowYAML, stateYAML string) (string, 
 		return workflowYAML, false, err
 	}
 	steps := workflowStepTabCandidates(workflowDoc, stateYAML)
-	if len(steps) <= 1 {
+	if len(steps) == 0 {
 		return workflowYAML, false, nil
 	}
 	slotDefs := workflowSlotDefsByID(workflowDoc["slots"])
@@ -826,6 +916,39 @@ func alignWorkflowUITabsWithStateSteps(workflowYAML, stateYAML string) (string, 
 	}
 	existingTabs := listValue(ui["tabs"])
 	oldTabsYAML, _ := yaml.Marshal(existingTabs)
+	changed := generated && bindGeneratedStepTabs(workflowDoc, steps, nil)
+	// A shared or independent page can combine materials from several steps.
+	// Expanding it into one page per step would discard its layout and title.
+	customLayout := false
+	for _, raw := range existingTabs {
+		tab := mapValue(raw)
+		if !ownsWorkflowTabTitle(tab) {
+			continue
+		}
+		key := tabMaterialsKey(materialIDsFromList(tab["slots"]))
+		if !slices.ContainsFunc(steps, func(s workflowStepTabCandidate) bool {
+			return tabMaterialsKey(s.Outputs) == key && (scalarAny(tab["step_id"]) == "" || stepTabID(tab) == s.ID)
+		}) {
+			customLayout = true
+			break
+		}
+	}
+	if len(steps) == 1 || customLayout {
+		for _, raw := range existingTabs {
+			tab := mapValue(raw)
+			for _, step := range steps {
+				if stepTabID(tab) == step.ID {
+					step.applyTabLabel(tab)
+					break
+				}
+			}
+		}
+		if after, _ := yaml.Marshal(existingTabs); !changed && string(after) == string(oldTabsYAML) {
+			return workflowYAML, false, nil
+		}
+		out, err := yaml.Marshal(workflowDoc)
+		return string(out), true, err
+	}
 	nextTabs := make([]any, 0, len(steps))
 	usedExisting := map[int]bool{}
 	existingStepByIndex := map[int]string{}
@@ -851,11 +974,9 @@ func alignWorkflowUITabsWithStateSteps(workflowYAML, stateYAML string) (string, 
 			usedExisting[index] = true
 			existingStepByIndex[index] = step.ID
 		}
+		step.applyTabLabel(tab)
 		tab["id"] = step.ID
 		tab["step_id"] = step.ID
-		if strings.TrimSpace(scalarAny(tab["label"])) == "" {
-			tab["label"] = step.Label
-		}
 		if strings.TrimSpace(scalarAny(tab["layout"])) == "" {
 			tab["layout"] = "vertical"
 		}
@@ -905,7 +1026,7 @@ func alignWorkflowUITabsWithStateSteps(workflowYAML, stateYAML string) (string, 
 		return workflowYAML, false, nil
 	}
 	nextTabsYAML, _ := yaml.Marshal(nextTabs)
-	if string(oldTabsYAML) == string(nextTabsYAML) {
+	if !changed && string(oldTabsYAML) == string(nextTabsYAML) {
 		return workflowYAML, false, nil
 	}
 	ui["tabs"] = nextTabs
@@ -917,12 +1038,45 @@ func alignWorkflowUITabsWithStateSteps(workflowYAML, stateYAML string) (string, 
 	return string(out), true, nil
 }
 
-func workflowStepTabCandidates(workflowDoc map[string]any, stateYAML string) []workflowStepTabCandidate {
-	stateOutputs := stateStepOutputsByID(stateYAML)
+// Match the editor and panel: an explicit binding wins, then the tab ID.
+func stepTabID(tab map[string]any) string {
+	if id := scalarAny(tab["step_id"]); id != "" {
+		return id
+	}
+	return scalarAny(tab["id"])
+}
+
+func (step workflowStepTabCandidate) displayName() string {
+	if step.Label != "" {
+		return step.Label
+	}
+	return step.ID
+}
+
+// A dedicated stage uses the editor name, including its ID fallback. A result
+// page, a review of another step's artifacts or a shared tab owns its title.
+func (step workflowStepTabCandidate) applyTabLabel(tab map[string]any) {
+	if title := scalarAny(tab["label"]); title != "" {
+		// A page matched by outputs alone owns its title. Preserve this fact
+		// before normalization assigns the producer's ID and step_id.
+		if (stepTabID(tab) != step.ID && title != step.displayName()) || len(step.Outputs) == 0 {
+			tab["label_source"] = "tab"
+		}
+		if ownsWorkflowTabTitle(tab) {
+			return
+		}
+	}
+	tab["label"] = step.displayName()
+}
+
+// The graph editor reads state.yml and falls back to the node ID. A legacy
+// declaration in workflow.yaml is authoritative only if there is no graph node.
+func workflowStepMetadata(workflowDoc map[string]any, stateYAML string) []workflowStepTabCandidate {
+	stateSteps := stateStepsByID(stateYAML)
 	stepsRaw := listValue(workflowDoc["steps"])
 	steps := make([]workflowStepTabCandidate, 0, len(stepsRaw))
 	for _, raw := range stepsRaw {
-		stepMap := mapValue(raw)
+		stepMap := catalogStringMap(raw)
 		if stepMap == nil {
 			continue
 		}
@@ -930,16 +1084,22 @@ func workflowStepTabCandidates(workflowDoc map[string]any, stateYAML string) []w
 		if id == "" {
 			continue
 		}
-		label := strings.TrimSpace(scalarAny(stepMap["label"]))
-		if label == "" {
-			label = humanizeWorkflowID(id)
+		state, inGraph := stateSteps[id]
+		label := scalarAny(state["label"])
+		if !inGraph {
+			label = scalarAny(stepMap["label"])
 		}
 		steps = append(steps, workflowStepTabCandidate{
 			ID:      id,
 			Label:   label,
-			Outputs: stateOutputs[id],
+			Outputs: materialIDsFromList(state["outputs"]),
 		})
 	}
+	return steps
+}
+
+func workflowStepTabCandidates(workflowDoc map[string]any, stateYAML string) []workflowStepTabCandidate {
+	steps := workflowStepMetadata(workflowDoc, stateYAML)
 	// Use the shared graph compiler for deterministic default presentation order.
 	// It understands both state step formats, branches and virtual terminals.
 	// Nodes missing from a partial order retain declaration order at the end.
@@ -965,23 +1125,23 @@ func workflowStepTabCandidates(workflowDoc map[string]any, stateYAML string) []w
 	return steps
 }
 
-func stateStepOutputsByID(stateYAML string) map[string][]string {
+func stateStepsByID(stateYAML string) map[string]map[string]any {
 	var stateDoc map[string]any
 	if err := yaml.Unmarshal([]byte(stateYAML), &stateDoc); err != nil {
 		return nil
 	}
-	out := map[string][]string{}
+	out := map[string]map[string]any{}
 	switch rawSteps := stateDoc["steps"].(type) {
 	case map[string]any:
 		for stepID, raw := range rawSteps {
-			out[stepID] = materialIDsFromList(mapValue(raw)["outputs"])
+			out[stepID] = mapValue(raw)
 		}
 	case []any:
 		for _, raw := range rawSteps {
 			stepMap := mapValue(raw)
 			stepID := strings.TrimSpace(scalarAny(stepMap["id"]))
 			if stepID != "" {
-				out[stepID] = materialIDsFromList(stepMap["outputs"])
+				out[stepID] = stepMap
 			}
 		}
 	}
@@ -1051,14 +1211,14 @@ func findExistingTabForStep(tabs []any, step workflowStepTabCandidate, used map[
 		if tab == nil {
 			continue
 		}
-		if scalarAny(tab["step_id"]) == step.ID || scalarAny(tab["id"]) == step.ID {
+		if stepTabID(tab) == step.ID {
 			return tab, i
 		}
 	}
 	if len(step.Outputs) == 0 {
 		return nil, -1
 	}
-	want := strings.Join(uniqueStrings(step.Outputs), "\x00")
+	want := tabMaterialsKey(step.Outputs)
 	for i, raw := range tabs {
 		if used[i] {
 			continue
@@ -1072,7 +1232,7 @@ func findExistingTabForStep(tabs []any, step workflowStepTabCandidate, used map[
 		if strings.TrimSpace(scalarAny(tab["step_id"])) != "" || stepIDs[strings.TrimSpace(scalarAny(tab["id"]))] {
 			continue
 		}
-		if strings.Join(uniqueStrings(materialIDsFromList(tab["slots"])), "\x00") == want {
+		if tabMaterialsKey(materialIDsFromList(tab["slots"])) == want {
 			return tab, i
 		}
 	}
@@ -1607,19 +1767,6 @@ func handleWorkflowDraftRepairJob(ctx context.Context, job asyncjob.Job, _ async
 	log.Printf("[repair_job] draft loaded draft_id=%s workflow_yaml_len=%d state_yaml_len=%d version=%d",
 		payload.DraftID, len(draft.WorkflowYAMLContent), len(draft.StateYAMLContent), draft.Version)
 
-	llmConfig := payload.LLMConfig
-	if llmConfig == nil {
-		if loaded, err := modelconfig.LoadLLMConfig(ctx, db, payload.UserID); err == nil {
-			llmConfig = loaded
-			log.Printf("[repair_job] llm_config loaded from DB for user_id=%s", payload.UserID)
-		} else {
-			llmConfig = map[string]any{}
-			log.Printf("[repair_job] llm_config load failed (using empty), err=%v", err)
-		}
-	} else {
-		log.Printf("[repair_job] llm_config from payload (keys=%d)", len(llmConfig))
-	}
-
 	restoreStatus := func(repairErr string, diagnostics ...repairDiagnostic) {
 		updates := map[string]any{
 			"generate_status": payload.PrevStatus,
@@ -1646,6 +1793,19 @@ func handleWorkflowDraftRepairJob(ctx context.Context, job asyncjob.Job, _ async
 		restoreStatus(diagnostic.Message, diagnostic)
 	}
 
+	// Resolve credentials only when the job runs. A stored bearer handle
+	// could be stale after a restart or an account switch.
+	model, modelErr := resolveWorkflowModel(ctx, db, payload.UserID)
+	if modelErr != nil {
+		result := asyncjob.Result{ErrorCode: modelErr.Code, Permanent: modelErr.Code == "MODEL_NOT_CONFIGURED"}
+		if payload.RepairRunID != "" {
+			finishErr := finishNodeIntegrationFailure(db, payload, "failed", modelErr.Code, modelErr.Message)
+			return result, errors.Join(modelErr, finishErr)
+		}
+		restoreStatus(modelErr.Message)
+		return result, modelErr
+	}
+	llmConfig := model.Config
 	if isCurrentWorkflowRepair(payload) {
 		return handleNodeIntegrationRepair(ctx, db, draft, payload, llmConfig)
 	}

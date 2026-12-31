@@ -1,3 +1,4 @@
+import OverflowTooltip from "@/modules/knowledge/components/OverflowTooltip";
 import { externalWebURL, openExternalUrl } from '@/runtime/externalNavigation';
 import { DatasetDeletionProgressList, useDatasetDeletions } from "./DatasetDeletionProgress";
 import { useRAGComponent } from "@/modules/modelProvider/contexts/RAGComponentContext";
@@ -875,11 +876,11 @@ const KnowledgePage: FC<KnowledgePageProps> = ({
               >
                 {record.name}
               </Button>
-              <Tooltip title={record.description} placement="topLeft">
+              <OverflowTooltip title={record.description} placement="topLeft">
                 <Text type="secondary" className="data-source-ellipsis" tabIndex={0}>
                   {record.description}
                 </Text>
-              </Tooltip>
+              </OverflowTooltip>
             </div>
           </div>
         ),
@@ -1482,11 +1483,11 @@ const KnowledgePage: FC<KnowledgePageProps> = ({
                   if (data.dataset_id) openDetail(data.dataset_id);
                 }}
               >
-                <Tooltip title={name}><span>{name}{isPaperLibrary(data.scene) ? " · 论文集" : ""}</span></Tooltip>
+                <OverflowTooltip title={name}><span>{name}{isPaperLibrary(data.scene) ? " · 论文集" : ""}</span></OverflowTooltip>
               </Button>
-              <Tooltip title={data.desc} placement="topLeft">
+              <OverflowTooltip title={data.desc} placement="topLeft">
                 <span className="knowledge-list-description">{data.desc || "-"}</span>
-              </Tooltip>
+              </OverflowTooltip>
             </span>
           </div>
         );
@@ -1574,13 +1575,13 @@ const KnowledgePage: FC<KnowledgePageProps> = ({
                   handleOfficialOpen(item);
                 }}
               >
-                <Tooltip title={name}><span>{name}</span></Tooltip>
+                <OverflowTooltip title={name}><span>{name}</span></OverflowTooltip>
               </Button>
               {!item.active && item.installState === "failed" && <Tag color="error">{t("knowledge.failed")}</Tag>}
               {!item.active && item.installState === "partial_failed" && <Tag color="warning">{t("knowledge.taskCompletedWithFailures")}</Tag>}
-              <Tooltip title={item.desc} placement="topLeft">
+              <OverflowTooltip title={item.desc} placement="topLeft">
                 <span className="knowledge-list-description">{item.desc}</span>
-              </Tooltip>
+              </OverflowTooltip>
             </span>
           </div>
         ),
@@ -1592,11 +1593,11 @@ const KnowledgePage: FC<KnowledgePageProps> = ({
         render: (source: string) => {
           const sourceLabel = source || t("knowledge.officialKnowledge");
           return (
-            <Tooltip title={sourceLabel} placement="topLeft">
-              <span className="knowledge-list-source is-official">
+            <span className="knowledge-list-source is-official">
+              <OverflowTooltip title={sourceLabel} placement="topLeft">
                 <span className="knowledge-list-source-text">{sourceLabel}</span>
-              </span>
-            </Tooltip>
+              </OverflowTooltip>
+            </span>
           );
         },
       },
@@ -2034,17 +2035,15 @@ const KnowledgePage: FC<KnowledgePageProps> = ({
                 ["cloudArchive", t("knowledge.cloudArchiveCreated")],
                 ["official", t("knowledge.installedOfficialKnowledge")],
               ] as Array<[SourceCategory, string]>).map(([value, label]) => (
-                <button
-                  key={value}
+                <Tooltip key={value} title={value === "cloudArchive" && createActionDisabled
+                    ? createActionDisabledTooltip
+                    : undefined}><button
                   type="button"
                   role="tab"
                   className={sourceCategory === value ? "is-active" : ""}
                   aria-selected={sourceCategory === value}
                   aria-disabled={value === "cloudArchive" && createActionDisabled}
                   disabled={value === "cloudArchive" && createActionDisabled}
-                  title={value === "cloudArchive" && createActionDisabled
-                    ? createActionDisabledTooltip
-                    : undefined}
                   onClick={() => {
                     setMineFilterOpen(false);
                     if (value === sourceCategory) return;
@@ -2053,7 +2052,7 @@ const KnowledgePage: FC<KnowledgePageProps> = ({
                   }}
                 >
                   {label}
-                </button>
+                </button></Tooltip>
               ))}
             </div>
             <div className="knowledge-source-actions" role="group" aria-label={t("knowledge.libraryActions")}>

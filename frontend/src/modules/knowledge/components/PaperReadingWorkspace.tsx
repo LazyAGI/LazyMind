@@ -4,7 +4,7 @@ import { downloadPaperGuide } from "./PaperGuide/guideDownload";
 import GuideSectionIcon from "./PaperGuide/GuideSectionIcon";
 import GuideGenerationProgress, { GuideSkeleton } from "./PaperGuide/GuideGenerationProgress";
 import { BgColorsOutlined, DownloadOutlined, DownOutlined, MoonOutlined, ReloadOutlined, SunOutlined } from "@ant-design/icons";
-import { Button, Dropdown, message, Modal, Popover, Select } from "antd";
+import { Tooltip, Button, Dropdown, message, Modal, Popover, Select } from "antd";
 import {
   useCallback,
   useEffect,
@@ -702,10 +702,10 @@ export default function PaperReadingWorkspace(p: Props) {
                   }
                 },
               }}>
-                <Button type="text" loading={exporting} title={zh ? "下载导读" : "Download guide"} aria-label={zh ? "下载导读" : "Download guide"} icon={<DownloadOutlined />} />
+                <Button type="text" loading={exporting} aria-label={zh ? "下载导读" : "Download guide"} icon={<DownloadOutlined />} />
               </Dropdown>}
-              <Button type="text" title={lightAction} aria-label={lightAction} icon={night ? <SunOutlined /> : <MoonOutlined />}
-                onClick={() => { setNight(!night); localStorage.setItem("paper-guide-night", String(!night)); }} />
+              <Tooltip title={lightAction}><Button type="text" aria-label={lightAction} icon={night ? <SunOutlined /> : <MoonOutlined />}
+                onClick={() => { setNight(!night); localStorage.setItem("paper-guide-night", String(!night)); }} /></Tooltip>
               <Dropdown trigger={["click"]} placement="bottomRight" menu={{
                 selectable: true, selectedKeys: [paper],
                 items: [
@@ -720,7 +720,7 @@ export default function PaperReadingWorkspace(p: Props) {
                   }
                 },
               }}>
-                <Button type="text" title={paperLabel} aria-label={paperLabel} icon={<BgColorsOutlined />} />
+                <Button type="text" aria-label={paperLabel} icon={<BgColorsOutlined />} />
               </Dropdown>
             </div>
           </div>}

@@ -10,7 +10,7 @@ import {
   useState,
   type ReactNode,
 } from "react";
-import { Spin, message, Empty } from "antd";
+import { Tooltip, Spin, message, Empty } from "antd";
 import { useTranslation } from "react-i18next";
 import { AgentAppsAuth } from "@/components/auth";
 import { localizeErrorCode } from "@/components/request";
@@ -509,6 +509,7 @@ const FileViewer = forwardRef<FileViewerRef, FileViewerProps>((props, ref) => {
               className="file-viewer-media file-viewer-image"
               onError={onPreviewError}
               src={mediaObjectUrl}
+              aria-label={props.fileName}
             />
           </div>
         ) : null;
@@ -521,7 +522,7 @@ const FileViewer = forwardRef<FileViewerRef, FileViewerProps>((props, ref) => {
               preload="metadata"
               onError={onPreviewError}
               src={mediaObjectUrl}
-              title={props.fileName}
+              aria-label={props.fileName}
             />
           </div>
         ) : null;
@@ -534,7 +535,7 @@ const FileViewer = forwardRef<FileViewerRef, FileViewerProps>((props, ref) => {
               preload="metadata"
               onError={onPreviewError}
               src={mediaObjectUrl}
-              title={props.fileName}
+              aria-label={props.fileName}
             />
           </div>
         ) : null;
@@ -646,7 +647,7 @@ const FileViewer = forwardRef<FileViewerRef, FileViewerProps>((props, ref) => {
           <div className="pdf-reader-header-end">{props.pdfHeaderEnd}</div>
         </nav>
       </div>}
-      {props.paragraphSelectionMode?<div className="file-viewer-paragraph-selection-panel"><div className="file-viewer-paragraph-selection-bar"><span>{t("learning.paragraphSelectionInstruction")}</span><strong>{t("learning.paragraphSelectionCount",{count:paragraphSelections.length})}</strong>{paragraphSelections.length?<button type="button" onClick={()=>setParagraphSelections([])}>{t("learning.clearParagraphSelections")}</button>:null}<button type="button" onClick={props.onParagraphSelectionCancel}>{t("learning.exitParagraphSelection")}</button><button type="button" disabled={!paragraphSelections.length} onClick={()=>props.onParagraphSelectionConfirm?.(paragraphSelections)}>{t("common.confirm")}</button></div>{paragraphSelections.length?<div className="file-viewer-paragraph-selection-list">{paragraphSelections.map((item,index)=><div key={`${item.page}-${item.text}-${index}`} title={item.text}><span>{index+1}. {item.text}</span><button type="button" aria-label={t("learning.removeSelectedParagraph",{index:index+1})} onClick={()=>setParagraphSelections(current=>current.filter((_,currentIndex)=>currentIndex!==index))}>×</button></div>)}</div>:null}</div>:null}
+      {props.paragraphSelectionMode?<div className="file-viewer-paragraph-selection-panel"><div className="file-viewer-paragraph-selection-bar"><span>{t("learning.paragraphSelectionInstruction")}</span><strong>{t("learning.paragraphSelectionCount",{count:paragraphSelections.length})}</strong>{paragraphSelections.length?<button type="button" onClick={()=>setParagraphSelections([])}>{t("learning.clearParagraphSelections")}</button>:null}<button type="button" onClick={props.onParagraphSelectionCancel}>{t("learning.exitParagraphSelection")}</button><button type="button" disabled={!paragraphSelections.length} onClick={()=>props.onParagraphSelectionConfirm?.(paragraphSelections)}>{t("common.confirm")}</button></div>{paragraphSelections.length?<div className="file-viewer-paragraph-selection-list">{paragraphSelections.map((item,index)=><div key={`${item.page}-${item.text}-${index}`}><span>{index+1}. {item.text}</span><button type="button" aria-label={t("learning.removeSelectedParagraph",{index:index+1})} onClick={()=>setParagraphSelections(current=>current.filter((_,currentIndex)=>currentIndex!==index))}>×</button></div>)}</div>:null}</div>:null}
       <div ref={previewRef} className="file-viewer-content" onMouseUp={handlePreviewSelection}>
         {textSelectionAction&&!props.paragraphSelectionMode ? (
           <span
@@ -666,11 +667,10 @@ const FileViewer = forwardRef<FileViewerRef, FileViewerProps>((props, ref) => {
             >
               {t("knowledge.askPdfSelection")}
             </button> : null}
-            {props.onPdfTranslateSelection ? <button
+            {props.onPdfTranslateSelection ? <Tooltip title={!props.translationConfigured&&!isSingleEnglishWord(textSelectionAction.text) ? t("knowledge.translationConfigureTip") : undefined}><button
               type="button"
               className="file-viewer-selection-translate"
               disabled={!props.translationConfigured&&!isSingleEnglishWord(textSelectionAction.text)}
-              title={!props.translationConfigured&&!isSingleEnglishWord(textSelectionAction.text) ? t("knowledge.translationConfigureTip") : undefined}
               onMouseDown={(event) => event.preventDefault()}
               onClick={() => {
                 props.onPdfTranslateSelection?.({ text: textSelectionAction.text, page: textSelectionAction.page ?? 1 });
@@ -679,7 +679,7 @@ const FileViewer = forwardRef<FileViewerRef, FileViewerProps>((props, ref) => {
               }}
             >
               {t("knowledge.translateSelection")}
-            </button> : null}
+            </button></Tooltip> : null}
             {props.onAddVocabularySelection && /[A-Za-z]/.test(textSelectionAction.text) ? <button
               type="button"
               className="file-viewer-selection-translate"
@@ -694,12 +694,10 @@ const FileViewer = forwardRef<FileViewerRef, FileViewerProps>((props, ref) => {
                 setTextSelectionAction(null);
               }}
             >加入生词</button> : null}
-            {props.learningSelectionActions?.filter((action) => isLearningActionCompatible(action, textSelectionAction.text) && !(props.onPdfTranslateSelection && action.key === "translation")).map((action) => <button
-              key={action.key}
+            {props.learningSelectionActions?.filter((action) => isLearningActionCompatible(action, textSelectionAction.text) && !(props.onPdfTranslateSelection && action.key === "translation")).map((action) => <Tooltip key={action.key} title={action.disabled ? action.disabledTip : undefined}><button
               type="button"
               className="file-viewer-selection-translate"
               disabled={action.disabled}
-              title={action.disabled ? action.disabledTip : undefined}
               onMouseDown={(event) => event.preventDefault()}
               onClick={(event) => {
                 props.onLearningSelection?.(action.key, {
@@ -710,7 +708,7 @@ const FileViewer = forwardRef<FileViewerRef, FileViewerProps>((props, ref) => {
                 window.getSelection()?.removeAllRanges();
                 setTextSelectionAction(null);
               }}
-            >{action.label}</button>)}
+            >{action.label}</button></Tooltip>)}
           </span>
         ) : null}
         {useParsedFallback && props.parsedFallbackTarget ? <ParsedDocumentPreview

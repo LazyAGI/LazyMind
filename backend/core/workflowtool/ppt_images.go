@@ -10,6 +10,8 @@ import (
 	"strings"
 
 	"lazymind/core/common/orm"
+	"lazymind/core/workflow/artifactfile"
+	"lazymind/core/workflow/controlstore"
 	"lazymind/core/workflow/executor"
 )
 
@@ -58,11 +60,7 @@ func (s *Service) finishPPTPage(ctx context.Context, binding *executor.PPTPageIm
 	if value["status"] == "generation_required" {
 		return nil
 	}
-	files, _ := value["files"].([]any)
-	if value["status"] != "ready" || len(files) != 1 {
-		return unavailable("The PPT page adapter returned an invalid result")
-	}
-	file, _ := files[0].(map[string]any)
+	file := pageFile(*result)
 	encoded, _ := file["content_base64"].(string)
 	data, err := base64.StdEncoding.Strict().DecodeString(encoded)
 	if err != nil || len(data) == 0 {
@@ -76,6 +74,57 @@ func (s *Service) finishPPTPage(ctx context.Context, binding *executor.PPTPageIm
 	file["sha256"] = fmt.Sprintf("%x", sha256.Sum256([]byte(html)))
 	file["size_bytes"] = len(html)
 	return nil
+}
+
+// Only the private receipt can name a managed file. Never interpret a path
+// supplied inside a tool result as a reference to a server file.
+type storedReceipt struct {
+	Result
+	Page json.RawMessage `json:"page_file,omitempty"`
+}
+
+func pageFile(result Result) map[string]any {
+	value, _ := result.Result.(map[string]any)
+	files, _ := value["files"].([]any)
+	if value["status"] != "ready" || len(files) != 1 {
+		return nil
+	}
+	file, _ := files[0].(map[string]any)
+	return file
+}
+
+func encodePageReceipt(sessionID, commandID string, result Result) ([]byte, string, error) {
+	file := pageFile(result)
+	content, _ := file["content_base64"].(string)
+	if len(content) <= 256<<10 {
+		return nil, "", nil
+	}
+	inline, _ := json.Marshal(map[string]string{"storage": "inline_base64", "name": "page.html", "content_base64": content})
+	ref, dir, err := artifactfile.Materialize(sessionID, controlstore.Hash([]byte(commandID)), inline)
+	if err != nil {
+		return nil, "", &ToolError{Code: "PPT_PAGE_STORAGE_FAILED", Message: "Could not save the generated page. Check LazyMind storage space and permissions before regenerating this page."}
+	}
+	delete(file, "content_base64")
+	raw, err := json.Marshal(storedReceipt{Result: result, Page: ref})
+	file["content_base64"] = content
+	return raw, dir, err
+}
+
+func decodeReceipt(raw json.RawMessage) (Result, error) {
+	var receipt storedReceipt
+	if err := json.Unmarshal(raw, &receipt); err != nil || receipt.Page == nil {
+		return receipt.Result, err
+	}
+	file := pageFile(receipt.Result)
+	inline, err := artifactfile.Inline(receipt.Page)
+	var page struct {
+		Content string `json:"content_base64"`
+	}
+	if err != nil || file == nil || json.Unmarshal(inline, &page) != nil || page.Content == "" {
+		return Result{}, &ToolError{Code: "PPT_PAGE_UNAVAILABLE", Message: "Saved page is missing or damaged. Check existing publications before regenerating this page."}
+	}
+	file["content_base64"] = page.Content
+	return receipt.Result, nil
 }
 
 // Small argument objects for the audited download tool.

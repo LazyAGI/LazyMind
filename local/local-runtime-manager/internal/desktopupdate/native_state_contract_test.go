@@ -208,6 +208,24 @@ func (f *nativeStateFixture) installing(t *testing.T) {
 	}, "installing", "")
 }
 
+func TestNativeStateTaskWaitExpiryRequiresPausedSource(t *testing.T) {
+	f := newNativeStateFixture(t)
+	f.create(t)
+	request := map[string]any{
+		"transactionId": f.tx, "dataProfile": "format-v2-fixture",
+		"componentMode": "absent", "sourcePaused": true, "sourceActive": 3,
+	}
+	f.command(t, "installing", request, "blocked", "update_transaction_conflict")
+	request["taskWaitExpired"] = true
+	request["sourcePaused"] = false
+	f.command(t, "installing", request, "blocked", "update_transaction_conflict")
+	request["sourcePaused"] = true
+	request["sourceActive"] = -1
+	f.command(t, "installing", request, "blocked", "update_transaction_conflict")
+	request["sourceActive"] = 3
+	f.command(t, "installing", request, "installing", "")
+}
+
 func TestNativeStateAfterHandoffCannotCancelOrChangeImmutableTarget(t *testing.T) {
 	f := newNativeStateFixture(t)
 	f.installing(t)

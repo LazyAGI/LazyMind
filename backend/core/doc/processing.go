@@ -216,15 +216,18 @@ func ensureDatasetRAG(ctx context.Context, ds *orm.Dataset) error {
 		ext["algo_id"] = id
 		ds.Ext = mustJSON(ext)
 	}
-	err := common.ApiGet(ctx, endpoint+"/"+url.PathEscape(kbID), nil, &remote, 10*time.Second)
-	if err == nil {
+	kbEndpoint := endpoint + "/" + url.PathEscape(kbID)
+	err := common.ApiGet(ctx, kbEndpoint, nil, &remote, 10*time.Second)
+	// Only an explicit empty list confirms an existing KB has no binding.
+	unbound := err == nil && remote.Data.AlgoIDs != nil && len(remote.Data.AlgoIDs) == 0
+	if err == nil && !unbound {
 		if parseDatasetAlgo(ds.Ext).AlgoID == "" && len(remote.Data.AlgoIDs) == 1 {
 			setAlgo(remote.Data.AlgoIDs[0])
 		}
 		return nil
 	}
 	var httpErr *common.HTTPError
-	if !errors.As(err, &httpErr) || httpErr.StatusCode != http.StatusNotFound {
+	if err != nil && (!errors.As(err, &httpErr) || httpErr.StatusCode != http.StatusNotFound) {
 		return err
 	}
 	req := kbCreateRequest{KbID: kbID, DisplayName: algoDatasetDisplayName(ds.CreateUserID, ds.DisplayName), OwnerID: ds.CreateUserID, AlgoID: parseDatasetAlgo(ds.Ext).AlgoID}
@@ -243,11 +246,25 @@ func ensureDatasetRAG(ctx context.Context, ds *orm.Dataset) error {
 			return fmt.Errorf("algorithm_id required")
 		}
 	}
+	// A retained KB may exist without a binding. Update only its algorithm.
+	bind := func() error {
+		if err := common.ApiPost(ctx, kbEndpoint, kbUpdateRequest{AlgoID: &req.AlgoID}, nil, nil, 10*time.Second); err != nil {
+			return err
+		}
+		setAlgo(req.AlgoID)
+		return nil
+	}
+	if unbound {
+		return bind()
+	}
 	if err = common.ApiPost(ctx, endpoint, req, nil, nil, 10*time.Second); err != nil {
 		// Another request can provision the same KB concurrently.
 		if errors.As(err, &httpErr) && httpErr.StatusCode == http.StatusConflict {
-			if err := common.ApiGet(ctx, endpoint+"/"+url.PathEscape(kbID), nil, &remote, 10*time.Second); err != nil {
+			if err := common.ApiGet(ctx, kbEndpoint, nil, &remote, 10*time.Second); err != nil {
 				return err
+			}
+			if remote.Data.AlgoIDs != nil && len(remote.Data.AlgoIDs) == 0 {
+				return bind()
 			}
 			if len(remote.Data.AlgoIDs) == 1 {
 				setAlgo(remote.Data.AlgoIDs[0])

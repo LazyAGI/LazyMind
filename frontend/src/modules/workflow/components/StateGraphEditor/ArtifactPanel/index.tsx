@@ -7,6 +7,7 @@ import type { SlotDef, GraphModel } from '../core/model';
 import { removeMaterialFromExpression } from '../core/model';
 import type { WorkflowModel, WorkflowUiTab, WidgetConfig, WidgetType, CompositePanelNode } from '../core/workflowModel';
 import { SLOT_DEFAULT_WIDGET, SLOT_COMPATIBLE_WIDGETS } from '../core/workflowModel';
+import { withStepTabLabels } from '../core/workflowStepLabels';
 import WidgetSelector from '../UiEditorPanel/WidgetSelector';
 import './index.scss';
 
@@ -670,6 +671,7 @@ export default function ArtifactPanel({ model, onClose, onModelChange, uiMode, i
     { key: 'generated', title: 'selfEvolutionRun.sgeMaterialGeneratedGroup', items: artifacts.filter((art) => !art.external) },
   ];
   const tabs: WorkflowUiTab[] = workflowModel?.ui?.tabs ?? [];
+  const displayTabs = workflowModel ? withStepTabLabels(workflowModel, model).ui?.tabs ?? tabs : tabs;
   const uiSlots: Record<string, WidgetConfig> = (workflowModel?.ui?.slots ?? {}) as Record<string, WidgetConfig>;
   const slotMap: Record<string, SlotDef> = model.slots;
 
@@ -830,7 +832,7 @@ export default function ArtifactPanel({ model, onClose, onModelChange, uiMode, i
                 art={art}
                 model={model}
                 uiMode={uiMode}
-                tabs={tabs}
+                tabs={displayTabs}
                 uiSlots={uiSlots}
                 slotMap={slotMap}
                 onUpdate={updateArtifact}

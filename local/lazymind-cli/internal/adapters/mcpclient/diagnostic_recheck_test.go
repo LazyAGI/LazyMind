@@ -11,6 +11,7 @@ import (
 	"lazymind/agentconnector/internal/agentexec"
 	"lazymind/agentconnector/internal/agentintegration"
 	"lazymind/agentconnector/internal/connectorconfig"
+	"lazymind/agentconnector/internal/connectorlauncher"
 	"lazymind/agentconnector/internal/credentials"
 	"lazymind/agentconnector/internal/mcpbridge"
 )
@@ -41,6 +42,9 @@ func TestDiagnosticEnvironmentRechecksTheSameInstallation(t *testing.T) {
 				return adapter
 			}
 			installed := createAdapter()
+			if _, err := connectorlauncher.Publish(t.Context(), installed.home, installed.actualSelf); err != nil {
+				t.Fatal(err)
+			}
 			if err := writeManagedConfig(Raccoon, configPath(Raccoon), installed.self, installed.home, installed.hostID, false); err != nil {
 				t.Fatal(err)
 			}
@@ -83,6 +87,16 @@ func TestDiagnosticEnvironmentRechecksTheSameInstallation(t *testing.T) {
 			}
 			if os.Getenv("LAZYMIND_HOME") != installed.home {
 				t.Fatal("diagnostics did not preserve the resolved installation home")
+			}
+			if err := os.Remove(installed.self); err != nil {
+				t.Fatal(err)
+			}
+			broken := createAdapter().Status(t.Context())
+			if broken.Enabled == nil || !*broken.Enabled || !broken.CanDisconnect || broken.Issue == nil || broken.Issue.Code != "configuration_failed" {
+				t.Fatalf("missing launcher hid the saved registration: %+v", broken)
+			}
+			if _, err := os.Stat(installed.self); !os.IsNotExist(err) {
+				t.Fatalf("status installed the missing launcher: %v", err)
 			}
 		})
 	}

@@ -1,14 +1,15 @@
 const { targetComponentRevisions, validInstalledManifest, validInstalledManifestPath } = require("./update-runtime-client");
 const failure = code => Object.assign(new Error(code), { code });
 const reasonFor = error => /^[a-z_]{1,64}$/.test(error?.code || "") ? error.code : "update_failed";
+const taskWaitLimitMs = 3 * 60_000;
 
 function createUpdateInstallFlow({ currentVersion, initialInspection, store, nativeInstaller, runtime, context, download, cancelDownload, rediscover, verifySelection,
   publish, getState, revealPackage, clearDownloadIntent, bindDownloadTransaction, report = () => {}, invalidateOffer = () => ({}), clock = { setTimeout, clearTimeout }, now = Date.now }) {
   let saved, operation, disposed = false, epoch = now(), loadFailed = false, repairRequired = false;
   let sourceInspection, cancelling = false, cancellation, cancellationRecorded = false;
-  const write = value => {
+  const write = (value, taskWaitExpired = false) => {
     try {
-      const result = store.write(value);
+      const result = store.write(value, taskWaitExpired);
       if (result?.then) return result.then(() => { saved = value; }, () => { throw failure("update_record_write"); });
       saved = value;
     } catch { throw failure("update_record_write"); }
@@ -173,18 +174,30 @@ function createUpdateInstallFlow({ currentVersion, initialInspection, store, nat
       stage = await nativeInstaller.prepare({ configuration: selected.configuration, release: selected.offer.next, receipt: selected.receipt,
         ...(windowsPolicy ? { transactionId: saved.transactionId } : {}) });
       if (!alive(op)) return;
+      // One monotonic deadline per install, including retries after a new task
+      // interrupts the countdown. Never persist it across cancellation or restart.
+      const taskNow = () => clock.now?.() ?? performance.now();
+      const deadline = taskNow() + taskWaitLimitMs;
+      const busy = state => {
+        if (!Number.isSafeInteger(state.active) || state.active < 0) throw failure("task_state_unknown");
+        return runtime.maintenanceActive?.() || (state.active > 0 && taskNow() < deadline);
+      };
+      const pollDelay = () => {
+        const remaining = deadline - taskNow();
+        return remaining > 0 ? Math.min(2000, remaining) : 2000;
+      };
       for (;;) {
         publish({ phase: "waiting", secondsRemaining: undefined, reason: undefined });
         const status = await runtime.status();
         if (!alive(op)) return;
-        if (status.active !== 0) { await delay(op, 2000); if (!alive(op)) return; continue; }
+        if (busy(status)) { await delay(op, pollDelay()); if (!alive(op)) return; continue; }
         // CDC keeps admission open through the countdown and the last network check.
         if (!cdc) {
           op.epoch = runtime.nextEpoch ? runtime.nextEpoch() : ++epoch;
           const locked = await runtime.pause(op.epoch);
           if (!alive(op)) return;
           if (!locked.paused || locked.epoch !== op.epoch) throw failure("task_state_unknown");
-          if (locked.active !== 0) { await resume(op); await delay(op, 2000); if (!alive(op)) return; continue; }
+          if (busy(locked)) { await resume(op); await delay(op, pollDelay()); if (!alive(op)) return; continue; }
         }
         let retry = false;
         for (let seconds = 10; seconds > 0; seconds--) {
@@ -193,7 +206,7 @@ function createUpdateInstallFlow({ currentVersion, initialInspection, store, nat
           const current = cdc ? await runtime.status() : await runtime.pause(op.epoch);
           if (!alive(op)) return;
           if (!cdc && (!current.paused || current.epoch !== op.epoch)) throw failure("task_state_unknown");
-          if (current.active !== 0) { retry = true; break; }
+          if (busy(current)) { retry = true; break; }
         }
         if (retry) { await resume(op); continue; }
         const { decision, local } = await rediscover();
@@ -222,7 +235,7 @@ function createUpdateInstallFlow({ currentVersion, initialInspection, store, nat
         const finalPause = await runtime.pause(op.epoch);
         if (!alive(op)) return;
         if (!finalPause.paused || finalPause.epoch !== op.epoch) throw failure("task_state_unknown");
-        if (finalPause.active !== 0) {
+        if (busy(finalPause)) {
           op.preflight?.dispose();
           await resume(op);
           continue;
@@ -247,14 +260,15 @@ function createUpdateInstallFlow({ currentVersion, initialInspection, store, nat
           const renewed = await runtime.pause(op.epoch);
           if (!alive(op)) return;
           if (!renewed.paused || renewed.epoch !== op.epoch) throw failure("task_state_unknown");
-          if (renewed.active !== 0) {
+          if (busy(renewed)) {
             // Keep the exact preparation for the next idle attempt or Later.
             op.v1Writing = false; op.committing = false;
             await resume(op); continue;
           }
         }
+        const taskWaitExpired = taskNow() >= deadline;
         await write({ ...saved, phase: "installing", dataProfile: local.dataProfile, ...(saved.version === 2 ? { epoch: op.epoch } : {}),
-          ...(local.selectedReleaseId ? { selectedReleaseId: local.selectedReleaseId } : {}) });
+          ...(local.selectedReleaseId ? { selectedReleaseId: local.selectedReleaseId } : {}) }, taskWaitExpired);
         if (!alive(op)) return;
         if (selected.configuration.updaterProtocol === 1) {
           const authorized = await verifyComponents(decision.next, selected.receipt, "authorize", saved.attemptId);
@@ -263,7 +277,7 @@ function createUpdateInstallFlow({ currentVersion, initialInspection, store, nat
           if (!alive(op)) return;
         }
         op.stopping = true;
-        try { op.preflight?.check(); await runtime.stop(op.epoch); }
+        try { op.preflight?.check(); await runtime.stop(op.epoch, taskWaitExpired); }
         catch (error) {
           // Only this call site knows that stage.install was never invoked.
           // A later installer error may have the very same error code.
