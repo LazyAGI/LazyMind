@@ -50,6 +50,7 @@ from lazyllm.tools.tools.search import (
 )
 from lazymind.chat.engine.tools.keenable_search import KeenableSearch
 from lazymind.chat.engine.tools.lazy_kb import KBToolkit
+from lazymind.chat.engine.tools.searchapi_search import SearchApiSearch
 from lazymind.provider_request import request_read_timeout
 from .artifacts import (
     WRITER_BLOCK_SCHEMA,
@@ -128,6 +129,7 @@ def _writer_retrieve(query: str) -> tuple[str, Any]:
         ('bing_search', BingSearch),
         ('bocha_search', BochaSearch),
         ('tavily_search', TavilySearch),
+        ('searchapi_search', SearchApiSearch),
         ('keenable_search', KeenableSearch),
     )
     for tool_name, search_type in candidates:

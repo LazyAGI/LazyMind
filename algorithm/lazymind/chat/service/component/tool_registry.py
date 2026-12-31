@@ -23,6 +23,7 @@ from lazyllm.tools.tools.search import (
     WikipediaSearch,
 )
 from lazymind.chat.engine.tools.keenable_search import KeenableSearch
+from lazymind.chat.engine.tools.searchapi_search import SearchApiSearch
 
 from lazymind.chat.engine.tools import (
     ExternalDatabaseToolkit,
@@ -498,6 +499,7 @@ _WEB_SEARCH_ENGINE_INSTANCES: list = [
     BingSearch(),
     BochaSearch(),
     TavilySearch(),
+    SearchApiSearch(),
     KeenableSearch(),
 ]
 

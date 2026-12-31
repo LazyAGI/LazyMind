@@ -80,7 +80,7 @@ class KeenableSearch(_LazyLLMKeenableSearch):
         # ``type(instance).__key_source__``, sees the same check as the tool list.
         auth = self._request_auth()
         return (not self._use_request_key or self.source_name in auth
-                or not any(auth.get(name) for name in ('google', 'bing', 'bocha', 'tavily')))
+                or not any(auth.get(name) for name in ('google', 'bing', 'bocha', 'tavily', 'searchapi')))
 
     @staticmethod
     def _request_auth() -> dict:

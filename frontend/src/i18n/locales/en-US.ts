@@ -6017,6 +6017,7 @@ const enUS = {
     writingSubtaskTool_bing_search: "Bing search",
     writingSubtaskTool_bocha_search: "Bocha search",
     writingSubtaskTool_tavily_search: "Tavily search",
+    writingSubtaskTool_searchapi_search: "SearchApi search",
     writingSubtaskTool_llm: "Language model",
     writingSubtaskStatus_pending: "Pending",
     writingSubtaskStatus_running: "Running",

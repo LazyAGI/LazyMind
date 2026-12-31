@@ -24,6 +24,8 @@ _SEARCH_TOOL_RE = re.compile(
 
 
 def _humanize_search_brand(class_name: str) -> str:
+    if class_name == 'SearchApiSearch':
+        return 'SearchApi'
     if class_name.endswith('Search'):
         stem = class_name[:-len('Search')]
     elif class_name.endswith('Toolkit'):

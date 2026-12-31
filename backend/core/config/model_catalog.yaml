@@ -1675,6 +1675,37 @@ search_providers:
 
           2. Open Keys and Endpoint on the resource page and copy Key1 or Key2.
       base_url: "https://api.bing.microsoft.com/"
+    - name: SearchApi
+      description:
+        zh-CN: |
+          SearchApi 提供 Google 网页搜索结果，返回标题、链接、摘要和日期，支持按时间范围、国家和语言筛选。
+
+          获取 API Key：
+          https://www.searchapi.io
+
+          文档：
+          https://www.searchapi.io/docs/google
+
+          申请教程：
+
+          1. 访问 SearchApi 官网并注册账号。
+
+          2. 登录后在 Dashboard 页面复制 API Key。
+        en-US: |
+          SearchApi returns Google web search results with a title, link, snippet and date. Results can be filtered by time range, country and language.
+
+          Get an API key:
+          https://www.searchapi.io
+
+          Docs:
+          https://www.searchapi.io/docs/google
+
+          Setup:
+
+          1. Register on the SearchApi website.
+
+          2. Sign in and copy the API key displayed on the Dashboard.
+      base_url: "https://www.searchapi.io/api/v1"
     - name: Keenable
       capabilities: [keyless_search]
       description:

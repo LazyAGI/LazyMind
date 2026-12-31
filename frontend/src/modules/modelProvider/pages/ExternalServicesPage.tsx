@@ -211,6 +211,18 @@ const externalServiceConfigs: ExternalServiceConfig[] = [
     status: "configured",
   },
   {
+    key: "searchapi",
+    name: "SearchApi",
+    description: "",
+    summary: "",
+    category: "search",
+    fields: ["apiKey"],
+    logo: <SearchOutlined />,
+    logoUrl: "https://www.google.com/s2/favicons?domain=searchapi.io&sz=96",
+    tone: "blue",
+    status: "missing",
+  },
+  {
     key: "keenable",
     name: "Keenable",
     description: "",
@@ -251,6 +263,7 @@ const SEARCH_ENGINE_DISPLAY_ORDER: Array<{ match: RegExp; order: number }> = [
   { match: /^bocha/, order: 2 },
   { match: /^bing/, order: 3 },
   { match: /^google/, order: 4 },
+  { match: /^searchapi/, order: 5 },
 ];
 
 function getSearchEngineDisplayOrder(name: string) {

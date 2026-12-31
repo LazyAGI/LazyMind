@@ -738,6 +738,7 @@ def test_google_drive_search_uses_provider_specific_preview():
         ('BingSearch_search', 'Bing'),
         ('BochaSearch_search', 'Bocha'),
         ('TavilySearch_search', 'Tavily'),
+        ('SearchApiSearch_search', 'SearchApi'),
         ('ArxivSearch_search', 'Arxiv'),
         ('SciverseSearch_search', 'Sciverse'),
         ('WikipediaToolkit_search', 'Wikipedia'),
