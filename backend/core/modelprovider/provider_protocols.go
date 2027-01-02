@@ -35,6 +35,7 @@ var providerProtocolDeclarations = map[string]providerProtocolDeclaration{
 	"DeepSeek":           {Protocols: []string{"openai", "openai-responses", "anthropic"}, Sources: []string{"https://api-docs.deepseek.com/", "https://api-docs.deepseek.com/guides/responses_api/", "https://api-docs.deepseek.com/guides/anthropic_api/"}},
 	"OpenAI":             {Protocols: []string{"openai", "openai-responses"}, Sources: []string{"https://developers.openai.com/api/reference/overview"}},
 	"OpenRouter":         {Protocols: []string{"openai", "openai-responses", "anthropic"}, Sources: []string{"https://openrouter.ai/docs/api/reference/overview", "https://openrouter.ai/tool/web-search/"}},
+	"AtlasCloud":         {Protocols: []string{"openai", "openai-responses", "anthropic"}, Sources: []string{"https://www.atlascloud.ai/docs?utm_source=github&utm_medium=link&utm_campaign=lazymind"}},
 	"SiliconFlow":        {Protocols: []string{"openai", "anthropic"}, Sources: []string{"https://docs.siliconflow.cn/docs/userguide/introduction"}},
 	"vLLM":               {Protocols: []string{"openai", "openai-responses", "anthropic", "native"}, Sources: []string{"https://docs.vllm.ai/en/stable/serving/online_serving/"}},
 	"LMDeploy":           {Protocols: []string{"openai", "anthropic"}, Sources: []string{"https://lmdeploy.readthedocs.io/en/latest/llm/api_server.html", "https://lmdeploy.readthedocs.io/en/latest/llm/api_server_anthropic.html"}},

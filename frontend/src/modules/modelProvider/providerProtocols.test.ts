@@ -14,19 +14,20 @@ const expected = {
   Kimi: ["openai-chat", "openai-responses", "anthropic"], KimiCode: ["openai-chat", "openai-responses", "anthropic"],
   Minimax: ["openai-chat", "openai-responses", "anthropic", "native"], MiniMaxMPlan: ["openai-chat", "anthropic"],
   Claude: ["anthropic", "openai-chat"], DeepSeek: ["openai-chat", "openai-responses", "anthropic"],
+  AtlasCloud: ["openai-chat", "openai-responses", "anthropic"],
   OpenAI: ["openai-chat", "openai-responses"], OpenRouter: ["openai-chat", "openai-responses", "anthropic"],
   SiliconFlow: ["openai-chat", "anthropic"], vLLM: ["openai-chat", "openai-responses", "anthropic", "native"],
   LMDeploy: ["openai-chat", "anthropic"],
 };
 
 describe("documented provider protocols", () => {
-  it("explicitly covers every model catalog service and all 13 brands", () => {
+  it("explicitly covers every model catalog service and all 14 brands", () => {
     const catalog = load(readFileSync(resolve(process.cwd(), "../backend/core/config/model_catalog.yaml"), "utf8")) as {
       model_providers: { suppliers: { name: string }[] };
     };
     expect(Object.keys(expected).sort()).toEqual(catalog.model_providers.suppliers.map(({ name }) => name).sort());
-    expect(Object.keys(providerProtocolDeclarations)).toHaveLength(22);
-    expect(new Set(Object.keys(providerProtocolDeclarations).map((key) => key.split(":")[0])).size).toBe(13);
+    expect(Object.keys(providerProtocolDeclarations)).toHaveLength(23);
+    expect(new Set(Object.keys(providerProtocolDeclarations).map((key) => key.split(":")[0])).size).toBe(14);
   });
 
   it.each(Object.entries(expected))("declares %s independently of the saved runtime adapter", (name, protocols) => {
@@ -34,7 +35,7 @@ describe("documented provider protocols", () => {
       const result = getProviderProtocols({ name, protocolName, source: "unknown" });
       expect(result.status).toBe("documented");
       expect(result.protocols.map(({ id }) => id)).toEqual(protocols);
-      expect(result.verifiedAt).toBe("2026-10-26");
+      expect(result.verifiedAt).toBe(name === "AtlasCloud" ? "2027-01-02" : "2026-10-26");
       expect(result.sources.length).toBeGreaterThan(0);
       expect(result.sources.every(({ label, url }) => label && new URL(url).protocol === "https:")).toBe(true);
     }

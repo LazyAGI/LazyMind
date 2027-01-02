@@ -136,6 +136,19 @@ const brandProfiles: Readonly<Record<string, EditorialProfile>> = {
       ["API 凭据与用量独立于 ChatGPT 订阅", "API credentials and usage are separate from ChatGPT subscriptions"],
     ],
   },
+  // Atlas Cloud homepage, checked 2027-01-02
+  AtlasCloud: {
+    introduction: [
+      "Atlas Cloud 是面向开发者的 AI 推理云平台，通过统一的 OpenAI 兼容 API 提供多家厂商的语言与多模态模型。",
+      "Atlas Cloud is an AI inference cloud for developers, offering language and multimodal models from multiple vendors through one OpenAI-compatible API.",
+    ],
+    serviceSummary: ["多厂商模型聚合 API，供开发者统一调用", "Multi-vendor model API for developers with one unified endpoint"],
+    websiteUrl: "https://www.atlascloud.ai/?utm_source=github&utm_medium=link&utm_campaign=lazymind",
+    highlights: [
+      ["一个 API Key 即可调用多家厂商模型", "One API key reaches models from multiple vendors"],
+      ["模型标识含厂商前缀，以平台目录为准", "Model IDs carry vendor prefixes; the platform catalog is authoritative"],
+    ],
+  },
   // https://openrouter.ai/; https://openrouter.ai/docs/quickstart
   OpenRouter: {
     introduction: [

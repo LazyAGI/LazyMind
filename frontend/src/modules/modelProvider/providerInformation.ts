@@ -62,6 +62,6 @@ export function getProviderInformation(provider: SupplierServiceIdentity, langua
     ],
     faqs: content.faqs.map(([question, answer]) => ({ question: text(question), answer: text(answer) })),
     links,
-    ...(content !== genericInformation ? { verifiedAt: "2026-10-23" } : {}),
+    ...(content !== genericInformation ? { verifiedAt: content.verifiedAt ?? "2026-10-23" } : {}),
   };
 }

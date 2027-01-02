@@ -14,6 +14,7 @@ interface ProviderBrandName {
 // MiniMax's Chinese site also uses its English brand; custom names bypass this
 // registry entirely, including names identical to one of these catalog entries.
 const providerNames: readonly ProviderBrandName[] = [
+  { key: "AtlasCloud", en: "Atlas Cloud", zh: "Atlas Cloud", aliases: ["atlascloud", "atlas cloud"] },
   { key: "Claude", en: "Claude", zh: "Claude", aliases: ["claude", "anthropic"] },
   { key: "DeepSeek", en: "DeepSeek", zh: "深度求索", aliases: ["deepseek", "深度求索"] },
   {

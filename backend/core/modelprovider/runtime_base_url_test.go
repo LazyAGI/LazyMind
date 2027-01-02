@@ -77,6 +77,9 @@ func TestLazyLLMBaseURLNormalizesOpenAIAndOfficialOpenRouter(t *testing.T) {
 		{"official openrouter suffix is cropped", "OpenRouter", "https://openrouter.ai/api/v1/invalid_suffix", "https://openrouter.ai/api/v1/"},
 		{"official openrouter query is cropped", "OpenRouter", "https://openrouter.ai/api/v1/?debug=1#result", "https://openrouter.ai/api/v1/"},
 		{"openrouter proxy path is preserved", "OpenRouter", "https://proxy.example.com/openrouter/v1/", "https://proxy.example.com/openrouter/v1/"},
+		{"atlascloud official root stays canonical", "AtlasCloud", "https://api.atlascloud.ai/v1/", "https://api.atlascloud.ai/v1/"},
+		{"atlascloud request suffix is cropped", "AtlasCloud", "https://api.atlascloud.ai/v1/chat/completions", "https://api.atlascloud.ai/v1/"},
+		{"atlascloud root without slash gets one", "AtlasCloud", "https://api.atlascloud.ai/v1", "https://api.atlascloud.ai/v1/"},
 		{"native proxy root keeps its path", "Qwen", "https://model.test/random/input?debug=1", "https://model.test/random/input/?debug=1"},
 		{"invalid input is left for validation", "OpenAI", "not a url", "not a url"},
 	}

@@ -45,6 +45,7 @@ const services: readonly ServiceDefinition[] = [
 const servicesByName = new Map(services.map((service) => [service.catalogName.toLowerCase(), service]));
 const servicesByKey = new Map(services.map((service) => [`${service.brandKey}:${service.serviceKey}`, service]));
 const brandAliases: ReadonlyArray<readonly [string, readonly string[]]> = [
+  ["AtlasCloud", ["atlascloud", "atlas cloud"]],
   ["Claude", ["claude", "anthropic"]],
   ["DeepSeek", ["deepseek", "深度求索"]],
   ["Doubao", ["doubao", "豆包", "volcengine", "火山方舟", "火山引擎"]],

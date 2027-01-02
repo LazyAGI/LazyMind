@@ -147,6 +147,59 @@ func TestModelCatalogIncludesOpenRouter(t *testing.T) {
 	t.Fatal("OpenRouter provider is missing from model catalog")
 }
 
+func TestModelCatalogIncludesAtlasCloud(t *testing.T) {
+	yamlBytes, err := os.ReadFile("../config/model_catalog.yaml")
+	if err != nil {
+		t.Fatalf("read model catalog: %v", err)
+	}
+	catalog, err := loadModelCatalog(yamlBytes)
+	if err != nil {
+		t.Fatalf("load model catalog: %v", err)
+	}
+	if err := LoadContextWindows("../config/model_context_windows.yaml"); err != nil {
+		t.Fatalf("load context windows: %v", err)
+	}
+
+	expectedTypes := map[string]string{
+		"deepseek-ai/deepseek-v4-pro": "llm",
+		"zai-org/glm-5.3":             "llm",
+		"moonshotai/kimi-k3":          "vlm",
+		"qwen/qwen3.8-max":            "vlm",
+		"openai/gpt-5.6-sol":          "vlm",
+		"anthropic/claude-sonnet-5":   "vlm",
+		"google/gemini-3.7-flash":     "vlm",
+	}
+	for _, supplier := range catalog["model_providers"].Suppliers {
+		if supplier.Name != "AtlasCloud" {
+			continue
+		}
+		if supplier.BaseURL != "https://api.atlascloud.ai/v1/" {
+			t.Fatalf("unexpected AtlasCloud base URL: %q", supplier.BaseURL)
+		}
+		if LazyLLMSource(supplier.Name) != "openai" {
+			t.Fatalf("AtlasCloud must run through the OpenAI-compatible adapter, got %q", LazyLLMSource(supplier.Name))
+		}
+		modelsByName := make(map[string]catalogModel, len(supplier.Models))
+		for _, model := range supplier.Models {
+			modelsByName[model.Name] = model
+		}
+		if len(modelsByName) != len(expectedTypes) {
+			t.Fatalf("unexpected AtlasCloud model count: got %d, want %d", len(modelsByName), len(expectedTypes))
+		}
+		for name, modelType := range expectedTypes {
+			model, ok := modelsByName[name]
+			if !ok || model.Type != modelType {
+				t.Fatalf("unexpected AtlasCloud model %q: %+v", name, model)
+			}
+			if window, found := lookupMaxInputTokens(name, modelType); !found || window == "128K" {
+				t.Fatalf("AtlasCloud model %q has no context window entry (got %q, found=%v)", name, window, found)
+			}
+		}
+		return
+	}
+	t.Fatal("AtlasCloud provider is missing from model catalog")
+}
+
 func TestModelCatalogIncludesWanVideoSuppliers(t *testing.T) {
 	yamlBytes, err := os.ReadFile("../config/model_catalog.yaml")
 	if err != nil {
