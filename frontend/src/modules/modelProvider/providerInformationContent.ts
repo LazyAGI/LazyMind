@@ -13,6 +13,8 @@ interface EditorialGuide {
   scope?: { tone: "info" | "warning"; text: InformationText };
   faqs: readonly (readonly [InformationText, InformationText])[];
   links: readonly (readonly [InformationText, string, ProviderInformationResourceKind])[];
+  /** Overrides the shared review date for services added after it. */
+  verifiedAt?: string;
 }
 
 export const genericInformation: EditorialGuide = {
@@ -331,6 +333,22 @@ export const providerInformationContent: Readonly<Record<string, EditorialGuide>
       [["OpenRouter API Key 管理", "OpenRouter API key management"], "https://openrouter.ai/settings/keys", "credentials"],
       [["OpenRouter 模型与定价", "OpenRouter models and pricing"], "https://openrouter.ai/models", "models"],
       [["OpenRouter 常见问题", "OpenRouter FAQ"], "https://openrouter.ai/docs/faq", "faq"],
+    ],
+  },
+  AtlasCloud: {
+    kind: "cloud",
+    summary: ["Atlas Cloud 是模型聚合服务，用同一个 API Key 访问多家厂商的模型。", "Atlas Cloud aggregates models from multiple vendors behind one API, using a single API key."],
+    audience: ["适合希望通过一个平台和一套凭据切换不同厂商模型的开发者。", "For developers who want to switch between vendors' models through one platform and one set of credentials."],
+    credential: ["在 Atlas Cloud 控制台创建 API Key，并确认账户余额与目标模型的可用状态。", "Create an API key in the Atlas Cloud console and confirm account balance and target-model availability."],
+    endpointNote: ["模型标识使用 Atlas Cloud 目录中的完整名称（含厂商前缀），而非原厂简称。", "Use the complete identifier from the Atlas Cloud catalog, including the vendor prefix, rather than a vendor shorthand."],
+    prepare: ["登录 Atlas Cloud，创建 API Key，并在模型目录中确认目标模型。", "Sign in to Atlas Cloud, create an API key, and confirm the target model in its catalog."],
+    connect: ["填写 Atlas Cloud Key，核对当前连接地址与目录中的完整模型名称。", "Enter the Atlas Cloud key and check the current address and full catalog model name."],
+    faqs: [[["原厂模型名可以直接作为 Atlas Cloud 标识吗？", "Can I use the model vendor's name directly?"], ["以 Atlas Cloud 模型目录给出的完整标识为准，通常形如“厂商/模型名”；原厂简称可能无法识别。", "Use the full identifier shown in the Atlas Cloud catalog, usually in a vendor/model form; a vendor shorthand may not be recognized."]]],
+    verifiedAt: "2027-01-02",
+    links: [
+      [["Atlas Cloud 文档", "Atlas Cloud documentation"], "https://www.atlascloud.ai/docs?utm_source=github&utm_medium=link&utm_campaign=lazymind", "docs"],
+      [["Atlas Cloud API Key 管理", "Atlas Cloud API key management"], "https://console.atlascloud.ai/api-keys?utm_source=github&utm_medium=link&utm_campaign=lazymind", "credentials"],
+      [["Atlas Cloud 模型目录", "Atlas Cloud model catalog"], "https://www.atlascloud.ai/models?utm_source=github&utm_medium=link&utm_campaign=lazymind", "models"],
     ],
   },
   SiliconFlow: {

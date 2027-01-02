@@ -7,6 +7,8 @@ interface ProtocolDeclaration {
   readonly protocols: readonly ProviderProtocolId[];
   readonly nativeLabel?: Text;
   readonly note: Text;
+  /** Overrides the shared review date for services added after it. */
+  readonly verifiedAt?: string;
   readonly sources: readonly (readonly [label: Text, url: string])[];
 }
 
@@ -159,6 +161,12 @@ export const providerProtocolDeclarations: Readonly<Record<string, ProtocolDecla
       [["OpenRouter 可用接口格式", "OpenRouter supported API formats"], "https://openrouter.ai/tool/web-search/"],
     ],
   },
+  "AtlasCloud:standard": {
+    protocols: ["openai-chat", "openai-responses", "anthropic"],
+    note: ["Atlas Cloud 提供 OpenAI 兼容的 Chat Completions、Responses 以及 Anthropic Messages 接口；具体模型与参数支持需另行核对。", "Atlas Cloud offers OpenAI-compatible Chat Completions and Responses plus an Anthropic Messages endpoint; model and parameter support require separate checks."],
+    verifiedAt: "2027-01-02",
+    sources: [[["Atlas Cloud 文档", "Atlas Cloud documentation"], "https://www.atlascloud.ai/docs?utm_source=github&utm_medium=link&utm_campaign=lazymind"]],
+  },
   "SiliconFlow:standard": {
     protocols: ["openai-chat", "anthropic"],
     note: ["官方平台简介明确列出 OpenAI 和 Anthropic 对话协议兼容；具体模型能力需另行核对。", "The official platform introduction documents OpenAI and Anthropic conversation compatibility; model features require separate checks."],
@@ -179,7 +187,7 @@ export const providerProtocolDeclarations: Readonly<Record<string, ProtocolDecla
   },
 };
 
-const singleServiceBrands = new Set(["Claude", "DeepSeek", "OpenAI", "OpenRouter", "SiliconFlow", "vLLM", "LMDeploy"]);
+const singleServiceBrands = new Set(["AtlasCloud", "Claude", "DeepSeek", "OpenAI", "OpenRouter", "SiliconFlow", "vLLM", "LMDeploy"]);
 
 /** No name, adapter, host, or source guessing for custom/unknown services. */
 export function getProviderProtocols(provider: SupplierServiceIdentity, language = "en-US"): ProviderProtocols {
@@ -201,6 +209,6 @@ export function getProviderProtocols(provider: SupplierServiceIdentity, language
     protocols: declaration.protocols.map((id) => ({ id, label: text(id === "native" && declaration.nativeLabel ? declaration.nativeLabel : labels[id]) })),
     note: text(declaration.note),
     sources: declaration.sources.map(([label, url]) => ({ label: text(label), url })),
-    verifiedAt: "2026-10-26",
+    verifiedAt: declaration.verifiedAt ?? "2026-10-26",
   };
 }

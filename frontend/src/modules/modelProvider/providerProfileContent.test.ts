@@ -20,6 +20,7 @@ const leaves = [
   ["KimiCode", "https://www.moonshot.cn/"],
   ["Minimax", "https://www.minimax.cn/"],
   ["MiniMaxMPlan", "https://www.minimax.cn/"],
+  ["AtlasCloud", "https://www.atlascloud.ai/?utm_source=github&utm_medium=link&utm_campaign=lazymind"],
   ["OpenAI", "https://openai.com/"],
   ["OpenRouter", "https://openrouter.ai/"],
   ["SiliconFlow", "https://www.siliconflow.cn/"],
@@ -56,9 +57,9 @@ describe("provider profile content", () => {
 
     it("distinguishes every product leaf rather than repeating its company description", () => {
       const introductions = leaves.map(([name]) => profileFor(name, language)?.introduction);
-      expect(new Set(introductions).size).toBe(22);
+      expect(new Set(introductions).size).toBe(23);
       const summaries = leaves.map(([name]) => profileFor(name, language)?.serviceSummary);
-      expect(new Set(summaries).size).toBe(22);
+      expect(new Set(summaries).size).toBe(23);
     });
   });
 

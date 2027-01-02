@@ -18,6 +18,7 @@ describe("supplier display names", () => {
     ["SiliconFlow", "硅基流动", "SiliconFlow"],
     ["Claude", "Claude", "Claude"],
     ["OpenAI", "OpenAI", "OpenAI"],
+    ["AtlasCloud", "Atlas Cloud", "Atlas Cloud"],
     ["OpenRouter", "OpenRouter", "OpenRouter"],
     ["Minimax", "MiniMax · 标准API", "MiniMax · Standard API"],
     ["VLLM", "vLLM", "vLLM"],

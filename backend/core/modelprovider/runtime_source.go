@@ -9,6 +9,7 @@ func LazyLLMSource(providerName string) string {
 	aliases := map[string]string{
 		"chatgptplan":   "openai",
 		"anthropic":     "claude",
+		"atlascloud":    "openai",
 		"bigmodel":      "glm",
 		"moonshot":      "kimi",
 		"tongyiqianwen": "qwen",

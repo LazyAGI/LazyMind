@@ -9,6 +9,8 @@ func TestLazyLLMSourceDependsOnProviderName(t *testing.T) {
 		"Silicon Flow":     "siliconflow",
 		"Tongyi-Qianwen":   "qwen",
 		"Anthropic":        "claude",
+		"AtlasCloud":       "openai",
+		"Atlas Cloud":      "openai",
 		"vLLM":             "openai",
 		"LMDeploy":         "openai",
 		"Zhipu AI":         "glm",

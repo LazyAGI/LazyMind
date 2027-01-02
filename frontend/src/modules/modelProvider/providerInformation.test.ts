@@ -21,6 +21,7 @@ const leaves = [
   ["MiniMaxMPlan", "plan", "minimax.io"],
   ["Claude", "cloud", "claude.com"],
   ["DeepSeek", "cloud", "deepseek.com"],
+  ["AtlasCloud", "cloud", "atlascloud.ai"],
   ["OpenAI", "cloud", "openai.com"],
   ["OpenRouter", "cloud", "openrouter.ai"],
   ["SiliconFlow", "cloud", "siliconflow.cn"],
@@ -33,7 +34,7 @@ const officialHosts = new Set([
   "help.aliyun.com", "docs.bigmodel.cn", "platform.kimi.com", "www.kimi.com",
   "platform.minimax.io", "platform.minimax.cn", "platform.claude.com", "api-docs.deepseek.com",
   "developers.openai.com", "openrouter.ai", "docs.siliconflow.cn", "docs.vllm.ai",
-  "lmdeploy.readthedocs.io",
+  "lmdeploy.readthedocs.io", "www.atlascloud.ai", "console.atlascloud.ai",
   "ark.volcengine.com", "bailian.console.aliyun.com", "bigmodel.cn", "platform.openai.com",
   "cloud.siliconflow.cn", "platform.deepseek.com",
 ]);
@@ -69,14 +70,14 @@ describe("provider information", () => {
           source.hostname === "github.com" && source.pathname.startsWith("/OpenSenseNova/")
         )).toBe(true);
       }
-      expect(guide.verifiedAt).toBe("2026-10-23");
+      expect(guide.verifiedAt).toBe(name === "AtlasCloud" ? "2027-01-02" : "2026-10-23");
       if (kind === "plan") expect(guide.scope?.text.trim()).toBeTruthy();
       const scopeUrl = programmingScopeLink({ name });
       if (scopeUrl) expect(guide.links.map(({ url }) => url)).toContain(scopeUrl);
     });
 
     it("keeps every leaf's introduction specific to its service", () => {
-      expect(new Set(leaves.map(([name]) => getProviderInformation({ name }, language).summary)).size).toBe(22);
+      expect(new Set(leaves.map(([name]) => getProviderInformation({ name }, language).summary)).size).toBe(23);
     });
 
     it.each([
